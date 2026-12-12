@@ -3,10 +3,10 @@ use laravel::http::MiddlewareGroup;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, first_run, home,
-    network_syncs, panels, passkey_unlocks, passkeys, s3_destination_checks, s3_destination_priorities,
-    s3_destinations, s3_installs, server_checks, server_gateways, server_setups, server_wireguards, servers, sessions,
-    settings, totp, unlocks,
+    accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, dns_providers,
+    dns_records, domains, first_run, home, network_syncs, panels, passkey_unlocks, passkeys, s3_destination_checks,
+    s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_setups,
+    server_wireguards, servers, sessions, settings, totp, unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -72,6 +72,20 @@ fn full_access(route: &mut Router) {
     route.post("/servers/{server}/wireguard", server_wireguards::store);
     route.put("/servers/{server}/gateway", server_gateways::update);
     route.post("/network/syncs", network_syncs::store);
+
+    route.get("/domains", domains::index);
+    route.post("/domains/providers", dns_providers::store);
+    route.delete("/domains/providers/{dns_provider}", dns_providers::destroy);
+    route.get("/domains/{dns_provider}/zones/{zone}", zones::show);
+    route.post("/domains/{dns_provider}/zones/{zone}/records", dns_records::store);
+    route.put(
+        "/domains/{dns_provider}/zones/{zone}/records/{record}",
+        dns_records::update,
+    );
+    route.delete(
+        "/domains/{dns_provider}/zones/{zone}/records/{record}",
+        dns_records::destroy,
+    );
 
     route.get("/ai", agents::show);
     route.post("/ai/container", agent_containers::store);

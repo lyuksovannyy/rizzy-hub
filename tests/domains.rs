@@ -1,0 +1,269 @@
+use app::models::{DnsProvider, ManagedDnsRecord, User};
+use app::support::dns::{self, RecordInput, Zone};
+use laravel::http::Method;
+use laravel::http::client::{self, Request};
+use laravel::model::create;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+const ZONE: &str = "023e105f4ecef8ad9ca31a8372d0c353";
+const RECORD: &str = "372e67954025e0ba6aaa6d586b9e0b59";
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+async fn cloudflare() -> laravel::Result<DnsProvider> {
+    create!(DnsProvider {
+        name: "Main",
+        kind: "cloudflare",
+        token: "cf-token"
+    })
+    .await
+}
+
+fn ok(result: serde_json::Value) -> serde_json::Value {
+    json!({ "success": true, "errors": [], "messages": [], "result": result })
+}
+
+fn zone() -> serde_json::Value {
+    json!({ "id": ZONE, "name": "example.com", "status": "active" })
+}
+
+fn record(name: &str, record_type: &str) -> serde_json::Value {
+    json!({
+        "id": RECORD, "name": name, "type": record_type, "content": "x",
+        "ttl": 1, "proxied": false, "proxiable": record_type == "A",
+    })
+}
+
+/// Answers like Cloudflare for one zone: reads, creates, updates and deletes all succeed.
+fn fake_cloudflare() -> client::HttpFake {
+    client::fake()
+        .prevent_stray_requests()
+        .with("api.cloudflare.com/*", |request: &Request| {
+            let url = request.url();
+            match *request.method() {
+                Method::GET if url.contains("/dns_records") => json!({
+                    "success": true, "errors": [], "result": [record("web.example.com", "A")],
+                    "result_info": { "page": 1, "total_pages": 1 },
+                }),
+                Method::GET if url.contains("/zones?") => json!({
+                    "success": true, "errors": [], "result": [zone()],
+                    "result_info": { "page": 1, "total_pages": 1 },
+                }),
+                Method::GET => ok(zone()),
+                Method::DELETE => ok(json!({ "id": RECORD })),
+                _ => {
+                    let body: serde_json::Value = request.json().unwrap();
+                    ok(record(body["name"].as_str().unwrap(), body["type"].as_str().unwrap()))
+                }
+            }
+        })
+}
+
+#[laravel::test]
+async fn connecting_cloudflare_checks_the_token_first(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let http = fake_cloudflare();
+
+    app.post("/domains/providers")
+        .with_cookies_from(&unlock)
+        .form([("name", "Main"), ("kind", "cloudflare"), ("token", " cf-token ")])
+        .await
+        .assert_redirect_to("/domains");
+
+    http.assert_sent(|request| request.has_header("authorization", "Bearer cf-token"));
+    let provider = DnsProvider::query().first().await?.expect("saved");
+    assert_eq!(*provider.token, "cf-token");
+    app.assert_database_missing("dns_providers", json!({ "token": "cf-token" }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_token_is_not_saved(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let _http = client::fake().with(
+        "api.cloudflare.com/*",
+        client::response().status(403).json(json!({
+            "success": false, "errors": [{ "code": 9109, "message": "Invalid access token" }], "result": null,
+        })),
+    );
+
+    app.post("/domains/providers")
+        .with_cookies_from(&unlock)
+        .from("/domains")
+        .form([("name", "Main"), ("kind", "cloudflare"), ("token", "nope")])
+        .await
+        .assert_redirect_back_with_errors(&["token"]);
+    app.assert_database_count("dns_providers", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn other_registrars_are_not_wired_up_yet(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let http = client::fake();
+
+    app.post("/domains/providers")
+        .with_cookies_from(&unlock)
+        .from("/domains")
+        .form([("name", "Shop"), ("kind", "namecheap"), ("token", "x")])
+        .await
+        .assert_redirect_back_with_errors(&["kind"]);
+    http.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_panel_lists_zones_and_records(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let _http = fake_cloudflare();
+
+    app.get("/domains")
+        .with_cookies_from(&unlock)
+        .await
+        .assert_inertia()
+        .component("Domains/Index")
+        .equals("providers.0.zones.0.name", "example.com")
+        .missing("providers.0.provider.token");
+
+    app.get(format!("/domains/{}/zones/{ZONE}", provider.id))
+        .with_cookies_from(&unlock)
+        .await
+        .assert_inertia()
+        .component("Domains/Zone")
+        .equals("records.0.name", "web.example.com")
+        .equals("records.0.proxiable", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn relative_names_are_qualified_and_txt_is_never_proxied(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let http = fake_cloudflare();
+
+    app.post(format!("/domains/{}/zones/{ZONE}/records", provider.id))
+        .with_cookies_from(&unlock)
+        .json(json!({ "type": "TXT", "name": "_acme", "content": "token", "proxied": true }))
+        .await
+        .assert_redirect();
+
+    http.assert_sent(|request| {
+        let body = request.data();
+        *request.method() == Method::POST
+            && body["name"] == "_acme.example.com"
+            && body.get("proxied").is_none()
+            && body["ttl"] == 1
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn srv_records_send_their_parts(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let http = fake_cloudflare();
+
+    app.post(format!("/domains/{}/zones/{ZONE}/records", provider.id))
+        .with_cookies_from(&unlock)
+        .json(json!({
+            "type": "SRV", "name": "_minecraft._tcp.play", "content": "mc.example.com",
+            "priority": 0, "weight": 5, "port": 25565,
+        }))
+        .await
+        .assert_redirect();
+
+    http.assert_sent(|request| {
+        let body = request.data();
+        *request.method() == Method::POST
+            && body["data"] == json!({ "priority": 0, "weight": 5, "port": 25565, "target": "mc.example.com" })
+            && body.get("content").is_none()
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn hub_owned_records_cannot_be_edited_by_hand(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    create!(ManagedDnsRecord {
+        dns_provider: &provider,
+        zone_id: ZONE,
+        record_id: RECORD,
+        name: "web.example.com",
+        record_type: "A",
+        owner: "project:1",
+    })
+    .await?;
+    let http = fake_cloudflare();
+
+    app.delete(format!("/domains/{}/zones/{ZONE}/records/{RECORD}", provider.id))
+        .with_cookies_from(&unlock)
+        .await
+        .assert_redirect();
+
+    http.assert_not_sent(|request| *request.method() == Method::DELETE);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn claimed_records_are_tracked_and_released(_app: Application) -> laravel::Result<()> {
+    let provider = cloudflare().await?;
+    let http = fake_cloudflare();
+    let zone = Zone {
+        id: ZONE.into(),
+        name: "example.com".into(),
+        status: "active".into(),
+    };
+    let input = RecordInput {
+        record_type: "A".into(),
+        name: "web".into(),
+        content: "203.0.113.7".into(),
+        ttl: 1,
+        proxied: true,
+        priority: None,
+        srv: None,
+        comment: None,
+    };
+
+    let managed = dns::claim(&provider, &zone, &input, "project:7").await?;
+
+    assert_eq!(managed.name, "web.example.com");
+    http.assert_sent(|request| {
+        let body = request.data();
+        body["proxied"] == true && body["comment"] == "Managed by Rizzy Hub (project:7)"
+    });
+
+    dns::release_all("project:7").await?;
+
+    http.assert_sent(|request| *request.method() == Method::DELETE && request.url().ends_with(RECORD));
+    assert!(ManagedDnsRecord::query().first().await?.is_none());
+
+    Ok(())
+}

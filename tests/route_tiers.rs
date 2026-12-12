@@ -8,6 +8,7 @@ const SIGNED_IN: &[&str] = &["/", "/unlock"];
 const UNLOCKED: &[&str] = &[
     "/containers",
     "/servers",
+    "/domains",
     "/ai",
     "/settings",
     "/containers/local/anything/logs",
@@ -15,6 +16,7 @@ const UNLOCKED: &[&str] = &[
 ];
 const UNLOCKED_POSTS: &[&str] = &[
     "/servers",
+    "/domains/providers",
     "/accounts",
     "/ai/container",
     "/passkeys/options",
