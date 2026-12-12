@@ -1,0 +1,169 @@
+//! Running managed databases, and linking a project's databases into its services.
+//!
+//! Like deploys, the work runs in the background and its log lands on the database row.
+
+use std::collections::BTreeMap;
+
+use hub_ops::{Engine, Stack, Step};
+use laravel::model::update;
+use laravel::task;
+
+use crate::config::hub::Hub;
+use crate::models::{Database, Server, Service};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Deploy,
+    /// Removes the container; the data volume too when `volume` is set. The row goes after.
+    Remove {
+        volume: bool,
+    },
+}
+
+/// What a service gets from its project's databases at deploy time.
+#[derive(Debug, Default)]
+pub struct Links {
+    pub variables: BTreeMap<String, String>,
+    pub networks: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Links {
+    /// The service's stack with the database variables available to `${...}` (the service's
+    /// own env wins) and its containers on the project network when a database shares it.
+    pub fn stack(&self, service: &Service) -> hub_ops::Result<Stack> {
+        let mut variables = self.variables.clone();
+        variables.extend(service.variables());
+
+        let mut stack = Stack::parse(&service.app_name, &service.compose, &variables)?;
+        stack.shared_networks = self.networks.clone();
+        stack.warnings.extend(self.warnings.iter().cloned());
+
+        Ok(stack)
+    }
+}
+
+pub async fn links(service: &Service) -> laravel::Result<Links> {
+    let databases = Database::query()
+        .filter(Database::project_id.eq(service.project_id))
+        .filter(Database::service_id.is_null())
+        .with(Database::server)
+        .order_by(Database::name.asc())
+        .get()
+        .await?;
+
+    let mut links = Links::default();
+    for database in &databases {
+        let server = database.server.try_loaded().and_then(Option::as_ref);
+        match database.endpoint_from(service.server_id, server) {
+            Some(endpoint) => links.variables.extend(database.variables(&endpoint)),
+            None => links.warnings.push(format!(
+                "database {} is on another machine without a WireGuard address, so its {}_* variables are not set",
+                database.name,
+                database.variable_prefix()
+            )),
+        }
+        if database.server_id == service.server_id && links.networks.is_empty() {
+            links.networks.push(Database::network_for(service.project_id));
+        }
+    }
+
+    Ok(links)
+}
+
+/// The first free port at or above the engine's own on a server, for the WireGuard listener.
+pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Result<i64> {
+    let Some(server_id) = server_id else {
+        return Ok(0);
+    };
+    let taken: Vec<i64> = Database::query()
+        .filter(Database::server_id.eq(server_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|d| d.port)
+        .collect();
+
+    let mut port = i64::from(engine.port());
+    while taken.contains(&port) {
+        port += 1;
+    }
+    Ok(port)
+}
+
+pub fn is_busy(database: &Database) -> bool {
+    matches!(database.status.as_str(), "deploying" | "removing")
+}
+
+/// Marks the database busy and starts the work without waiting for it.
+pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel::Result<()> {
+    let status = match action {
+        Action::Deploy => "deploying",
+        Action::Remove { .. } => "removing",
+    };
+    update!(database {
+        status,
+        log: Some(String::new())
+    })
+    .await?;
+
+    let id = database.id;
+    task::background(async move { run(id, action, hub).await })?;
+
+    Ok(())
+}
+
+async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
+    let mut database = Database::find_or_fail(id).await?;
+    let mut log = String::new();
+
+    let outcome = execute(&database, action, &hub, &mut log).await;
+    if let Err(error) = &outcome {
+        log.push_str(&format!("\n✗ {error}\n"));
+    }
+
+    match (action, outcome) {
+        (Action::Remove { .. }, Ok(())) => database.delete().await,
+        (Action::Deploy, Ok(())) => {
+            update!(database {
+                status: "running",
+                log: Some(log)
+            })
+            .await
+        }
+        (_, Err(_)) => {
+            update!(database {
+                status: "failed",
+                log: Some(log)
+            })
+            .await
+        }
+    }
+}
+
+async fn execute(database: &Database, action: Action, hub: &Hub, log: &mut String) -> Result<(), String> {
+    let server = match database.server_id {
+        Some(id) => Some(Server::find_or_fail(id).await.map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let managed = database
+        .managed(server.as_ref())
+        .ok_or("only databases the hub started can be deployed or removed here")?;
+    let podman = database.podman(hub).await.map_err(|e| e.to_string())?;
+
+    let steps: Vec<Step> = match action {
+        Action::Deploy => managed.deploy_steps().map_err(|e| e.to_string())?,
+        Action::Remove { volume } => managed.remove_steps(volume),
+    };
+
+    for step in steps {
+        log.push_str(&format!("▸ {}\n", step.title));
+        match podman.step(&step).await {
+            Ok(_) => {}
+            Err(error) if step.may_fail => log.push_str(&format!("  (skipped: {error})\n")),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+
+    Ok(())
+}

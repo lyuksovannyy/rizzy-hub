@@ -3,6 +3,8 @@ const colors: Record<string, string> = {
     succeeded: 'bg-emerald-500',
     deploying: 'bg-sky-500 animate-pulse',
     queued: 'bg-sky-500 animate-pulse',
+    removing: 'bg-sky-500 animate-pulse',
+    adopted: 'bg-emerald-500',
     stopped: 'bg-zinc-500',
     failed: 'bg-red-500',
 };

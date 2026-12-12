@@ -2,7 +2,10 @@ use laravel::inertia::{self, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
 
-use crate::models::{Project, Server, Service};
+use hub_ops::Engine;
+use serde_json::json;
+
+use crate::models::{Database, Project, Server, Service};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -34,9 +37,22 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .order_by(Service::name.asc())
         .get()
         .await?;
+    let databases = Database::query()
+        .filter(Database::project_id.eq(project.id))
+        .with(Database::server)
+        .order_by(Database::name.asc())
+        .get()
+        .await?;
     let servers = Server::query().order_by(Server::name.asc()).get().await?;
+    let engines: Vec<_> = Engine::ALL
+        .into_iter()
+        .map(|e| json!({ "key": e.key(), "label": e.label(), "version": e.default_version() }))
+        .collect();
 
-    Ok(inertia::render("Projects/Show", props! { project, services, servers }))
+    Ok(inertia::render(
+        "Projects/Show",
+        props! { project, services, databases, servers, engines },
+    ))
 }
 
 pub async fn destroy(project: Project) -> laravel::Result<Redirect> {
@@ -44,8 +60,12 @@ pub async fn destroy(project: Project) -> laravel::Result<Redirect> {
         .filter(Service::project_id.eq(project.id))
         .exists()
         .await?;
-    if has_services {
-        inertia::flash("error", "Remove the project's services first.")?;
+    let has_databases = Database::query()
+        .filter(Database::project_id.eq(project.id))
+        .exists()
+        .await?;
+    if has_services || has_databases {
+        inertia::flash("error", "Remove the project's services and databases first.")?;
         return Ok(Redirect::back());
     }
 

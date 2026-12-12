@@ -11,6 +11,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, Server, Service};
+use crate::support::databases;
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -120,7 +121,8 @@ async fn execute(
 
     let steps = match action {
         Action::Deploy => {
-            let stack = service.stack().map_err(|e| e.to_string())?;
+            let links = databases::links(service).await.map_err(|e| e.to_string())?;
+            let stack = links.stack(service).map_err(|e| e.to_string())?;
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
             }

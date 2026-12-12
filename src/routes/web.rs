@@ -3,11 +3,11 @@ use laravel::http::MiddlewareGroup;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, dns_providers,
-    dns_records, domains, first_run, home, network_syncs, panels, passkey_unlocks, passkeys, projects,
-    s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
-    server_setups, server_wireguards, servers, service_deployments, service_stops, services, sessions, settings, totp,
-    unlocks, zones,
+    accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, database_deployments,
+    database_dumps, databases, dns_providers, dns_records, domains, first_run, home, network_syncs, panels,
+    passkey_unlocks, passkeys, projects, s3_destination_checks, s3_destination_priorities, s3_destinations,
+    s3_installs, server_checks, server_gateways, server_setups, server_wireguards, servers, service_databases,
+    service_deployments, service_stops, services, sessions, settings, totp, unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -64,6 +64,12 @@ fn full_access(route: &mut Router) {
     route.delete("/services/{service}", services::destroy);
     route.post("/services/{service}/deployments", service_deployments::store);
     route.post("/services/{service}/stops", service_stops::store);
+    route.post("/services/{service}/databases", service_databases::store);
+    route.post("/projects/{project}/databases", databases::store);
+    route.get("/databases/{database}", databases::show);
+    route.delete("/databases/{database}", databases::destroy);
+    route.post("/databases/{database}/deployments", database_deployments::store);
+    route.get("/databases/{database}/dump", database_dumps::show);
 
     route.get("/servers", servers::index);
     route.post("/servers", servers::store);

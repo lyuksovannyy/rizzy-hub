@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::models::{Server, Service};
+use crate::models::{Database, Server, Service};
 use crate::support::network;
 
 #[laravel::input]
@@ -95,12 +95,19 @@ pub async fn update(
 }
 
 pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redirect> {
-    if Service::query()
+    let in_use = Service::query()
         .filter(Service::server_id.eq(server.id))
         .exists()
         .await?
-    {
-        inertia::flash("error", "Services are deployed on this server. Remove them first.")?;
+        || Database::query()
+            .filter(Database::server_id.eq(server.id))
+            .exists()
+            .await?;
+    if in_use {
+        inertia::flash(
+            "error",
+            "Services or databases are deployed on this server. Remove them first.",
+        )?;
         return Ok(Redirect::back());
     }
 

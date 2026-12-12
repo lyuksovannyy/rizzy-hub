@@ -5,6 +5,7 @@
 //! interpolating strings into a local shell.
 
 pub mod compose;
+pub mod database;
 mod error;
 pub mod garage;
 pub mod host;
@@ -16,6 +17,7 @@ pub mod wireguard;
 pub use ssh::{forget_host, generate_key};
 
 pub use compose::{Stack, Step, Volume, VolumeKind};
+pub use database::{Engine, ManagedDatabase};
 pub use error::{OpsError, Result};
 pub use podman::{Action, Container, Podman, RunSpec, Service};
 pub use setup::{Check, CheckStatus, Preflight};
@@ -36,6 +38,14 @@ pub fn is_valid_name(name: &str) -> bool {
     matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
         && name.len() <= 128
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// `len` random bytes as lowercase hex: safe in URLs, env files and shell arguments alike.
+pub fn hex(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

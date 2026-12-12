@@ -5,6 +5,12 @@ import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { Container, Deployment, Project, ProjectService, Server, Volume, VolumeKind } from '@/types';
 
+interface DetectedDatabase {
+    service: string;
+    engine: string;
+    database_id: number | null;
+}
+
 interface StackInfo {
     volumes: Volume[];
     warnings: string[];
@@ -24,6 +30,8 @@ export default function ServiceShow({
     target,
     env,
     stack,
+    detected,
+    variables,
     deployments,
     containers,
 }: {
@@ -33,6 +41,8 @@ export default function ServiceShow({
     target: string;
     env: string;
     stack: StackInfo;
+    detected: DetectedDatabase[];
+    variables: string[];
     deployments: Deployment[];
     containers: { list: Container[]; error: string | null };
 }) {
@@ -136,6 +146,43 @@ export default function ServiceShow({
                 ))}
             </section>
 
+            {detected.length > 0 && (
+                <section className="card space-y-2">
+                    <h2 className="font-medium">Databases in this file</h2>
+                    {detected.map((found) => (
+                        <div key={found.service} className="flex flex-wrap items-center gap-3 text-sm">
+                            <span className="font-mono">{found.service}</span>
+                            <span className="text-zinc-500">{found.engine}</span>
+                            {found.database_id ? (
+                                <Link
+                                    href={`/databases/${found.database_id}`}
+                                    className="ml-auto text-xs text-emerald-400 hover:underline"
+                                >
+                                    Managed: dumps and backups
+                                </Link>
+                            ) : (
+                                <button
+                                    className="btn-ghost ml-auto text-xs"
+                                    onClick={() =>
+                                        router.post(
+                                            `/services/${service.id}/databases`,
+                                            { name: found.service },
+                                            { preserveScroll: true },
+                                        )
+                                    }
+                                >
+                                    Manage it (dumps for backups)
+                                </button>
+                            )}
+                        </div>
+                    ))}
+                    <p className="text-xs text-zinc-500">
+                        Managing a database here never changes the Compose file. Its volume is then backed up as a dump,
+                        which is consistent, rather than as raw files.
+                    </p>
+                </section>
+            )}
+
             <Form
                 action={`/services/${service.id}`}
                 method="put"
@@ -159,6 +206,18 @@ export default function ServiceShow({
                             spellCheck={false}
                         />
                         {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
+                        {variables.length > 0 && (
+                            <p className="text-xs text-zinc-500">
+                                From the project&apos;s databases:{' '}
+                                {variables.map((name) => (
+                                    <code key={name} className="mr-1">
+                                        ${'{'}
+                                        {name}
+                                        {'}'}
+                                    </code>
+                                ))}
+                            </p>
+                        )}
                         <label className="block">
                             <span className="label">Environment (KEY=value per line, stored encrypted)</span>
                             <textarea

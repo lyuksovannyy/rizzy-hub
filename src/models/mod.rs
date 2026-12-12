@@ -1,4 +1,5 @@
 mod bookmark;
+mod database;
 mod deployment;
 mod dns_provider;
 mod managed_dns_record;
@@ -11,6 +12,7 @@ mod service;
 mod user;
 
 pub use bookmark::Bookmark;
+pub use database::{Database, Endpoint};
 pub use deployment::Deployment;
 pub use dns_provider::DnsProvider;
 pub use managed_dns_record::ManagedDnsRecord;
