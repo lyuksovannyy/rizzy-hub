@@ -1,14 +1,42 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
+import { useState } from 'react';
 
 import Field from '@/components/Field';
 import AppLayout from '@/layouts/AppLayout';
 import type { Server } from '@/types';
 
 export default function ServersIndex({ servers }: { servers: Server[] }) {
+    const [syncing, setSyncing] = useState(false);
+    const gateway = servers.find((server) => server.wg_gateway);
+
     return (
         <AppLayout title="Servers">
             <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
                 <div className="space-y-2">
+                    <div className="card flex flex-wrap items-center gap-3 text-sm">
+                        <span className="font-medium">WireGuard network</span>
+                        <span className="text-zinc-500">
+                            {gateway
+                                ? `gateway: ${gateway.name} (${gateway.wg_endpoint ?? gateway.host})`
+                                : 'no gateway yet: open a server and make the one with an open UDP port the gateway'}
+                        </span>
+                        {gateway && (
+                            <button
+                                className="btn-ghost ml-auto"
+                                disabled={syncing}
+                                onClick={() =>
+                                    router.post(
+                                        '/network/syncs',
+                                        {},
+                                        { onStart: () => setSyncing(true), onFinish: () => setSyncing(false) },
+                                    )
+                                }
+                            >
+                                {syncing ? 'Syncing…' : 'Sync network'}
+                            </button>
+                        )}
+                    </div>
+
                     {servers.length === 0 && <p className="text-sm text-zinc-500">No remote servers yet.</p>}
                     {servers.map((server) => (
                         <Link
@@ -26,9 +54,15 @@ export default function ServersIndex({ servers }: { servers: Server[] }) {
                                 }`}
                             />
                             <span className="font-medium">{server.name}</span>
+                            <span className="font-mono text-sm text-emerald-300">{server.wg_address}</span>
                             <span className="text-sm text-zinc-500">
                                 {server.username}@{server.host}:{server.port}
                             </span>
+                            {server.wg_gateway && (
+                                <span className="rounded border border-emerald-800 px-1.5 text-xs text-emerald-300">
+                                    gateway
+                                </span>
+                            )}
                             <span className="ml-auto text-xs text-zinc-500">{server.status}</span>
                         </Link>
                     ))}
@@ -39,15 +73,15 @@ export default function ServersIndex({ servers }: { servers: Server[] }) {
                         <>
                             <h2 className="font-medium">Add a server</h2>
                             <p className="text-xs text-zinc-500">
-                                One method for every server: SSH as a non-root user that runs rootless Podman. Use a LAN
-                                address, a Tailscale name or a WireGuard IP; the hub doesn&apos;t care which network it
-                                is.
+                                The hub reaches a server over SSH as a non-root user at its real address, LAN or public.
+                                Every server also joins the hub&apos;s WireGuard network and gets a permanent 10.213.7.x
+                                address; apps use that one, so a new real IP is a one-field change here.
                             </p>
                             <Field label="Name" name="name" placeholder="nas" error={errors.name} />
                             <Field
-                                label="Host"
+                                label="Real address"
                                 name="host"
-                                placeholder="192.168.1.20 or vps.tailnet.ts.net"
+                                placeholder="192.168.1.20 or 203.0.113.9"
                                 error={errors.host}
                             />
                             <div className="grid grid-cols-2 gap-2">
@@ -55,7 +89,7 @@ export default function ServersIndex({ servers }: { servers: Server[] }) {
                                 <Field label="Port" name="port" type="number" placeholder="22" error={errors.port} />
                             </div>
                             <button className="btn w-full" disabled={processing}>
-                                Add and create key
+                                Add and create keys
                             </button>
                         </>
                     )}

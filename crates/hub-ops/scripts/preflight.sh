@@ -64,3 +64,24 @@ if [ -d "$HOME/.config/containers/systemd" ]; then
 else
     say quadlet warn "Quadlet directory is missing"
 fi
+
+WG_HELPER=/usr/local/sbin/rizzy-wg
+if [ ! -x "$WG_HELPER" ]; then
+    say wireguard fail "WireGuard isn't installed for Rizzy Hub"
+elif ! wg_status=$(sudo -n "$WG_HELPER" status 2>/dev/null); then
+    say wireguard fail "$USER_NAME can't run $WG_HELPER with sudo"
+elif [ "$(printf '%s\n' "$wg_status" | head -n 1)" != up ]; then
+    say wireguard fail "installed, but not connected to the network"
+else
+    latest=$(printf '%s\n' "$wg_status" | awk 'NR > 1 && $2 > m { m = $2 } END { print m + 0 }')
+    if [ "$latest" -eq 0 ]; then
+        say wireguard warn "interface is up, no handshake yet"
+    else
+        age=$(( $(date +%s) - latest ))
+        if [ "$age" -gt 180 ]; then
+            say wireguard warn "last handshake ${age}s ago"
+        else
+            say wireguard ok "connected, last handshake ${age}s ago"
+        fi
+    fi
+fi

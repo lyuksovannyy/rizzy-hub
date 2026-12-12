@@ -62,12 +62,31 @@ impl SshTarget {
         Ok(command)
     }
 
-    /// Pipes a script from this repository into `sh -s` on the server.
+    /// Pipes a script from this repository into `sh -s` on the server. A script that prints
+    /// its report and then exits non-zero still counts as a report...
     pub async fn run_script(&self, script: &str) -> Result<String> {
-        self.validate()?;
+        let output = self.pipe(&["sh", "-s"], script).await?;
 
-        let mut command = self.base();
-        command.arg("--").arg("sh -s");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        if !output.status.success() && stdout.trim().is_empty() {
+            return Err(failed(&output));
+        }
+
+        Ok(stdout)
+    }
+
+    /// Runs a remote command with `input` on its stdin and fails on a non-zero exit.
+    pub async fn run_with_input(&self, remote_args: &[&str], input: &str) -> Result<String> {
+        let output = self.pipe(remote_args, input).await?;
+        if !output.status.success() {
+            return Err(failed(&output));
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    async fn pipe(&self, remote_args: &[&str], input: &str) -> Result<std::process::Output> {
+        let mut command = self.command(remote_args)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -75,22 +94,14 @@ impl SshTarget {
 
         let mut child = command.spawn().map_err(spawn_error)?;
         let mut stdin = child.stdin.take().expect("stdin is piped");
-        stdin.write_all(script.as_bytes()).await?;
+        stdin.write_all(input.as_bytes()).await?;
         drop(stdin);
 
         let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
             .await
             .map_err(|_| OpsError::TimedOut { program: "ssh".into() })??;
 
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        if !output.status.success() && stdout.trim().is_empty() {
-            return Err(OpsError::Failed {
-                program: "ssh".into(),
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            });
-        }
-
-        Ok(stdout)
+        Ok(output)
     }
 
     fn base(&self) -> Command {
@@ -144,6 +155,53 @@ pub async fn generate_key(path: &Path) -> Result<String> {
 
 fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', r"'\''"))
+}
+
+/// Drops a host's pinned key, for when a server is repointed at a new machine.
+pub async fn forget_host(known_hosts: &Path, host: &str, port: u16) -> Result<()> {
+    if !known_hosts.exists() {
+        return Ok(());
+    }
+
+    let entry = if port == 22 {
+        host.to_owned()
+    } else {
+        format!("[{host}]:{port}")
+    };
+    let output = Command::new("ssh-keygen")
+        .arg("-R")
+        .arg(&entry)
+        .arg("-f")
+        .arg(known_hosts)
+        .output()
+        .await
+        .map_err(|source| OpsError::Spawn {
+            program: "ssh-keygen".into(),
+            source,
+        })?;
+
+    if !output.status.success() {
+        return Err(OpsError::Failed {
+            program: "ssh-keygen".into(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+
+    Ok(())
+}
+
+fn failed(output: &std::process::Output) -> OpsError {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stderr = if stderr.is_empty() {
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    } else {
+        stderr
+    };
+
+    OpsError::Failed {
+        program: "ssh".into(),
+        stderr,
+    }
 }
 
 fn spawn_error(source: std::io::Error) -> OpsError {
