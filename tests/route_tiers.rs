@@ -18,6 +18,8 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/ai/container",
     "/passkeys/options",
     "/settings/totp",
+    "/servers/1/wireguard",
+    "/network/syncs",
 ];
 
 async fn user() -> laravel::Result<User> {

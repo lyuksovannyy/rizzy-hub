@@ -1,6 +1,7 @@
-import { Link, router } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
+import Field from '@/components/Field';
 import AppLayout from '@/layouts/AppLayout';
 import type { CheckStatus, Preflight, Server } from '@/types';
 
@@ -10,7 +11,19 @@ const badge: Record<CheckStatus, string> = {
     fail: 'bg-red-950 text-red-300 border-red-800',
 };
 
-export default function ServerShow({ server, preflight }: { server: Server; preflight: Preflight | null }) {
+export default function ServerShow({
+    server,
+    preflight,
+    gateway,
+    bootstrap,
+    bootstrapScript,
+}: {
+    server: Server;
+    preflight: Preflight | null;
+    gateway: Server | null;
+    bootstrap: string;
+    bootstrapScript: string;
+}) {
     const [busy, setBusy] = useState(false);
     const authorizedKeys = `mkdir -p ~/.ssh && echo '${server.public_key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
     const run = (path: string) =>
@@ -26,6 +39,7 @@ export default function ServerShow({ server, preflight }: { server: Server; pref
                     ← Servers
                 </Link>
                 <h1 className="text-xl font-semibold">{server.name}</h1>
+                <span className="font-mono text-sm text-emerald-300">{server.wg_address}</span>
                 <span className="text-sm text-zinc-500">
                     {server.username}@{server.host}:{server.port}
                 </span>
@@ -92,6 +106,105 @@ export default function ServerShow({ server, preflight }: { server: Server; pref
                 )}
             </section>
 
+            <section className="card space-y-3">
+                <div className="flex items-center gap-2">
+                    <h2 className="font-medium">3. WireGuard</h2>
+                    <button
+                        className="btn ml-auto"
+                        disabled={busy || !gateway}
+                        onClick={() => run(`/servers/${server.id}/wireguard`)}
+                    >
+                        {busy ? 'Working…' : 'Connect WireGuard'}
+                    </button>
+                </div>
+                <p className="text-sm text-zinc-400">
+                    This server&apos;s permanent network address is{' '}
+                    <code className="text-emerald-300">{server.wg_address}</code>. Point apps at it, never at the real
+                    address.{' '}
+                    {gateway
+                        ? server.wg_gateway
+                            ? `This is the gateway: every other server dials ${gateway.wg_endpoint ?? gateway.host} on UDP 51820 unless the endpoint says otherwise.`
+                            : `It dials the gateway, ${gateway.name}.`
+                        : 'Choose a gateway below before connecting.'}
+                </p>
+                <p className="text-sm text-zinc-400">
+                    WireGuard needs root once. Connect installs it itself if <code>{server.username}</code> has
+                    passwordless sudo; otherwise run this once on the server, then click Connect again:
+                </p>
+                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300 select-all">
+                    {bootstrap}
+                </pre>
+                <details className="text-sm text-zinc-400">
+                    <summary className="cursor-pointer">What that script does as root</summary>
+                    <p className="mt-2">
+                        It installs wireguard-tools, then a helper at /usr/local/sbin/rizzy-wg, and a sudoers rule that
+                        lets {server.username} run that helper and nothing else as root. The helper only writes
+                        /etc/wireguard/rizzy.conf and restarts that one interface, and refuses any config line that
+                        could run a command. On the gateway it also turns on IP forwarding and adds two iptables rules
+                        for its UDP port and for traffic between servers.
+                    </p>
+                    <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300">
+                        {bootstrapScript}
+                    </pre>
+                </details>
+
+                <Form
+                    action={`/servers/${server.id}/gateway`}
+                    method="put"
+                    className="flex flex-wrap items-end gap-2 border-t border-zinc-800 pt-3"
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <div className="min-w-64 flex-1">
+                                <Field
+                                    label="Public endpoint, if not the address above"
+                                    name="endpoint"
+                                    defaultValue={server.wg_endpoint ?? ''}
+                                    placeholder={`${server.host}:51820`}
+                                    error={errors.endpoint}
+                                />
+                            </div>
+                            <button className="btn-ghost" disabled={processing}>
+                                {server.wg_gateway ? 'Save endpoint' : 'Make this the gateway'}
+                            </button>
+                        </>
+                    )}
+                </Form>
+                <p className="text-xs text-zinc-500">
+                    The gateway is the one machine with an open UDP port, such as a VPS or a home server behind a
+                    forwarded port. For a VPS, also allow UDP 51820 in the provider&apos;s firewall (Oracle: the
+                    subnet&apos;s security list). After changing the gateway, use Sync network on the Servers page.
+                </p>
+            </section>
+
+            <Form
+                action={`/servers/${server.id}`}
+                method="put"
+                className="card grid gap-2 sm:grid-cols-[1fr_1fr_8rem_6rem_auto] sm:items-end"
+            >
+                {({ errors, processing }) => (
+                    <>
+                        <Field label="Name" name="name" defaultValue={server.name} error={errors.name} />
+                        <Field label="Real address" name="host" defaultValue={server.host} error={errors.host} />
+                        <Field
+                            label="SSH user"
+                            name="username"
+                            defaultValue={server.username}
+                            error={errors.username}
+                        />
+                        <Field label="Port" name="port" type="number" defaultValue={server.port} error={errors.port} />
+                        <button className="btn-ghost" disabled={processing}>
+                            Save
+                        </button>
+                        <p className="text-xs text-zinc-500 sm:col-span-5">
+                            Replacing the machine? Change the real address here. The WireGuard address and keys stay, so
+                            nothing that talks to {server.wg_address} changes; authorize the hub&apos;s key on the new
+                            machine, check it, and connect WireGuard again.
+                        </p>
+                    </>
+                )}
+            </Form>
+
             <div className="flex gap-2">
                 <Link href={`/containers?server=${server.id}`} className="btn-ghost">
                     Containers on {server.name}
@@ -99,7 +212,7 @@ export default function ServerShow({ server, preflight }: { server: Server; pref
                 <button
                     className="btn-danger ml-auto"
                     onClick={() =>
-                        window.confirm(`Remove ${server.name} and its key from the hub?`) &&
+                        window.confirm(`Remove ${server.name}, its keys and its WireGuard interface?`) &&
                         router.delete(`/servers/${server.id}`)
                     }
                 >

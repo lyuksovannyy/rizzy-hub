@@ -56,4 +56,8 @@ export interface Server {
     public_key: string;
     status: string;
     checked_at: string | null;
+    wg_address: string | null;
+    wg_public_key: string | null;
+    wg_gateway: boolean;
+    wg_endpoint: string | null;
 }
