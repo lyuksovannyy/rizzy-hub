@@ -4,6 +4,7 @@ pub mod dns;
 pub mod first_run;
 pub mod network;
 pub mod passkeys;
+pub mod proxies;
 pub mod s3;
 pub mod startup;
 pub mod targets;
