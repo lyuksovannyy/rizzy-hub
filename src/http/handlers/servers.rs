@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::models::Server;
+use crate::models::{Server, Service};
 use crate::support::network;
 
 #[laravel::input]
@@ -95,6 +95,15 @@ pub async fn update(
 }
 
 pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redirect> {
+    if Service::query()
+        .filter(Service::server_id.eq(server.id))
+        .exists()
+        .await?
+    {
+        inertia::flash("error", "Services are deployed on this server. Remove them first.")?;
+        return Ok(Redirect::back());
+    }
+
     let _ = hub_ops::wireguard::remove(&server.ssh(&hub)).await;
 
     let key = Server::key_path(&hub, server.id);

@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::compose::Step;
 use crate::{OpsError, Result, Target, is_valid_name};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -168,6 +169,34 @@ impl Podman {
         Ok(out.trim().to_owned())
     }
 
+    /// The containers a deployed stack owns, by name.
+    pub async fn stack_containers(&self, stack: &str) -> Result<Vec<Container>> {
+        check_name(stack)?;
+        let filter = format!("label={}={stack}", crate::compose::STACK_LABEL);
+        let out = self
+            .run(&["ps", "--all", "--filter", &filter, "--format", "json"])
+            .await?;
+
+        parse_containers(&out)
+    }
+
+    /// Runs one step of a deploy, stop or removal and returns what it printed.
+    pub async fn step(&self, step: &Step) -> Result<String> {
+        let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
+        let output = self.exec_for(&args, step.timeout).await?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+
+        if output.status.success() {
+            Ok(text)
+        } else {
+            Err(OpsError::Failed {
+                program: "podman".into(),
+                stderr: text.trim().to_owned(),
+            })
+        }
+    }
+
     async fn run(&self, args: &[&str]) -> Result<String> {
         let output = self.exec(args).await?;
 
@@ -197,6 +226,10 @@ impl Podman {
     }
 
     async fn exec(&self, args: &[&str]) -> Result<std::process::Output> {
+        self.exec_for(args, TIMEOUT).await
+    }
+
+    async fn exec_for(&self, args: &[&str], timeout: Duration) -> Result<std::process::Output> {
         let mut command = match &self.target {
             Target::Local => {
                 let mut command = Command::new("podman");
@@ -216,7 +249,7 @@ impl Podman {
             "ssh"
         };
 
-        tokio::time::timeout(TIMEOUT, command.output())
+        tokio::time::timeout(timeout, command.output())
             .await
             .map_err(|_| OpsError::TimedOut {
                 program: program.into(),

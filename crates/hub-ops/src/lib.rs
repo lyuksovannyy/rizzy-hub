@@ -4,6 +4,7 @@
 //! can't reach it. Every command is spawned with an argument vector; nothing is built by
 //! interpolating strings into a local shell.
 
+pub mod compose;
 mod error;
 pub mod garage;
 pub mod host;
@@ -14,6 +15,7 @@ pub mod wireguard;
 
 pub use ssh::{forget_host, generate_key};
 
+pub use compose::{Stack, Step, Volume, VolumeKind};
 pub use error::{OpsError, Result};
 pub use podman::{Action, Container, Podman, RunSpec, Service};
 pub use setup::{Check, CheckStatus, Preflight};

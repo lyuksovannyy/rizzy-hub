@@ -1,0 +1,197 @@
+use app::models::{Deployment, Project, Server, Service, User};
+use laravel::model::create;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+const COMPOSE: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['8080:80']\n    volumes: ['site:/usr/share/nginx/html']\nvolumes:\n  site:\n";
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+async fn service(project: &Project) -> laravel::Result<Service> {
+    create!(Service {
+        project: project,
+        server_id: None,
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: COMPOSE,
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_compose_file_becomes_a_service_on_the_chosen_machine(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+
+    app.post("/projects")
+        .with_cookies_from(&session)
+        .form([("name", "Home lab")])
+        .await
+        .assert_redirect();
+    let project = Project::query().first().await?.expect("project created");
+
+    app.post(format!("/projects/{}/services", project.id))
+        .with_cookies_from(&session)
+        .form([
+            ("name", "My Blog"),
+            ("server", "local"),
+            ("compose", COMPOSE),
+            ("env", "TAG=1.27"),
+        ])
+        .await
+        .assert_redirect();
+
+    let service = Service::query().first().await?.expect("service created");
+    assert_eq!(service.project_id, project.id);
+    assert_eq!(service.server_id, None);
+    assert!(service.app_name.starts_with("my-blog-"));
+    assert_eq!(service.variables().get("TAG").map(String::as_str), Some("1.27"));
+
+    app.get(format!("/services/{}", service.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_compose_file_the_deploy_would_refuse_is_refused_on_the_form(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let path = format!("/projects/{}", project.id);
+
+    app.post(format!("{path}/services"))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([
+            ("name", "Builder"),
+            ("server", "local"),
+            ("compose", "services:\n  app:\n    build: .\n"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["compose"]);
+
+    assert!(Service::query().first().await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploying_records_a_deployment(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project).await?;
+
+    app.post(format!("/services/{}/deployments", service.id))
+        .with_cookies_from(&session)
+        .from(&format!("/services/{}", service.id))
+        .await
+        .assert_redirect();
+
+    app.assert_database_has("deployments", json!({ "service_id": service.id, "action": "deploy" }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_second_deploy_waits_for_the_first(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project).await?;
+    create!(Deployment {
+        service: &service,
+        status: "running"
+    })
+    .await?;
+
+    app.post(format!("/services/{}/deployments", service.id))
+        .with_cookies_from(&session)
+        .from(&format!("/services/{}", service.id))
+        .await
+        .assert_redirect();
+
+    let count = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .count()
+        .await?;
+    assert_eq!(count, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn projects_and_servers_in_use_are_kept(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let server = create!(Server {
+        name: "nas",
+        host: "nas.lan",
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+    create!(Service {
+        project: &project,
+        server_id: Some(server.id),
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: COMPOSE,
+    })
+    .await?;
+
+    app.delete(format!("/projects/{}", project.id))
+        .with_cookies_from(&session)
+        .from("/projects")
+        .await
+        .assert_redirect_to("/projects");
+    app.delete(format!("/servers/{}", server.id))
+        .with_cookies_from(&session)
+        .from("/servers")
+        .await
+        .assert_redirect_to("/servers");
+
+    app.assert_model_exists(&project).await;
+    app.assert_model_exists(&server).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn forgetting_a_service_leaves_its_machine_alone(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project).await?;
+
+    app.delete(format!("/services/{}", service.id))
+        .with_cookies_from(&session)
+        .form([("forget", "1")])
+        .await
+        .assert_redirect_to(format!("/projects/{}", project.id));
+
+    app.assert_model_missing(&service).await;
+    assert_eq!(
+        Deployment::query().count().await?,
+        0,
+        "forgetting runs nothing on the machine"
+    );
+
+    Ok(())
+}

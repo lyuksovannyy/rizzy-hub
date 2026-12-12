@@ -1,0 +1,83 @@
+use std::collections::BTreeMap;
+
+use hub_ops::Stack;
+use laravel::crypt::Encrypted;
+use laravel::model::{BelongsTo, HasMany, model};
+use laravel::time::Timestamp;
+
+use crate::models::{Deployment, Project, Server};
+
+/// One Compose file deployed as a unit on one machine.
+#[model]
+pub struct Service {
+    pub id: u64,
+    pub project_id: u64,
+    pub server_id: Option<u64>,
+    pub name: String,
+    /// Prefix of every container, volume and network the service owns on its machine.
+    pub app_name: String,
+    pub compose: String,
+    #[serde(skip)]
+    pub env: Option<Encrypted<String>>,
+    #[default]
+    pub status: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub project: BelongsTo<Project>,
+    #[belongs_to]
+    pub server: BelongsTo<Option<Server>>,
+    #[has_many]
+    pub deployments: HasMany<Deployment>,
+}
+
+impl Service {
+    pub fn app_name_for(name: &str) -> String {
+        let slug: String = name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let slug = slug.trim_matches('-');
+        let slug = if slug.is_empty() { "app" } else { slug };
+        let slug: String = slug.chars().take(40).collect();
+
+        format!(
+            "{}-{}",
+            slug.trim_end_matches('-'),
+            laravel::str::random(6).to_ascii_lowercase()
+        )
+    }
+
+    /// The `{server}` route segment the container pages use.
+    pub fn target(&self) -> String {
+        self.server_id.map_or_else(|| "local".to_owned(), |id| id.to_string())
+    }
+
+    pub fn variables(&self) -> BTreeMap<String, String> {
+        parse_env(self.env.as_deref().map(String::as_str).unwrap_or_default())
+    }
+
+    pub fn stack(&self) -> hub_ops::Result<Stack> {
+        Stack::parse(&self.app_name, &self.compose, &self.variables())
+    }
+}
+
+/// `KEY=value` lines, as in a `.env` file. Blank lines and `#` comments are skipped.
+pub fn parse_env(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| {
+            let value = value.trim();
+            let unquoted = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                .unwrap_or(value);
+            (key.trim().to_owned(), unquoted.to_owned())
+        })
+        .collect()
+}
