@@ -6,6 +6,9 @@ set -eu
 
 IFACE=rizzy
 CONF=/etc/wireguard/$IFACE.conf
+PORTS=/etc/wireguard/rizzy.ports
+CHAIN=RIZZY-PROXY
+PORTS_UNIT=/etc/systemd/system/rizzy-proxy-ports.service
 
 refuse() {
     echo "rizzy-wg: $1" >&2
@@ -35,6 +38,39 @@ gateway_hooks() {
                 print "PostDown = iptables -D INPUT -p udp --dport " port " -j ACCEPT || true"
             }
         }' "$1"
+}
+
+# The reverse proxy's ports: one "tcp|udp <port>" per line, nothing else.
+validate_ports() {
+    if grep -Ev '^((tcp|udp) [0-9]{1,5}|)$' "$1" | grep -q .; then
+        refuse "refused a port line that isn't \"tcp|udp <port>\""
+    fi
+    awk 'NF && ($2 < 1 || $2 > 65535) { bad = 1 } END { exit bad }' "$1" || refuse "refused a port outside 1-65535"
+    [ "$(wc -l < "$1")" -le 128 ] || refuse "refused more than 128 ports"
+}
+
+# Lets the rootless proxy bind 80 and 443, and accepts its ports in a chain of our own, which
+# is flushed and refilled each time so it never accumulates rules.
+open_ports() {
+    if [ -s "$PORTS" ]; then
+        printf 'net.ipv4.ip_unprivileged_port_start = 80\n' > /etc/sysctl.d/60-rizzy-proxy.conf
+        sysctl -q -w net.ipv4.ip_unprivileged_port_start=80
+    elif [ -e /etc/sysctl.d/60-rizzy-proxy.conf ]; then
+        rm -f /etc/sysctl.d/60-rizzy-proxy.conf
+        sysctl -q -w net.ipv4.ip_unprivileged_port_start=1024
+    fi
+
+    if ! command -v iptables >/dev/null 2>&1; then
+        echo "ports: no iptables here; open them in your provider's firewall if it has one"
+        return
+    fi
+    iptables -N "$CHAIN" 2>/dev/null || true
+    iptables -C INPUT -j "$CHAIN" 2>/dev/null || iptables -I INPUT -j "$CHAIN"
+    iptables -F "$CHAIN"
+    while read -r proto port; do
+        [ -n "$proto" ] && iptables -A "$CHAIN" -p "$proto" --dport "$port" -j ACCEPT
+    done < "$PORTS"
+    echo "ports: open $(tr '\n' ' ' < "$PORTS")"
 }
 
 case "${1:-}" in
@@ -92,7 +128,44 @@ case "${1:-}" in
         rm -f "$CONF"
         echo "wireguard: removed"
         ;;
+    ports-check)
+        tmp=$(mktemp)
+        trap 'rm -f "$tmp"' EXIT
+        head -c 4096 > "$tmp"
+        validate_ports "$tmp"
+        echo ok
+        ;;
+    ports)
+        [ "$(id -u)" = 0 ] || refuse "run with sudo"
+        tmp=$(mktemp)
+        trap 'rm -f "$tmp"' EXIT
+        head -c 4096 > "$tmp"
+        validate_ports "$tmp"
+        install -d -m 700 /etc/wireguard
+        install -m 600 -o root -g root "$tmp" "$PORTS"
+        cat > "$PORTS_UNIT" <<UNIT
+[Unit]
+Description=Open the Rizzy Hub reverse proxy ports
+After=network-pre.target netfilter-persistent.service ufw.service firewalld.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rizzy-wg ports-restore
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        systemctl daemon-reload
+        systemctl enable rizzy-proxy-ports.service >/dev/null 2>&1
+        open_ports
+        ;;
+    ports-restore)
+        [ "$(id -u)" = 0 ] || refuse "run with sudo"
+        [ -e "$PORTS" ] || exit 0
+        validate_ports "$PORTS"
+        open_ports
+        ;;
     *)
-        refuse "usage: rizzy-wg check|apply|status|down"
+        refuse "usage: rizzy-wg check|apply|status|down|ports|ports-restore"
         ;;
 esac

@@ -1,5 +1,5 @@
 import { Form, Link, router, usePoll } from '@inertiajs/react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
@@ -9,6 +9,27 @@ interface StackInfo {
     volumes: Volume[];
     warnings: string[];
     error: string | null;
+}
+
+interface DomainRow {
+    domain: {
+        id: number;
+        hostname: string;
+        protocol: 'http' | 'tcp' | 'udp';
+        port: number;
+        public_port: number;
+        srv_service: string | null;
+        proxied: boolean;
+    };
+    server: string;
+    proxy_status: string;
+    records: string[];
+}
+
+interface ProxyChoice {
+    id: number;
+    server: string;
+    address: string | null;
 }
 
 const volumeNote: Record<VolumeKind, string> = {
@@ -25,6 +46,8 @@ export default function ServiceShow({
     env,
     stack,
     deployments,
+    domains,
+    proxies,
     containers,
 }: {
     service: ProjectService;
@@ -34,6 +57,8 @@ export default function ServiceShow({
     env: string;
     stack: StackInfo;
     deployments: Deployment[];
+    domains: DomainRow[];
+    proxies: ProxyChoice[];
     containers: { list: Container[]; error: string | null };
 }) {
     const active = deployments.some((d) => d.status === 'queued' || d.status === 'running');
@@ -99,6 +124,8 @@ export default function ServiceShow({
                     </div>
                 ))}
             </section>
+
+            <Domains service={service} domains={domains} proxies={proxies} />
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Deployments</h2>
@@ -203,5 +230,152 @@ export default function ServiceShow({
                 )}
             </Form>
         </AppLayout>
+    );
+}
+
+function Domains({
+    service,
+    domains,
+    proxies,
+}: {
+    service: ProjectService;
+    domains: DomainRow[];
+    proxies: ProxyChoice[];
+}) {
+    const [protocol, setProtocol] = useState<'http' | 'tcp' | 'udp'>('http');
+    const raw = protocol !== 'http';
+
+    return (
+        <section className="card space-y-3">
+            <h2 className="font-medium">Domains</h2>
+            {domains.length === 0 && <p className="text-sm text-zinc-500">No domains yet.</p>}
+            {domains.map(({ domain, server, proxy_status, records }) => (
+                <div key={domain.id} className="flex flex-wrap items-center gap-3 text-sm">
+                    <StatusDot status={proxy_status} />
+                    {domain.protocol !== 'http' ? (
+                        <span className="font-mono">
+                            {domain.hostname}:{domain.public_port}
+                        </span>
+                    ) : (
+                        <a
+                            href={`https://${domain.hostname}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-mono text-emerald-400 hover:underline"
+                        >
+                            https://{domain.hostname}
+                        </a>
+                    )}
+                    <span className="text-zinc-500">
+                        {domain.protocol.toUpperCase()} → port {domain.port} via {server}
+                        {domain.proxied && ', Cloudflare proxied'}
+                    </span>
+                    <span className="text-xs text-zinc-500">
+                        {records.length > 0 ? `DNS: ${records.join(', ')}` : 'DNS managed by you'}
+                    </span>
+                    <button
+                        className="ml-auto text-xs text-red-300 hover:underline"
+                        onClick={() =>
+                            window.confirm(`Remove ${domain.hostname}?`) &&
+                            router.delete(`/service-domains/${domain.id}`, { preserveScroll: true })
+                        }
+                    >
+                        Remove
+                    </button>
+                </div>
+            ))}
+
+            {proxies.length === 0 ? (
+                <p className="text-sm text-zinc-500">
+                    Install a reverse proxy on a server first (Servers → a server with open ports 80 and 443).
+                </p>
+            ) : (
+                <Form
+                    action={`/services/${service.id}/domains`}
+                    method="post"
+                    resetOnSuccess
+                    options={{ preserveScroll: true }}
+                    className="grid gap-3 border-t border-zinc-800 pt-3 sm:grid-cols-6"
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <label className="sm:col-span-2">
+                                <span className="label">Hostname</span>
+                                <input name="hostname" className="input" placeholder="web.example.com" required />
+                                {errors.hostname && <p className="error">{errors.hostname}</p>}
+                            </label>
+                            <label>
+                                <span className="label">Type</span>
+                                <select
+                                    name="protocol"
+                                    className="input"
+                                    value={protocol}
+                                    onChange={(e) => setProtocol(e.target.value as 'http' | 'tcp' | 'udp')}
+                                >
+                                    <option value="http">HTTPS</option>
+                                    <option value="tcp">Raw TCP</option>
+                                    <option value="udp">Raw UDP</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span className="label">Service port</span>
+                                <input name="port" type="number" min={1} max={65535} className="input" required />
+                                {errors.port && <p className="error">{errors.port}</p>}
+                            </label>
+                            <label className="sm:col-span-2">
+                                <span className="label">Proxy</span>
+                                <select name="proxy" className="input">
+                                    {proxies.map((proxy) => (
+                                        <option key={proxy.id} value={proxy.id}>
+                                            {proxy.server}
+                                            {proxy.address ? ` (${proxy.address})` : ''}
+                                        </option>
+                                    ))}
+                                </select>
+                                {errors.proxy && <p className="error">{errors.proxy}</p>}
+                            </label>
+                            {raw ? (
+                                <>
+                                    <label>
+                                        <span className="label">Public port</span>
+                                        <input
+                                            name="public_port"
+                                            type="number"
+                                            min={80}
+                                            max={65535}
+                                            className="input"
+                                            placeholder="same"
+                                        />
+                                        {errors.public_port && <p className="error">{errors.public_port}</p>}
+                                    </label>
+                                    <label className="sm:col-span-2">
+                                        <span className="label">SRV service (optional)</span>
+                                        <input name="srv_service" className="input" placeholder="minecraft" />
+                                        {errors.srv_service && <p className="error">{errors.srv_service}</p>}
+                                    </label>
+                                </>
+                            ) : (
+                                <label className="flex items-center gap-2 text-sm sm:col-span-3">
+                                    <input type="checkbox" name="proxied" value="1" /> Cloudflare proxy (set SSL to Full
+                                    (strict))
+                                </label>
+                            )}
+                            <p className="text-xs text-zinc-500 sm:col-span-6">
+                                Service port is the port the service publishes on its server (8080 for
+                                &quot;8080:80&quot;).{' '}
+                                {raw
+                                    ? 'Raw ports skip TLS and are never Cloudflare proxied.'
+                                    : 'The certificate is issued and renewed by the proxy.'}
+                            </p>
+                            <div className="sm:col-span-6">
+                                <button className="btn" disabled={processing}>
+                                    {processing ? 'Attaching…' : 'Attach domain'}
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </Form>
+            )}
+        </section>
     );
 }
