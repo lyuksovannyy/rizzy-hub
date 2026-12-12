@@ -10,6 +10,7 @@ const nav = [
     { href: '/ai', label: 'AI' },
     { href: '/containers', label: 'Containers' },
     { href: '/servers', label: 'Servers' },
+    { href: '/domains', label: 'Domains' },
     { href: '/settings', label: 'Settings' },
 ];
 
