@@ -61,3 +61,34 @@ export interface Server {
     wg_gateway: boolean;
     wg_endpoint: string | null;
 }
+
+export interface DnsProvider {
+    id: number;
+    name: string;
+    kind: string;
+}
+
+export interface DnsZone {
+    id: string;
+    name: string;
+    status: string;
+}
+
+export interface DnsRecord {
+    id: string;
+    name: string;
+    type: string;
+    content: string;
+    ttl: number;
+    proxied: boolean;
+    proxiable: boolean;
+    priority: number | null;
+    data: { priority?: number; weight?: number; port?: number; target?: string } | null;
+    comment: string | null;
+}
+
+export interface ManagedDnsRecord {
+    id: number;
+    record_id: string;
+    owner: string;
+}
