@@ -6,6 +6,7 @@
 
 pub mod compose;
 mod error;
+pub mod garage;
 pub mod host;
 pub mod podman;
 pub mod setup;

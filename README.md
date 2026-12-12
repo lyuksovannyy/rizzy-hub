@@ -48,16 +48,30 @@ Known gaps: no health checks or `depends_on: condition`, no image builds, and ro
 
 **AI → Create and start** runs a `rizzy-t3-<account>` container with [T3 Code](https://github.com/pingdotgg/t3code), Claude Code and Codex inside. You sign in to Claude or ChatGPT there yourself, so the hub never sees vendor tokens. The container gets its own volumes. It gets no Podman socket and no host folders. Its port is published on `HUB_T3_BIND` (`127.0.0.1` by default). The page embeds it with the account's own token.
 
-## Run it for development (Podman)
+## Run it for development
+
+You need Rust 1.99+ and Node 22+. On a fresh clone:
+
+```sh
+npm run dev
+```
+
+That's the whole thing. Before starting, it runs `scripts/setup.sh --dev`, which installs npm packages, creates `.env` from `.env.example` (SQLite, so no database server is needed), generates `APP_KEY` and runs the migrations. Each step skips itself once it's done, so later runs go straight to starting the server, the queue worker and Vite.
+
+Open http://localhost:8000. A fresh install asks for a one-time **setup code** to create the first account. It's printed in the terminal (`first-run setup code: ...`) when you first open the page.
+
+- `npm run setup` prepares everything without starting, and also builds the frontend, so plain `cargo run` works afterwards.
+- `cargo run` on an unprepared checkout stops with a list of what's missing (no `.env`, no key, unmigrated database, unbuilt frontend) instead of failing on the first request.
+- To use MariaDB instead of SQLite, set `DB_CONNECTION=mariadb` and `DATABASE_URL=mariadb://user:pass@host:3306/db` in `.env`. If MariaDB isn't reachable, setup stops and says how to switch back.
+
+### In Podman
 
 ```sh
 scripts/dev.sh        # builds the Debian dev image, starts MariaDB + the app in a pod
 scripts/dev.sh down   # removes the pod; the database volume stays
 ```
 
-The dev image has Rust, Node and [Blaze](https://github.com/indexable-inc/blaze). `npm run dev` rebuilds through `blaze run` when Blaze is installed, and falls back to `cargo run` otherwise. Set `RIZZY_NO_BLAZE=1` to force Cargo. Open http://localhost:8000. The first-run **setup code** is printed in the app's log.
-
-Without containers: install Rust 1.99+ and Node 22, then `cp .env.example .env`, `npm ci`, `cargo run -- key:generate`, `cargo run -- migrate`, `npm run dev`. To skip MariaDB, set `DB_CONNECTION=sqlite` and `DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc`.
+It waits for MariaDB, then runs the same `npm run dev` inside the container. The dev image has Rust, Node and [Blaze](https://github.com/indexable-inc/blaze). The server rebuilds through `blaze run` when Blaze is installed, and falls back to `cargo run` otherwise. Set `RIZZY_NO_BLAZE=1` to force Cargo.
 
 ## Run it in production (Podman + Quadlet)
 

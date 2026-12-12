@@ -100,3 +100,49 @@ export interface Volume {
     source: string;
     target: string;
 }
+
+export interface S3Destination {
+    id: number;
+    name: string;
+    endpoint: string;
+    region: string;
+    bucket: string;
+    access_key: string;
+    path_style: boolean;
+    priority: number;
+    server_id: number | null;
+    status: string;
+    status_detail: string | null;
+    checked_at: string | null;
+}
+
+export interface DnsProvider {
+    id: number;
+    name: string;
+    kind: string;
+}
+
+export interface DnsZone {
+    id: string;
+    name: string;
+    status: string;
+}
+
+export interface DnsRecord {
+    id: string;
+    name: string;
+    type: string;
+    content: string;
+    ttl: number;
+    proxied: boolean;
+    proxiable: boolean;
+    priority: number | null;
+    data: { priority?: number; weight?: number; port?: number; target?: string } | null;
+    comment: string | null;
+}
+
+export interface ManagedDnsRecord {
+    id: number;
+    record_id: string;
+    owner: string;
+}

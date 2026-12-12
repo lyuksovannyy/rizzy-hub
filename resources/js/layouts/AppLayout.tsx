@@ -11,6 +11,8 @@ const nav = [
     { href: '/projects', label: 'Projects' },
     { href: '/containers', label: 'Containers' },
     { href: '/servers', label: 'Servers' },
+    { href: '/s3', label: 'S3' },
+    { href: '/domains', label: 'Domains' },
     { href: '/settings', label: 'Settings' },
 ];
 

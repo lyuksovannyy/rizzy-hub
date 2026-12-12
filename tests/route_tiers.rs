@@ -9,11 +9,13 @@ const UNLOCKED: &[&str] = &[
     "/containers",
     "/projects",
     "/servers",
+    "/domains",
     "/ai",
     "/settings",
     "/containers/local/anything/logs",
     "/projects/1",
     "/services/1",
+    "/s3",
 ];
 const UNLOCKED_POSTS: &[&str] = &[
     "/projects",
@@ -21,10 +23,14 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/services/1/deployments",
     "/services/1/stops",
     "/servers",
+    "/domains/providers",
     "/accounts",
     "/ai/container",
     "/passkeys/options",
     "/settings/totp",
+    "/s3",
+    "/s3/1/checks",
+    "/servers/1/s3",
     "/servers/1/wireguard",
     "/network/syncs",
 ];
