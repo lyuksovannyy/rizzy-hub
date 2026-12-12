@@ -21,10 +21,21 @@ podman container exists rizzy-dev-mariadb || podman run -d --pod "$POD" --name r
     -e MARIADB_DATABASE=rizzy -e MARIADB_USER=rizzy -e MARIADB_PASSWORD=rizzy -e MARIADB_RANDOM_ROOT_PASSWORD=1 \
     -v rizzy-dev-mariadb:/var/lib/mysql docker.io/library/mariadb:11
 
+printf 'Waiting for MariaDB'
+tries=0
+until podman exec rizzy-dev-mariadb healthcheck.sh --connect >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || { echo; echo "MariaDB didn't come up; see: podman logs rizzy-dev-mariadb" >&2; exit 1; }
+    printf '.'
+    sleep 1
+done
+echo
+
+# npm run dev runs scripts/setup.sh first (packages, key, migrations)...
 podman run -it --rm --pod "$POD" --name rizzy-dev-app \
     -e DB_CONNECTION=mariadb -e DATABASE_URL=mariadb://rizzy:rizzy@127.0.0.1:3306/rizzy \
     -v "$PWD":/app:Z \
     -v rizzy-dev-cargo:/usr/local/cargo/registry \
     -v rizzy-dev-target:/app/target \
     -v rizzy-dev-node:/app/node_modules \
-    rizzy-hub-dev sh -c 'npm ci && (grep -q "^APP_KEY=base64" .env || cargo run -q -- key:generate) && cargo run -q -- migrate --force && npm run dev'
+    rizzy-hub-dev npm run dev
