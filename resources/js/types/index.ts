@@ -1,0 +1,59 @@
+export interface AuthUser {
+    id: number;
+    name: string;
+    email: string;
+}
+
+export interface SharedProps {
+    name: string;
+    auth: AuthUser | null;
+    unlockedUntil: number | null;
+    status: string | null;
+    [key: string]: unknown;
+}
+
+export interface Container {
+    id: string;
+    name: string;
+    image: string;
+    state: string;
+    status: string;
+    labels: Record<string, string>;
+    ports: string[];
+}
+
+export interface Service {
+    name: string;
+    url: string;
+    group: string;
+    icon: string | null;
+    running: boolean;
+}
+
+export type CheckStatus = 'ok' | 'warn' | 'fail';
+
+export interface Check {
+    key: string;
+    status: CheckStatus;
+    detail: string;
+    hint: string | null;
+}
+
+export interface Preflight {
+    hostname: string | null;
+    user: string | null;
+    uid: number | null;
+    os_id: string | null;
+    checks: Check[];
+}
+
+export interface Server {
+    id: number;
+    name: string;
+    host: string;
+    port: number;
+    username: string;
+    public_key: string;
+    status: string;
+    checked_at: string | null;
+}

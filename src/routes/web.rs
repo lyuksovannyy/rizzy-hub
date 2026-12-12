@@ -1,0 +1,73 @@
+use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::http::MiddlewareGroup;
+use laravel::prelude::*;
+
+use crate::http::handlers::{
+    accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, first_run, home,
+    panels, passkey_unlocks, passkeys, server_checks, server_setups, servers, sessions, settings, totp, unlocks,
+};
+use crate::http::middleware::require_unlock;
+
+/// The three tiers every route belongs to. `tests/route_tiers.rs` walks them.
+pub fn routes(route: &mut Router) {
+    route.middleware(RedirectIfAuthenticated).group(guest);
+    route.middleware(Authenticate).group(signed_in);
+    route.middleware(unlocked()).group(full_access);
+
+    route.fallback(async || laravel::abort(404));
+}
+
+pub fn unlocked() -> MiddlewareGroup {
+    MiddlewareGroup::new().with(Authenticate).with(require_unlock)
+}
+
+fn guest(route: &mut Router) {
+    route.get("/setup", first_run::create);
+    route.post("/setup", first_run::store);
+    route.get("/login", sessions::create);
+    route.post("/login", sessions::store);
+}
+
+/// Logged in, not unlocked: the startpage and personal, low-stakes data.
+fn signed_in(route: &mut Router) {
+    route.get("/", home::show);
+    route.post("/bookmarks", bookmarks::store);
+    route.delete("/bookmarks/{bookmark}", bookmarks::destroy);
+    route.post("/panels", panels::store);
+    route.delete("/panels/{panel}", panels::destroy);
+
+    route.get("/unlock", unlocks::create);
+    route.post("/unlock", unlocks::store);
+    route.delete("/unlock", unlocks::destroy);
+    route.post("/unlock/passkey/options", passkey_unlocks::create);
+    route.post("/unlock/passkey", passkey_unlocks::store);
+
+    route.post("/logout", sessions::destroy);
+}
+
+/// Unlocked: anything that can touch a server, an AI agent, or another account.
+fn full_access(route: &mut Router) {
+    route.get("/containers", containers::index);
+    route.get("/containers/{server}/{name}/logs", container_logs::show);
+    route.post("/containers/{server}/{name}/actions", container_actions::store);
+
+    route.get("/servers", servers::index);
+    route.post("/servers", servers::store);
+    route.get("/servers/{server}", servers::show);
+    route.delete("/servers/{server}", servers::destroy);
+    route.post("/servers/{server}/checks", server_checks::store);
+    route.post("/servers/{server}/setups", server_setups::store);
+
+    route.get("/ai", agents::show);
+    route.post("/ai/container", agent_containers::store);
+    route.delete("/ai/container", agent_containers::destroy);
+
+    route.get("/settings", settings::show);
+    route.put("/settings", settings::update);
+    route.post("/accounts", accounts::store);
+    route.post("/settings/totp", totp::store);
+    route.delete("/settings/totp", totp::destroy);
+    route.post("/passkeys/options", passkeys::create);
+    route.post("/passkeys", passkeys::store);
+    route.delete("/passkeys/{passkey}", passkeys::destroy);
+}

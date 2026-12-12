@@ -1,0 +1,50 @@
+//! Podman, SSH and host operations for Rizzy Hub.
+//!
+//! This crate never imports the web framework, so a breaking Laravel for Rust beta release
+//! can't reach it. Every command is spawned with an argument vector; nothing is built by
+//! interpolating strings into a local shell.
+
+mod error;
+pub mod host;
+pub mod podman;
+pub mod setup;
+pub mod ssh;
+
+pub use ssh::generate_key;
+
+pub use error::{OpsError, Result};
+pub use podman::{Action, Container, Podman, RunSpec, Service};
+pub use setup::{Check, CheckStatus, Preflight};
+pub use ssh::SshTarget;
+
+/// Where a Podman command runs: on this machine, or on a remote server over SSH.
+#[derive(Debug, Clone)]
+pub enum Target {
+    Local,
+    Remote(SshTarget),
+}
+
+/// Container names and IDs as Podman accepts them, and nothing else, so they are safe to pass
+/// through to a remote shell...
+pub fn is_valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+        && name.len() <= 128
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_name;
+
+    #[test]
+    fn names_are_restricted_to_podman_characters() {
+        assert!(is_valid_name("rizzy-t3-1"));
+        assert!(is_valid_name("3f2a9c1e5b7d"));
+        assert!(!is_valid_name("-rm"));
+        assert!(!is_valid_name("a;rm -rf /"));
+        assert!(!is_valid_name("a b"));
+        assert!(!is_valid_name(""));
+    }
+}

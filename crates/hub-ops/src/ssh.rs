@@ -1,0 +1,183 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+use crate::{OpsError, Result};
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One remote server reached with the system `ssh` client, a key the hub owns, and a
+/// known_hosts file the hub owns. The host key is pinned on first connect and a changed key
+/// is refused...
+#[derive(Debug, Clone)]
+pub struct SshTarget {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub key_path: PathBuf,
+    pub known_hosts: PathBuf,
+}
+
+impl SshTarget {
+    pub fn validate(&self) -> Result<()> {
+        let host_ok = !self.host.is_empty()
+            && !self.host.starts_with('-')
+            && self
+                .host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+        if !host_ok {
+            return Err(OpsError::Invalid {
+                what: "host",
+                value: self.host.clone(),
+            });
+        }
+
+        let mut user = self.user.chars();
+        let user_ok = matches!(user.next(), Some(c) if c.is_ascii_lowercase() || c == '_')
+            && user.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'));
+        if !user_ok {
+            return Err(OpsError::Invalid {
+                what: "user",
+                value: self.user.clone(),
+            });
+        }
+
+        Ok(())
+    }
+
+    /// Runs a remote command. The remote side always goes through a shell, so every argument
+    /// is single-quoted...
+    pub fn command(&self, remote_args: &[&str]) -> Result<Command> {
+        self.validate()?;
+
+        let mut command = self.base();
+        command
+            .arg("--")
+            .arg(remote_args.iter().map(|arg| quote(arg)).collect::<Vec<_>>().join(" "));
+
+        Ok(command)
+    }
+
+    /// Pipes a script from this repository into `sh -s` on the server.
+    pub async fn run_script(&self, script: &str) -> Result<String> {
+        self.validate()?;
+
+        let mut command = self.base();
+        command.arg("--").arg("sh -s");
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = command.spawn().map_err(spawn_error)?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        stdin.write_all(script.as_bytes()).await?;
+        drop(stdin);
+
+        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+            .await
+            .map_err(|_| OpsError::TimedOut { program: "ssh".into() })??;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        if !output.status.success() && stdout.trim().is_empty() {
+            return Err(OpsError::Failed {
+                program: "ssh".into(),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+
+        Ok(stdout)
+    }
+
+    fn base(&self) -> Command {
+        let mut command = Command::new("ssh");
+        command
+            .arg("-i")
+            .arg(&self.key_path)
+            .arg("-p")
+            .arg(self.port.to_string())
+            .args(["-o", "BatchMode=yes"])
+            .args(["-o", "IdentitiesOnly=yes"])
+            .args(["-o", "StrictHostKeyChecking=accept-new"])
+            .args(["-o", "ConnectTimeout=10"])
+            .arg("-o")
+            .arg(format!("UserKnownHostsFile={}", self.known_hosts.display()))
+            .arg(format!("{}@{}", self.user, self.host))
+            .kill_on_drop(true);
+        command
+    }
+}
+
+/// Creates an ed25519 key pair for one server and returns the public key line.
+pub async fn generate_key(path: &Path) -> Result<String> {
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+
+    if !path.exists() {
+        let output = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "rizzy-hub", "-f"])
+            .arg(path)
+            .output()
+            .await
+            .map_err(|source| OpsError::Spawn {
+                program: "ssh-keygen".into(),
+                source,
+            })?;
+
+        if !output.status.success() {
+            return Err(OpsError::Failed {
+                program: "ssh-keygen".into(),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+    }
+
+    let public = tokio::fs::read_to_string(path.with_extension("pub")).await?;
+
+    Ok(public.trim().to_owned())
+}
+
+fn quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', r"'\''"))
+}
+
+fn spawn_error(source: std::io::Error) -> OpsError {
+    OpsError::Spawn {
+        program: "ssh".into(),
+        source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(host: &str, user: &str) -> SshTarget {
+        SshTarget {
+            host: host.into(),
+            port: 22,
+            user: user.into(),
+            key_path: "/tmp/key".into(),
+            known_hosts: "/tmp/known_hosts".into(),
+        }
+    }
+
+    #[test]
+    fn quoting_survives_single_quotes() {
+        assert_eq!(quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn hosts_and_users_that_could_become_flags_are_refused() {
+        assert!(target("server.lan", "podman").validate().is_ok());
+        assert!(target("100.64.1.2", "deploy-1").validate().is_ok());
+        assert!(target("-oProxyCommand=x", "podman").validate().is_err());
+        assert!(target("server.lan", "-x").validate().is_err());
+        assert!(target("server lan", "podman").validate().is_err());
+    }
+}

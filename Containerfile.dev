@@ -1,0 +1,25 @@
+# Development image: Debian with Rust, Node and Blaze (fast incremental Rust builds).
+# Use scripts/dev.sh rather than running this by hand.
+
+FROM docker.io/library/debian:trixie
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential pkg-config libssl-dev ca-certificates curl git \
+        podman openssh-client mariadb-client \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:/root/.local/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --component rustfmt,clippy
+
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Blaze is young: if its installer fails the image still builds and dev falls back to cargo...
+RUN curl -fsSL https://ix.dev/blaze | sh || echo "blaze install failed; dev will use cargo"
+
+WORKDIR /app
+ENV SERVER_HOST=0.0.0.0 VITE_HOST=0.0.0.0
+EXPOSE 8000 5173
+CMD ["npm", "run", "dev"]
