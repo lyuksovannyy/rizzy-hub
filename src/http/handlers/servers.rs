@@ -5,10 +5,11 @@ use laravel::prelude::*;
 
 use crate::config::hub::Hub;
 use crate::models::{Server, Service};
+use crate::support::network;
 
 #[laravel::input]
 #[validate(authenticated)]
-pub struct NewServer {
+pub struct ServerForm {
     #[validate(required, max_length(100))]
     pub name: String,
     #[validate(required, max_length(255), regex("^[A-Za-z0-9][A-Za-z0-9._:-]*$"))]
@@ -25,8 +26,9 @@ pub async fn index() -> laravel::Result<Page> {
     Ok(inertia::render("Servers/Index", props! { servers }))
 }
 
-/// Adds a server and creates its own SSH key; the person then adds the public key on the server.
-pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewServer>) -> laravel::Result<Redirect> {
+/// Adds a server with its own SSH key and its permanent WireGuard address and key; the person
+/// then adds the public SSH key on the server.
+pub async fn store(hub: Section<Hub>, Valid(form): Valid<ServerForm>) -> laravel::Result<Redirect> {
     let mut server = create!(Server {
         name: &form.name,
         host: &form.host,
@@ -40,14 +42,56 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewServer>) -> laravel:
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
     update!(server { public_key }).await?;
+    network::assign(&hub, &mut server).await?;
 
     Ok(redirect!(show, &server))
 }
 
-pub async fn show(server: Server) -> Page {
+pub async fn show(server: Server) -> laravel::Result<Page> {
     let preflight = server.preflight_report();
+    let gateway = network::gateway().await?;
+    let bootstrap = hub_ops::wireguard::bootstrap_command(&server.username);
+    let bootstrap_script = hub_ops::wireguard::bootstrap_script();
 
-    inertia::render("Servers/Show", props! { server, preflight })
+    Ok(inertia::render(
+        "Servers/Show",
+        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script },
+    ))
+}
+
+/// Repoints a server, typically at a replacement machine. Its WireGuard address and key stay,
+/// so nothing that talks to it over the network changes...
+pub async fn update(
+    hub: Section<Hub>,
+    mut server: Server,
+    Valid(form): Valid<ServerForm>,
+) -> laravel::Result<Redirect> {
+    let port = form.port.unwrap_or(22);
+    let moved = server.host != form.host || server.port != port;
+
+    if moved {
+        hub_ops::forget_host(&Server::known_hosts(&hub), &server.host, server.ssh_port())
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    }
+
+    update!(server {
+        name: &form.name,
+        host: &form.host,
+        port,
+        username: &form.username,
+    })
+    .await?;
+
+    if moved {
+        update!(server { status: "new" }).await?;
+        inertia::flash(
+            "toast",
+            "Repointed. Authorize the hub's key on the new machine, then check it and connect WireGuard.",
+        )?;
+    }
+
+    Ok(Redirect::back())
 }
 
 pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redirect> {
@@ -60,11 +104,21 @@ pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redir
         return Ok(Redirect::back());
     }
 
+    let _ = hub_ops::wireguard::remove(&server.ssh(&hub)).await;
+
     let key = Server::key_path(&hub, server.id);
     let _ = tokio::fs::remove_file(&key).await;
     let _ = tokio::fs::remove_file(key.with_extension("pub")).await;
+    let _ = tokio::fs::remove_file(Server::wireguard_key_path(&hub, server.id)).await;
 
+    let was_gateway = server.wg_gateway;
     server.delete().await?;
+
+    if let Some(gateway) = network::gateway().await?
+        && !was_gateway
+    {
+        let _ = network::apply(&hub, &gateway, &gateway).await;
+    }
 
     Ok(redirect!(index))
 }

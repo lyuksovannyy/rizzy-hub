@@ -10,8 +10,9 @@ pub mod host;
 pub mod podman;
 pub mod setup;
 pub mod ssh;
+pub mod wireguard;
 
-pub use ssh::generate_key;
+pub use ssh::{forget_host, generate_key};
 
 pub use compose::{Stack, Step, Volume, VolumeKind};
 pub use error::{OpsError, Result};
