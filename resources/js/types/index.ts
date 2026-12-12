@@ -57,3 +57,42 @@ export interface Server {
     status: string;
     checked_at: string | null;
 }
+
+export interface Project {
+    id: number;
+    name: string;
+    created_at: string;
+    services?: ProjectService[];
+}
+
+export interface ProjectService {
+    id: number;
+    project_id: number;
+    server_id: number | null;
+    name: string;
+    app_name: string;
+    compose: string;
+    status: string;
+    created_at: string;
+    updated_at: string;
+    server?: Server | null;
+}
+
+export interface Deployment {
+    id: number;
+    service_id: number;
+    action: 'deploy' | 'stop' | 'remove';
+    status: 'queued' | 'running' | 'succeeded' | 'failed';
+    log: string | null;
+    created_at: string;
+    finished_at: string | null;
+}
+
+export type VolumeKind = 'named' | 'external' | 'bind';
+
+export interface Volume {
+    service: string;
+    kind: VolumeKind;
+    source: string;
+    target: string;
+}

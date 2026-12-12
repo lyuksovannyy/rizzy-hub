@@ -7,12 +7,19 @@ use laravel::testing::prelude::*;
 const SIGNED_IN: &[&str] = &["/", "/unlock"];
 const UNLOCKED: &[&str] = &[
     "/containers",
+    "/projects",
     "/servers",
     "/ai",
     "/settings",
     "/containers/local/anything/logs",
+    "/projects/1",
+    "/services/1",
 ];
 const UNLOCKED_POSTS: &[&str] = &[
+    "/projects",
+    "/projects/1/services",
+    "/services/1/deployments",
+    "/services/1/stops",
     "/servers",
     "/accounts",
     "/ai/container",

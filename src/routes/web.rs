@@ -4,7 +4,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, first_run, home,
-    panels, passkey_unlocks, passkeys, server_checks, server_setups, servers, sessions, settings, totp, unlocks,
+    panels, passkey_unlocks, passkeys, projects, server_checks, server_setups, servers, service_deployments,
+    service_stops, services, sessions, settings, totp, unlocks,
 };
 use crate::http::middleware::require_unlock;
 
@@ -50,6 +51,17 @@ fn full_access(route: &mut Router) {
     route.get("/containers", containers::index);
     route.get("/containers/{server}/{name}/logs", container_logs::show);
     route.post("/containers/{server}/{name}/actions", container_actions::store);
+
+    route.get("/projects", projects::index);
+    route.post("/projects", projects::store);
+    route.get("/projects/{project}", projects::show);
+    route.delete("/projects/{project}", projects::destroy);
+    route.post("/projects/{project}/services", services::store);
+    route.get("/services/{service}", services::show);
+    route.put("/services/{service}", services::update);
+    route.delete("/services/{service}", services::destroy);
+    route.post("/services/{service}/deployments", service_deployments::store);
+    route.post("/services/{service}/stops", service_stops::store);
 
     route.get("/servers", servers::index);
     route.post("/servers", servers::store);

@@ -1,0 +1,818 @@
+//! A practical subset of the Compose file format, turned into plain `podman` commands.
+//!
+//! There is no `podman compose` here on purpose: it shells out to a separate provider
+//! (docker-compose or podman-compose) that a server may not have, and it would hide the
+//! volumes the hub needs to know about for backups. Every service becomes one `podman run`
+//! on a network named after the stack, reachable from its siblings by its Compose name.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_norway::{Mapping, Value};
+
+use crate::{OpsError, Result, is_valid_name};
+
+pub const STACK_LABEL: &str = "rizzy.stack";
+pub const SERVICE_LABEL: &str = "rizzy.service";
+
+const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
+/// Keys that are understood, or deliberately and harmlessly dropped.
+const SUPPORTED: &[&str] = &[
+    "image",
+    "command",
+    "entrypoint",
+    "environment",
+    "ports",
+    "volumes",
+    "restart",
+    "depends_on",
+    "labels",
+    "working_dir",
+    "user",
+    "container_name",
+    "networks",
+];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Stack {
+    pub name: String,
+    pub services: Vec<StackService>,
+    pub volumes: Vec<Volume>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StackService {
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub entrypoint: Option<Vec<String>>,
+    pub env: Vec<(String, String)>,
+    pub ports: Vec<String>,
+    pub mounts: Vec<String>,
+    pub restart: String,
+    pub depends_on: Vec<String>,
+    pub labels: Vec<(String, String)>,
+    pub working_dir: Option<String>,
+    pub user: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VolumeKind {
+    /// A Podman volume the stack owns. These are the service's data, and what backups cover.
+    Named,
+    /// A volume created outside the stack, used as is.
+    External,
+    /// A host path. Never covered by backups.
+    Bind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Volume {
+    pub service: String,
+    pub kind: VolumeKind,
+    /// The Podman volume name, or the host path for a bind mount.
+    pub source: String,
+    pub target: String,
+}
+
+/// One `podman` invocation of a deploy, stop or removal, run and logged one at a time.
+#[derive(Debug, Clone)]
+pub struct Step {
+    pub title: String,
+    pub args: Vec<String>,
+    pub timeout: Duration,
+    /// Cleanup that may fail without failing the whole run, such as removing a network
+    /// that is already gone.
+    pub may_fail: bool,
+}
+
+impl Step {
+    fn new(title: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            title: title.into(),
+            args,
+            timeout: STEP_TIMEOUT,
+            may_fail: false,
+        }
+    }
+
+    fn tolerant(mut self) -> Self {
+        self.may_fail = true;
+        self
+    }
+}
+
+fn args<const N: usize>(items: [&str; N]) -> Vec<String> {
+    items.into_iter().map(str::to_owned).collect()
+}
+
+impl Stack {
+    /// Parses a Compose file. `${VAR}` references are filled from `env`.
+    pub fn parse(name: &str, yaml: &str, env: &BTreeMap<String, String>) -> Result<Self> {
+        if !is_valid_name(name) {
+            return Err(invalid("stack name", name));
+        }
+
+        let mut root: Value = serde_norway::from_str(yaml).map_err(|e| invalid("compose file", &e.to_string()))?;
+        let mut warnings = Vec::new();
+        interpolate_tree(&mut root, env, &mut warnings)?;
+
+        let root = root
+            .as_mapping()
+            .ok_or_else(|| invalid("compose file", "expected a mapping"))?;
+        let services = root
+            .get("services")
+            .and_then(Value::as_mapping)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid("compose file", "it has no services"))?;
+        let declared = declared_volumes(root.get("volumes"));
+
+        let mut stack = Stack {
+            name: name.to_owned(),
+            services: Vec::new(),
+            volumes: Vec::new(),
+            warnings,
+        };
+
+        for (key, body) in services {
+            let service_name = scalar(key).unwrap_or_default();
+            if !is_valid_name(&service_name) {
+                return Err(invalid("service name", &service_name));
+            }
+            let body = body
+                .as_mapping()
+                .ok_or_else(|| invalid("service", &format!("{service_name} is not a mapping")))?;
+            let service = stack.parse_service(&service_name, body, &declared, env)?;
+            stack.services.push(service);
+        }
+
+        stack.services = in_start_order(std::mem::take(&mut stack.services))?;
+
+        Ok(stack)
+    }
+
+    pub fn container_name(&self, service: &str) -> String {
+        format!("{}-{service}", self.name)
+    }
+
+    fn parse_service(
+        &mut self,
+        name: &str,
+        body: &Mapping,
+        declared: &BTreeMap<String, Option<String>>,
+        env: &BTreeMap<String, String>,
+    ) -> Result<StackService> {
+        if body.contains_key("build") {
+            return Err(invalid(
+                "service",
+                &format!("{name} uses `build`; building images isn't supported yet, point it at an image"),
+            ));
+        }
+
+        let ignored: Vec<String> = body
+            .keys()
+            .filter_map(scalar)
+            .filter(|key| !SUPPORTED.contains(&key.as_str()))
+            .collect();
+        if !ignored.is_empty() {
+            self.warnings
+                .push(format!("{name}: ignored unsupported keys: {}", ignored.join(", ")));
+        }
+
+        let image = body
+            .get("image")
+            .and_then(scalar)
+            .filter(|i| !i.is_empty())
+            .ok_or_else(|| invalid("service", &format!("{name} has no image")))?;
+        if image.starts_with('-') || image.chars().any(char::is_whitespace) {
+            return Err(invalid("image", &image));
+        }
+
+        let mut mounts = Vec::new();
+        for volume in list(body.get("volumes")) {
+            let (mount, volume) = self.mount(name, volume, declared)?;
+            mounts.push(mount);
+            self.volumes.extend(volume);
+        }
+
+        let restart = body
+            .get("restart")
+            .and_then(scalar)
+            .unwrap_or_else(|| "unless-stopped".to_owned());
+        let restart_ok = matches!(restart.as_str(), "no" | "always" | "unless-stopped")
+            || restart
+                .strip_prefix("on-failure")
+                .is_some_and(|rest| rest.is_empty() || rest[1..].parse::<u32>().is_ok() && rest.starts_with(':'));
+        if !restart_ok {
+            return Err(invalid("restart policy", &restart));
+        }
+
+        Ok(StackService {
+            name: name.to_owned(),
+            image,
+            command: command(body.get("command"))?,
+            entrypoint: body.get("entrypoint").map(|e| command(Some(e))).transpose()?,
+            env: environment(body.get("environment"), env),
+            ports: list(body.get("ports")).into_iter().map(port).collect::<Result<_>>()?,
+            mounts,
+            restart,
+            depends_on: depends_on(body.get("depends_on")),
+            labels: pairs(body.get("labels")),
+            working_dir: body.get("working_dir").and_then(scalar),
+            user: body.get("user").and_then(scalar),
+        })
+    }
+
+    fn mount(
+        &self,
+        service: &str,
+        value: &Value,
+        declared: &BTreeMap<String, Option<String>>,
+    ) -> Result<(String, Option<Volume>)> {
+        let (source, target, options) = match value {
+            Value::Mapping(map) => {
+                let field = |key: &str| map.get(key).and_then(scalar);
+                let read_only = map.get("read_only").and_then(Value::as_bool).unwrap_or(false);
+                (
+                    field("source").unwrap_or_default(),
+                    field("target").unwrap_or_default(),
+                    read_only.then(|| "ro".to_owned()),
+                )
+            }
+            other => {
+                let spec = scalar(other).unwrap_or_default();
+                let mut parts = spec.splitn(3, ':');
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some(target), None, _) => (String::new(), target.to_owned(), None),
+                    (Some(source), Some(target), options) => {
+                        (source.to_owned(), target.to_owned(), options.map(str::to_owned))
+                    }
+                    _ => (String::new(), String::new(), None),
+                }
+            }
+        };
+
+        if !target.starts_with('/') {
+            return Err(invalid(
+                "volume",
+                &format!("{service}: `{target}` is not an absolute container path"),
+            ));
+        }
+        if let Some(options) = &options
+            && !options.chars().all(|c| c.is_ascii_alphanumeric() || c == ',')
+        {
+            return Err(invalid("volume options", options));
+        }
+
+        let with_options = |source: &str| match &options {
+            Some(options) => format!("{source}:{target}:{options}"),
+            None => format!("{source}:{target}"),
+        };
+
+        if source.is_empty() {
+            return Ok((target.clone(), None));
+        }
+
+        if source.starts_with('.') || source.starts_with('~') {
+            return Err(invalid(
+                "volume",
+                &format!("{service}: relative bind mount `{source}`; use a named volume or an absolute path"),
+            ));
+        }
+
+        let (kind, podman_source) = if source.starts_with('/') {
+            (VolumeKind::Bind, source.clone())
+        } else {
+            if !is_valid_name(&source) {
+                return Err(invalid("volume name", &source));
+            }
+            match declared.get(&source) {
+                Some(Some(external)) => (VolumeKind::External, external.clone()),
+                _ => (VolumeKind::Named, format!("{}_{source}", self.name)),
+            }
+        };
+
+        let volume = Volume {
+            service: service.to_owned(),
+            kind,
+            source: podman_source.clone(),
+            target: target.clone(),
+        };
+
+        Ok((with_options(&podman_source), Some(volume)))
+    }
+
+    /// The commands that bring the stack up, replacing whatever runs under the same names.
+    /// `existing` are the stack's containers as they are now; ones the file no longer
+    /// lists are removed at the end.
+    pub fn deploy_steps(&self, existing: &[String]) -> Vec<Step> {
+        let mut steps = vec![Step::new(
+            format!("Network {}", self.name),
+            [
+                args(["network", "create", "--ignore", "--label"]),
+                vec![format!("{STACK_LABEL}={}", self.name), self.name.clone()],
+            ]
+            .concat(),
+        )];
+
+        let owned: BTreeSet<&str> = self
+            .volumes
+            .iter()
+            .filter(|v| v.kind == VolumeKind::Named)
+            .map(|v| v.source.as_str())
+            .collect();
+        for volume in owned {
+            steps.push(Step::new(
+                format!("Volume {volume}"),
+                [
+                    args(["volume", "create", "--ignore", "--label"]),
+                    vec![format!("{STACK_LABEL}={}", self.name), volume.to_owned()],
+                ]
+                .concat(),
+            ));
+        }
+
+        let images: BTreeSet<&str> = self.services.iter().map(|s| s.image.as_str()).collect();
+        for image in images {
+            let mut pull = Step::new(format!("Pull {image}"), vec!["pull".into(), image.to_owned()]);
+            pull.timeout = PULL_TIMEOUT;
+            steps.push(pull);
+        }
+
+        for service in &self.services {
+            let name = self.container_name(&service.name);
+            // `run --replace` would leave the old container's anonymous volumes behind.
+            if existing.contains(&name) {
+                steps.push(Step::new(format!("Replace {}", service.name), remove_args(&name)));
+            }
+            steps.push(Step::new(format!("Start {}", service.name), self.run_args(service)));
+        }
+
+        let wanted: BTreeSet<String> = self.services.iter().map(|s| self.container_name(&s.name)).collect();
+        for name in existing.iter().filter(|name| !wanted.contains(*name)) {
+            steps.push(Step::new(
+                format!("Remove {name}"),
+                vec!["rm".into(), "--force".into(), name.clone()],
+            ));
+        }
+
+        steps
+    }
+
+    fn run_args(&self, service: &StackService) -> Vec<String> {
+        let mut run = args(["run", "--detach", "--replace", "--name"]);
+        run.push(self.container_name(&service.name));
+        run.extend(["--network".into(), self.name.clone()]);
+        run.extend(["--network-alias".into(), service.name.clone()]);
+        run.extend(["--restart".into(), service.restart.clone()]);
+        run.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
+        run.extend(["--label".into(), format!("{SERVICE_LABEL}={}", service.name)]);
+        for (key, value) in &service.labels {
+            run.extend(["--label".into(), format!("{key}={value}")]);
+        }
+        for (key, value) in &service.env {
+            run.extend(["--env".into(), format!("{key}={value}")]);
+        }
+        for port in &service.ports {
+            run.extend(["--publish".into(), port.clone()]);
+        }
+        for mount in &service.mounts {
+            run.extend(["--volume".into(), mount.clone()]);
+        }
+        if let Some(dir) = &service.working_dir {
+            run.extend(["--workdir".into(), dir.clone()]);
+        }
+        if let Some(user) = &service.user {
+            run.extend(["--user".into(), user.clone()]);
+        }
+        if let Some(entrypoint) = &service.entrypoint {
+            run.extend([
+                "--entrypoint".into(),
+                serde_json::to_string(entrypoint).unwrap_or_default(),
+            ]);
+        }
+        run.push(service.image.clone());
+        run.extend(service.command.iter().cloned());
+        run
+    }
+}
+
+/// Stops every container of a stack.
+pub fn stop_steps(containers: &[String]) -> Vec<Step> {
+    containers
+        .iter()
+        .map(|name| Step::new(format!("Stop {name}"), vec!["stop".into(), name.clone()]))
+        .collect()
+}
+
+/// Removes a stack's containers and network. Its volumes go only when `volumes` names them.
+pub fn remove_steps(stack: &str, containers: &[String], volumes: &[String]) -> Vec<Step> {
+    let mut steps: Vec<Step> = containers
+        .iter()
+        .map(|name| {
+            Step::new(
+                format!("Remove {name}"),
+                vec!["rm".into(), "--force".into(), name.clone()],
+            )
+        })
+        .collect();
+    steps.push(Step::new(format!("Network {stack}"), args(["network", "rm", stack])).tolerant());
+    for volume in volumes {
+        steps.push(Step::new(format!("Volume {volume}"), args(["volume", "rm", volume])).tolerant());
+    }
+    steps
+}
+
+/// `--volumes` takes the container's anonymous volumes with it; named volumes stay.
+fn remove_args(name: &str) -> Vec<String> {
+    args(["rm", "--force", "--volumes", name])
+}
+
+fn invalid(what: &'static str, value: &str) -> OpsError {
+    OpsError::Invalid {
+        what,
+        value: value.to_owned(),
+    }
+}
+
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn list(value: Option<&Value>) -> Vec<&Value> {
+    value
+        .and_then(Value::as_sequence)
+        .map(|s| s.iter().collect())
+        .unwrap_or_default()
+}
+
+/// Compose accepts both `KEY: value` mappings and `KEY=value` lists.
+fn pairs(value: Option<&Value>) -> Vec<(String, String)> {
+    match value {
+        Some(Value::Mapping(map)) => map
+            .iter()
+            .filter_map(|(k, v)| Some((scalar(k)?, scalar(v).unwrap_or_default())))
+            .collect(),
+        Some(Value::Sequence(items)) => items
+            .iter()
+            .filter_map(scalar)
+            .map(|item| match item.split_once('=') {
+                Some((k, v)) => (k.to_owned(), v.to_owned()),
+                None => (item, String::new()),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn environment(value: Option<&Value>, env: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let bare_keys: BTreeSet<String> = match value {
+        Some(Value::Sequence(items)) => items.iter().filter_map(scalar).filter(|i| !i.contains('=')).collect(),
+        Some(Value::Mapping(map)) => map
+            .iter()
+            .filter(|(_, v)| v.is_null())
+            .filter_map(|(k, _)| scalar(k))
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+
+    pairs(value)
+        .into_iter()
+        .filter_map(|(key, value)| {
+            if bare_keys.contains(&key) {
+                env.get(&key).map(|v| (key, v.clone()))
+            } else {
+                Some((key, value))
+            }
+        })
+        .collect()
+}
+
+fn command(value: Option<&Value>) -> Result<Vec<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Sequence(items)) => Ok(items.iter().filter_map(scalar).collect()),
+        Some(other) => {
+            let line = scalar(other).unwrap_or_default();
+            shlex::split(&line).ok_or_else(|| invalid("command", &line))
+        }
+    }
+}
+
+fn depends_on(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Mapping(map)) => map.keys().filter_map(scalar).collect(),
+        other => list(other).into_iter().filter_map(scalar).collect(),
+    }
+}
+
+fn port(value: &Value) -> Result<String> {
+    let spec = match value {
+        Value::Mapping(map) => {
+            let field = |key: &str| map.get(key).and_then(scalar);
+            let target = field("target").unwrap_or_default();
+            let mut spec = match (field("host_ip"), field("published")) {
+                (Some(ip), Some(published)) => format!("{ip}:{published}:{target}"),
+                (None, Some(published)) => format!("{published}:{target}"),
+                _ => target,
+            };
+            if let Some(protocol) = field("protocol") {
+                spec = format!("{spec}/{protocol}");
+            }
+            spec
+        }
+        other => scalar(other).unwrap_or_default(),
+    };
+
+    let ok = !spec.is_empty()
+        && spec.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '[')
+        && spec
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '/' | '-' | '[' | ']'));
+    if ok { Ok(spec) } else { Err(invalid("port", &spec)) }
+}
+
+/// Top-level `volumes:`. External ones map to the Podman name they already have.
+fn declared_volumes(value: Option<&Value>) -> BTreeMap<String, Option<String>> {
+    let Some(Value::Mapping(map)) = value else {
+        return BTreeMap::new();
+    };
+
+    map.iter()
+        .filter_map(|(key, body)| {
+            let key = scalar(key)?;
+            let external = body.get("external").and_then(Value::as_bool).unwrap_or(false);
+            let name = body.get("name").and_then(scalar).unwrap_or_else(|| key.clone());
+            Some((key, external.then_some(name)))
+        })
+        .collect()
+}
+
+/// Orders services so each starts after the ones it depends on.
+fn in_start_order(services: Vec<StackService>) -> Result<Vec<StackService>> {
+    let names: BTreeSet<String> = services.iter().map(|s| s.name.clone()).collect();
+    for service in &services {
+        if let Some(missing) = service.depends_on.iter().find(|d| !names.contains(*d)) {
+            return Err(invalid(
+                "depends_on",
+                &format!("{} depends on unknown service {missing}", service.name),
+            ));
+        }
+    }
+
+    let mut pending = services;
+    let mut started: BTreeSet<String> = BTreeSet::new();
+    let mut ordered = Vec::with_capacity(pending.len());
+
+    while !pending.is_empty() {
+        let (ready, waiting): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .partition(|s| s.depends_on.iter().all(|d| started.contains(d)));
+        if ready.is_empty() {
+            let names: Vec<_> = waiting.iter().map(|s| s.name.as_str()).collect();
+            return Err(invalid("depends_on", &format!("cycle between {}", names.join(", "))));
+        }
+        started.extend(ready.iter().map(|s| s.name.clone()));
+        ordered.extend(ready);
+        pending = waiting;
+    }
+
+    Ok(ordered)
+}
+
+fn interpolate_tree(value: &mut Value, env: &BTreeMap<String, String>, warnings: &mut Vec<String>) -> Result<()> {
+    match value {
+        Value::String(s) => *s = interpolate(s, env, warnings)?,
+        Value::Sequence(items) => {
+            for item in items {
+                interpolate_tree(item, env, warnings)?;
+            }
+        }
+        Value::Mapping(map) => {
+            for (_, item) in map.iter_mut() {
+                interpolate_tree(item, env, warnings)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Compose's `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?error}` and `$$`.
+pub fn interpolate(text: &str, env: &BTreeMap<String, String>, warnings: &mut Vec<String>) -> Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+
+        if let Some(after) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = after;
+        } else if let Some(braced) = rest.strip_prefix('{') {
+            let end = braced
+                .find('}')
+                .ok_or_else(|| invalid("variable", &format!("unclosed ${{ in `{text}`")))?;
+            out.push_str(&resolve(&braced[..end], env, warnings)?);
+            rest = &braced[end + 1..];
+        } else {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            if end == 0 {
+                out.push('$');
+            } else {
+                out.push_str(&resolve(&rest[..end], env, warnings)?);
+            }
+            rest = &rest[end..];
+        }
+    }
+
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn resolve(expr: &str, env: &BTreeMap<String, String>, warnings: &mut Vec<String>) -> Result<String> {
+    let split = expr.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    let (name, op) = match split {
+        Some(at) => expr.split_at(at),
+        None => (expr, ""),
+    };
+    let value = env.get(name);
+
+    let (set_or_empty, arg) = if let Some(arg) = op.strip_prefix(":-") {
+        (value.filter(|v| !v.is_empty()), Some(("default", arg)))
+    } else if let Some(arg) = op.strip_prefix('-') {
+        (value, Some(("default", arg)))
+    } else if let Some(arg) = op.strip_prefix(":?") {
+        (value.filter(|v| !v.is_empty()), Some(("error", arg)))
+    } else if let Some(arg) = op.strip_prefix('?') {
+        (value, Some(("error", arg)))
+    } else if op.is_empty() {
+        (value, None)
+    } else {
+        return Err(invalid("variable", expr));
+    };
+
+    match (set_or_empty, arg) {
+        (Some(value), _) => Ok(value.clone()),
+        (None, Some(("default", default))) => Ok(default.to_owned()),
+        (None, Some((_, message))) => Err(invalid("variable", &format!("{name}: {message}"))),
+        (None, None) => {
+            warnings.push(format!("{name} is not set; using an empty string"));
+            Ok(String::new())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = r#"
+services:
+  web:
+    image: docker.io/library/nginx:${NGINX_TAG:-1.27}
+    ports: ["8080:80", {target: 443, published: 8443, protocol: tcp}]
+    environment:
+      DB_PASSWORD: ${DB_PASSWORD}
+      PLAIN: "yes"
+    volumes:
+      - site:/usr/share/nginx/html:ro
+      - /srv/certs:/certs
+    depends_on: [db]
+    healthcheck:
+      test: ["CMD", "true"]
+  db:
+    image: docker.io/library/mariadb:11
+    command: --max-connections=50 "--character-set-server=utf8mb4"
+    environment:
+      - MARIADB_ROOT_PASSWORD=$DB_PASSWORD
+      - SECRET
+    volumes:
+      - type: volume
+        source: data
+        target: /var/lib/mysql
+      - shared:/shared
+volumes:
+  site:
+  data:
+  shared:
+    external: true
+    name: common-files
+"#;
+
+    fn env() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("DB_PASSWORD".to_owned(), "hunter2".to_owned()),
+            ("SECRET".to_owned(), "s3cr3t".to_owned()),
+        ])
+    }
+
+    fn stack() -> Stack {
+        Stack::parse("blog-x1y2z3", APP, &env()).unwrap()
+    }
+
+    #[test]
+    fn services_start_after_their_dependencies() {
+        let names: Vec<_> = stack().services.iter().map(|s| s.name.clone()).collect();
+
+        assert_eq!(names, ["db", "web"]);
+    }
+
+    #[test]
+    fn variables_and_both_environment_forms_resolve() {
+        let stack = stack();
+        let (db, web) = (&stack.services[0], &stack.services[1]);
+
+        assert_eq!(web.image, "docker.io/library/nginx:1.27");
+        assert!(web.env.contains(&("DB_PASSWORD".into(), "hunter2".into())));
+        assert!(db.env.contains(&("MARIADB_ROOT_PASSWORD".into(), "hunter2".into())));
+        assert!(db.env.contains(&("SECRET".into(), "s3cr3t".into())));
+        assert_eq!(db.command, ["--max-connections=50", "--character-set-server=utf8mb4"]);
+    }
+
+    #[test]
+    fn volumes_are_classified_for_backups() {
+        let stack = stack();
+        let kinds: Vec<_> = stack.volumes.iter().map(|v| (v.source.as_str(), v.kind)).collect();
+
+        assert!(kinds.contains(&("blog-x1y2z3_site", VolumeKind::Named)));
+        assert!(kinds.contains(&("blog-x1y2z3_data", VolumeKind::Named)));
+        assert!(kinds.contains(&("common-files", VolumeKind::External)));
+        assert!(kinds.contains(&("/srv/certs", VolumeKind::Bind)));
+        assert_eq!(stack.services[1].mounts[0], "blog-x1y2z3_site:/usr/share/nginx/html:ro");
+    }
+
+    #[test]
+    fn unsupported_keys_warn_instead_of_vanishing() {
+        assert!(stack().warnings.iter().any(|w| w.contains("healthcheck")));
+    }
+
+    #[test]
+    fn deploy_creates_owned_volumes_pulls_then_runs_in_order() {
+        let stack = stack();
+        let steps = stack.deploy_steps(&["blog-x1y2z3-old".to_owned(), "blog-x1y2z3-db".to_owned()]);
+        let titles: Vec<_> = steps.iter().map(|s| s.title.as_str()).collect();
+
+        assert_eq!(
+            titles,
+            [
+                "Network blog-x1y2z3",
+                "Volume blog-x1y2z3_data",
+                "Volume blog-x1y2z3_site",
+                "Pull docker.io/library/mariadb:11",
+                "Pull docker.io/library/nginx:1.27",
+                "Replace db",
+                "Start db",
+                "Start web",
+                "Remove blog-x1y2z3-old",
+            ]
+        );
+
+        let web = &steps[7].args;
+        assert!(web.windows(2).any(|w| w == ["--network-alias", "web"]));
+        assert!(web.windows(2).any(|w| w == ["--publish", "8443:443/tcp"]));
+        assert_eq!(web[web.len() - 1], "docker.io/library/nginx:1.27");
+    }
+
+    #[test]
+    fn unsafe_or_unsupported_files_are_refused() {
+        let refused = [
+            "services: {app: {build: .}}",
+            "services: {app: {ports: ['80']}}",
+            "services: {app: {image: '--privileged'}}",
+            "services: {app: {image: x, volumes: ['./data:/data']}}",
+            "services: {app: {image: x, volumes: ['data:relative']}}",
+            "services: {app: {image: x, ports: ['80;rm']}}",
+            "services: {app: {image: x, depends_on: [db]}}",
+            "services: {a: {image: x, depends_on: [b]}, b: {image: x, depends_on: [a]}}",
+            "services: {app: {image: '${MISSING:?set it}'}}",
+            "services: {'-x': {image: x}}",
+            "services: {}",
+            "nope",
+        ];
+
+        for yaml in refused {
+            assert!(Stack::parse("s", yaml, &BTreeMap::new()).is_err(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn dollar_dollar_escapes() {
+        let out = interpolate("a$$b ${X-def} $Y.", &BTreeMap::new(), &mut Vec::new()).unwrap();
+
+        assert_eq!(out, "a$b def .");
+    }
+}

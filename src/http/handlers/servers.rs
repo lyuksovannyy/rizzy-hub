@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::models::Server;
+use crate::models::{Server, Service};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -51,6 +51,15 @@ pub async fn show(server: Server) -> Page {
 }
 
 pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redirect> {
+    if Service::query()
+        .filter(Service::server_id.eq(server.id))
+        .exists()
+        .await?
+    {
+        inertia::flash("error", "Services are deployed on this server. Remove them first.")?;
+        return Ok(Redirect::back());
+    }
+
     let key = Server::key_path(&hub, server.id);
     let _ = tokio::fs::remove_file(&key).await;
     let _ = tokio::fs::remove_file(key.with_extension("pub")).await;

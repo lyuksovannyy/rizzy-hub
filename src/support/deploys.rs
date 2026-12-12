@@ -1,0 +1,189 @@
+//! Deploys, stops and removals of a service. Each one is a `Deployment` row whose log grows
+//! step by step while the work runs in the background, so the page can follow it.
+//!
+//! Background work, not a queued job: the hub runs no queue worker, and a deploy cut short by
+//! a restart is simply deployed again.
+
+use hub_ops::compose::{self, Step};
+use hub_ops::{Podman, Target, VolumeKind};
+use laravel::model::{create, update};
+use laravel::task;
+
+use crate::config::hub::Hub;
+use crate::models::{Deployment, Server, Service};
+
+const MAX_LOG: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Deploy,
+    Stop,
+    /// Removes containers and the network; named volumes too when `volumes` is set.
+    Remove {
+        volumes: bool,
+    },
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::Deploy => "deploy",
+            Action::Stop => "stop",
+            Action::Remove { .. } => "remove",
+        }
+    }
+}
+
+pub async fn podman(service: &Service, hub: &Hub) -> laravel::Result<Podman> {
+    Ok(match service.server_id {
+        None => Podman::local(),
+        Some(id) => Podman::new(Target::Remote(Server::find_or_fail(id).await?.ssh(hub))),
+    })
+}
+
+pub async fn busy(service: &Service) -> laravel::Result<bool> {
+    Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::status.is_in(["queued", "running"]))
+        .exists()
+        .await
+}
+
+/// Records the operation and starts it without waiting for it.
+pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Result<Deployment> {
+    let deployment = create!(Deployment {
+        service: service,
+        action: action.name(),
+        status: "queued",
+    })
+    .await?;
+
+    let id = deployment.id;
+    task::background(async move { run(id, action, hub).await })?;
+
+    Ok(deployment)
+}
+
+async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
+    let mut deployment = Deployment::find_or_fail(id).await?;
+    let mut service = Service::find_or_fail(deployment.service_id).await?;
+    update!(deployment { status: "running" }).await?;
+    update!(service { status: "deploying" }).await?;
+
+    let mut log = String::new();
+    let outcome = execute(&service, action, &hub, &mut deployment, &mut log).await;
+    let (status, service_status) = match &outcome {
+        Ok(()) => (
+            "succeeded",
+            match action {
+                Action::Deploy => "running",
+                _ => "stopped",
+            },
+        ),
+        Err(error) => {
+            log.push_str(&format!("\n✗ {error}\n"));
+            ("failed", "failed")
+        }
+    };
+
+    update!(deployment {
+        status,
+        log: Some(tail(&log)),
+        finished_at: laravel::now(),
+    })
+    .await?;
+
+    if outcome.is_ok() && matches!(action, Action::Remove { .. }) {
+        service.delete().await?;
+    } else {
+        update!(service { status: service_status }).await?;
+    }
+
+    Ok(())
+}
+
+async fn execute(
+    service: &Service,
+    action: Action,
+    hub: &Hub,
+    deployment: &mut Deployment,
+    log: &mut String,
+) -> Result<(), String> {
+    let podman = podman(service, hub).await.map_err(|e| e.to_string())?;
+    let existing: Vec<String> = podman
+        .stack_containers(&service.app_name)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+
+    let steps = match action {
+        Action::Deploy => {
+            let stack = service.stack().map_err(|e| e.to_string())?;
+            for warning in &stack.warnings {
+                log.push_str(&format!("! {warning}\n"));
+            }
+            stack.deploy_steps(&existing)
+        }
+        Action::Stop => compose::stop_steps(&existing),
+        Action::Remove { volumes } => {
+            let owned: Vec<String> = match service.stack() {
+                Ok(stack) if volumes => stack
+                    .volumes
+                    .into_iter()
+                    .filter(|v| v.kind == VolumeKind::Named)
+                    .map(|v| v.source)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            compose::remove_steps(&service.app_name, &existing, &owned)
+        }
+    };
+
+    for step in steps {
+        run_step(&podman, &step, log).await?;
+        update!(deployment { log: Some(tail(log)) })
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
+}
+
+async fn run_step(podman: &Podman, step: &Step, log: &mut String) -> Result<(), String> {
+    log.push_str(&format!("▸ {}\n", step.title));
+
+    match podman.step(step).await {
+        Ok(output) => {
+            push_output(log, &output);
+            Ok(())
+        }
+        Err(error) if step.may_fail => {
+            log.push_str(&format!("  (skipped: {error})\n"));
+            Ok(())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn push_output(log: &mut String, output: &str) {
+    for line in output.lines().filter(|l| !l.trim().is_empty()) {
+        log.push_str("  ");
+        log.push_str(line);
+        log.push('\n');
+    }
+}
+
+/// Keeps the end of a long log, where the failure is.
+fn tail(log: &str) -> String {
+    if log.len() <= MAX_LOG {
+        return log.to_owned();
+    }
+
+    let mut start = log.len() - MAX_LOG;
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…\n{}", &log[start..])
+}

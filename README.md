@@ -9,7 +9,7 @@ A self-hosted personal hub: a browser startpage, your AI agents, and a small Pod
 | Tier | How you get there | What you get |
 | --- | --- | --- |
 | Startpage | Log in once (the session lasts 30 days) | Search box, bookmarks, services found from container labels, this machine's load, memory and disk, remote server status, embedded Grafana panels |
-| Full access | Unlock with your password, an authenticator code, or a passkey | Containers (local and remote) with logs and start/stop/restart, servers with auto setup, your T3 Code AI workspace, settings and accounts |
+| Full access | Unlock with your password, an authenticator code, or a passkey | Projects with Compose deploys, containers (local and remote) with logs and start/stop/restart, servers with auto setup, your T3 Code AI workspace, settings and accounts |
 
 Full access locks again after **1 hour without activity**, after **12 hours** at most, when you click **Lock now**, or when the browser drops the session-only unlock cookie. Browsers that restore sessions keep that cookie, so the idle timer is the real guarantee. An amber bar across the top shows when you're unlocked.
 
@@ -31,6 +31,18 @@ There is one connection method: SSH, as a non-root user that runs rootless Podma
 4. **Set up** runs `crates/hub-ops/scripts/setup.sh`. It's idempotent and unprivileged: it enables linger, `podman.socket` and the Quadlet folder for that user. It never installs packages, uses sudo, or touches sshd or firewalls. Anything that needs root comes back as the exact command for you to run.
 
 The host key is pinned on first connect (`StrictHostKeyChecking=accept-new`), and a changed key is refused.
+
+### Projects and deploys
+
+A **project** groups **services**. A service is one Compose file, deployed with Podman on one machine: this one, or a remote server you added. Deploy, redeploy, stop and remove each run in the background and write a step-by-step log you can watch on the service page. Container logs are one click away.
+
+There is no `podman compose`: the hub reads the Compose file itself and runs one `podman run` per Compose service, on a network named after the service, where each container is reachable by its Compose name. Names are prefixed with the service's `app_name` (`blog-x1y2z3-web`), so two projects can both have a `web`.
+
+Supported Compose keys: `image`, `command`, `entrypoint`, `environment`, `ports`, `volumes` (short and long form), `restart` (default `unless-stopped`), `depends_on` (start order only), `labels`, `working_dir`, `user`. `${VAR}`, `${VAR:-default}` and `${VAR:?error}` are filled from the service's environment box, which is stored encrypted. Other keys are ignored with a warning; `build` and relative bind mounts (`./data`) are refused.
+
+Volumes are listed per service: named volumes are the service's data (what backups will cover), host paths are flagged as never backed up. Removing a service keeps its named volumes unless you tick the box.
+
+Known gaps: no health checks or `depends_on: condition`, no image builds, and rootless Podman restarts containers after a reboot only when `podman-restart.service` is enabled for that user.
 
 ### AI
 

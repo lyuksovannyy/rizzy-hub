@@ -8,6 +8,7 @@ import type { SharedProps } from '@/types';
 const nav = [
     { href: '/', label: 'Start' },
     { href: '/ai', label: 'AI' },
+    { href: '/projects', label: 'Projects' },
     { href: '/containers', label: 'Containers' },
     { href: '/servers', label: 'Servers' },
     { href: '/settings', label: 'Settings' },
