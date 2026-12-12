@@ -144,7 +144,8 @@ impl Podman {
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
         check_name(&spec.name)?;
 
-        let mut args: Vec<String> = ["run", "--detach", "--replace", "--restart", "unless-stopped", "--name"]
+        // `always`, not `unless-stopped`: after a reboot podman-restart.service starts only `always`.
+        let mut args: Vec<String> = ["run", "--detach", "--replace", "--restart", "always", "--name"]
             .into_iter()
             .map(String::from)
             .collect();

@@ -33,6 +33,7 @@ pub struct Database {
     #[default]
     pub status: String,
     pub log: Option<String>,
+    pub runner: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

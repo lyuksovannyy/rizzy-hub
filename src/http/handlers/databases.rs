@@ -87,6 +87,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewDa
         password: Some(generate_secret()),
         root_password: Some(generate_secret()),
         log: None,
+        runner: None,
     })
     .await?;
     databases::start(&mut database, Action::Deploy, Hub::clone(&hub)).await?;
@@ -94,7 +95,8 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewDa
     Ok(redirect!(show, &database))
 }
 
-pub async fn show(database: Database) -> laravel::Result<Page> {
+pub async fn show(mut database: Database) -> laravel::Result<Page> {
+    databases::recover(&mut database).await?;
     let project = Project::find_or_fail(database.project_id).await?;
     let server = match database.server_id {
         Some(id) => Some(Server::find_or_fail(id).await?),

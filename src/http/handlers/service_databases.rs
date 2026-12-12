@@ -49,6 +49,7 @@ pub async fn store(service: Service, Valid(form): Valid<Adoption>) -> laravel::R
         password: None,
         root_password: None,
         log: None,
+        runner: None,
     })
     .await?;
     inertia::flash(

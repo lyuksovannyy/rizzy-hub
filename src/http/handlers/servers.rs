@@ -4,8 +4,8 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::models::{Database, Server, Service};
-use crate::support::network;
+use crate::models::{Database, Proxy, Server, Service};
+use crate::support::{network, proxies};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -52,10 +52,12 @@ pub async fn show(server: Server) -> laravel::Result<Page> {
     let gateway = network::gateway().await?;
     let bootstrap = hub_ops::wireguard::bootstrap_command(&server.username);
     let bootstrap_script = hub_ops::wireguard::bootstrap_script();
+    let proxy = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await?;
+    let public_address = proxies::public_address(&server);
 
     Ok(inertia::render(
         "Servers/Show",
-        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script },
+        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, publicAddress => public_address },
     ))
 }
 
@@ -108,6 +110,11 @@ pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redir
             "error",
             "Services or databases are deployed on this server. Remove them first.",
         )?;
+        return Ok(Redirect::back());
+    }
+
+    if Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await? {
+        inertia::flash("error", "A reverse proxy runs on this server. Remove it first.")?;
         return Ok(Redirect::back());
     }
 

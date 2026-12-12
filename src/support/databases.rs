@@ -10,6 +10,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Database, Server, Service};
+use crate::support::deploys;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -93,6 +94,23 @@ pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Resul
 
 pub fn is_busy(database: &Database) -> bool {
     matches!(database.status.as_str(), "deploying" | "removing")
+        && database.runner.as_deref() == Some(deploys::runner())
+}
+
+/// Fails an operation an earlier hub process was running when it stopped, so it no longer
+/// blocks the database.
+pub async fn recover(database: &mut Database) -> laravel::Result<()> {
+    if !matches!(database.status.as_str(), "deploying" | "removing") || is_busy(database) {
+        return Ok(());
+    }
+
+    let mut log = database.log.take().unwrap_or_default();
+    log.push_str("\n✗ The hub restarted before this finished. Run it again.\n");
+    update!(database {
+        status: "failed",
+        log: Some(log)
+    })
+    .await
 }
 
 /// Marks the database busy and starts the work without waiting for it.

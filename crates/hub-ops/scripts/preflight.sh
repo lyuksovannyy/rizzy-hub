@@ -59,6 +59,14 @@ else
     say socket warn "podman.socket is not active"
 fi
 
+if ! command -v systemctl >/dev/null 2>&1; then
+    say restart warn "no systemd; deployed services will not start after a reboot"
+elif systemctl --user is-enabled podman-restart.service >/dev/null 2>&1; then
+    say restart ok "deployed services start after a reboot"
+else
+    say restart warn "podman-restart.service is off; deployed services stay down after a reboot"
+fi
+
 if [ -d "$HOME/.config/containers/systemd" ]; then
     say quadlet ok "$HOME/.config/containers/systemd"
 else

@@ -56,6 +56,7 @@ async fn database(project: &Project, server_id: Option<u64>, port: i64) -> larav
         password: Some("0123456789abcdef0123".to_owned()),
         root_password: Some("fedcba98765432100123".to_owned()),
         log: None,
+        runner: None,
     })
     .await
 }
@@ -267,6 +268,27 @@ async fn a_project_with_a_database_is_not_deleted(app: Application) -> laravel::
         .assert_redirect();
 
     assert!(Project::find(project.id).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_operation_cut_off_by_a_restart_stops_blocking_the_database(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let mut database = database(&project, None, 0).await?;
+    update!(database {
+        status: "deploying",
+        runner: Some("an-earlier-hub".to_owned())
+    })
+    .await?;
+
+    app.get(format!("/databases/{}", database.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok();
+
+    assert_eq!(Database::find_or_fail(database.id).await?.status, "failed");
 
     Ok(())
 }

@@ -20,6 +20,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.text("root_password").nullable();
             table.string("status").default("new");
             table.text("log").nullable();
+            // The hub process running the current operation, as for deployments.
+            table.string("runner").nullable();
             table.timestamps();
 
             table.unique(["project_id", "name"]);

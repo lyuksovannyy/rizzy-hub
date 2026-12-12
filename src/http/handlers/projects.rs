@@ -6,6 +6,7 @@ use hub_ops::Engine;
 use serde_json::json;
 
 use crate::models::{Database, Project, Server, Service};
+use crate::support::deploys;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -31,6 +32,7 @@ pub async fn store(Valid(form): Valid<NewProject>) -> laravel::Result<Redirect> 
 }
 
 pub async fn show(project: Project) -> laravel::Result<Page> {
+    deploys::recover().await?;
     let services = Service::query()
         .filter(Service::project_id.eq(project.id))
         .with(Service::server)

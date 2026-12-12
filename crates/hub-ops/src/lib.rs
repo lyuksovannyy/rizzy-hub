@@ -10,6 +10,7 @@ mod error;
 pub mod garage;
 pub mod host;
 pub mod podman;
+pub mod proxy;
 pub mod setup;
 pub mod ssh;
 pub mod wireguard;
