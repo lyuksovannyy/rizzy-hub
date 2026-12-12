@@ -78,7 +78,9 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
     Ok(redirect!(show, &service))
 }
 
-pub async fn show(hub: Section<Hub>, service: Service) -> laravel::Result<Page> {
+pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Page> {
+    deploys::recover().await?;
+    service.refresh().await?;
     let project = Project::find_or_fail(service.project_id).await?;
     let server = match service.server_id {
         Some(id) => Some(Server::find_or_fail(id).await?),
