@@ -62,6 +62,21 @@ export interface Server {
     wg_endpoint: string | null;
 }
 
+export interface S3Destination {
+    id: number;
+    name: string;
+    endpoint: string;
+    region: string;
+    bucket: string;
+    access_key: string;
+    path_style: boolean;
+    priority: number;
+    server_id: number | null;
+    status: string;
+    status_detail: string | null;
+    checked_at: string | null;
+}
+
 export interface DnsProvider {
     id: number;
     name: string;

@@ -5,6 +5,7 @@
 //! interpolating strings into a local shell.
 
 mod error;
+pub mod garage;
 pub mod host;
 pub mod podman;
 pub mod setup;

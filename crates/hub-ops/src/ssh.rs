@@ -75,6 +75,18 @@ impl SshTarget {
         Ok(stdout)
     }
 
+    /// Runs a script with positional arguments and fails on a non-zero exit. Each argument is
+    /// quoted, so the script sees exactly the values given.
+    pub async fn run_script_with(&self, script: &str, args: &[&str], timeout: Duration) -> Result<String> {
+        let remote: Vec<&str> = ["sh", "-s", "--"].into_iter().chain(args.iter().copied()).collect();
+        let output = self.pipe_for(&remote, script, timeout).await?;
+        if !output.status.success() {
+            return Err(failed(&output));
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     /// Runs a remote command with `input` on its stdin and fails on a non-zero exit.
     pub async fn run_with_input(&self, remote_args: &[&str], input: &str) -> Result<String> {
         let output = self.pipe(remote_args, input).await?;
@@ -86,6 +98,10 @@ impl SshTarget {
     }
 
     async fn pipe(&self, remote_args: &[&str], input: &str) -> Result<std::process::Output> {
+        self.pipe_for(remote_args, input, TIMEOUT).await
+    }
+
+    async fn pipe_for(&self, remote_args: &[&str], input: &str, timeout: Duration) -> Result<std::process::Output> {
         let mut command = self.command(remote_args)?;
         command
             .stdin(Stdio::piped())
@@ -97,7 +113,7 @@ impl SshTarget {
         stdin.write_all(input.as_bytes()).await?;
         drop(stdin);
 
-        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+        let output = tokio::time::timeout(timeout, child.wait_with_output())
             .await
             .map_err(|_| OpsError::TimedOut { program: "ssh".into() })??;
 
