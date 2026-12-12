@@ -64,10 +64,21 @@ impl SshTarget {
 
     /// Pipes a script from this repository into `sh -s` on the server.
     pub async fn run_script(&self, script: &str) -> Result<String> {
+        self.run_script_with(script, &[], TIMEOUT).await
+    }
+
+    /// Like `run_script`, passing quoted positional arguments to the script.
+    pub async fn run_script_with(&self, script: &str, args: &[&str], timeout: Duration) -> Result<String> {
         self.validate()?;
 
+        let mut remote = String::from("sh -s --");
+        for arg in args {
+            remote.push(' ');
+            remote.push_str(&quote(arg));
+        }
+
         let mut command = self.base();
-        command.arg("--").arg("sh -s");
+        command.arg("--").arg(remote);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -78,7 +89,7 @@ impl SshTarget {
         stdin.write_all(script.as_bytes()).await?;
         drop(stdin);
 
-        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+        let output = tokio::time::timeout(timeout, child.wait_with_output())
             .await
             .map_err(|_| OpsError::TimedOut { program: "ssh".into() })??;
 

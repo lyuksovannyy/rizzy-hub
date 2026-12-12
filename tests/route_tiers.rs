@@ -11,6 +11,7 @@ const UNLOCKED: &[&str] = &[
     "/ai",
     "/settings",
     "/containers/local/anything/logs",
+    "/s3",
 ];
 const UNLOCKED_POSTS: &[&str] = &[
     "/servers",
@@ -18,6 +19,9 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/ai/container",
     "/passkeys/options",
     "/settings/totp",
+    "/s3",
+    "/s3/1/checks",
+    "/servers/1/s3",
 ];
 
 async fn user() -> laravel::Result<User> {

@@ -1,0 +1,195 @@
+import { Form, Link, router } from '@inertiajs/react';
+import { useState } from 'react';
+
+import Field from '@/components/Field';
+import AppLayout from '@/layouts/AppLayout';
+import type { S3Destination, Server } from '@/types';
+
+const dot: Record<string, string> = { ok: 'bg-emerald-500', failed: 'bg-red-500' };
+
+export default function S3Index({
+    destinations,
+    servers,
+    warnings,
+}: {
+    destinations: S3Destination[];
+    servers: Server[];
+    warnings: Record<number, string>;
+}) {
+    const [busy, setBusy] = useState<number | null>(null);
+    const options = { preserveScroll: true, onFinish: () => setBusy(null) };
+    const check = (d: S3Destination) => {
+        setBusy(d.id);
+        router.post(`/s3/${d.id}/checks`, {}, options);
+    };
+    const move = (d: S3Destination, direction: 'up' | 'down') =>
+        router.put(`/s3/${d.id}/priority`, { direction }, { preserveScroll: true });
+
+    return (
+        <AppLayout title="S3">
+            <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
+                <div className="space-y-3">
+                    <div>
+                        <h1 className="text-xl font-semibold">S3 destinations</h1>
+                        <p className="text-sm text-zinc-500">
+                            Backups go to every destination, top of the list first. Without one, backups stay off.
+                        </p>
+                    </div>
+                    {destinations.length === 0 && (
+                        <p className="card text-sm text-zinc-500">
+                            No destinations yet. Add an S3-compatible bucket, or install one on a server.
+                        </p>
+                    )}
+                    {destinations.length === 1 && (
+                        <p className="text-sm text-amber-300">
+                            One destination is one copy. Add a second one on another machine for a real backup.
+                        </p>
+                    )}
+                    {destinations.map((d, index) => (
+                        <div key={d.id} className="card space-y-2">
+                            <div className="flex items-center gap-3">
+                                <span className="w-5 text-center text-xs text-zinc-500">{index + 1}</span>
+                                <span className={`h-2 w-2 rounded-full ${dot[d.status] ?? 'bg-amber-500'}`} />
+                                <span className="font-medium">{d.name}</span>
+                                <span className="truncate text-sm text-zinc-500">
+                                    {d.endpoint}/{d.bucket}
+                                </span>
+                                <div className="ml-auto flex gap-1">
+                                    <button
+                                        className="btn-ghost px-2"
+                                        disabled={index === 0}
+                                        onClick={() => move(d, 'up')}
+                                        title="Higher priority"
+                                    >
+                                        ↑
+                                    </button>
+                                    <button
+                                        className="btn-ghost px-2"
+                                        disabled={index === destinations.length - 1}
+                                        onClick={() => move(d, 'down')}
+                                        title="Lower priority"
+                                    >
+                                        ↓
+                                    </button>
+                                    <button className="btn-ghost" disabled={busy !== null} onClick={() => check(d)}>
+                                        {busy === d.id ? 'Testing…' : 'Test'}
+                                    </button>
+                                    <Link href={`/s3/${d.id}/edit`} className="btn-ghost">
+                                        Edit
+                                    </Link>
+                                    <button
+                                        className="btn-danger"
+                                        onClick={() =>
+                                            window.confirm(
+                                                `Remove ${d.name} from the hub? The bucket and its data stay where they are.`,
+                                            ) && router.delete(`/s3/${d.id}`, { preserveScroll: true })
+                                        }
+                                    >
+                                        Remove
+                                    </button>
+                                </div>
+                            </div>
+                            {d.status === 'failed' && d.status_detail && (
+                                <p className="pl-8 text-xs text-red-300">{d.status_detail}</p>
+                            )}
+                            {warnings[d.id] && <p className="pl-8 text-xs text-amber-300">⚠ {warnings[d.id]}</p>}
+                        </div>
+                    ))}
+                </div>
+
+                <div className="space-y-6">
+                    <Form action="/s3" method="post" className="card space-y-3" resetOnSuccess>
+                        {({ errors, processing }) => (
+                            <>
+                                <h2 className="font-medium">Add a destination</h2>
+                                <p className="text-xs text-zinc-500">
+                                    Any S3-compatible service: AWS, Backblaze B2, Cloudflare R2, Garage, MinIO. The keys
+                                    need write and delete access to the bucket. The secret is stored encrypted.
+                                </p>
+                                <Field label="Name" name="name" placeholder="b2-offsite" error={errors.name} />
+                                <Field
+                                    label="Endpoint"
+                                    name="endpoint"
+                                    placeholder="https://s3.eu-central-003.backblazeb2.com"
+                                    error={errors.endpoint}
+                                />
+                                <div className="grid grid-cols-2 gap-2">
+                                    <Field label="Bucket" name="bucket" placeholder="backups" error={errors.bucket} />
+                                    <Field label="Region" name="region" placeholder="us-east-1" error={errors.region} />
+                                </div>
+                                <Field label="Access key" name="access_key" error={errors.access_key} />
+                                <Field
+                                    label="Secret key"
+                                    name="secret_key"
+                                    type="password"
+                                    autoComplete="off"
+                                    error={errors.secret_key}
+                                />
+                                <label className="flex items-center gap-2 text-sm text-zinc-400">
+                                    <input type="checkbox" name="path_style" value="1" defaultChecked />
+                                    Path-style URLs (leave on for self-hosted S3)
+                                </label>
+                                <button className="btn w-full" disabled={processing}>
+                                    Add
+                                </button>
+                            </>
+                        )}
+                    </Form>
+
+                    <InstallForm servers={servers} />
+                </div>
+            </div>
+        </AppLayout>
+    );
+}
+
+function InstallForm({ servers }: { servers: Server[] }) {
+    const [server, setServer] = useState<number | ''>(servers[0]?.id ?? '');
+
+    if (servers.length === 0) {
+        return (
+            <div className="card space-y-2 text-sm text-zinc-500">
+                <h2 className="font-medium text-zinc-200">Install S3 on a server</h2>
+                <p>
+                    <Link href="/servers" className="underline">
+                        Add a server
+                    </Link>{' '}
+                    first, then install Garage on it in one click.
+                </p>
+            </div>
+        );
+    }
+
+    return (
+        <Form action={`/servers/${server}/s3`} method="post" className="card space-y-3">
+            {({ errors, processing }) => (
+                <>
+                    <h2 className="font-medium">Install S3 on a server</h2>
+                    <p className="text-xs text-zinc-500">
+                        Runs a single-node Garage as a rootless Podman Quadlet for the server&apos;s SSH user, creates
+                        the bucket and keys, and adds it here. Its port is open to the server&apos;s network over plain
+                        HTTP, so use it on a LAN or a private network.
+                    </p>
+                    <label className="block">
+                        <span className="label">Server</span>
+                        <select className="input" value={server} onChange={(e) => setServer(Number(e.target.value))}>
+                            {servers.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                    {s.name} ({s.host})
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                        <Field label="Name" name="name" defaultValue="s3" error={errors.name} />
+                        <Field label="Port" name="port" type="number" defaultValue="3900" error={errors.port} />
+                        <Field label="Bucket" name="bucket" defaultValue="backups" error={errors.bucket} />
+                    </div>
+                    <button className="btn w-full" disabled={processing}>
+                        {processing ? 'Installing… (pulling the image can take a minute)' : 'Install Garage'}
+                    </button>
+                </>
+            )}
+        </Form>
+    );
+}
