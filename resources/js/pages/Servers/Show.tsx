@@ -29,7 +29,7 @@ export default function ServerShow({
     const run = (path: string) =>
         router.post(path, {}, { onStart: () => setBusy(true), onFinish: () => setBusy(false), preserveScroll: true });
     const needsSetup = preflight?.checks.some(
-        (c) => c.status !== 'ok' && ['linger', 'socket', 'quadlet'].includes(c.key),
+        (c) => c.status !== 'ok' && ['linger', 'socket', 'restart', 'quadlet'].includes(c.key),
     );
 
     return (
@@ -76,9 +76,9 @@ export default function ServerShow({
                     </div>
                 </div>
                 <p className="text-sm text-zinc-400">
-                    The check is read-only. Set up only enables the Podman socket, lingering and the Quadlet folder for
-                    this user. It never installs packages, touches sshd or firewalls, or uses sudo; anything that needs
-                    root shows the exact command for you to run.
+                    The check is read-only. Set up only enables the Podman socket, restart on boot, lingering and the
+                    Quadlet folder for this user. It never installs packages, touches sshd or firewalls, or uses sudo;
+                    anything that needs root shows the exact command for you to run.
                 </p>
                 {preflight ? (
                     <div className="space-y-2">

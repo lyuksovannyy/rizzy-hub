@@ -13,6 +13,8 @@ pub struct Deployment {
     #[default]
     pub status: String,
     pub log: Option<String>,
+    /// The hub process running it. A queued or running row from another process was cut off.
+    pub runner: Option<String>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
