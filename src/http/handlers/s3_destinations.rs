@@ -106,7 +106,10 @@ async fn server_at(endpoint: &str) -> laravel::Result<Option<u64>> {
         return Ok(None);
     };
 
-    let server = Server::query().filter(Server::host.eq(host)).first().await?;
+    let server = Server::query()
+        .filter(Server::host.eq(host) | Server::wg_address.eq(host))
+        .first()
+        .await?;
 
     Ok(server.map(|s| s.id))
 }

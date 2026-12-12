@@ -1,10 +1,13 @@
 #!/bin/sh
 # Installs one single-node Garage S3 server as a rootless Podman Quadlet for this user.
-# Arguments: name port bucket access_key secret_key rpc_secret image
+# Arguments: name port bind bucket access_key secret_key rpc_secret image
+# An empty bind publishes the port on every address.
 # Refuses to touch an instance that already exists, so its keys and data are never replaced.
 set -eu
 
-name=$1 port=$2 bucket=$3 access_key=$4 secret_key=$5 rpc_secret=$6 image=$7
+name=$1 port=$2 bind=$3 bucket=$4 access_key=$5 secret_key=$6 rpc_secret=$7 image=$8
+publish="$port:3900"
+[ -n "$bind" ] && publish="$bind:$publish"
 
 dir="$HOME/.local/share/rizzy-hub/s3/$name"
 unit="rizzy-s3-$name"
@@ -58,7 +61,7 @@ Description=Rizzy Hub S3 ($name)
 ContainerName=$unit
 Image=$image
 Exec=/garage server --single-node --default-bucket
-PublishPort=$port:3900
+PublishPort=$publish
 Volume=$dir/garage.toml:/etc/garage.toml:ro,Z
 Volume=$dir/meta:/var/lib/garage/meta:Z
 Volume=$dir/data:/var/lib/garage/data:Z
@@ -90,4 +93,4 @@ until podman exec "$unit" /garage bucket info "$bucket" >/dev/null 2>&1; do
     sleep 1
 done
 
-echo "s3: $unit is running on port $port with bucket $bucket"
+echo "s3: $unit is serving bucket $bucket on $publish"

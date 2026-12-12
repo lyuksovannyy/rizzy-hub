@@ -113,6 +113,7 @@ fn hint(key: &str, os_id: Option<&str>, user: &str) -> Option<String> {
         "user" => "Create a non-root user for containers and connect as that user.".into(),
         "linger" => "Click Set up, or run once: sudo loginctl enable-linger ".to_owned() + user,
         "socket" | "quadlet" => "Click Set up.".into(),
+        "wireguard" => "Click Connect WireGuard.".into(),
         _ => return None,
     };
 

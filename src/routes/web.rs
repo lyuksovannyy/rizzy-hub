@@ -4,8 +4,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, first_run, home,
-    panels, passkey_unlocks, passkeys, s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs,
-    server_checks, server_setups, servers, sessions, settings, totp, unlocks,
+    network_syncs, panels, passkey_unlocks, passkeys, s3_destination_checks, s3_destination_priorities,
+    s3_destinations, s3_installs, server_checks, server_gateways, server_setups, server_wireguards, servers, sessions,
+    settings, totp, unlocks,
 };
 use crate::http::middleware::require_unlock;
 
@@ -55,6 +56,7 @@ fn full_access(route: &mut Router) {
     route.get("/servers", servers::index);
     route.post("/servers", servers::store);
     route.get("/servers/{server}", servers::show);
+    route.put("/servers/{server}", servers::update);
     route.delete("/servers/{server}", servers::destroy);
     route.post("/servers/{server}/checks", server_checks::store);
     route.post("/servers/{server}/setups", server_setups::store);
@@ -67,6 +69,9 @@ fn full_access(route: &mut Router) {
     route.delete("/s3/{s3_destination}", s3_destinations::destroy);
     route.post("/s3/{s3_destination}/checks", s3_destination_checks::store);
     route.put("/s3/{s3_destination}/priority", s3_destination_priorities::update);
+    route.post("/servers/{server}/wireguard", server_wireguards::store);
+    route.put("/servers/{server}/gateway", server_gateways::update);
+    route.post("/network/syncs", network_syncs::store);
 
     route.get("/ai", agents::show);
     route.post("/ai/container", agent_containers::store);

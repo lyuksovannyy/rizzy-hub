@@ -58,7 +58,10 @@ impl S3Destination {
     pub fn is_on(&self, server: Option<&Server>) -> bool {
         match server {
             Some(server) => {
-                self.server_id == Some(server.id) || endpoint_host(&self.endpoint) == Some(server.host.as_str())
+                let host = endpoint_host(&self.endpoint);
+                self.server_id == Some(server.id)
+                    || host == Some(server.host.as_str())
+                    || (host.is_some() && host == server.wg_address.as_deref())
             }
             None => self.server_id.is_none() && self.is_loopback(),
         }

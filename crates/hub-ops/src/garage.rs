@@ -3,9 +3,8 @@
 //! Garage is used because it is a small, actively maintained, self-hosting-first S3 server;
 //! MinIO's community edition stopped shipping images and went into maintenance mode.
 
+use std::net::Ipv4Addr;
 use std::time::Duration;
-
-use rand::Rng;
 
 use crate::{OpsError, Result, SshTarget};
 
@@ -22,13 +21,15 @@ pub struct Garage {
     pub name: String,
     pub port: u16,
     pub bucket: String,
+    /// The only address the S3 port listens on, such as the server's WireGuard address...
+    pub bind: Option<Ipv4Addr>,
     pub access_key: String,
     pub secret_key: String,
     rpc_secret: String,
 }
 
 impl Garage {
-    pub fn new(name: &str, port: u16, bucket: &str) -> Result<Self> {
+    pub fn new(name: &str, port: u16, bucket: &str, bind: Option<Ipv4Addr>) -> Result<Self> {
         if !is_valid_instance_name(name) {
             return Err(OpsError::Invalid {
                 what: "S3 name",
@@ -52,6 +53,7 @@ impl Garage {
             name: name.into(),
             port,
             bucket: bucket.into(),
+            bind,
             access_key: format!("GK{}", hex(12)),
             secret_key: hex(32),
             rpc_secret: hex(32),
@@ -60,9 +62,11 @@ impl Garage {
 
     pub async fn install(&self, ssh: &SshTarget) -> Result<String> {
         let port = self.port.to_string();
+        let bind = self.bind.map(|ip| ip.to_string()).unwrap_or_default();
         let args = [
             self.name.as_str(),
             &port,
+            &bind,
             &self.bucket,
             &self.access_key,
             &self.secret_key,
@@ -93,10 +97,11 @@ pub fn is_valid_bucket(bucket: &str) -> bool {
         && !bucket.ends_with('-')
 }
 
-fn hex(bytes: usize) -> String {
-    let mut rng = rand::rng();
+fn hex(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
 
-    (0..bytes).map(|_| format!("{:02x}", rng.random::<u8>())).collect()
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -105,7 +110,7 @@ mod tests {
 
     #[test]
     fn credentials_match_garages_key_format() {
-        let garage = Garage::new("backups", 3900, "backups").unwrap();
+        let garage = Garage::new("backups", 3900, "backups", None).unwrap();
 
         assert!(garage.access_key.starts_with("GK"));
         assert_eq!(garage.access_key.len(), 26);
@@ -115,12 +120,12 @@ mod tests {
 
     #[test]
     fn names_that_could_escape_the_script_are_refused() {
-        assert!(Garage::new("s3-1", 3900, "backups").is_ok());
-        assert!(Garage::new("../x", 3900, "backups").is_err());
-        assert!(Garage::new("a b", 3900, "backups").is_err());
-        assert!(Garage::new("-x", 3900, "backups").is_err());
-        assert!(Garage::new("s3", 3900, "Backups").is_err());
-        assert!(Garage::new("s3", 3900, "b'; rm").is_err());
-        assert!(Garage::new("s3", 80, "backups").is_err());
+        assert!(Garage::new("s3-1", 3900, "backups", None).is_ok());
+        assert!(Garage::new("../x", 3900, "backups", None).is_err());
+        assert!(Garage::new("a b", 3900, "backups", None).is_err());
+        assert!(Garage::new("-x", 3900, "backups", None).is_err());
+        assert!(Garage::new("s3", 3900, "Backups", None).is_err());
+        assert!(Garage::new("s3", 3900, "b'; rm", None).is_err());
+        assert!(Garage::new("s3", 80, "backups", None).is_err());
     }
 }

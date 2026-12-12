@@ -211,3 +211,24 @@ async fn a_destination_on_a_managed_server_is_flagged(app: Application) -> larav
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_install_refuses_names_that_could_escape_the_script(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let server = create!(Server {
+        name: "nas",
+        host: "10.0.0.5",
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+
+    app.post(format!("/servers/{}/s3", server.id))
+        .with_cookies_from(&session)
+        .from("/s3")
+        .form([("name", "../x"), ("port", "80"), ("bucket", "b'; rm")])
+        .await
+        .assert_redirect_back_with_errors(&["name", "port", "bucket"]);
+
+    Ok(())
+}

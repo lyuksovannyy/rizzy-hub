@@ -167,8 +167,9 @@ function InstallForm({ servers }: { servers: Server[] }) {
                     <h2 className="font-medium">Install S3 on a server</h2>
                     <p className="text-xs text-zinc-500">
                         Runs a single-node Garage as a rootless Podman Quadlet for the server&apos;s SSH user, creates
-                        the bucket and keys, and adds it here. Its port is open to the server&apos;s network over plain
-                        HTTP, so use it on a LAN or a private network.
+                        the bucket and keys, and adds it here. It listens only on the server&apos;s WireGuard address,
+                        so the connection test only passes if the hub&apos;s own machine is in the WireGuard network
+                        too.
                     </p>
                     <label className="block">
                         <span className="label">Server</span>

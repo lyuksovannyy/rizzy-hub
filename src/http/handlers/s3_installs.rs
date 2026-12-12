@@ -19,10 +19,14 @@ pub struct NewInstall {
     pub bucket: String,
 }
 
-/// Installs a single-node Garage S3 on the server and adds it as the last destination.
+/// Installs a single-node Garage S3 on the server and adds it as the last destination. It
+/// listens on the server's WireGuard address only, so it is never exposed on the server's LAN
+/// or the internet.
 pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInstall>) -> laravel::Result<Redirect> {
     let port = u16::try_from(form.port).map_err(|_| laravel::abort(422))?;
-    let garage = Garage::new(&form.name, port, &form.bucket).map_err(|error| laravel::Error::msg(error.to_string()))?;
+    let bind = server.wireguard_ip();
+    let garage =
+        Garage::new(&form.name, port, &form.bucket, bind).map_err(|error| laravel::Error::msg(error.to_string()))?;
 
     if let Err(error) = garage.install(&server.ssh(&hub)).await {
         inertia::flash("error", error.to_string())?;
@@ -35,7 +39,7 @@ pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInst
         .map_or(0, |last| last.priority + 1);
     let destination = create!(S3Destination {
         name: format!("{} on {}", garage.name, server.name),
-        endpoint: format!("http://{}:{}", endpoint_host_literal(&server.host), garage.port),
+        endpoint: format!("http://{}:{}", endpoint_host(&server, bind), garage.port),
         region: garage::REGION,
         bucket: &garage.bucket,
         access_key: &garage.access_key,
@@ -51,10 +55,10 @@ pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInst
     Ok(redirect!(s3_destinations::index))
 }
 
-fn endpoint_host_literal(host: &str) -> String {
-    if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_owned()
+fn endpoint_host(server: &Server, bind: Option<std::net::Ipv4Addr>) -> String {
+    match bind {
+        Some(ip) => ip.to_string(),
+        None if server.host.contains(':') => format!("[{}]", server.host),
+        None => server.host.clone(),
     }
 }
