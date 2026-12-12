@@ -1,4 +1,5 @@
 use app::models::{Deployment, Project, Server, Service, User};
+use app::support::deploys;
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -118,7 +119,8 @@ async fn a_second_deploy_waits_for_the_first(app: Application) -> laravel::Resul
     let service = service(&project).await?;
     create!(Deployment {
         service: &service,
-        status: "running"
+        status: "running",
+        runner: deploys::runner(),
     })
     .await?;
 
@@ -133,6 +135,37 @@ async fn a_second_deploy_waits_for_the_first(app: Application) -> laravel::Resul
         .count()
         .await?;
     assert_eq!(count, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_cut_off_by_a_hub_restart_stops_blocking(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project).await?;
+    let orphan = create!(Deployment {
+        service: &service,
+        status: "running",
+        runner: "an-earlier-hub",
+    })
+    .await?;
+
+    app.post(format!("/services/{}/deployments", service.id))
+        .with_cookies_from(&session)
+        .from(&format!("/services/{}", service.id))
+        .await
+        .assert_redirect();
+
+    let orphan = Deployment::find_or_fail(orphan.id).await?;
+    assert_eq!(orphan.status, "failed");
+    assert!(orphan.log.unwrap_or_default().contains("hub restarted"));
+    assert!(orphan.finished_at.is_some());
+    let count = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .count()
+        .await?;
+    assert_eq!(count, 2);
 
     Ok(())
 }
