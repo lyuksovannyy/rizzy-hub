@@ -1,0 +1,87 @@
+# Rizzy Hub
+
+A self-hosted personal hub: a browser startpage, your AI agents, and a small Podman control plane, behind one login and a second "unlock" step.
+
+> Prototype. Built on [Laravel for Rust](https://laravel.com/rust) `0.3.0`, which is a public beta. The version is pinned exactly in `Cargo.toml` on purpose.
+
+## What it does
+
+| Tier | How you get there | What you get |
+| --- | --- | --- |
+| Startpage | Log in once (the session lasts 30 days) | Search box, bookmarks, services found from container labels, this machine's load, memory and disk, remote server status, embedded Grafana panels |
+| Full access | Unlock with your password, an authenticator code, or a passkey | Containers (local and remote) with logs and start/stop/restart, servers with auto setup, your T3 Code AI workspace, settings and accounts |
+
+Full access locks again after **1 hour without activity**, after **12 hours** at most, when you click **Lock now**, or when the browser drops the session-only unlock cookie. Browsers that restore sessions keep that cookie, so the idle timer is the real guarantee. An amber bar across the top shows when you're unlocked.
+
+### Services on the startpage
+
+Any container with a `rizzy.url` label shows up as a tile on the startpage. Homepage's labels work too.
+
+```sh
+podman run -d --label rizzy.url=http://grafana.lan:3000 --label rizzy.name=Grafana --label rizzy.group=Monitoring docker.io/grafana/grafana
+```
+
+### Remote servers
+
+There is one connection method: SSH, as a non-root user that runs rootless Podman. LAN, Tailscale and WireGuard are just the network you choose. Each server's address is stored once, on the server record, and everything else refers to the server. When you move a server onto a WireGuard address later, you change it in one place.
+
+1. **Servers → Add**. The hub creates an ed25519 key just for that server.
+2. Run the one-line command it shows on the server, to add the key to `authorized_keys`.
+3. **Check server** runs a read-only preflight over SSH (`crates/hub-ops/scripts/preflight.sh`). It checks the OS, the user, Podman, subuid/subgid, linger, the Podman socket and the Quadlet folder.
+4. **Set up** runs `crates/hub-ops/scripts/setup.sh`. It's idempotent and unprivileged: it enables linger, `podman.socket` and the Quadlet folder for that user. It never installs packages, uses sudo, or touches sshd or firewalls. Anything that needs root comes back as the exact command for you to run.
+
+The host key is pinned on first connect (`StrictHostKeyChecking=accept-new`), and a changed key is refused.
+
+### AI
+
+**AI → Create and start** runs a `rizzy-t3-<account>` container with [T3 Code](https://github.com/pingdotgg/t3code), Claude Code and Codex inside. You sign in to Claude or ChatGPT there yourself, so the hub never sees vendor tokens. The container gets its own volumes. It gets no Podman socket and no host folders. Its port is published on `HUB_T3_BIND` (`127.0.0.1` by default). The page embeds it with the account's own token.
+
+## Run it for development (Podman)
+
+```sh
+scripts/dev.sh        # builds the Debian dev image, starts MariaDB + the app in a pod
+scripts/dev.sh down   # removes the pod; the database volume stays
+```
+
+The dev image has Rust, Node and [Blaze](https://github.com/indexable-inc/blaze). `npm run dev` rebuilds through `blaze run` when Blaze is installed, and falls back to `cargo run` otherwise. Set `RIZZY_NO_BLAZE=1` to force Cargo. Open http://localhost:8000. The first-run **setup code** is printed in the app's log.
+
+Without containers: install Rust 1.99+ and Node 22, then `cp .env.example .env`, `npm ci`, `cargo run -- key:generate`, `cargo run -- migrate`, `npm run dev`. To skip MariaDB, set `DB_CONNECTION=sqlite` and `DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc`.
+
+## Run it in production (Podman + Quadlet)
+
+```sh
+podman build -t rizzy-hub .
+mkdir -p ~/.config/containers/systemd ~/.config/rizzy-hub
+cp deploy/quadlet/* ~/.config/containers/systemd/
+# ~/.config/rizzy-hub/mariadb.env: MARIADB_DATABASE, MARIADB_USER, MARIADB_PASSWORD, MARIADB_RANDOM_ROOT_PASSWORD=1
+# ~/.config/rizzy-hub/hub.env: APP_KEY, APP_URL, DB_CONNECTION=mariadb, DATABASE_URL=mariadb://user:pass@rizzy-mariadb:3306/db
+systemctl --user enable --now podman.socket
+systemctl --user daemon-reload && systemctl --user start rizzy-hub
+loginctl enable-linger "$USER"
+```
+
+The hub listens on `127.0.0.1:8000`. Reach it over Tailscale, WireGuard or a reverse proxy with HTTPS. Passkeys need HTTPS (or `localhost`), and `APP_URL` must be the address your browser uses. Don't expose it to the open internet.
+
+## Settings (`.env`)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HUB_UNLOCK_IDLE_MINUTES` | `60` | Idle time before full access locks |
+| `HUB_UNLOCK_MAX_HOURS` | `12` | Hard cap on one unlock |
+| `HUB_DATA_DIR` | `storage/app/private` | SSH keys and `known_hosts` for remote servers |
+| `HUB_T3_IMAGE` / `HUB_T3_VERSION` | `node:22-bookworm` / `0.1.16` | T3 Code container image and pinned `t3` version |
+| `HUB_T3_PORT_BASE` / `HUB_T3_BIND` / `HUB_T3_PUBLIC_HOST` | `3780` / `127.0.0.1` / APP_URL's host | Where each account's T3 Code listens and how browsers reach it |
+
+## Layout
+
+- `src/`: the Laravel for Rust app (routes, handlers, models, the unlock middleware in `src/http/middleware/unlock_gate.rs`, unlock logic in `src/support/unlock.rs`).
+- `crates/hub-ops/`: Podman, SSH, host stats and the setup scripts. It does **not** depend on the framework, so a breaking beta release can't reach it. Commands are spawned with argument vectors. Container names are checked against Podman's character set before they're passed to a remote shell, and every remote argument is single-quoted.
+- `resources/js/`: Inertia + React + Tailwind pages.
+- `tests/`: route-tier walk (a login alone never reaches full access), unlock expiry, forged unlock cookie, bookmark ownership.
+
+## Known gaps (on purpose, for now)
+
+- No deploys (Quadlet from git), secrets editor, web terminal or ops MCP server yet.
+- Remote container logs and actions work. Remote services aren't on the startpage yet.
+- Every account is an equal workspace with full access. That makes accounts a convenience, not a security boundary.
+- SSH keys sit unencrypted on disk under `HUB_DATA_DIR` (mode 600).

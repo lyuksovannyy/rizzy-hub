@@ -1,0 +1,76 @@
+//! Every page belongs to exactly one tier. A route added to the wrong group fails here.
+
+use app::models::User;
+use laravel::model::create;
+use laravel::testing::prelude::*;
+
+const SIGNED_IN: &[&str] = &["/", "/unlock"];
+const UNLOCKED: &[&str] = &[
+    "/containers",
+    "/servers",
+    "/ai",
+    "/settings",
+    "/containers/local/anything/logs",
+];
+const UNLOCKED_POSTS: &[&str] = &[
+    "/servers",
+    "/accounts",
+    "/ai/container",
+    "/passkeys/options",
+    "/settings/totp",
+];
+
+async fn user() -> laravel::Result<User> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await
+}
+
+#[laravel::test]
+async fn guests_are_sent_to_login(app: Application) -> laravel::Result<()> {
+    user().await?;
+
+    for path in SIGNED_IN.iter().chain(UNLOCKED) {
+        app.get(path).await.assert_redirect_to("/login");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_fresh_install_asks_for_the_first_account(app: Application) {
+    app.get("/login").await.assert_redirect_to("/setup");
+    app.get("/setup").await.assert_ok();
+}
+
+#[laravel::test]
+async fn setup_is_closed_once_an_account_exists(app: Application) -> laravel::Result<()> {
+    user().await?;
+
+    app.get("/setup").await.assert_redirect_to("/login");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_login_alone_never_reaches_full_access(app: Application) -> laravel::Result<()> {
+    let user = user().await?;
+
+    app.get("/unlock").acting_as(&user).await.assert_ok();
+    for path in UNLOCKED {
+        app.get(path).acting_as(&user).await.assert_redirect_to("/unlock");
+    }
+    for path in UNLOCKED_POSTS {
+        app.post(path).acting_as(&user).await.assert_redirect_to("/unlock");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_api_reports_versions(app: Application) {
+    app.get("/api/version").await.assert_ok();
+}

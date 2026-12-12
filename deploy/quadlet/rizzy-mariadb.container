@@ -1,0 +1,15 @@
+[Unit]
+Description=Rizzy Hub database (MariaDB)
+
+[Container]
+ContainerName=rizzy-mariadb
+Image=docker.io/library/mariadb:11
+Network=rizzy.network
+Volume=rizzy-mariadb:/var/lib/mysql
+EnvironmentFile=%h/.config/rizzy-hub/mariadb.env
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

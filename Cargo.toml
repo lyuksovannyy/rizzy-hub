@@ -1,0 +1,36 @@
+[workspace]
+members = [".", "crates/hub-ops"]
+
+[package]
+name = "rizzy-hub"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT"
+
+# Keep `app` as the library name when renaming the package.
+[lib]
+name = "app"
+
+[dependencies]
+# Pinned exactly: Laravel for Rust is a 0.x beta and minor releases may break APIs...
+laravel-rust = { version = "=0.3.0", features = ["database-mysql", "database-sqlite"] }
+hub-ops = { path = "crates/hub-ops" }
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process"] }
+tracing = "0.1"
+rand = "0.9"
+totp-rs = { version = "6", features = ["gen_secret", "otpauth", "qr"] }
+webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
+url = "2"
+
+# Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -1,0 +1,66 @@
+#!/bin/sh
+# Rizzy Hub preflight. Read-only: it inspects the server and changes nothing.
+# Output: one line per check, "check<TAB>key<TAB>ok|warn|fail<TAB>detail".
+set -u
+
+say() { printf 'check\t%s\t%s\t%s\n' "$1" "$2" "$3"; }
+info() { printf 'info\t%s\t%s\n' "$1" "$2"; }
+
+USER_NAME=$(id -un)
+USER_ID=$(id -u)
+info user "$USER_NAME"
+info uid "$USER_ID"
+info hostname "$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null)"
+
+if [ -r /etc/os-release ]; then
+    . /etc/os-release
+    info os_id "${ID:-unknown}"
+    case "${ID:-} ${ID_LIKE:-}" in
+        *debian*|*ubuntu*|*fedora*|*rhel*|*centos*|*arch*|*suse*|*alpine*)
+            say os ok "${PRETTY_NAME:-$ID}" ;;
+        *)
+            say os warn "${PRETTY_NAME:-unknown} is untested" ;;
+    esac
+else
+    say os fail "no /etc/os-release"
+fi
+
+if [ "$USER_ID" = "0" ]; then
+    say user warn "connected as root; use a dedicated non-root user for rootless Podman"
+else
+    say user ok "$USER_NAME (uid $USER_ID)"
+fi
+
+if command -v podman >/dev/null 2>&1; then
+    say podman ok "$(podman --version 2>/dev/null)"
+else
+    say podman fail "Podman is not installed"
+fi
+
+if grep -q "^$USER_NAME:" /etc/subuid 2>/dev/null && grep -q "^$USER_NAME:" /etc/subgid 2>/dev/null; then
+    say subids ok "subuid and subgid ranges present"
+else
+    say subids fail "no /etc/subuid or /etc/subgid entry for $USER_NAME"
+fi
+
+if command -v loginctl >/dev/null 2>&1; then
+    if [ "$(loginctl show-user "$USER_NAME" --property=Linger --value 2>/dev/null)" = "yes" ]; then
+        say linger ok "services survive logout and reboot"
+    else
+        say linger warn "linger is off; user services stop when you log out"
+    fi
+else
+    say linger warn "no loginctl (systemd); containers will not restart on boot"
+fi
+
+if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active podman.socket >/dev/null 2>&1; then
+    say socket ok "podman.socket is active"
+else
+    say socket warn "podman.socket is not active"
+fi
+
+if [ -d "$HOME/.config/containers/systemd" ]; then
+    say quadlet ok "$HOME/.config/containers/systemd"
+else
+    say quadlet warn "Quadlet directory is missing"
+fi

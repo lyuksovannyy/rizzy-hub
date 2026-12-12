@@ -1,0 +1,22 @@
+[Unit]
+Description=Rizzy Hub
+Requires=rizzy-mariadb.service
+After=rizzy-mariadb.service
+
+[Container]
+ContainerName=rizzy-hub
+Image=localhost/rizzy-hub:latest
+Network=rizzy.network
+# Bound to localhost: reach it through Tailscale, WireGuard or a reverse proxy, never the open internet...
+PublishPort=127.0.0.1:8000:8000
+Volume=rizzy-hub-storage:/app/storage
+# The hub drives this user's rootless Podman. Agent containers it starts never get this socket...
+Volume=%t/podman/podman.sock:/run/podman/podman.sock
+EnvironmentFile=%h/.config/rizzy-hub/hub.env
+SecurityLabelDisable=true
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

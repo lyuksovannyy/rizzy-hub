@@ -1,0 +1,344 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+
+use crate::{OpsError, Result, Target, is_valid_name};
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A Podman client for one machine. Locally it runs the `podman` binary; remotely it runs the
+/// same binary on the server over SSH.
+#[derive(Debug, Clone)]
+pub struct Podman {
+    target: Target,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Container {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub labels: BTreeMap<String, String>,
+    pub ports: Vec<String>,
+}
+
+impl Container {
+    pub fn is_running(&self) -> bool {
+        self.state == "running"
+    }
+
+    /// A container that advertises a web address, through Rizzy's own labels or Homepage's...
+    pub fn service(&self) -> Option<Service> {
+        let url = self.label(&["rizzy.url", "homepage.href"])?;
+
+        Some(Service {
+            name: self
+                .label(&["rizzy.name", "homepage.name"])
+                .unwrap_or(&self.name)
+                .to_owned(),
+            url: url.to_owned(),
+            group: self
+                .label(&["rizzy.group", "homepage.group"])
+                .unwrap_or("Services")
+                .to_owned(),
+            icon: self.label(&["rizzy.icon", "homepage.icon"]).map(str::to_owned),
+            running: self.is_running(),
+        })
+    }
+
+    fn label(&self, keys: &[&str]) -> Option<&str> {
+        keys.iter()
+            .find_map(|key| self.labels.get(*key))
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Service {
+    pub name: String,
+    pub url: String,
+    pub group: String,
+    pub icon: Option<String>,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Start,
+    Stop,
+    Restart,
+    Remove,
+}
+
+impl Action {
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Action::Start => &["start"],
+            Action::Stop => &["stop"],
+            Action::Restart => &["restart"],
+            Action::Remove => &["rm", "--force"],
+        }
+    }
+}
+
+/// What `podman run` needs to start a long-lived container.
+#[derive(Debug, Clone, Default)]
+pub struct RunSpec {
+    pub name: String,
+    pub image: String,
+    pub publish: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub volumes: Vec<String>,
+    pub labels: Vec<(String, String)>,
+    pub workdir: Option<String>,
+    pub command: Vec<String>,
+}
+
+impl Podman {
+    pub fn new(target: Target) -> Self {
+        Self { target }
+    }
+
+    pub fn local() -> Self {
+        Self::new(Target::Local)
+    }
+
+    pub async fn version(&self) -> Result<String> {
+        let out = self.run(&["version", "--format", "{{.Client.Version}}"]).await?;
+
+        Ok(out.trim().to_owned())
+    }
+
+    pub async fn containers(&self) -> Result<Vec<Container>> {
+        let out = self.run(&["ps", "--all", "--format", "json"]).await?;
+
+        parse_containers(&out)
+    }
+
+    pub async fn logs(&self, name: &str, tail: u32) -> Result<String> {
+        check_name(name)?;
+        let tail = tail.to_string();
+
+        self.run_merged(&["logs", "--timestamps", "--tail", &tail, name]).await
+    }
+
+    pub async fn act(&self, name: &str, action: Action) -> Result<()> {
+        check_name(name)?;
+        let mut args = action.args().to_vec();
+        args.push(name);
+
+        self.run(&args).await.map(drop)
+    }
+
+    pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
+        check_name(&spec.name)?;
+
+        let mut args: Vec<String> = ["run", "--detach", "--replace", "--restart", "unless-stopped", "--name"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        args.push(spec.name.clone());
+        for port in &spec.publish {
+            args.extend(["--publish".into(), port.clone()]);
+        }
+        for (key, value) in &spec.env {
+            args.extend(["--env".into(), format!("{key}={value}")]);
+        }
+        for volume in &spec.volumes {
+            args.extend(["--volume".into(), volume.clone()]);
+        }
+        for (key, value) in &spec.labels {
+            args.extend(["--label".into(), format!("{key}={value}")]);
+        }
+        if let Some(workdir) = &spec.workdir {
+            args.extend(["--workdir".into(), workdir.clone()]);
+        }
+        args.push(spec.image.clone());
+        args.extend(spec.command.iter().cloned());
+
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.run(&refs).await?;
+
+        Ok(out.trim().to_owned())
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<String> {
+        let output = self.exec(args).await?;
+
+        if !output.status.success() {
+            return Err(OpsError::Failed {
+                program: "podman".into(),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    async fn run_merged(&self, args: &[&str]) -> Result<String> {
+        let output = self.exec(args).await?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+
+        if !output.status.success() {
+            return Err(OpsError::Failed {
+                program: "podman".into(),
+                stderr: text.trim().to_owned(),
+            });
+        }
+
+        Ok(text)
+    }
+
+    async fn exec(&self, args: &[&str]) -> Result<std::process::Output> {
+        let mut command = match &self.target {
+            Target::Local => {
+                let mut command = Command::new("podman");
+                command.args(args).kill_on_drop(true);
+                command
+            }
+            Target::Remote(ssh) => {
+                let mut remote = vec!["podman"];
+                remote.extend_from_slice(args);
+                ssh.command(&remote)?
+            }
+        };
+
+        let program = if matches!(self.target, Target::Local) {
+            "podman"
+        } else {
+            "ssh"
+        };
+
+        tokio::time::timeout(TIMEOUT, command.output())
+            .await
+            .map_err(|_| OpsError::TimedOut {
+                program: program.into(),
+            })?
+            .map_err(|source| OpsError::Spawn {
+                program: program.into(),
+                source,
+            })
+    }
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if is_valid_name(name) {
+        Ok(())
+    } else {
+        Err(OpsError::Invalid {
+            what: "container name",
+            value: name.to_owned(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RawContainer {
+    id: String,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    image: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    labels: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    ports: Option<Vec<RawPort>>,
+}
+
+#[derive(Deserialize)]
+struct RawPort {
+    #[serde(default)]
+    host_ip: String,
+    #[serde(default)]
+    host_port: u16,
+    #[serde(default)]
+    container_port: u16,
+    #[serde(default)]
+    protocol: String,
+}
+
+fn parse_containers(json: &str) -> Result<Vec<Container>> {
+    if json.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let raw: Vec<RawContainer> = serde_json::from_str(json).map_err(|error| OpsError::Parse {
+        program: "podman ps".into(),
+        message: error.to_string(),
+    })?;
+
+    Ok(raw
+        .into_iter()
+        .map(|c| Container {
+            name: c
+                .names
+                .first()
+                .cloned()
+                .unwrap_or_else(|| c.id.chars().take(12).collect()),
+            id: c.id,
+            image: c.image,
+            state: c.state,
+            status: c.status,
+            labels: c.labels.unwrap_or_default(),
+            ports: c
+                .ports
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| {
+                    let ip = if p.host_ip.is_empty() { "0.0.0.0" } else { &p.host_ip };
+                    format!("{ip}:{}->{}/{}", p.host_port, p.container_port, p.protocol)
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PS: &str = r#"[
+      {"Id":"abc123","Names":["grafana"],"Image":"docker.io/grafana/grafana:latest","State":"running",
+       "Status":"Up 2 hours","Labels":{"rizzy.url":"http://grafana.lan","rizzy.name":"Grafana"},
+       "Ports":[{"host_ip":"","container_port":3000,"host_port":3000,"range":1,"protocol":"tcp"}]},
+      {"Id":"def456","Names":["db"],"Image":"postgres","State":"exited","Status":"Exited (0)","Labels":null,"Ports":null}
+    ]"#;
+
+    #[test]
+    fn parses_podman_ps_json() {
+        let containers = parse_containers(PS).unwrap();
+
+        assert_eq!(containers.len(), 2);
+        assert_eq!(containers[0].name, "grafana");
+        assert!(containers[0].is_running());
+        assert_eq!(containers[0].ports, vec!["0.0.0.0:3000->3000/tcp"]);
+        assert!(containers[1].labels.is_empty());
+    }
+
+    #[test]
+    fn labelled_containers_become_services() {
+        let containers = parse_containers(PS).unwrap();
+        let service = containers[0].service().unwrap();
+
+        assert_eq!(service.name, "Grafana");
+        assert_eq!(service.url, "http://grafana.lan");
+        assert!(containers[1].service().is_none());
+    }
+
+    #[test]
+    fn empty_output_means_no_containers() {
+        assert!(parse_containers("").unwrap().is_empty());
+    }
+}
