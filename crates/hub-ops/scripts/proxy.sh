@@ -125,6 +125,7 @@ Image=$dns_image
 Network=host
 Volume=$dns_dir/Corefile:/etc/coredns/Corefile:ro,Z
 Volume=$dns_dir/zone:/etc/coredns/zone:ro,Z
+User=0
 Exec=-conf /etc/coredns/Corefile
 Label=rizzy.managed=dns
 
