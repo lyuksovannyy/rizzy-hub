@@ -1,4 +1,4 @@
-import StatusDot from '@/components/StatusDot';
+import StatusDot, { statusLabel } from '@/components/StatusDot';
 import type { DumpBackup } from '@/types';
 import Time from '@/components/ui/Time';
 
@@ -11,6 +11,17 @@ export function humanSize(bytes: number): string {
         unit += 1;
     }
     return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+/** The last non-empty log line, which is where a failed job says why. */
+export function lastLine(log: string | null): string | null {
+    return (
+        log
+            ?.split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .at(-1) ?? null
+    );
 }
 
 export default function DumpBackupList({
@@ -30,6 +41,11 @@ export default function DumpBackupList({
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
                         <Time value={backup.created_at} className="text-fg" />
                         <span className="text-fg-subtle">{backup.trigger}</span>
+                        {backup.status !== 'succeeded' && (
+                            <span className={backup.status === 'failed' ? 'text-danger' : 'text-fg-muted'}>
+                                {statusLabel(backup.status)}
+                            </span>
+                        )}
                         {backup.size_bytes > 0 && (
                             <span className="text-fg-subtle">{humanSize(backup.size_bytes)}</span>
                         )}
@@ -37,6 +53,9 @@ export default function DumpBackupList({
                             {backup.stored_on?.split('\n').join(', ')}
                         </span>
                     </summary>
+                    {backup.status === 'failed' && lastLine(backup.log) && (
+                        <p className="mt-1 text-xs break-all text-danger">{lastLine(backup.log)}</p>
+                    )}
                     <div className="mt-2 space-y-2">
                         <p className="font-mono text-xs break-all text-fg-subtle">{backup.key}</p>
                         {action && backup.status === 'succeeded' && action(backup)}

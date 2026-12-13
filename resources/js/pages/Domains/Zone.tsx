@@ -1,6 +1,8 @@
-import { Link, router } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 
+import PageHeader from '@/components/ui/PageHeader';
+import { statusLabel } from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsRecord, DnsZone, ManagedDnsRecord } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -125,14 +127,12 @@ export default function DomainsZone(props: Props) {
 
     return (
         <AppLayout title={zoneName} wide>
-            <div className="flex items-center gap-3">
-                <Link href="/domains" className="text-sm text-fg-muted hover:text-fg">
-                    ← Domains
-                </Link>
-                <h1 className="text-xl font-semibold">{zoneName}</h1>
-                <span className="text-sm text-fg-subtle">{provider.name}</span>
-                {zone && <span className="ml-auto text-xs text-fg-subtle">{zone.status}</span>}
-            </div>
+            <PageHeader
+                back={{ href: '/domains', label: 'Domains' }}
+                icon="domains"
+                title={zoneName}
+                description={zone ? `${provider.name} · ${statusLabel(zone.status)}` : provider.name}
+            />
 
             {error && <p className="error">{error}</p>}
 
@@ -146,6 +146,11 @@ export default function DomainsZone(props: Props) {
                                 className="input"
                                 value={draft.type}
                                 disabled={editing !== null}
+                                title={
+                                    editing !== null
+                                        ? 'A record keeps its type. Delete it and add a new one to change it.'
+                                        : undefined
+                                }
                                 onChange={(e) => set('type', e.target.value)}
                             >
                                 {editable_types.map((type) => (
@@ -179,6 +184,7 @@ export default function DomainsZone(props: Props) {
                                 className="input"
                                 value={draft.ttl}
                                 disabled={canProxy && draft.proxied}
+                                title={canProxy && draft.proxied ? 'Proxied records always use Auto TTL.' : undefined}
                                 onChange={(e) => set('ttl', Number(e.target.value))}
                             >
                                 {ttls.map(([value, label]) => (
@@ -190,6 +196,9 @@ export default function DomainsZone(props: Props) {
                                     <option value={draft.ttl}>{draft.ttl}s</option>
                                 )}
                             </select>
+                            {canProxy && draft.proxied && (
+                                <p className="mt-1 text-xs text-fg-subtle">Auto while proxied.</p>
+                            )}
                             {errors.ttl && <p className="error">{errors.ttl}</p>}
                         </label>
                         <div className="flex items-end">
@@ -269,7 +278,10 @@ export default function DomainsZone(props: Props) {
                                     <tr key={record.id} className={editing === record.id ? 'bg-surface-2/50' : ''}>
                                         <td className="px-4 py-2 font-mono text-xs">{record.type}</td>
                                         <td className="px-4 py-2">{relative(record.name, zoneName)}</td>
-                                        <td className="max-w-md truncate px-4 py-2 font-mono text-xs text-fg">
+                                        <td
+                                            className="max-w-md truncate px-4 py-2 font-mono text-xs text-fg"
+                                            title={record.content}
+                                        >
                                             {record.type === 'MX' && record.priority !== null && `${record.priority} `}
                                             {record.type === 'SRV' &&
                                                 record.data?.priority !== undefined &&
@@ -280,8 +292,15 @@ export default function DomainsZone(props: Props) {
                                             {record.proxiable ? (
                                                 <button
                                                     disabled={!!owner}
+                                                    title={
+                                                        owner
+                                                            ? `Managed by ${owner}, change it there.`
+                                                            : record.proxied
+                                                              ? 'Switch to DNS only'
+                                                              : 'Proxy through Cloudflare'
+                                                    }
                                                     onClick={() => toggleProxy(record)}
-                                                    className={`rounded-full px-2 py-0.5 text-xs ${
+                                                    className={`tap rounded-full px-2 py-0.5 text-xs ${
                                                         record.proxied
                                                             ? 'bg-orange-500/20 text-orange-300'
                                                             : 'bg-surface-2 text-fg-muted'
@@ -303,7 +322,7 @@ export default function DomainsZone(props: Props) {
                                                 <span className="flex justify-end gap-3 text-xs">
                                                     {editable && (
                                                         <button
-                                                            className="text-fg-muted hover:text-fg"
+                                                            className="tap px-1 text-fg-muted hover:text-fg"
                                                             onClick={() => {
                                                                 setEditing(record.id);
                                                                 setErrors({});
@@ -314,7 +333,7 @@ export default function DomainsZone(props: Props) {
                                                         </button>
                                                     )}
                                                     <button
-                                                        className="text-fg-subtle hover:text-danger"
+                                                        className="tap px-1 text-fg-subtle hover:text-danger"
                                                         onClick={() => remove(record)}
                                                     >
                                                         Delete

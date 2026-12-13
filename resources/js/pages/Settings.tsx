@@ -62,7 +62,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                                 href={`/passkeys/${passkey.uuid}`}
                                 method="delete"
                                 as="button"
-                                className="ml-auto text-xs text-danger"
+                                className="tap ml-auto text-xs text-danger"
                             >
                                 remove
                             </Link>

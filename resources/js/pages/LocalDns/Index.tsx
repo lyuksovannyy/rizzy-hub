@@ -1,6 +1,7 @@
 import { Form, Link } from '@inertiajs/react';
 
 import Field from '@/components/Field';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 
 interface DnsServer {
@@ -26,16 +27,19 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
 
     return (
         <AppLayout title="Local DNS">
-            <div className="flex flex-wrap items-center gap-3">
-                <h1 className="text-xl font-semibold">Local DNS</h1>
-                <span className="text-sm text-fg-subtle">
-                    The hub&apos;s own DNS server for .lan, .home and .internal names. Public records live under{' '}
-                    <Link href="/domains" className="underline">
-                        Domains
-                    </Link>
-                    .
-                </span>
-            </div>
+            <PageHeader
+                icon="localDns"
+                title="Local DNS"
+                description={
+                    <>
+                        The hub&apos;s own DNS server for .lan, .home and .internal names. Public records live under{' '}
+                        <Link href="/domains" className="underline">
+                            Domains
+                        </Link>
+                        .
+                    </>
+                }
+            />
 
             <section className="card space-y-2 text-sm text-fg-muted">
                 <p>

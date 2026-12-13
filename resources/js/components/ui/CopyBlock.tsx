@@ -37,7 +37,7 @@ export default function CopyBlock({ text, className = '' }: { text: string; clas
                 onClick={copy}
                 aria-label={copied ? 'Copied' : 'Copy'}
                 title={copied ? 'Copied' : 'Copy'}
-                className="absolute top-1.5 right-1.5 rounded-md p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
+                className="tap absolute top-1.5 right-1.5 justify-center p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
             >
                 <Icon name={copied ? 'check' : 'copy'} />
             </button>

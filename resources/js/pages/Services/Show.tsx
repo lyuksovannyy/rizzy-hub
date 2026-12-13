@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import GitSourceFields from '@/components/GitSourceFields';
 import BackupScheduleForm from '@/components/BackupScheduleForm';
-import StatusDot from '@/components/StatusDot';
+import StatusDot, { statusLabel } from '@/components/StatusDot';
 import CodeEditor from '@/components/ui/CodeEditor';
 import AppLayout from '@/layouts/AppLayout';
 import { reachFor } from '@/lib/reach';
@@ -21,6 +21,9 @@ import type {
 } from '@/types';
 import { confirm } from '@/lib/confirm';
 import ConfirmForm from '@/components/ConfirmForm';
+import Button from '@/components/ui/Button';
+import PageHeader from '@/components/ui/PageHeader';
+import Reason from '@/components/ui/Reason';
 import Time from '@/components/ui/Time';
 
 interface DetectedDatabase {
@@ -112,7 +115,14 @@ export default function ServiceShow({
     containers: { list: Container[]; error: string | null };
 }) {
     const isActive = (status: string) => status === 'queued' || status === 'running';
-    const active = deployments.some((d) => isActive(d.status)) || backups.some((b) => isActive(b.status));
+    const deploying = deployments.some((d) => isActive(d.status));
+    const backingUp = backups.some((b) => isActive(b.status));
+    const active = deploying || backingUp;
+    const busyReason = deploying
+        ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
+        : backingUp
+          ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
+          : null;
     const { start, stop } = usePoll(1500, { only: ['service', 'deployments', 'backups'] }, { autoStart: false });
     const wasActive = useRef(active);
 
@@ -127,33 +137,32 @@ export default function ServiceShow({
 
     return (
         <AppLayout title={service.name}>
-            <div className="flex flex-wrap items-center gap-3">
-                <Link href={`/projects/${project.uuid}`} className="text-sm text-fg-muted hover:text-fg">
-                    ← {project.name}
-                </Link>
-                <StatusDot status={service.status} />
-                <h1 className="text-xl font-semibold">{service.name}</h1>
-                <span className="font-mono text-xs text-fg-subtle">{service.app_name}</span>
-                <span className="text-sm text-fg-subtle">
-                    {service.status} on {server?.name ?? 'this machine'}
-                </span>
-                <div className="ml-auto flex gap-2">
-                    <button
-                        className="btn"
-                        disabled={active}
-                        onClick={() => post(`/services/${service.uuid}/deployments`)}
-                    >
-                        {service.status === 'new' ? 'Deploy' : 'Redeploy'}
-                    </button>
-                    <button
-                        className="btn-ghost"
-                        disabled={active}
-                        onClick={() => post(`/services/${service.uuid}/stops`)}
-                    >
-                        Stop
-                    </button>
-                </div>
-            </div>
+            <PageHeader
+                back={{ href: `/projects/${project.uuid}`, label: project.name }}
+                status={<StatusDot status={service.status} />}
+                title={service.name}
+                description={
+                    <>
+                        <span className="font-mono text-xs">{service.app_name}</span> · {statusLabel(service.status)} on{' '}
+                        {server?.name ?? 'this machine'}
+                    </>
+                }
+                actions={
+                    <>
+                        <Button reason={busyReason} onClick={() => post(`/services/${service.uuid}/deployments`)}>
+                            {service.status === 'new' ? 'Deploy' : 'Redeploy'}
+                        </Button>
+                        <Button
+                            variant="ghost"
+                            reason={busyReason}
+                            onClick={() => post(`/services/${service.uuid}/stops`)}
+                        >
+                            Stop
+                        </Button>
+                    </>
+                }
+            />
+            <Reason>{busyReason}</Reason>
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Containers</h2>
@@ -170,7 +179,7 @@ export default function ServiceShow({
                         <span className="text-xs text-fg-subtle">{container.status}</span>
                         <Link
                             href={`/containers/${target}/${container.name}/logs`}
-                            className="ml-auto text-xs text-accent-ink hover:underline"
+                            className="tap ml-auto text-xs text-accent-ink hover:underline"
                         >
                             Logs
                         </Link>
@@ -206,7 +215,7 @@ export default function ServiceShow({
                 server={server}
                 servers={servers}
                 hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
-                active={active}
+                busy={busyReason}
             />
 
             <section className="card space-y-2">
@@ -237,7 +246,7 @@ export default function ServiceShow({
                             {found.database ? (
                                 <Link
                                     href={`/databases/${found.database}`}
-                                    className="ml-auto text-xs text-accent-ink hover:underline"
+                                    className="tap ml-auto text-xs text-accent-ink hover:underline"
                                 >
                                     Managed: dumps and backups
                                 </Link>
@@ -339,9 +348,10 @@ export default function ServiceShow({
                             <input type="checkbox" name="forget" value="1" /> Only remove it from the hub, touch nothing
                             on the machine
                         </label>
-                        <button className="btn-danger" disabled={processing || active}>
+                        <Reason>{busyReason}</Reason>
+                        <Button variant="danger" disabled={processing} reason={busyReason}>
                             Remove service
-                        </button>
+                        </Button>
                     </>
                 )}
             </ConfirmForm>
@@ -476,7 +486,7 @@ function Backups({
     server,
     servers,
     hasVolumes,
-    active,
+    busy,
 }: {
     service: ProjectService;
     backups: Backup[];
@@ -485,7 +495,7 @@ function Backups({
     server: Server | null;
     servers: Server[];
     hasVolumes: boolean;
-    active: boolean;
+    busy: string | null;
 }) {
     const blocked =
         destinations === 0 ? 'Add an S3 destination first.' : !hasVolumes ? 'No named volumes to back up.' : null;
@@ -494,15 +504,16 @@ function Backups({
         <section className="card space-y-3">
             <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-medium">Backups</h2>
-                <button
-                    className="btn ml-auto"
-                    disabled={active || blocked !== null}
-                    title={blocked ?? undefined}
+                <Button
+                    className="ml-auto"
+                    reason={busy ?? blocked}
                     onClick={() => router.post(`/services/${service.uuid}/backups`, {}, { preserveScroll: true })}
                 >
                     Back up now
-                </button>
+                </Button>
             </div>
+            {/* No S3 destination has its own warning below. */}
+            {destinations > 0 && <Reason>{blocked}</Reason>}
             {destinations === 0 && (
                 <p className="text-sm text-warning">
                     Backups need an S3 destination.{' '}
@@ -536,8 +547,14 @@ function Backups({
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
                         <Time value={backup.created_at} className="text-fg" />
                         <span className="text-fg-subtle">{backup.trigger}</span>
-                        <span className="text-fg-subtle">{backup.size}</span>
-                        <span className="ml-auto flex gap-2 text-xs">
+                        {backup.status === 'succeeded' ? (
+                            <span className="text-fg-subtle">{backup.size}</span>
+                        ) : (
+                            <span className={backup.status === 'failed' ? 'text-danger' : 'text-fg-muted'}>
+                                {statusLabel(backup.status)}
+                            </span>
+                        )}
+                        <span className="ml-auto flex flex-wrap gap-2 text-xs">
                             {backup.copies.map((copy) => (
                                 <span
                                     key={copy.destination}
@@ -549,6 +566,13 @@ function Backups({
                             ))}
                         </span>
                     </summary>
+                    {backup.copies
+                        .filter((copy) => copy.status === 'failed' && copy.detail)
+                        .map((copy) => (
+                            <p key={copy.destination} className="mt-1 text-xs break-all text-danger">
+                                {copy.destination}: {copy.detail}
+                            </p>
+                        ))}
                     <div className="mt-2 space-y-2">
                         <p className="font-mono text-xs text-fg-subtle">
                             {[...backup.volumes, ...backup.dumps.map((d) => `dump: ${d}`)].join(', ')}
@@ -576,9 +600,9 @@ function Backups({
                                                 </option>
                                             ))}
                                         </select>
-                                        <button className="btn-ghost" disabled={processing || active}>
+                                        <Button variant="ghost" disabled={processing} reason={busy}>
                                             Restore here
-                                        </button>
+                                        </Button>
                                     </>
                                 )}
                             </ConfirmForm>
@@ -642,7 +666,7 @@ function Domains({
                               : 'DNS managed by you'}
                     </span>
                     <button
-                        className="ml-auto text-xs text-danger hover:underline"
+                        className="tap ml-auto text-xs text-danger hover:underline"
                         onClick={() =>
                             void confirm(`Remove ${domain.hostname}?`).then(
                                 (yes) =>

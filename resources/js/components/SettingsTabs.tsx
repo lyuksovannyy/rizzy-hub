@@ -14,7 +14,7 @@ export default function SettingsTabs() {
                 <Link
                     key={tab.href}
                     href={tab.href}
-                    className={`-mb-px border-b-2 px-3 py-2 text-sm ${
+                    className={`tap -mb-px border-b-2 px-3 py-2 text-sm ${
                         path === tab.href
                             ? 'border-accent-ink font-medium text-fg'
                             : 'border-transparent text-fg-muted hover:text-fg'

@@ -41,6 +41,7 @@
     --fg-subtle: #85858e;
     --accent-ink: var(--accent-ink-dark);
     --code-bg: #050506;
+    --tag-ink-l: 74%;
     --success: #34d399;
     --warning: #fbbf24;
     --danger: #f87171;
@@ -59,6 +60,7 @@
     --fg-subtle: #63636b;
     --accent-ink: var(--accent-ink-light);
     --code-bg: #f0f0f3;
+    --tag-ink-l: 25%;
     --success: #047857;
     --warning: #a14a07;
     --danger: #b91c1c;
@@ -207,16 +209,22 @@
         @apply w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent-ink focus:outline-none;
     }
 
+    /* Disabled buttons keep pointer events so their title (the reason) shows on hover. */
     .btn {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--fg)_14%,transparent)] hover:brightness-110 active:scale-[0.98] disabled:pointer-events-none disabled:bg-surface-2 disabled:text-fg-subtle disabled:shadow-none;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--fg)_14%,transparent)] not-disabled:hover:brightness-110 not-disabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-fg-subtle disabled:shadow-none;
     }
 
     .btn-ghost {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line-strong px-3 py-2 text-sm text-fg hover:bg-surface-2 active:scale-[0.98] disabled:pointer-events-none disabled:border-line disabled:text-fg-subtle;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line-strong px-3 py-2 text-sm text-fg not-disabled:hover:bg-surface-2 not-disabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:border-line disabled:text-fg-subtle;
     }
 
     .btn-danger {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger hover:bg-danger/10 active:scale-[0.98] disabled:pointer-events-none disabled:border-line disabled:text-fg-subtle;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger not-disabled:hover:bg-danger/10 not-disabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:border-line disabled:text-fg-subtle;
+    }
+
+    /* A small link or icon button that stands alone as a control: padded to a full tap target on touch. */
+    .tap {
+        @apply inline-flex items-center rounded-md;
     }
 
     .label {
@@ -225,5 +233,40 @@
 
     .error {
         @apply mt-1 text-xs text-danger;
+    }
+
+    .skip-link {
+        @apply fixed top-2 left-2 z-50 -translate-y-16 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast focus:translate-y-0;
+    }
+}
+
+/*
+ * Touch screens: every control reaches 44px (WCAG 2.5.5), without making the mouse layout roomier.
+ * Inline links inside prose are left alone; standalone small controls carry `.tap`.
+ */
+@media (pointer: coarse) {
+    .btn,
+    .btn-ghost,
+    .btn-danger,
+    .input,
+    .tap,
+    [role='menuitem'],
+    [role='tab'],
+    summary {
+        min-height: 2.75rem;
+    }
+
+    .tap {
+        min-width: 2.75rem;
+    }
+
+    .tap-line {
+        padding-block: 0.625rem;
+    }
+
+    input[type='checkbox'],
+    input[type='radio'] {
+        width: 1.25rem;
+        height: 1.25rem;
     }
 }

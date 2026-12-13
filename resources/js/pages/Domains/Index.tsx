@@ -1,6 +1,7 @@
 import { Form, Link, router } from '@inertiajs/react';
 
 import Field from '@/components/Field';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsZone } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -37,6 +38,11 @@ export default function DomainsIndex({
 }) {
     return (
         <AppLayout title="Domains">
+            <PageHeader
+                icon="domains"
+                title="Domains"
+                description="Public DNS zones at your providers, and the certificates the proxies hold for them."
+            />
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-4">
                     {providers.length === 0 && <p className="text-sm text-fg-subtle">No DNS provider connected yet.</p>}
@@ -46,7 +52,7 @@ export default function DomainsIndex({
                                 <h2 className="font-medium">{provider.name}</h2>
                                 <span className="text-xs text-fg-subtle">{label}</span>
                                 <button
-                                    className="ml-auto text-xs text-fg-subtle hover:text-danger"
+                                    className="tap ml-auto text-xs text-fg-subtle hover:text-danger"
                                     onClick={() =>
                                         void confirm(
                                             `Disconnect ${provider.name}? Records stay at ${label}; the hub just forgets the token.`,

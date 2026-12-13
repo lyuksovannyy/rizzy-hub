@@ -1,29 +1,53 @@
+import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 
+/**
+ * The one page heading every page uses: optional back link, icon or status, title, a line of
+ * details, and actions that wrap under the title on narrow screens.
+ */
 export default function PageHeader({
     icon,
+    status,
     title,
+    back,
     description,
     actions,
 }: {
     icon?: IconName;
+    /** Shown before the title instead of an icon, e.g. a StatusDot or badge. */
+    status?: ReactNode;
     title: string;
+    back?: { href: string; label: string };
     description?: ReactNode;
     actions?: ReactNode;
 }) {
     return (
-        <header className="flex flex-wrap items-start gap-4 border-b border-line pb-5">
-            <div className="min-w-0 flex-1 space-y-1">
-                <h1 className="flex items-start gap-2 text-xl font-semibold tracking-tight">
-                    {icon && <Icon name={icon} size={20} className="mt-1 text-fg-muted" />}
-                    {title}
-                </h1>
-                {description && <div className="text-sm text-fg-muted">{description}</div>}
+        <header className="space-y-1 border-b border-line pb-5">
+            {back && (
+                <Link
+                    href={back.href}
+                    className="tap -ml-1 inline-flex max-w-full gap-1 px-1 text-sm text-fg-muted hover:text-fg"
+                >
+                    <span aria-hidden>←</span>
+                    <span className="truncate" title={back.label}>
+                        {back.label}
+                    </span>
+                </Link>
+            )}
+            <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+                <div className="min-w-0 flex-1 basis-64 space-y-1">
+                    <div className="flex items-center gap-2">
+                        {icon && <Icon name={icon} size={20} className="text-fg-muted" />}
+                        {status}
+                        <h1 className="min-w-0 text-xl font-semibold tracking-tight">{title}</h1>
+                    </div>
+                    {description && <div className="text-sm text-fg-muted">{description}</div>}
+                </div>
+                {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
             </div>
-            {actions && <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>}
         </header>
     );
 }

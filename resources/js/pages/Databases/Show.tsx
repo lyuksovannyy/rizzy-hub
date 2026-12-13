@@ -3,7 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
-import StatusDot from '@/components/StatusDot';
+import StatusDot, { statusLabel } from '@/components/StatusDot';
+import Button from '@/components/ui/Button';
+import PageHeader from '@/components/ui/PageHeader';
+import Reason from '@/components/ui/Reason';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, DumpBackup, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -47,6 +50,18 @@ export default function DatabaseShow({
     const busy = ['deploying', 'removing', 'restoring'].includes(database.status);
     const backingUp = backups.some((b) => b.status === 'queued' || b.status === 'running');
     const active = busy || backingUp;
+    const busyReason = busy
+        ? `${statusLabel(database.status)}: the other actions return when it finishes.`
+        : backingUp
+          ? 'A backup is running: the other actions return when it finishes.'
+          : null;
+    const backupBlocked =
+        busyReason ??
+        (destinations === 0
+            ? 'Add an S3 destination first.'
+            : database.status !== 'running'
+              ? 'Backups need the database running. Deploy it first.'
+              : null);
     const { start, stop } = usePoll(1500, { only: ['database', 'backups'] }, { autoStart: false });
     const wasBusy = useRef(active);
     const [reveal, setReveal] = useState(false);
@@ -62,35 +77,35 @@ export default function DatabaseShow({
 
     return (
         <AppLayout title={database.name}>
-            <div className="flex flex-wrap items-center gap-3">
-                <Link href={`/projects/${project.uuid}`} className="text-sm text-fg-muted hover:text-fg">
-                    ← {project.name}
-                </Link>
-                <StatusDot status={database.status} />
-                <h1 className="text-xl font-semibold">{database.name}</h1>
-                <span className="text-sm text-fg-subtle">
-                    {engine.label} {database.version}
-                </span>
-                <span className="text-sm text-fg-subtle">
-                    {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
-                </span>
-                <div className="ml-auto flex gap-2">
-                    {!service && (
-                        <button
-                            className="btn"
-                            disabled={busy}
-                            onClick={() =>
-                                router.post(`/databases/${database.uuid}/deployments`, {}, { preserveScroll: true })
-                            }
-                        >
-                            {database.status === 'new' ? 'Deploy' : 'Redeploy'}
-                        </button>
-                    )}
-                    <a className="btn-ghost" href={`/databases/${database.uuid}/dump`}>
-                        Download dump
-                    </a>
-                </div>
-            </div>
+            <PageHeader
+                back={{ href: `/projects/${project.uuid}`, label: project.name }}
+                status={<StatusDot status={database.status} />}
+                title={database.name}
+                description={
+                    <>
+                        {engine.label} {database.version} ·{' '}
+                        {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
+                    </>
+                }
+                actions={
+                    <>
+                        {!service && (
+                            <Button
+                                reason={busyReason}
+                                onClick={() =>
+                                    router.post(`/databases/${database.uuid}/deployments`, {}, { preserveScroll: true })
+                                }
+                            >
+                                {database.status === 'new' ? 'Deploy' : 'Redeploy'}
+                            </Button>
+                        )}
+                        <a className="btn-ghost" href={`/databases/${database.uuid}/dump`}>
+                            Download dump
+                        </a>
+                    </>
+                }
+            />
+            <Reason>{busyReason}</Reason>
 
             {service && (
                 <section className="card text-sm text-fg-muted">
@@ -160,17 +175,18 @@ export default function DatabaseShow({
                 <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-medium">Backups</h2>
                     {!service && (
-                        <button
-                            className="btn ml-auto"
-                            disabled={busy || backingUp || destinations === 0 || database.status !== 'running'}
+                        <Button
+                            className="ml-auto"
+                            reason={backupBlocked}
                             onClick={() =>
                                 router.post(`/databases/${database.uuid}/backups`, {}, { preserveScroll: true })
                             }
                         >
                             Back up now
-                        </button>
+                        </Button>
                     )}
                 </div>
+                {!service && destinations > 0 && !busyReason && <Reason>{backupBlocked}</Reason>}
                 <p className="text-sm text-fg-muted">
                     Backups take a dump with the engine&apos;s own tool ({dumpTool[engine.key] ?? 'mariadb-dump'}),
                     which is consistent while the database runs, so nothing stops.
@@ -208,9 +224,9 @@ export default function DatabaseShow({
                         <DumpBackupList
                             backups={backups}
                             action={(backup) => (
-                                <button
-                                    className="btn-danger"
-                                    disabled={busy || backingUp}
+                                <Button
+                                    variant="danger"
+                                    reason={busyReason}
                                     onClick={() =>
                                         void confirm(
                                             `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`,
@@ -227,7 +243,7 @@ export default function DatabaseShow({
                                     }
                                 >
                                     Restore this backup
-                                </button>
+                                </Button>
                             )}
                         />
                     </>
@@ -262,9 +278,10 @@ export default function DatabaseShow({
                                 </label>
                             </>
                         )}
-                        <button className="btn-danger" disabled={processing || busy}>
+                        <Reason>{busyReason}</Reason>
+                        <Button variant="danger" disabled={processing} reason={busyReason}>
                             {service ? 'Stop managing' : 'Remove database'}
-                        </button>
+                        </Button>
                     </>
                 )}
             </ConfirmForm>

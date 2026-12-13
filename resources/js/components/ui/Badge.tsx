@@ -27,8 +27,12 @@ function hue(name: string): number {
 }
 
 export function TagBadge({ name, onClick, active }: { name: string; onClick?: () => void; active?: boolean }) {
-    const style = { '--tag': `hsl(${hue(name)} 65% 55%)` } as CSSProperties;
-    const classes = `${base} border-[color-mix(in_oklab,var(--tag)_40%,transparent)] bg-[color-mix(in_oklab,var(--tag)_14%,transparent)] text-[color-mix(in_oklab,var(--tag)_70%,var(--fg))] ${active ? 'ring-1 ring-[var(--tag)]' : ''}`;
+    // The text lightness comes from the theme (--tag-ink-l) so every hue stays above 4.5:1.
+    const style = {
+        '--tag': `hsl(${hue(name)} 65% 55%)`,
+        '--tag-ink': `hsl(${hue(name)} 70% var(--tag-ink-l))`,
+    } as CSSProperties;
+    const classes = `${base} border-[color-mix(in_oklab,var(--tag)_40%,transparent)] bg-[color-mix(in_oklab,var(--tag)_14%,transparent)] text-[var(--tag-ink)] ${active ? 'ring-1 ring-[var(--tag)]' : ''}`;
 
     return onClick ? (
         <button type="button" onClick={onClick} className={classes} style={style}>

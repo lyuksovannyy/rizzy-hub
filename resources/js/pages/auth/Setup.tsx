@@ -9,7 +9,7 @@ export default function Setup() {
             title="Claim this hub"
             subtitle="Create the first account. The setup code is printed in the server log."
         >
-            <Form action="/setup" method="post" className="space-y-3">
+            <Form action="/setup" method="post" noValidate className="space-y-3">
                 {({ errors, processing }) => (
                     <>
                         <Field label="Setup code" name="code" autoComplete="off" error={errors.code} />
