@@ -63,9 +63,12 @@ check_tun() {
     [ -c /dev/net/tun ] && return
     if [ "$(systemd-detect-virt -c 2>/dev/null)" = lxc ]; then
         fail "this LXC container has no /dev/net/tun, which rootless Podman needs for container networking.
-On the Proxmox host, add this line to /etc/pve/lxc/<id>.conf and restart the container:
+On the Proxmox host (replace <id> with this container's ID):
+    pct set <id> -dev0 /dev/net/tun
+    pct reboot <id>
+If pct refuses, add this line to /etc/pve/lxc/<id>.conf and restart the container:
     dev0: /dev/net/tun
-(In the web UI: Resources, Add, Device Passthrough, /dev/net/tun.) Other LXC hosts:
+On Proxmox before 8.1, or other LXC hosts, add these two lines to the container's config instead:
     lxc.cgroup2.devices.allow: c 10:200 rwm
     lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"
     fi
