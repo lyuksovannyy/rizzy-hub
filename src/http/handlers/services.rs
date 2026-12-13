@@ -7,7 +7,10 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Deployment, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env};
+use crate::models::{
+    Database, Deployment, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
+};
+use crate::support::databases;
 use crate::support::deploys::{self, Action};
 use crate::support::proxies;
 
@@ -94,10 +97,23 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
         .get()
         .await?;
     let env = service.env.as_deref().cloned().unwrap_or_default();
-    let stack = match service.stack() {
-        Ok(stack) => json!({ "volumes": stack.volumes, "warnings": stack.warnings, "error": null }),
-        Err(error) => json!({ "volumes": [], "warnings": [], "error": error.to_string() }),
+    let links = databases::links(&service).await?;
+    let adopted = Database::query()
+        .filter(Database::service_id.eq(service.id))
+        .order_by(Database::name.asc())
+        .get()
+        .await?;
+    let (stack, detected) = match links.stack(&service) {
+        Ok(stack) => (
+            json!({ "volumes": stack.volumes, "warnings": stack.warnings, "error": null }),
+            detected(&stack, &adopted),
+        ),
+        Err(error) => (
+            json!({ "volumes": [], "warnings": [], "error": error.to_string() }),
+            json!([]),
+        ),
     };
+    let variables: Vec<&String> = links.variables.keys().collect();
     let domains = domain_rows(&service).await?;
     let proxies = proxy_choices().await?;
     let target = service.target();
@@ -114,6 +130,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             target,
             env,
             stack,
+            detected,
+            variables,
             deployments,
             domains,
             proxies,
@@ -129,6 +147,24 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             }),
         },
     ))
+}
+
+/// Compose services running a database image the hub knows how to dump, offered for adoption.
+fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
+    stack
+        .services
+        .iter()
+        .filter_map(|service| {
+            let engine = hub_ops::Engine::detect(&service.image)?;
+            let container = stack.container_name(&service.name);
+            let database = adopted.iter().find(|d| d.container == container);
+            Some(json!({
+                "service": service.name,
+                "engine": engine.label(),
+                "database_id": database.map(|d| d.id),
+            }))
+        })
+        .collect()
 }
 
 pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {

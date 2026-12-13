@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::compose::Step;
+use crate::database::Engine;
 use crate::{OpsError, Result, Target, is_valid_name};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// A Podman client for one machine. Locally it runs the `podman` binary; remotely it runs the
 /// same binary on the server over SSH.
@@ -198,6 +202,31 @@ impl Podman {
         }
     }
 
+    /// Writes a consistent dump of a database container to `path` and returns its size. The
+    /// file is removed again when the dump fails, so a half-written dump is never mistaken
+    /// for a backup.
+    pub async fn dump(&self, container: &str, engine: Engine, path: &Path) -> Result<u64> {
+        check_name(container)?;
+        let file = std::fs::File::create(path)?;
+        let mut command = self.command(&["exec", container, "sh", "-c", engine.dump_script()])?;
+        command.stdout(file).stderr(Stdio::piped());
+
+        let result = match self.spawned_output(command, DUMP_TIMEOUT).await {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(OpsError::Failed {
+                program: "podman exec".into(),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            }),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            let _ = tokio::fs::remove_file(path).await;
+            return Err(error);
+        }
+
+        Ok(tokio::fs::metadata(path).await?.len())
+    }
+
     async fn run(&self, args: &[&str]) -> Result<String> {
         let output = self.exec(args).await?;
 
@@ -231,7 +260,13 @@ impl Podman {
     }
 
     async fn exec_for(&self, args: &[&str], timeout: Duration) -> Result<std::process::Output> {
-        let mut command = match &self.target {
+        let command = self.command(args)?;
+
+        self.output(command, timeout).await
+    }
+
+    fn command(&self, args: &[&str]) -> Result<Command> {
+        Ok(match &self.target {
             Target::Local => {
                 let mut command = Command::new("podman");
                 command.args(args).kill_on_drop(true);
@@ -242,13 +277,34 @@ impl Podman {
                 remote.extend_from_slice(args);
                 ssh.command(&remote)?
             }
-        };
+        })
+    }
 
-        let program = if matches!(self.target, Target::Local) {
+    /// Like `output`, but keeps the stdout the command was given instead of capturing it.
+    async fn spawned_output(&self, mut command: Command, timeout: Duration) -> Result<std::process::Output> {
+        let child = command.spawn().map_err(|source| OpsError::Spawn {
+            program: self.program().into(),
+            source,
+        })?;
+
+        tokio::time::timeout(timeout, child.wait_with_output())
+            .await
+            .map_err(|_| OpsError::TimedOut {
+                program: self.program().into(),
+            })?
+            .map_err(OpsError::Io)
+    }
+
+    fn program(&self) -> &'static str {
+        if matches!(self.target, Target::Local) {
             "podman"
         } else {
             "ssh"
-        };
+        }
+    }
+
+    async fn output(&self, mut command: Command, timeout: Duration) -> Result<std::process::Output> {
+        let program = self.program();
 
         tokio::time::timeout(timeout, command.output())
             .await

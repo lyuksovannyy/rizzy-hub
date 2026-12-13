@@ -1,0 +1,425 @@
+//! Databases: the ones the hub runs itself, and consistent dumps of any database container,
+//! whether the hub started it or found it in a Compose file.
+//!
+//! A dump runs the engine's own tool inside the container and reads the credentials from the
+//! container's environment, so it works the same for both kinds and no password crosses SSH.
+
+use std::net::Ipv4Addr;
+
+use serde::Serialize;
+
+use crate::compose::{PULL_TIMEOUT, Step};
+use crate::{OpsError, Result, hex, is_valid_name};
+
+pub const DATABASE_LABEL: &str = "rizzy.database";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    #[serde(rename = "mariadb")]
+    MariaDb,
+    #[serde(rename = "mysql")]
+    MySql,
+    Postgres,
+    #[serde(rename = "mongodb")]
+    MongoDb,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 4] = [Engine::MariaDb, Engine::Postgres, Engine::MySql, Engine::MongoDb];
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|engine| engine.key() == key)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Engine::MariaDb => "mariadb",
+            Engine::MySql => "mysql",
+            Engine::Postgres => "postgres",
+            Engine::MongoDb => "mongodb",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Engine::MariaDb => "MariaDB",
+            Engine::MySql => "MySQL",
+            Engine::Postgres => "PostgreSQL",
+            Engine::MongoDb => "MongoDB",
+        }
+    }
+
+    /// Recognises the official images (and Postgres images built on them) by name. Images
+    /// that configure themselves differently, such as Bitnami's, are left alone because the
+    /// dump couldn't find their credentials...
+    pub fn detect(image: &str) -> Option<Self> {
+        let without_digest = image.split('@').next().unwrap_or(image);
+        let path = without_digest.rsplit('/').next().unwrap_or(without_digest);
+        let name = path.split(':').next().unwrap_or(path);
+        let official = !image.contains('/')
+            || without_digest.starts_with("docker.io/library/")
+            || without_digest.starts_with("library/");
+
+        match name {
+            "mariadb" => Some(Engine::MariaDb),
+            "mysql" if official => Some(Engine::MySql),
+            "postgres" if official => Some(Engine::Postgres),
+            "postgis" | "pgvector" => Some(Engine::Postgres),
+            "mongo" if official => Some(Engine::MongoDb),
+            _ => None,
+        }
+    }
+
+    pub fn default_version(self) -> &'static str {
+        match self {
+            Engine::MariaDb => "11.8",
+            Engine::MySql => "8.4",
+            Engine::Postgres => "18",
+            Engine::MongoDb => "8.0",
+        }
+    }
+
+    pub fn image(self, version: &str) -> String {
+        let name = match self {
+            Engine::MariaDb => "mariadb",
+            Engine::MySql => "mysql",
+            Engine::Postgres => "postgres",
+            Engine::MongoDb => "mongo",
+        };
+        format!("docker.io/library/{name}:{version}")
+    }
+
+    pub fn port(self) -> u16 {
+        match self {
+            Engine::MariaDb | Engine::MySql => 3306,
+            Engine::Postgres => 5432,
+            Engine::MongoDb => 27017,
+        }
+    }
+
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Engine::MariaDb | Engine::MySql => "mysql",
+            Engine::Postgres => "postgres",
+            Engine::MongoDb => "mongodb",
+        }
+    }
+
+    /// What a dump file is called after the database it came from.
+    pub fn dump_extension(self) -> &'static str {
+        match self {
+            Engine::MongoDb => "archive.gz",
+            _ => "sql",
+        }
+    }
+
+    /// The shell script `podman exec` runs to write a consistent dump to stdout. It is a fixed
+    /// string: nothing from the user is ever spliced into it.
+    pub fn dump_script(self) -> &'static str {
+        match self {
+            Engine::MariaDb | Engine::MySql => MYSQL_DUMP,
+            Engine::Postgres => POSTGRES_DUMP,
+            Engine::MongoDb => MONGO_DUMP,
+        }
+    }
+
+    fn data_dir(self, version: &str) -> &'static str {
+        match self {
+            Engine::MariaDb | Engine::MySql => "/var/lib/mysql",
+            // Postgres 18 images keep data in a versioned directory under this one...
+            Engine::Postgres if major(version).is_none_or(|v| v >= 18) => "/var/lib/postgresql",
+            Engine::Postgres => "/var/lib/postgresql/data",
+            Engine::MongoDb => "/data/db",
+        }
+    }
+}
+
+const MYSQL_DUMP: &str = r#"set -e
+u=root
+p="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
+if [ -z "$p" ]; then
+  u="${MARIADB_USER:-$MYSQL_USER}"
+  p="${MARIADB_PASSWORD:-$MYSQL_PASSWORD}"
+fi
+tool=$(command -v mariadb-dump || command -v mysqldump)
+MYSQL_PWD="$p" exec "$tool" -u"$u" --single-transaction --routines --events --all-databases"#;
+
+const POSTGRES_DUMP: &str = r#"exec pg_dumpall -U "${POSTGRES_USER:-postgres}""#;
+
+const MONGO_DUMP: &str = r#"set --
+if [ -n "$MONGO_INITDB_ROOT_USERNAME" ]; then
+  set -- --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
+fi
+exec mongodump --archive --gzip --quiet "$@""#;
+
+fn major(version: &str) -> Option<u32> {
+    version.split(['.', '-']).next()?.parse().ok()
+}
+
+/// A database container the hub runs: one per database, with one named volume for its data.
+#[derive(Debug, Clone)]
+pub struct ManagedDatabase {
+    pub container: String,
+    pub engine: Engine,
+    pub version: String,
+    /// The network shared with the project's services on the same machine.
+    pub network: String,
+    /// Also listen on this address and port, such as the server's WireGuard address...
+    pub publish: Option<(Ipv4Addr, u16)>,
+    pub database: String,
+    pub username: String,
+    pub password: String,
+    pub root_password: String,
+}
+
+impl ManagedDatabase {
+    pub fn volume(&self) -> String {
+        format!("{}-data", self.container)
+    }
+
+    /// Creates the network and volume if missing, pulls the image and (re)starts the container.
+    /// The data volume survives a redeploy.
+    pub fn deploy_steps(&self) -> Result<Vec<Step>> {
+        self.validate()?;
+        let label = format!("{DATABASE_LABEL}={}", self.container);
+        let image = self.engine.image(&self.version);
+
+        let mut pull = Step::new(format!("Pull {image}"), vec!["pull".into(), image.clone()]);
+        pull.timeout = PULL_TIMEOUT;
+
+        Ok(vec![
+            Step::new(
+                format!("Network {}", self.network),
+                strings(&["network", "create", "--ignore", &self.network]),
+            ),
+            Step::new(
+                format!("Volume {}", self.volume()),
+                strings(&["volume", "create", "--ignore", "--label", &label, &self.volume()]),
+            ),
+            pull,
+            Step::new(format!("Start {}", self.container), self.run_args(&label, &image)),
+        ])
+    }
+
+    /// Removes the container, and the data with it only when `volume` is set.
+    pub fn remove_steps(&self, volume: bool) -> Vec<Step> {
+        let mut steps = vec![Step::new(
+            format!("Remove {}", self.container),
+            strings(&["rm", "--force", "--volumes", &self.container]),
+        )];
+        if volume {
+            steps.push(
+                Step::new(
+                    format!("Volume {}", self.volume()),
+                    strings(&["volume", "rm", &self.volume()]),
+                )
+                .tolerant(),
+            );
+        }
+        steps
+    }
+
+    fn run_args(&self, label: &str, image: &str) -> Vec<String> {
+        let mut run = strings(&[
+            "run",
+            "--detach",
+            "--replace",
+            "--restart",
+            "always",
+            "--name",
+            &self.container,
+        ]);
+        run.extend(["--network".into(), self.network.clone()]);
+        run.extend(["--label".into(), label.to_owned()]);
+        for (key, value) in self.env() {
+            run.extend(["--env".into(), format!("{key}={value}")]);
+        }
+        run.extend([
+            "--volume".into(),
+            format!("{}:{}", self.volume(), self.engine.data_dir(&self.version)),
+        ]);
+        if let Some((ip, port)) = self.publish {
+            run.extend(["--publish".into(), format!("{ip}:{port}:{}", self.engine.port())]);
+        }
+        run.push(image.to_owned());
+        run
+    }
+
+    fn env(&self) -> Vec<(&'static str, String)> {
+        let (db, user, pass) = (self.database.clone(), self.username.clone(), self.password.clone());
+        match self.engine {
+            Engine::MariaDb => vec![
+                ("MARIADB_ROOT_PASSWORD", self.root_password.clone()),
+                ("MARIADB_DATABASE", db),
+                ("MARIADB_USER", user),
+                ("MARIADB_PASSWORD", pass),
+            ],
+            Engine::MySql => vec![
+                ("MYSQL_ROOT_PASSWORD", self.root_password.clone()),
+                ("MYSQL_DATABASE", db),
+                ("MYSQL_USER", user),
+                ("MYSQL_PASSWORD", pass),
+            ],
+            Engine::Postgres => vec![
+                ("POSTGRES_DB", db),
+                ("POSTGRES_USER", user),
+                ("POSTGRES_PASSWORD", pass),
+            ],
+            Engine::MongoDb => vec![
+                ("MONGO_INITDB_DATABASE", db),
+                ("MONGO_INITDB_ROOT_USERNAME", user),
+                ("MONGO_INITDB_ROOT_PASSWORD", pass),
+            ],
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let checks = [
+            ("container name", &self.container, is_valid_name(&self.container)),
+            ("network name", &self.network, is_valid_name(&self.network)),
+            ("version", &self.version, is_valid_version(&self.version)),
+            ("database name", &self.database, is_valid_identifier(&self.database)),
+            ("username", &self.username, is_valid_identifier(&self.username)),
+            ("password", &self.password, is_valid_secret(&self.password)),
+            (
+                "root password",
+                &self.root_password,
+                is_valid_secret(&self.root_password),
+            ),
+        ];
+
+        match checks.into_iter().find(|(_, _, ok)| !ok) {
+            Some((what, value, _)) => Err(OpsError::Invalid {
+                what,
+                value: if what.contains("password") {
+                    "[redacted]".into()
+                } else {
+                    value.clone()
+                },
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A password for a new database: hex, so it needs no escaping in a URL or an env file.
+pub fn generate_secret() -> String {
+    hex(24)
+}
+
+/// An image tag, such as `11.8` or `16-alpine`.
+pub fn is_valid_version(version: &str) -> bool {
+    version.len() <= 64
+        && version.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// A database or user name every engine accepts unquoted.
+pub fn is_valid_identifier(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_valid_secret(secret: &str) -> bool {
+    secret.len() >= 16 && secret.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn postgres() -> ManagedDatabase {
+        ManagedDatabase {
+            container: "main-db-a1b2c3".into(),
+            engine: Engine::Postgres,
+            version: "18".into(),
+            network: "rizzy-project-1".into(),
+            publish: Some(("10.213.7.2".parse().unwrap(), 5433)),
+            database: "app".into(),
+            username: "app".into(),
+            password: generate_secret(),
+            root_password: generate_secret(),
+        }
+    }
+
+    #[test]
+    fn official_images_are_recognised_and_lookalikes_are_not() {
+        assert_eq!(Engine::detect("mariadb:11"), Some(Engine::MariaDb));
+        assert_eq!(
+            Engine::detect("docker.io/library/postgres:16-alpine"),
+            Some(Engine::Postgres)
+        );
+        assert_eq!(Engine::detect("postgis/postgis:16-3.4"), Some(Engine::Postgres));
+        assert_eq!(Engine::detect("mysql@sha256:abc"), Some(Engine::MySql));
+        assert_eq!(Engine::detect("mongo:7"), Some(Engine::MongoDb));
+        assert_eq!(Engine::detect("bitnami/postgresql:16"), None);
+        assert_eq!(Engine::detect("bitnami/mongodb:7"), None);
+        assert_eq!(Engine::detect("nginx:1.27"), None);
+    }
+
+    #[test]
+    fn deploy_keeps_data_in_a_named_volume_and_listens_only_where_asked() {
+        let steps = postgres().deploy_steps().unwrap();
+        let run = &steps.last().unwrap().args;
+
+        assert_eq!(steps[1].args.last().unwrap(), "main-db-a1b2c3-data");
+        assert!(
+            run.windows(2)
+                .any(|w| w == ["--volume", "main-db-a1b2c3-data:/var/lib/postgresql"])
+        );
+        assert!(run.windows(2).any(|w| w == ["--publish", "10.213.7.2:5433:5432"]));
+        assert!(run.windows(2).any(|w| w == ["--restart", "always"]));
+        assert_eq!(run.last().unwrap(), "docker.io/library/postgres:18");
+    }
+
+    #[test]
+    fn older_postgres_keeps_the_old_data_directory() {
+        let mut db = postgres();
+        db.version = "16-alpine".into();
+        let steps = db.deploy_steps().unwrap();
+        let run = &steps.last().unwrap().args;
+
+        assert!(
+            run.windows(2)
+                .any(|w| w == ["--volume", "main-db-a1b2c3-data:/var/lib/postgresql/data"])
+        );
+    }
+
+    #[test]
+    fn unsafe_values_are_refused_before_podman_sees_them() {
+        let mut db = postgres();
+        db.version = "18 --privileged".into();
+        assert!(db.deploy_steps().is_err());
+
+        let mut db = postgres();
+        db.username = "app;drop".into();
+        assert!(db.deploy_steps().is_err());
+    }
+
+    #[test]
+    fn removal_keeps_the_data_unless_asked() {
+        assert_eq!(postgres().remove_steps(false).len(), 1);
+        assert_eq!(
+            postgres().remove_steps(true)[1].args,
+            ["volume", "rm", "main-db-a1b2c3-data"]
+        );
+    }
+
+    #[test]
+    fn dump_scripts_take_credentials_from_the_container() {
+        for engine in Engine::ALL {
+            let script = engine.dump_script();
+            assert!(!script.contains('\''));
+            assert!(script.contains("exec "));
+        }
+        assert!(Engine::MariaDb.dump_script().contains("--single-transaction"));
+    }
+}

@@ -82,6 +82,25 @@ export interface ProjectService {
     server?: Server | null;
 }
 
+export interface Database {
+    id: number;
+    project_id: number;
+    server_id: number | null;
+    service_id: number | null;
+    name: string;
+    engine: 'mariadb' | 'mysql' | 'postgres' | 'mongodb';
+    version: string | null;
+    container: string;
+    port: number;
+    database_name: string | null;
+    username: string | null;
+    status: string;
+    log: string | null;
+    created_at: string;
+    updated_at: string;
+    server?: Server | null;
+}
+
 export interface Deployment {
     id: number;
     service_id: number;

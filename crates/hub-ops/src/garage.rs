@@ -6,7 +6,7 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use crate::{OpsError, Result, SshTarget};
+use crate::{OpsError, Result, SshTarget, hex};
 
 pub const SCRIPT: &str = include_str!("../scripts/garage.sh");
 pub const IMAGE: &str = "docker.io/dxflrs/garage:v2.6.0";
@@ -95,13 +95,6 @@ pub fn is_valid_bucket(bucket: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && !bucket.starts_with('-')
         && !bucket.ends_with('-')
-}
-
-fn hex(len: usize) -> String {
-    let mut bytes = vec![0u8; len];
-    getrandom::fill(&mut bytes).expect("the OS random source is available");
-
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

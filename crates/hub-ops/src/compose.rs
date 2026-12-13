@@ -16,7 +16,7 @@ use crate::{OpsError, Result, is_valid_name};
 pub const STACK_LABEL: &str = "rizzy.stack";
 pub const SERVICE_LABEL: &str = "rizzy.service";
 
-const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 /// Keys that are understood, or deliberately and harmlessly dropped.
@@ -42,6 +42,9 @@ pub struct Stack {
     pub services: Vec<StackService>,
     pub volumes: Vec<Volume>,
     pub warnings: Vec<String>,
+    /// Networks every container joins besides the stack's own, such as the project network
+    /// its databases are on. Created if missing and never removed with the stack.
+    pub shared_networks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,7 +95,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(title: impl Into<String>, args: Vec<String>) -> Self {
+    pub(crate) fn new(title: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             title: title.into(),
             args,
@@ -101,7 +104,7 @@ impl Step {
         }
     }
 
-    fn tolerant(mut self) -> Self {
+    pub(crate) fn tolerant(mut self) -> Self {
         self.may_fail = true;
         self
     }
@@ -137,6 +140,7 @@ impl Stack {
             services: Vec::new(),
             volumes: Vec::new(),
             warnings,
+            shared_networks: Vec::new(),
         };
 
         for (key, body) in services {
@@ -324,6 +328,12 @@ impl Stack {
             ]
             .concat(),
         )];
+        for network in &self.shared_networks {
+            steps.push(Step::new(
+                format!("Network {network}"),
+                args(["network", "create", "--ignore", network]),
+            ));
+        }
 
         let owned: BTreeSet<&str> = self
             .volumes
@@ -373,6 +383,9 @@ impl Stack {
         let mut run = args(["run", "--detach", "--replace", "--name"]);
         run.push(self.container_name(&service.name));
         run.extend(["--network".into(), self.name.clone()]);
+        for network in &self.shared_networks {
+            run.extend(["--network".into(), network.clone()]);
+        }
         run.extend(["--network-alias".into(), service.name.clone()]);
         run.extend(["--restart".into(), boot_policy(&service.restart).to_owned()]);
         run.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
@@ -810,6 +823,18 @@ volumes:
         assert!(web.windows(2).any(|w| w == ["--network-alias", "web"]));
         assert!(web.windows(2).any(|w| w == ["--publish", "8443:443/tcp"]));
         assert_eq!(web[web.len() - 1], "docker.io/library/nginx:1.27");
+    }
+
+    #[test]
+    fn containers_also_join_shared_networks() {
+        let mut stack = stack();
+        stack.shared_networks = vec!["rizzy-project-1".into()];
+        let steps = stack.deploy_steps(&[]);
+
+        assert_eq!(steps[1].args, ["network", "create", "--ignore", "rizzy-project-1"]);
+        let web = &steps.last().unwrap().args;
+        assert!(web.windows(2).any(|w| w == ["--network", "blog-x1y2z3"]));
+        assert!(web.windows(2).any(|w| w == ["--network", "rizzy-project-1"]));
     }
 
     #[test]
