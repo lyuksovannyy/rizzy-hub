@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::models::{Server, Service};
+use crate::models::{Backup, Server, Service};
 use crate::support::network;
 
 #[laravel::input]
@@ -52,11 +52,25 @@ pub async fn show(server: Server) -> laravel::Result<Page> {
     let gateway = network::gateway().await?;
     let bootstrap = hub_ops::wireguard::bootstrap_command(&server.username);
     let bootstrap_script = hub_ops::wireguard::bootstrap_script();
+    let restorable = restorable_services(&server).await?;
 
     Ok(inertia::render(
         "Servers/Show",
-        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script },
+        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, restorable },
     ))
+}
+
+/// Names of the services on this server that have a backup to restore.
+async fn restorable_services(server: &Server) -> laravel::Result<Vec<String>> {
+    let mut names = Vec::new();
+
+    for service in Service::query().filter(Service::server_id.eq(server.id)).get().await? {
+        if Backup::latest_restorable(service.id).await?.is_some() {
+            names.push(service.name);
+        }
+    }
+
+    Ok(names)
 }
 
 /// Repoints a server, typically at a replacement machine. Its WireGuard address and key stay,

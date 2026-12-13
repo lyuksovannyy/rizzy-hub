@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod backups;
 pub mod deploys;
 pub mod dns;
 pub mod first_run;

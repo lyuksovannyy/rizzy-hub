@@ -7,7 +7,8 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Deployment, Project, Server, Service, parse_env};
+use crate::models::{Backup, BackupCopy, Deployment, Project, S3Destination, Server, Service, parse_env};
+use crate::support::backups;
 use crate::support::deploys::{self, Action};
 
 #[laravel::input]
@@ -90,6 +91,9 @@ pub async fn show(hub: Section<Hub>, service: Service) -> laravel::Result<Page> 
         .limit(10)
         .get()
         .await?;
+    let backups = backup_list(&service).await?;
+    let destinations = S3Destination::by_priority().await?.len();
+    let servers = Server::query().order_by(Server::name.asc()).get().await?;
     let env = service.env.as_deref().cloned().unwrap_or_default();
     let stack = match service.stack() {
         Ok(stack) => json!({ "volumes": stack.volumes, "warnings": stack.warnings, "error": null }),
@@ -110,6 +114,9 @@ pub async fn show(hub: Section<Hub>, service: Service) -> laravel::Result<Page> 
             env,
             stack,
             deployments,
+            backups,
+            destinations,
+            servers,
             containers => inertia::lazy(async move || {
                 let listed = match deploys::podman(&lookup, &hub).await {
                     Ok(podman) => podman.stack_containers(&app_name).await.map_err(|e| e.to_string()),
@@ -122,6 +129,51 @@ pub async fn show(hub: Section<Hub>, service: Service) -> laravel::Result<Page> 
             }),
         },
     ))
+}
+
+/// The newest backups, each with where its copies went.
+async fn backup_list(service: &Service) -> laravel::Result<Vec<serde_json::Value>> {
+    let backups = Backup::query()
+        .filter(Backup::service_id.eq(service.id))
+        .order_by(Backup::id.desc())
+        .limit(20)
+        .get()
+        .await?;
+    let destinations = S3Destination::by_priority().await?;
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::backup_id.is_in(backups.iter().map(|b| b.id).collect::<Vec<_>>()))
+        .get()
+        .await?;
+
+    Ok(backups
+        .into_iter()
+        .map(|backup| {
+            let copies: Vec<_> = destinations
+                .iter()
+                .filter_map(|destination| {
+                    let copy = copies
+                        .iter()
+                        .find(|c| c.backup_id == backup.id && c.s3_destination_id == destination.id)?;
+                    Some(json!({
+                        "destination": destination.name,
+                        "status": copy.status,
+                        "detail": copy.detail,
+                    }))
+                })
+                .collect();
+            let volumes = backup.volume_names();
+            json!({
+                "id": backup.id,
+                "trigger": backup.trigger,
+                "status": backup.status,
+                "size": backups::human_size(backup.size_bytes.max(0) as u64),
+                "volumes": volumes,
+                "log": backup.log,
+                "created_at": backup.created_at,
+                "copies": copies,
+            })
+        })
+        .collect())
 }
 
 pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {

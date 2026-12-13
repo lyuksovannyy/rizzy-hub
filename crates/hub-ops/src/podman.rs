@@ -197,7 +197,7 @@ impl Podman {
         }
     }
 
-    async fn run(&self, args: &[&str]) -> Result<String> {
+    pub(crate) async fn run(&self, args: &[&str]) -> Result<String> {
         let output = self.exec(args).await?;
 
         if !output.status.success() {
@@ -230,7 +230,18 @@ impl Podman {
     }
 
     async fn exec_for(&self, args: &[&str], timeout: Duration) -> Result<std::process::Output> {
-        let mut command = match &self.target {
+        let mut command = self.command(args)?;
+
+        tokio::time::timeout(timeout, command.output())
+            .await
+            .map_err(|_| OpsError::TimedOut {
+                program: self.program().into(),
+            })?
+            .map_err(|source| self.spawn_error(source))
+    }
+
+    pub(crate) fn command(&self, args: &[&str]) -> Result<Command> {
+        Ok(match &self.target {
             Target::Local => {
                 let mut command = Command::new("podman");
                 command.args(args).kill_on_drop(true);
@@ -241,27 +252,25 @@ impl Podman {
                 remote.extend_from_slice(args);
                 ssh.command(&remote)?
             }
-        };
+        })
+    }
 
-        let program = if matches!(self.target, Target::Local) {
-            "podman"
-        } else {
-            "ssh"
-        };
+    pub(crate) fn spawn_error(&self, source: std::io::Error) -> OpsError {
+        OpsError::Spawn {
+            program: self.program().into(),
+            source,
+        }
+    }
 
-        tokio::time::timeout(timeout, command.output())
-            .await
-            .map_err(|_| OpsError::TimedOut {
-                program: program.into(),
-            })?
-            .map_err(|source| OpsError::Spawn {
-                program: program.into(),
-                source,
-            })
+    fn program(&self) -> &'static str {
+        match self.target {
+            Target::Local => "podman",
+            Target::Remote(_) => "ssh",
+        }
     }
 }
 
-fn check_name(name: &str) -> Result<()> {
+pub(crate) fn check_name(name: &str) -> Result<()> {
     if is_valid_name(name) {
         Ok(())
     } else {

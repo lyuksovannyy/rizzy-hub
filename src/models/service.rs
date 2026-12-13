@@ -5,7 +5,7 @@ use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Deployment, Project, Server};
+use crate::models::{Backup, Deployment, Project, Server};
 
 /// One Compose file deployed as a unit on one machine.
 #[model]
@@ -21,6 +21,12 @@ pub struct Service {
     pub env: Option<Encrypted<String>>,
     #[default]
     pub status: String,
+    /// `daily`, `weekly` or `off`.
+    #[default]
+    pub backup_schedule: String,
+    /// How many finished backups to keep; older ones are deleted from every destination.
+    #[default]
+    pub backup_keep: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -30,6 +36,8 @@ pub struct Service {
     pub server: BelongsTo<Option<Server>>,
     #[has_many]
     pub deployments: HasMany<Deployment>,
+    #[has_many]
+    pub backups: HasMany<Backup>,
 }
 
 impl Service {

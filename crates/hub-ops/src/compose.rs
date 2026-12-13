@@ -156,6 +156,18 @@ impl Stack {
         Ok(stack)
     }
 
+    /// The Podman volumes a backup archives: the ones the stack owns, each once.
+    pub fn backed_up_volumes(&self) -> Vec<String> {
+        let owned: BTreeSet<&str> = self
+            .volumes
+            .iter()
+            .filter(|v| v.kind == VolumeKind::Named)
+            .map(|v| v.source.as_str())
+            .collect();
+
+        owned.into_iter().map(str::to_owned).collect()
+    }
+
     pub fn container_name(&self, service: &str) -> String {
         format!("{}-{service}", self.name)
     }

@@ -176,7 +176,7 @@ fn push_output(log: &mut String, output: &str) {
 }
 
 /// Keeps the end of a long log, where the failure is.
-fn tail(log: &str) -> String {
+pub(crate) fn tail(log: &str) -> String {
     if log.len() <= MAX_LOG {
         return log.to_owned();
     }

@@ -82,11 +82,23 @@ cp deploy/quadlet/* ~/.config/containers/systemd/
 # ~/.config/rizzy-hub/mariadb.env: MARIADB_DATABASE, MARIADB_USER, MARIADB_PASSWORD, MARIADB_RANDOM_ROOT_PASSWORD=1
 # ~/.config/rizzy-hub/hub.env: APP_KEY, APP_URL, DB_CONNECTION=mariadb, DATABASE_URL=mariadb://user:pass@rizzy-mariadb:3306/db
 systemctl --user enable --now podman.socket
-systemctl --user daemon-reload && systemctl --user start rizzy-hub
+systemctl --user daemon-reload && systemctl --user start rizzy-hub rizzy-hub-scheduler
 loginctl enable-linger "$USER"
 ```
 
 The hub listens on `127.0.0.1:8000`. Reach it over Tailscale, WireGuard or a reverse proxy with HTTPS. Passkeys need HTTPS (or `localhost`), and `APP_URL` must be the address your browser uses. Don't expose it to the open internet.
+
+`rizzy-hub-scheduler` runs `schedule:work`, which takes scheduled backups. Without it, only "Back up now" works.
+
+## Backups
+
+Every named volume a service's Compose file declares is backed up; host paths (bind mounts) and external volumes are not, and the service page says so. Backups need at least one S3 destination (`/s3`).
+
+1. The service's running containers stop, each volume is exported (`podman volume export`) and gzipped onto the hub's disk under `HUB_DATA_DIR/backups`, and the containers start again. Downtime is the copy, not the upload.
+2. The archives go to every destination, one after another in priority order. A backup counts once one destination holds it; each copy shows its own status.
+3. After a good backup, backups older than the newest *Keep* are deleted from every destination.
+
+The schedule is per service (daily by default, weekly, or off); it's checked every 15 minutes and is due when no backup was attempted within the interval. Restore downloads everything first, then removes the service's containers, replaces its volumes and deploys again, on the same or another server. To replace a machine: change the server's real address, authorize the hub's key, check it, connect WireGuard, then use **Restore all** on the server page.
 
 ## Settings (`.env`)
 

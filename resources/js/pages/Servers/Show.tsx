@@ -17,12 +17,14 @@ export default function ServerShow({
     gateway,
     bootstrap,
     bootstrapScript,
+    restorable,
 }: {
     server: Server;
     preflight: Preflight | null;
     gateway: Server | null;
     bootstrap: string;
     bootstrapScript: string;
+    restorable: string[];
 }) {
     const [busy, setBusy] = useState(false);
     const authorizedKeys = `mkdir -p ~/.ssh && echo '${server.public_key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
@@ -204,6 +206,29 @@ export default function ServerShow({
                     </>
                 )}
             </Form>
+
+            {restorable.length > 0 && (
+                <section className="card space-y-2">
+                    <div className="flex items-center gap-2">
+                        <h2 className="font-medium">Restore after replacing the machine</h2>
+                        <button
+                            className="btn-ghost ml-auto"
+                            disabled={busy}
+                            onClick={() =>
+                                window.confirm(
+                                    `Restore the newest backup of ${restorable.join(', ')} onto ${server.name}? Their current volumes there are overwritten.`,
+                                ) && run(`/servers/${server.id}/restores`)
+                            }
+                        >
+                            Restore all
+                        </button>
+                    </div>
+                    <p className="text-sm text-zinc-400">
+                        Once the new machine is checked and on WireGuard, this restores the newest backup of{' '}
+                        {restorable.join(', ')} and deploys them again.
+                    </p>
+                </section>
+            )}
 
             <div className="flex gap-2">
                 <Link href={`/containers?server=${server.id}`} className="btn-ghost">

@@ -1,3 +1,4 @@
+mod backup;
 mod bookmark;
 mod deployment;
 mod dns_provider;
@@ -10,6 +11,7 @@ mod server;
 mod service;
 mod user;
 
+pub use backup::{Backup, BackupCopy};
 pub use bookmark::Bookmark;
 pub use deployment::Deployment;
 pub use dns_provider::DnsProvider;
