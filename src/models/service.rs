@@ -5,7 +5,8 @@ use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Backup, Deployment, Project, Server};
+use crate::models::{Backup, Deployment, GitProvider, Project, Server};
+use crate::support::git::Source;
 
 /// One Compose file deployed as a unit on one machine.
 #[model]
@@ -27,6 +28,17 @@ pub struct Service {
     /// How many finished backups to keep; older ones are deleted from every destination.
     #[default]
     pub backup_keep: i64,
+    /// Set when the Compose file comes from a repository: every deploy fetches it again.
+    pub git_provider_id: Option<u64>,
+    /// `owner/name`.
+    pub repository: Option<String>,
+    pub branch: Option<String>,
+    pub compose_path: Option<String>,
+    /// The commit the stored Compose file was read from.
+    pub commit: Option<String>,
+    /// Signs push webhooks. Shown on the service page so it can be pasted into the provider.
+    #[serde(skip)]
+    pub webhook_secret: Option<Encrypted<String>>,
     /// The hour of the night (in the hub's timezone) scheduled backups start.
     #[default]
     pub backup_hour: i64,
@@ -37,6 +49,8 @@ pub struct Service {
     pub project: BelongsTo<Project>,
     #[belongs_to]
     pub server: BelongsTo<Option<Server>>,
+    #[belongs_to]
+    pub git_provider: BelongsTo<Option<GitProvider>>,
     #[has_many]
     pub deployments: HasMany<Deployment>,
     #[has_many]
@@ -64,6 +78,15 @@ impl Service {
     /// The `{server}` route segment the container pages use.
     pub fn target(&self) -> String {
         self.server_id.map_or_else(|| "local".to_owned(), |id| id.to_string())
+    }
+
+    /// Where the Compose file comes from, when it comes from a repository.
+    pub fn source(&self) -> Option<Source> {
+        Some(Source {
+            repository: self.repository.clone()?,
+            branch: self.branch.clone()?,
+            path: self.compose_path.clone()?,
+        })
     }
 
     pub fn variables(&self) -> BTreeMap<String, String> {

@@ -6,6 +6,7 @@ pub mod databases;
 pub mod deploys;
 pub mod dns;
 pub mod first_run;
+pub mod git;
 pub mod hub_backups;
 pub mod network;
 pub mod passkeys;

@@ -80,6 +80,11 @@ export interface ProjectService {
     status: string;
     backup_schedule: 'daily' | 'weekly' | 'off';
     backup_keep: number;
+    git_provider_id: number | null;
+    repository: string | null;
+    branch: string | null;
+    compose_path: string | null;
+    commit: string | null;
     backup_hour: number;
     created_at: string;
     updated_at: string;
@@ -201,4 +206,29 @@ export interface ManagedDnsRecord {
     id: number;
     record_id: string;
     owner: string;
+}
+
+export interface GitProvider {
+    id: number;
+    name: string;
+    kind: 'github' | 'forgejo';
+    base_url: string;
+    account: string;
+}
+
+export interface GitRepository {
+    full_name: string;
+    default_branch: string;
+    private: boolean;
+}
+
+/** Where a service's Compose file comes from, when it comes from a repository. */
+export interface GitSource {
+    provider: Pick<GitProvider, 'id' | 'name' | 'kind' | 'base_url'> | null;
+    repository: string;
+    branch: string;
+    compose_path: string;
+    commit: string | null;
+    webhook_url: string;
+    webhook_secret: string | null;
 }

@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use hub_ops::Engine;
 use serde_json::json;
 
-use crate::models::{Database, Project, Proxy, Server, Service};
+use crate::models::{Database, GitProvider, Project, Proxy, Server, Service};
 use crate::support::{catalog, deploys};
 
 #[laravel::input]
@@ -46,6 +46,13 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .get()
         .await?;
     let servers = Server::placeable().await?;
+    let git_providers: Vec<_> = GitProvider::query()
+        .order_by(GitProvider::name.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|p| json!({ "id": p.id, "name": p.name }))
+        .collect();
     let engines: Vec<_> = Engine::ALL
         .into_iter()
         .map(|e| json!({ "key": e.key(), "label": e.label(), "version": e.default_version() }))
@@ -60,7 +67,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Projects/Show",
-        props! { project, services, databases, servers, engines, catalog, proxies },
+        props! { project, services, databases, servers, engines, git_providers, catalog, proxies },
     ))
 }
 

@@ -14,6 +14,7 @@ const nav = [
     { href: '/s3', label: 'S3' },
     { href: '/backups', label: 'Backups' },
     { href: '/domains', label: 'Domains' },
+    { href: '/git', label: 'Git' },
     { href: '/settings', label: 'Settings' },
 ];
 
