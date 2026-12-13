@@ -141,7 +141,7 @@ async fn address(service: &Service, scopes: &[&str]) -> laravel::Result<Option<S
 pub async fn sign_in_link(hub: &Hub, service: &Service) -> laravel::Result<Result<String, String>> {
     let Some(base) = browser_address(service).await? else {
         return Ok(Err(
-            "It has no HTTPS address yet. Add a proxy on the Servers page, then deploy it again.".into(),
+            "It has no HTTPS address yet. Add a proxy on the Proxy page, then deploy it again.".into(),
         ));
     };
     let podman = deploys::podman(service, hub).await?;

@@ -140,7 +140,11 @@ export default function Ai({ servers }: Props) {
                 <p>
                     The main instance is linked to every other one with T3 Code&apos;s linked environments, so its
                     agents can start and delegate work on the other servers. Links go over HTTPS on each instance&apos;s{' '}
-                    <code>.internal</code> name, so a proxy has to be set up on the Servers page.
+                    <code>.internal</code> name, so a proxy has to be set up on the{' '}
+                    <Link href="/proxies" className="underline">
+                        Proxy page
+                    </Link>
+                    .
                 </p>
                 <p>
                     Open signs this browser in with a one-time pairing link. A <code>.internal</code> address only opens
