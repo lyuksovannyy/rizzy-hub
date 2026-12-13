@@ -14,17 +14,17 @@ export default function ContainerLogs({ server, name, logs, error, tail }: Props
     return (
         <AppLayout title={`${name} logs`} wide>
             <div className="flex items-center gap-3">
-                <Link href={`/containers?server=${server}`} className="text-sm text-zinc-400 hover:text-white">
+                <Link href={`/containers?server=${server}`} className="text-sm text-fg-muted hover:text-fg">
                     ← Containers
                 </Link>
                 <h1 className="font-semibold">{name}</h1>
-                <span className="text-xs text-zinc-500">last {tail} lines</span>
+                <span className="text-xs text-fg-subtle">last {tail} lines</span>
                 <button className="btn-ghost ml-auto" onClick={() => router.reload({ only: ['logs', 'error'] })}>
                     Refresh
                 </button>
             </div>
-            {error && <div className="card text-sm text-red-300">{error}</div>}
-            <pre className="max-h-[75vh] overflow-auto rounded-xl border border-zinc-800 bg-black p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-zinc-300">
+            {error && <div className="card text-sm text-danger">{error}</div>}
+            <pre className="max-h-[75vh] overflow-auto rounded-xl border border-line bg-black p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg">
                 {logs || 'No output.'}
             </pre>
         </AppLayout>

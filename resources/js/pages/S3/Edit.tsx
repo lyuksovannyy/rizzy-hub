@@ -8,7 +8,7 @@ export default function S3Edit({ destination: d }: { destination: S3Destination 
     return (
         <AppLayout title={`Edit ${d.name}`}>
             <div className="flex items-center gap-3">
-                <Link href="/s3" className="text-sm text-zinc-400 hover:text-white">
+                <Link href="/s3" className="text-sm text-fg-muted hover:text-fg">
                     ← S3
                 </Link>
                 <h1 className="text-xl font-semibold">{d.name}</h1>
@@ -36,7 +36,7 @@ export default function S3Edit({ destination: d }: { destination: S3Destination 
                             placeholder="Leave empty to keep the stored secret"
                             error={errors.secret_key}
                         />
-                        <label className="flex items-center gap-2 text-sm text-zinc-400">
+                        <label className="flex items-center gap-2 text-sm text-fg-muted">
                             <input type="checkbox" name="path_style" value="1" defaultChecked={d.path_style} />
                             Path-style URLs
                         </label>

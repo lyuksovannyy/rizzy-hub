@@ -28,7 +28,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
         <AppLayout title="Local DNS">
             <div className="flex flex-wrap items-center gap-3">
                 <h1 className="text-xl font-semibold">Local DNS</h1>
-                <span className="text-sm text-zinc-500">
+                <span className="text-sm text-fg-subtle">
                     The hub&apos;s own DNS server for .lan, .home and .internal names. Public records live under{' '}
                     <Link href="/domains" className="underline">
                         Domains
@@ -37,7 +37,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                 </span>
             </div>
 
-            <section className="card space-y-2 text-sm text-zinc-400">
+            <section className="card space-y-2 text-sm text-fg-muted">
                 <p>
                     {resolvers.length > 0
                         ? `Point your router's DNS, or a single device's, at ${resolvers.join(' or ')}.`
@@ -47,7 +47,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                 </p>
                 <p>
                     Trust the hub&apos;s authority once per device so local HTTPS names open without warnings:{' '}
-                    <a href="/certificate-authority" className="text-emerald-400 hover:underline">
+                    <a href="/certificate-authority" className="text-accent hover:underline">
                         download it
                     </a>
                     .
@@ -55,7 +55,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
             </section>
 
             {servers.length === 0 ? (
-                <p className="text-sm text-zinc-500">
+                <p className="text-sm text-fg-subtle">
                     A DNS server runs next to a reverse proxy.{' '}
                     <Link href="/proxies" className="underline">
                         Add a proxy
@@ -68,11 +68,11 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Names it answers</h2>
-                {names.length === 0 && <p className="text-sm text-zinc-500">No local names yet.</p>}
+                {names.length === 0 && <p className="text-sm text-fg-subtle">No local names yet.</p>}
                 {names.map((name) => (
                     <div key={`${name.address}-${name.hostname}`} className="flex gap-3 font-mono text-sm">
                         <span>{name.hostname}</span>
-                        <span className="text-zinc-500">{name.address}</span>
+                        <span className="text-fg-subtle">{name.address}</span>
                     </div>
                 ))}
             </section>
@@ -92,7 +92,7 @@ function DnsServerForm({ entry: { proxy, server } }: { entry: DnsServer }) {
                 <>
                     <div className="flex items-center gap-3">
                         <h2 className="font-medium">{server.name}</h2>
-                        <span className="font-mono text-xs text-zinc-500">
+                        <span className="font-mono text-xs text-fg-subtle">
                             {[proxy.lan_address, server.wg_address].filter(Boolean).join(' · ')}
                         </span>
                     </div>
@@ -112,7 +112,7 @@ function DnsServerForm({ entry: { proxy, server } }: { entry: DnsServer }) {
                         </button>
                     </div>
                     {!proxy.lan_address && (
-                        <p className="text-xs text-zinc-500">
+                        <p className="text-xs text-fg-subtle">
                             Without a LAN address (set on the Proxy page) it only answers over WireGuard.
                         </p>
                     )}

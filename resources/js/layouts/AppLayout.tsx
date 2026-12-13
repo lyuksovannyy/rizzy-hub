@@ -1,24 +1,32 @@
 import { Head, Link, usePage } from '@inertiajs/react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import Flash from '@/components/Flash';
 import UnlockBadge from '@/components/UnlockBadge';
+import Icon from '@/components/ui/Icon';
+import type { IconName } from '@/components/ui/Icon';
+import ThemeToggle from '@/components/ui/ThemeToggle';
 import type { SharedProps } from '@/types';
 
-const nav = [
-    { href: '/', label: 'Start' },
-    { href: '/ai', label: 'AI' },
-    { href: '/projects', label: 'Projects' },
-    { href: '/containers', label: 'Containers' },
-    { href: '/servers', label: 'Servers' },
-    { href: '/proxies', label: 'Proxy' },
-    { href: '/local-dns', label: 'Local DNS' },
-    { href: '/s3', label: 'S3' },
-    { href: '/backups', label: 'Backups' },
-    { href: '/domains', label: 'Domains' },
-    { href: '/git', label: 'Git' },
-    { href: '/settings', label: 'Settings' },
+const nav: { href: string; label: string; icon: IconName }[] = [
+    { href: '/', label: 'Start', icon: 'home' },
+    { href: '/ai', label: 'AI', icon: 'ai' },
+    { href: '/projects', label: 'Projects', icon: 'projects' },
+    { href: '/containers', label: 'Containers', icon: 'containers' },
+    { href: '/servers', label: 'Servers', icon: 'servers' },
+    { href: '/proxies', label: 'Proxy', icon: 'proxy' },
+    { href: '/local-dns', label: 'Local DNS', icon: 'localDns' },
+    { href: '/s3', label: 'S3', icon: 's3' },
+    { href: '/backups', label: 'Backups', icon: 'backups' },
+    { href: '/domains', label: 'Domains', icon: 'domains' },
+    { href: '/git', label: 'Git', icon: 'git' },
+    { href: '/settings', label: 'Settings', icon: 'settings' },
 ];
+
+function isActive(href: string, path: string): boolean {
+    return href === '/' ? path === '/' : path.startsWith(href);
+}
 
 export default function AppLayout({
     title,
@@ -31,43 +39,77 @@ export default function AppLayout({
 }) {
     const { auth, unlockedUntil } = usePage<SharedProps>().props;
     const path = usePage().url.split('?')[0];
+    const [navOpen, setNavOpen] = useState(false);
 
     return (
-        <div className={`min-h-screen ${unlockedUntil ? 'border-t-2 border-amber-500' : ''}`}>
+        <div className={`min-h-screen md:flex ${unlockedUntil ? 'border-t-2 border-warning' : ''}`}>
             <Head title={title} />
-            <header className="border-b border-zinc-900">
-                <div className={`mx-auto flex items-center gap-6 px-4 py-3 ${wide ? 'max-w-none' : 'max-w-6xl'}`}>
-                    <Link href="/" className="font-semibold tracking-tight">
-                        rizzy<span className="text-emerald-400">hub</span>
-                    </Link>
-                    <nav className="flex gap-1 text-sm">
-                        {nav.map((item) => (
-                            <Link
-                                key={item.href}
-                                href={item.href}
-                                className={`rounded-md px-3 py-1.5 ${
-                                    (item.href === '/' ? path === '/' : path.startsWith(item.href))
-                                        ? 'bg-zinc-800 text-white'
-                                        : 'text-zinc-400 hover:text-white'
-                                }`}
-                            >
-                                {item.label}
-                            </Link>
-                        ))}
-                    </nav>
-                    <div className="ml-auto flex items-center gap-3 text-sm">
-                        <UnlockBadge />
-                        {auth && <span className="hidden text-zinc-500 md:inline">{auth.name}</span>}
-                        <Link href="/logout" method="post" as="button" className="text-zinc-500 hover:text-white">
-                            Log out
+
+            <aside
+                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-base)] ease-[var(--ease-out-soft)] md:sticky md:top-0 md:h-screen md:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
+            >
+                <Link href="/" className="px-5 py-4 text-lg font-semibold tracking-tight">
+                    rizzy<span className="text-accent">hub</span>
+                </Link>
+                <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 text-sm">
+                    {nav.map((item) => (
+                        <Link
+                            key={item.href}
+                            href={item.href}
+                            className={`flex items-center gap-3 rounded-lg px-3 py-2 ${
+                                isActive(item.href, path)
+                                    ? 'bg-surface-2 font-medium text-fg'
+                                    : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
+                            }`}
+                        >
+                            <Icon name={item.icon} className={isActive(item.href, path) ? 'text-accent' : ''} />
+                            {item.label}
                         </Link>
+                    ))}
+                </nav>
+                <div className="flex items-center gap-1 border-t border-line px-3 py-3 text-sm">
+                    <span className="min-w-0 flex-1 truncate px-2 text-fg-muted">{auth?.name}</span>
+                    <ThemeToggle />
+                    <Link
+                        href="/logout"
+                        method="post"
+                        as="button"
+                        title="Log out"
+                        className="rounded-md p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
+                    >
+                        <Icon name="logout" />
+                    </Link>
+                </div>
+            </aside>
+
+            {navOpen && (
+                <div
+                    className="fixed inset-0 z-20 animate-fade bg-black/40 md:hidden"
+                    onClick={() => setNavOpen(false)}
+                />
+            )}
+
+            <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-3 px-4 pt-4 md:px-8">
+                    <button
+                        type="button"
+                        aria-label="Open navigation"
+                        onClick={() => setNavOpen(true)}
+                        className="rounded-md p-2 text-fg-muted hover:bg-surface-2 md:hidden"
+                    >
+                        <Icon name="menu" />
+                    </button>
+                    <div className="ml-auto">
+                        <UnlockBadge />
                     </div>
                 </div>
-            </header>
-            <main className={`mx-auto space-y-6 px-4 py-6 ${wide ? 'max-w-none' : 'max-w-6xl'}`}>
-                <Flash />
-                {children}
-            </main>
+                <main
+                    className={`mx-auto animate-enter space-y-6 px-4 py-6 md:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
+                >
+                    <Flash />
+                    {children}
+                </main>
+            </div>
         </div>
     );
 }

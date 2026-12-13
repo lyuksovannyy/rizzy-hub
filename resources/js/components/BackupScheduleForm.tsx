@@ -54,7 +54,7 @@ export default function BackupScheduleForm({
                     {(errors.schedule || errors.keep || errors.hour) && (
                         <p className="error">{errors.schedule ?? errors.keep ?? errors.hour}</p>
                     )}
-                    <p className="w-full text-xs text-zinc-500">
+                    <p className="w-full text-xs text-fg-subtle">
                         Starts within four hours after {String(hour).padStart(2, '0')}:00 {timezone}; a night the hub
                         was down is skipped rather than run during the day. {children}
                     </p>

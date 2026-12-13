@@ -38,20 +38,20 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
             <div className="grid gap-6 md:grid-cols-2">
                 <section className="card space-y-3">
                     <h2 className="font-medium">Passkeys</h2>
-                    <p className="text-sm text-zinc-400">
+                    <p className="text-sm text-fg-muted">
                         The fastest way to unlock. Needs HTTPS or localhost, and APP_URL set to the address you use.
                     </p>
                     {passkeys.map((passkey) => (
                         <div key={passkey.uuid} className="flex items-center gap-2 text-sm">
                             <span>{passkey.name}</span>
-                            <span className="text-xs text-zinc-500">
+                            <span className="text-xs text-fg-subtle">
                                 {passkey.last_used_at ? `used ${passkey.last_used_at}` : 'never used'}
                             </span>
                             <Link
                                 href={`/passkeys/${passkey.uuid}`}
                                 method="delete"
                                 as="button"
-                                className="ml-auto text-xs text-red-400"
+                                className="ml-auto text-xs text-danger"
                             >
                                 remove
                             </Link>
@@ -70,7 +70,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                             </button>
                         </div>
                     ) : (
-                        <p className="text-xs text-amber-400">
+                        <p className="text-xs text-warning">
                             This browser or address can&apos;t use passkeys (it must be HTTPS or localhost).
                         </p>
                     )}
@@ -81,7 +81,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                     <h2 className="font-medium">Authenticator codes</h2>
                     {hasTotp ? (
                         <div className="flex items-center justify-between text-sm">
-                            <span className="text-emerald-300">On. You can unlock with a 6-digit code.</span>
+                            <span className="text-accent">On. You can unlock with a 6-digit code.</span>
                             <Link href="/settings/totp" method="delete" as="button" className="btn-danger">
                                 Turn off
                             </Link>
@@ -91,7 +91,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                             <Form action="/settings/totp" method="post" className="space-y-3">
                                 {({ errors, processing }) => (
                                     <>
-                                        <p className="text-sm text-zinc-400">
+                                        <p className="text-sm text-fg-muted">
                                             Scan this in your authenticator app, then enter the code it shows.
                                         </p>
                                         {pendingTotp.qr && (
@@ -101,7 +101,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                                                 className="h-40 w-40 rounded bg-white p-2"
                                             />
                                         )}
-                                        <code className="block text-xs break-all text-zinc-500">
+                                        <code className="block text-xs break-all text-fg-subtle">
                                             {pendingTotp.secret}
                                         </code>
                                         <div className="flex gap-2">
@@ -126,20 +126,20 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
 
                 <section className="card space-y-3">
                     <h2 className="font-medium">Accounts</h2>
-                    <p className="text-sm text-zinc-400">
+                    <p className="text-sm text-fg-muted">
                         Every account is a full workspace with the same access, including servers. Only create one for
                         someone you would hand root to.
                     </p>
                     {accounts.map((account) => (
                         <div key={account.id} className="text-sm">
-                            {account.name} <span className="text-zinc-500">{account.email}</span>
+                            {account.name} <span className="text-fg-subtle">{account.email}</span>
                         </div>
                     ))}
                     <Form
                         action="/accounts"
                         method="post"
                         resetOnSuccess
-                        className="space-y-2 border-t border-zinc-800 pt-3"
+                        className="space-y-2 border-t border-line pt-3"
                     >
                         {({ errors, processing }) => (
                             <>

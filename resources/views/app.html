@@ -1,9 +1,19 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en" data-theme="dark" data-accent="emerald">
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="referrer" content="same-origin">
+        <script>
+            /* Applies the saved theme before first paint; resources/js/lib/appearance.ts owns the format. */
+            try {
+                var a = JSON.parse(localStorage.getItem('rizzy.appearance') || '{}'), r = document.documentElement;
+                var t = a.theme === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : a.theme;
+                if (t === 'light' || t === 'dark') r.dataset.theme = t;
+                if (typeof a.accent === 'string' && a.accent.charAt(0) === '#') r.style.setProperty('--accent', a.accent);
+                else if (a.accent) r.dataset.accent = a.accent;
+            } catch (e) {}
+        </script>
 
         {{ vite_react_refresh() }}
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}

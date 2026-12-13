@@ -64,7 +64,7 @@ export default function ProjectShow({
     return (
         <AppLayout title={project.name}>
             <div className="flex items-center gap-3">
-                <Link href="/projects" className="text-sm text-zinc-400 hover:text-white">
+                <Link href="/projects" className="text-sm text-fg-muted hover:text-fg">
                     ← Projects
                 </Link>
                 <h1 className="text-xl font-semibold">{project.name}</h1>
@@ -81,36 +81,36 @@ export default function ProjectShow({
 
             <div className="grid gap-6 md:grid-cols-[3fr_2fr]">
                 <div className="space-y-2">
-                    {services.length === 0 && <p className="text-sm text-zinc-500">No services yet.</p>}
+                    {services.length === 0 && <p className="text-sm text-fg-subtle">No services yet.</p>}
                     {services.map((service) => (
                         <Link
                             key={service.uuid}
                             href={`/services/${service.uuid}`}
-                            className="card flex items-center gap-3 hover:border-emerald-700"
+                            className="card flex items-center gap-3 hover:border-accent/50"
                         >
                             <StatusDot status={service.status} />
                             <span className="font-medium">{service.name}</span>
-                            <span className="font-mono text-xs text-zinc-500">{service.app_name}</span>
-                            <span className="ml-auto text-xs text-zinc-500">
+                            <span className="font-mono text-xs text-fg-subtle">{service.app_name}</span>
+                            <span className="ml-auto text-xs text-fg-subtle">
                                 {service.server?.name ?? 'this machine'} · {service.status}
                             </span>
                         </Link>
                     ))}
 
                     <h2 className="pt-4 font-medium">Databases</h2>
-                    {databases.length === 0 && <p className="text-sm text-zinc-500">No databases yet.</p>}
+                    {databases.length === 0 && <p className="text-sm text-fg-subtle">No databases yet.</p>}
                     {databases.map((database) => (
                         <Link
                             key={database.uuid}
                             href={`/databases/${database.uuid}`}
-                            className="card flex items-center gap-3 hover:border-emerald-700"
+                            className="card flex items-center gap-3 hover:border-accent/50"
                         >
                             <StatusDot status={database.status} />
                             <span className="font-medium">{database.name}</span>
-                            <span className="text-xs text-zinc-500">
+                            <span className="text-xs text-fg-subtle">
                                 {database.engine} {database.version}
                             </span>
-                            <span className="ml-auto text-xs text-zinc-500">
+                            <span className="ml-auto text-xs text-fg-subtle">
                                 {database.service_id ? 'in a service' : (database.server?.name ?? 'this machine')} ·{' '}
                                 {database.status}
                             </span>
@@ -129,8 +129,8 @@ export default function ProjectShow({
                                             key={app.key}
                                             className={`cursor-pointer rounded border px-2 py-1.5 text-center text-sm ${
                                                 app.key === appKey
-                                                    ? 'border-emerald-600 text-white'
-                                                    : 'border-zinc-800 text-zinc-400 hover:border-zinc-600'
+                                                    ? 'border-accent/50 text-fg'
+                                                    : 'border-line text-fg-muted hover:border-line-strong'
                                             }`}
                                         >
                                             <input
@@ -146,7 +146,7 @@ export default function ProjectShow({
                                     ))}
                                 </div>
                                 {errors.app && <p className="error">{errors.app}</p>}
-                                {chosen && <p className="text-xs text-zinc-500">{chosen.summary}</p>}
+                                {chosen && <p className="text-xs text-fg-subtle">{chosen.summary}</p>}
                                 <label className="block">
                                     <span className="label">Server</span>
                                     <select name="server" className="input" defaultValue="local">
@@ -180,7 +180,7 @@ export default function ProjectShow({
                                         </label>
                                     </div>
                                 )}
-                                <p className="text-xs text-zinc-500">
+                                <p className="text-xs text-fg-subtle">
                                     Pinned images and fresh secrets. On a server the app listens only on its WireGuard
                                     address; its database is dumped with the daily backups. {chosen?.first_login}
                                 </p>
@@ -230,8 +230,8 @@ export default function ProjectShow({
                                     </button>
                                 </div>
                                 {fromGit && git_providers.length === 0 && (
-                                    <p className="text-sm text-zinc-500">
-                                        <Link href="/git" className="text-emerald-400 hover:underline">
+                                    <p className="text-sm text-fg-subtle">
+                                        <Link href="/git" className="text-accent hover:underline">
                                             Connect a Git account
                                         </Link>{' '}
                                         first.
@@ -266,7 +266,7 @@ export default function ProjectShow({
                                     />
                                     {errors.env && <p className="error">{errors.env}</p>}
                                 </label>
-                                <p className="text-xs text-zinc-500">
+                                <p className="text-xs text-fg-subtle">
                                     Deployed with Podman only, one container per Compose service on a network of its
                                     own. Images only: <code>build</code> isn&apos;t supported yet. From Git, every
                                     deploy fetches the Compose file from the branch again.
@@ -325,7 +325,7 @@ export default function ProjectShow({
                                     </select>
                                     {errors.server && <p className="error">{errors.server}</p>}
                                 </label>
-                                <p className="text-xs text-zinc-500">
+                                <p className="text-xs text-fg-subtle">
                                     Credentials are generated and stored encrypted. Services in this project get{' '}
                                     <code>${'{DB_NAME_URL}'}</code> and friends; on a remote server the database also
                                     listens on its WireGuard address for other servers.

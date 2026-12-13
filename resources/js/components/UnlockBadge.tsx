@@ -1,6 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
+import Icon from '@/components/ui/Icon';
 import type { SharedProps } from '@/types';
 
 function remaining(until: number): string {
@@ -23,7 +24,7 @@ export default function UnlockBadge() {
     if (!unlockedUntil) {
         return (
             <Link href="/unlock" className="btn-ghost" title="Unlock full access">
-                <span aria-hidden>🔒</span> Locked
+                <Icon name="lock" /> Locked
             </Link>
         );
     }
@@ -31,7 +32,7 @@ export default function UnlockBadge() {
     return (
         <div className="flex items-center gap-2">
             <span
-                className="rounded-full border border-amber-700 bg-amber-950/60 px-3 py-1 text-xs font-medium text-amber-200"
+                className="rounded-full border border-warning/40 bg-warning/10 px-3 py-1 text-xs font-medium text-warning"
                 title="Full access ends after an hour without activity"
             >
                 Unlocked · {remaining(unlockedUntil)} idle left

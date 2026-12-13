@@ -74,7 +74,7 @@ export default function GitSourceFields({
                         <option key={r.full_name} value={r.full_name} />
                     ))}
                 </datalist>
-                {listError && <p className="text-xs text-amber-300">Couldn&apos;t list repositories: {listError}</p>}
+                {listError && <p className="text-xs text-warning">Couldn&apos;t list repositories: {listError}</p>}
                 {errors.repository && <p className="error whitespace-pre-line">{errors.repository}</p>}
             </label>
             <div className="grid grid-cols-2 gap-3">

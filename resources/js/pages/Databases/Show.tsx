@@ -60,15 +60,15 @@ export default function DatabaseShow({
     return (
         <AppLayout title={database.name}>
             <div className="flex flex-wrap items-center gap-3">
-                <Link href={`/projects/${project.uuid}`} className="text-sm text-zinc-400 hover:text-white">
+                <Link href={`/projects/${project.uuid}`} className="text-sm text-fg-muted hover:text-fg">
                     ← {project.name}
                 </Link>
                 <StatusDot status={database.status} />
                 <h1 className="text-xl font-semibold">{database.name}</h1>
-                <span className="text-sm text-zinc-500">
+                <span className="text-sm text-fg-subtle">
                     {engine.label} {database.version}
                 </span>
-                <span className="text-sm text-zinc-500">
+                <span className="text-sm text-fg-subtle">
                     {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
                 </span>
                 <div className="ml-auto flex gap-2">
@@ -90,9 +90,9 @@ export default function DatabaseShow({
             </div>
 
             {service && (
-                <section className="card text-sm text-zinc-400">
+                <section className="card text-sm text-fg-muted">
                     This database runs as <span className="font-mono">{database.container}</span> in the Compose file of{' '}
-                    <Link href={`/services/${service.uuid}`} className="text-emerald-400 hover:underline">
+                    <Link href={`/services/${service.uuid}`} className="text-accent hover:underline">
                         {service.name}
                     </Link>
                     . The hub only dumps it, using the credentials from that container&apos;s environment; deploying and
@@ -108,13 +108,13 @@ export default function DatabaseShow({
                             {reveal ? 'Hide secrets' : 'Show secrets'}
                         </button>
                     </div>
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-fg-subtle">
                         Services in {project.name} get these as <code>${'{VARIABLE}'}</code> in their Compose file, with
                         the right host for the machine they run on.
                     </p>
                     {connections.map((connection) => (
                         <div key={connection.label} className="space-y-1">
-                            <h3 className="text-sm text-zinc-300">
+                            <h3 className="text-sm text-fg">
                                 {connection.label}:{' '}
                                 <span className="font-mono">
                                     {connection.host}:{connection.port}
@@ -124,7 +124,7 @@ export default function DatabaseShow({
                                 <tbody>
                                     {connection.variables.map((variable) => (
                                         <tr key={variable.key}>
-                                            <td className="w-48 py-0.5 pr-3 font-mono text-zinc-400">{variable.key}</td>
+                                            <td className="w-48 py-0.5 pr-3 font-mono text-fg-muted">{variable.key}</td>
                                             <td className="font-mono break-all">
                                                 {shown(variable.key, variable.value)}
                                             </td>
@@ -135,7 +135,7 @@ export default function DatabaseShow({
                         </div>
                     ))}
                     {connections.length < 2 && (
-                        <p className="text-xs text-amber-300">
+                        <p className="text-xs text-warning">
                             Only services on the same machine can reach this database. To reach it from other servers,
                             connect its machine to WireGuard (for the hub&apos;s own machine: Add this machine on the
                             Servers page), then deploy the database again.
@@ -147,7 +147,7 @@ export default function DatabaseShow({
             {database.log !== null && !service && (
                 <section className="card space-y-2">
                     <h2 className="font-medium">Last operation</h2>
-                    <pre className="max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-zinc-300">
+                    <pre className="max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                         {database.log || 'Waiting…'}
                     </pre>
                 </section>
@@ -168,14 +168,14 @@ export default function DatabaseShow({
                         </button>
                     )}
                 </div>
-                <p className="text-sm text-zinc-400">
+                <p className="text-sm text-fg-muted">
                     Backups take a dump with the engine&apos;s own tool ({dumpTool[engine.key] ?? 'mariadb-dump'}),
                     which is consistent while the database runs, so nothing stops.
                 </p>
                 {service ? (
-                    <p className="text-sm text-zinc-400">
+                    <p className="text-sm text-fg-muted">
                         This one is dumped with every backup of{' '}
-                        <Link href={`/services/${service.uuid}`} className="text-emerald-400 hover:underline">
+                        <Link href={`/services/${service.uuid}`} className="text-accent hover:underline">
                             {service.name}
                         </Link>
                         , next to its volume, and restored with that service.
@@ -183,7 +183,7 @@ export default function DatabaseShow({
                 ) : (
                     <>
                         {destinations === 0 && (
-                            <p className="text-sm text-amber-300">
+                            <p className="text-sm text-warning">
                                 Backups need an S3 destination.{' '}
                                 <Link href="/s3" className="underline">
                                     Configure one
@@ -198,7 +198,7 @@ export default function DatabaseShow({
                             hour={database.backup_hour}
                             timezone={timezone}
                         />
-                        <p className="text-xs text-zinc-500">
+                        <p className="text-xs text-fg-subtle">
                             Data volume: <span className="font-mono">{database.container}-data</span>. Restoring empties
                             it, lets the engine set it up again with the same credentials, then loads the dump.
                         </p>
@@ -232,19 +232,19 @@ export default function DatabaseShow({
             <Form
                 action={`/databases/${database.uuid}`}
                 method="delete"
-                className="card space-y-3 border-red-900/60"
+                className="card space-y-3 border-danger/40"
                 onBefore={() => window.confirm(`Remove ${database.name}?`)}
             >
                 {({ processing }) => (
                     <>
                         <h2 className="font-medium">Remove</h2>
                         {service ? (
-                            <p className="text-sm text-zinc-400">
+                            <p className="text-sm text-fg-muted">
                                 Stops managing it. The container and the Compose file stay as they are.
                             </p>
                         ) : (
                             <>
-                                <p className="text-sm text-zinc-400">
+                                <p className="text-sm text-fg-muted">
                                     Removes the container. The data volume stays unless you tick the box below.
                                 </p>
                                 <label className="flex items-center gap-2 text-sm">
