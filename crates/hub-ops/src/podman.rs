@@ -12,6 +12,8 @@ use crate::{OpsError, Result, Target, is_valid_name};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// `t3 environment link` probes the peer and signs in to it, which can take a while.
+const EXEC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 /// A Podman client for one machine. Locally it runs the `podman` binary; remotely it runs the
 /// same binary on the server over SSH.
@@ -172,6 +174,25 @@ impl Podman {
         let out = self.run(&refs).await?;
 
         Ok(out.trim().to_owned())
+    }
+
+    /// Runs a command inside a running container and returns what it printed to stdout.
+    pub async fn exec_in(&self, container: &str, command: &[&str]) -> Result<String> {
+        check_name(container)?;
+        let mut args = vec!["exec", container];
+        args.extend_from_slice(command);
+        let output = self.exec_for(&args, EXEC_TIMEOUT).await?;
+
+        if !output.status.success() {
+            let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stdout));
+            return Err(OpsError::Failed {
+                program: "podman".into(),
+                stderr: text.trim().to_owned(),
+            });
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// The containers a deployed stack owns, by name.

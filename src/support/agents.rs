@@ -1,76 +1,437 @@
-//! Each account gets its own T3 Code container, which runs the vendors' own harnesses
-//! (Claude Code, Codex) under that person's own sign-in. Nothing here relays model traffic.
+//! T3 Code on every server. Each one is an ordinary service in the `AI` project, published on
+//! the server's WireGuard address and served over HTTPS on its `.internal` name. One instance
+//! is the main one; the hub links it to every other instance with T3 Code's own linked
+//! environments (`t3 environment link`), so agents on the main one can work on every server.
+//!
+//! T3 Code sends a link's pairing code and token only over HTTPS (or loopback or Tailscale),
+//! which is why the links use the `.internal` names and every instance trusts the hub's
+//! authority.
 
-use hub_ops::{Container, Podman, RunSpec};
-use url::Url;
+use std::time::Duration;
+
+use hub_ops::Podman;
+use laravel::model::{create, update};
+use laravel::task;
+use serde::Deserialize;
 
 use crate::config::hub::Hub;
-use crate::models::User;
+use crate::models::{AgentInstance, Project, Server, Service, ServiceDomain};
+use crate::support::catalog::{self, App, Port};
+use crate::support::deploys::{self, Action};
+use crate::support::{certificates, proxies};
 
-const CONTAINER_PORT: u16 = 3773;
+pub const PROJECT: &str = "AI";
 
-pub fn container_name(user: &User) -> String {
-    format!("rizzy-t3-{}", user.id)
-}
+const COMPOSE_SERVICE: &str = "t3";
+const READY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const READY_POLL: Duration = Duration::from_secs(10);
 
-pub fn host_port(user: &User, hub: &Hub) -> u16 {
-    hub.t3_port_base
-        .saturating_add(u16::try_from(user.id).unwrap_or(u16::MAX))
-}
+const APP: App = App {
+    key: "t3code",
+    name: "T3 Code",
+    summary: "Coding agents (Claude Code, Codex) driven from the browser.",
+    first_login: "Sign in to Claude or ChatGPT inside T3 Code with your own account.",
+    compose: include_str!("../../resources/catalog/t3code.yml"),
+    web: Port {
+        variable: "PORT",
+        default: 3773,
+    },
+    extra_ports: &[],
+    secrets: &[],
+    database: None,
+};
 
-/// The address a browser opens T3 Code at, carrying the account's token.
-pub fn browser_url(user: &User, hub: &Hub) -> Option<String> {
-    let token = user.t3_token.as_deref()?;
-    let host = match &hub.t3_public_host {
-        Some(host) => host.clone(),
-        None => Url::parse(&laravel::config().app.url).ok()?.host_str()?.to_owned(),
+/// Installs T3 Code on a server and starts its first deploy. The first instance becomes the
+/// main one. `Err` explains why the server can't take it.
+pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<AgentInstance, String>> {
+    if !is_version(&hub.t3_version) {
+        return Ok(Err(format!("HUB_T3_VERSION `{}` is not a version.", hub.t3_version)));
+    }
+    if AgentInstance::for_server(server).await?.is_some() {
+        return Ok(Err(format!("{} already has T3 Code.", server.name)));
+    }
+    if server.wireguard_ip().is_none() {
+        return Ok(Err(format!(
+            "{} isn't in the WireGuard network yet. Connect it on the Servers page first.",
+            server.name
+        )));
+    }
+    let Some(placement) = catalog::place(&APP, server.placement(), Some(server), None).await? else {
+        return Ok(Err("That server has no WireGuard address yet.".into()));
     };
 
-    Some(format!("http://{host}:{}/?token={token}", host_port(user, hub)))
+    let authority = certificates::authority().await?;
+    let mut env = APP.env(&placement);
+    env.push_str(&format!(
+        "IMAGE={}\nT3_VERSION={}\nHUB_CA={}\n",
+        hub.t3_image,
+        hub.t3_version,
+        hex::encode(&authority.cert_pem)
+    ));
+
+    let project = project().await?;
+    let name = format!("T3 Code {}", server.name);
+    let service = create!(Service {
+        project: &project,
+        server_id: server.placement(),
+        name: &name,
+        app_name: Service::app_name_for(&name),
+        compose: APP.compose,
+        env: Some(env),
+    })
+    .await?;
+    let main = AgentInstance::main_one().await?.is_none();
+    let instance = create!(AgentInstance {
+        server: server,
+        service: &service,
+        main,
+    })
+    .await?;
+
+    deploys::start(&service, Action::Deploy, hub.clone()).await?;
+
+    Ok(Ok(instance))
 }
 
-pub async fn find(podman: &Podman, user: &User) -> hub_ops::Result<Option<Container>> {
-    let name = container_name(user);
-
-    Ok(podman.containers().await?.into_iter().find(|c| c.name == name))
+fn is_version(version: &str) -> bool {
+    !version.is_empty()
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
 }
 
-pub fn spec(user: &User, token: &str, hub: &Hub) -> Result<RunSpec, String> {
-    let version_ok = hub
-        .t3_version
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
-    if !version_ok {
-        return Err(format!("HUB_T3_VERSION `{}` is not a version", hub.t3_version));
+async fn project() -> laravel::Result<Project> {
+    match Project::query().filter(Project::name.eq(PROJECT)).first().await? {
+        Some(project) => Ok(project),
+        None => create!(Project { name: PROJECT }).await,
+    }
+}
+
+pub fn container(service: &Service) -> String {
+    format!("{}-{COMPOSE_SERVICE}", service.app_name)
+}
+
+/// Where a browser opens the instance: a public or LAN domain if it has one, otherwise its
+/// WireGuard-only name.
+pub async fn browser_address(service: &Service) -> laravel::Result<Option<String>> {
+    address(service, &["public", "lan", "internal"]).await
+}
+
+/// Where the main instance reaches this one: over WireGuard when it can.
+async fn link_address(service: &Service) -> laravel::Result<Option<String>> {
+    address(service, &["internal", "public"]).await
+}
+
+async fn address(service: &Service, scopes: &[&str]) -> laravel::Result<Option<String>> {
+    let domains = ServiceDomain::query()
+        .filter(ServiceDomain::service_id.eq(service.id))
+        .filter(ServiceDomain::protocol.eq("http"))
+        .get()
+        .await?;
+
+    Ok(scopes.iter().find_map(|scope| {
+        domains
+            .iter()
+            .find(|domain| domain.scope == *scope)
+            .map(|domain| format!("https://{}", domain.hostname))
+    }))
+}
+
+/// A one-time link that signs this browser in to the instance. Pairing links last five minutes.
+pub async fn sign_in_link(hub: &Hub, service: &Service) -> laravel::Result<Result<String, String>> {
+    let Some(base) = browser_address(service).await? else {
+        return Ok(Err(
+            "It has no HTTPS address yet. Add a proxy on the Servers page, then deploy it again.".into(),
+        ));
+    };
+    let podman = deploys::podman(service, hub).await?;
+    let issued = podman
+        .exec_in(
+            &container(service),
+            &[
+                "t3",
+                "auth",
+                "pairing",
+                "create",
+                "--ttl",
+                "5m",
+                "--label",
+                "Rizzy Hub",
+                "--base-url",
+                &base,
+                "--json",
+            ],
+        )
+        .await;
+
+    Ok(match issued {
+        Ok(output) => parse::<Issued>(&output)
+            .and_then(|issued| issued.pair_url)
+            .ok_or_else(|| "T3 Code answered without a pairing link.".to_owned()),
+        Err(error) => Err(format!("T3 Code isn't answering yet: {error}")),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Issued {
+    credential: String,
+    pair_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Linked {
+    urls: Vec<String>,
+    status: String,
+    #[serde(rename = "lastError")]
+    last_error: Option<String>,
+}
+
+/// The JSON a `t3 ... --json` command printed, past anything the launcher printed first.
+fn parse<T: for<'de> Deserialize<'de>>(output: &str) -> Option<T> {
+    let start = output.find(['{', '['])?;
+    serde_json::from_str(output[start..].trim()).ok()
+}
+
+/// Runs after a successful deploy. When the service is T3 Code, waits until it answers, then
+/// links the main instance to the others.
+pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
+    if !AgentInstance::query()
+        .filter(AgentInstance::service_id.eq(service.id))
+        .exists()
+        .await?
+    {
+        return Ok(None);
+    }
+    let podman = deploys::podman(service, hub).await?;
+    if let Err(error) = wait_ready(&podman, &container(service)).await {
+        return Ok(Some(format!("! T3 Code: {error}")));
+    }
+    // Inside a container the machine name is the container's id; name it after its server.
+    if let Some(server) = Server::machine(service.server_id).await? {
+        let _ = podman
+            .exec_in(&container(service), &["t3", "environment", "name", &server.name])
+            .await;
+    }
+    pair(hub).await?;
+
+    Ok(Some("✓ T3 Code answers; linking instances ran.".into()))
+}
+
+/// Runs `pair` in the background, for handlers.
+pub fn pair_later(hub: Hub) -> laravel::Result<()> {
+    task::background(async move { pair(&hub).await })?;
+
+    Ok(())
+}
+
+/// Links the main instance to every other instance it isn't linked to yet, and records how
+/// each one went.
+pub async fn pair(hub: &Hub) -> laravel::Result<()> {
+    let Some(mut main) = AgentInstance::main_one().await? else {
+        return Ok(());
+    };
+    let main_service = Service::find_or_fail(main.service_id).await?;
+    let main_podman = deploys::podman(&main_service, hub).await?;
+    let main_container = container(&main_service);
+    let hosts = proxies::internal_hosts().await?;
+
+    let others = AgentInstance::query()
+        .filter(AgentInstance::id.ne(main.id))
+        .get()
+        .await?;
+
+    // Containers resolve the `.internal` names from their deploy; names that appeared since
+    // are added to the running main instance too.
+    for other in &others {
+        let service = Service::find_or_fail(other.service_id).await?;
+        if let Some(url) = link_address(&service).await?
+            && let Some(host) = url.strip_prefix("https://")
+            && let Some((ip, _)) = hosts.iter().find(|(_, name)| name == host)
+        {
+            let ip = ip.to_string();
+            let _ = main_podman
+                .exec_in(
+                    &main_container,
+                    &[
+                        "sh",
+                        "-c",
+                        "grep -q \" $1\\$\" /etc/hosts || echo \"$0 $1\" >> /etc/hosts",
+                        &ip,
+                        host,
+                    ],
+                )
+                .await;
+        }
     }
 
-    let name = container_name(user);
-    let install = format!(
-        "npm install --global --no-fund --no-audit t3@{} @anthropic-ai/claude-code @openai/codex && exec t3",
-        hub.t3_version
-    );
+    let linked: Vec<Linked> = match main_podman
+        .exec_in(&main_container, &["t3", "environment", "list", "--json"])
+        .await
+    {
+        Ok(output) => parse(&output).unwrap_or_default(),
+        Err(error) => {
+            record(&mut main, format!("The main instance isn't answering: {error}")).await?;
+            return Ok(());
+        }
+    };
 
-    Ok(RunSpec {
-        name: name.clone(),
-        image: hub.t3_image.clone(),
-        publish: vec![format!("{}:{}:{CONTAINER_PORT}", hub.t3_bind, host_port(user, hub))],
-        env: vec![
-            ("T3CODE_MODE".into(), "web".into()),
-            ("T3CODE_HOST".into(), "0.0.0.0".into()),
-            ("T3CODE_PORT".into(), CONTAINER_PORT.to_string()),
-            ("T3CODE_NO_BROWSER".into(), "true".into()),
-            ("T3CODE_AUTH_TOKEN".into(), token.to_owned()),
-            ("T3CODE_STATE_DIR".into(), "/data/state".into()),
-            ("HOME".into(), "/data/home".into()),
-            ("NPM_CONFIG_PREFIX".into(), "/data/npm".into()),
-            ("PATH".into(), "/data/npm/bin:/usr/local/bin:/usr/bin:/bin".into()),
-        ],
-        volumes: vec![format!("{name}:/data"), format!("{name}-workspace:/workspace")],
-        labels: vec![
-            ("rizzy.role".into(), "t3code".into()),
-            ("rizzy.account".into(), user.id.to_string()),
-        ],
-        workdir: Some("/workspace".into()),
-        command: vec!["sh".into(), "-c".into(), install],
+    let mut done = 0;
+    for mut other in others.iter().cloned() {
+        let service = Service::find_or_fail(other.service_id).await?;
+        let outcome = link(hub, &main_podman, &main_container, &service, &linked).await?;
+        if outcome.is_ok() {
+            done += 1;
+        }
+        record(&mut other, outcome.unwrap_or_else(|error| error)).await?;
+    }
+
+    let summary = match others.len() {
+        0 => "Main instance. Install T3 Code on another server to link it here.".to_owned(),
+        total => format!("Main instance, linked to {done} of {total}."),
+    };
+    record(&mut main, summary).await
+}
+
+async fn link(
+    hub: &Hub,
+    main: &Podman,
+    main_container: &str,
+    service: &Service,
+    linked: &[Linked],
+) -> laravel::Result<Result<String, String>> {
+    let Some(url) = link_address(service).await? else {
+        return Ok(Err(
+            "No HTTPS name yet: it needs a proxy in reach. Deploy it again once there is one.".into(),
+        ));
+    };
+    if let Some(existing) = linked.iter().find(|l| l.urls.contains(&url)) {
+        return Ok(match existing.status.as_str() {
+            "reachable" => Ok("Linked to the main instance.".into()),
+            _ => Err(format!(
+                "Linked, but the main instance can't reach it now{}",
+                existing
+                    .last_error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_else(|| ".".into())
+            )),
+        });
+    }
+
+    let podman = deploys::podman(service, hub).await?;
+    let code = match podman
+        .exec_in(
+            &container(service),
+            &[
+                "t3",
+                "auth",
+                "pairing",
+                "create",
+                "--ttl",
+                "10m",
+                "--label",
+                "Rizzy Hub link",
+                "--json",
+            ],
+        )
+        .await
+    {
+        Ok(output) => match parse::<Issued>(&output) {
+            Some(issued) => issued.credential,
+            None => return Ok(Err("It answered without a pairing code.".into())),
+        },
+        Err(error) => return Ok(Err(format!("It isn't answering: {error}"))),
+    };
+
+    Ok(main
+        .exec_in(
+            main_container,
+            &[
+                "t3",
+                "environment",
+                "link",
+                &url,
+                "--pairing-code",
+                &code,
+                "--access",
+                "full-access",
+            ],
+        )
+        .await
+        .map(|_| "Linked to the main instance.".to_owned())
+        .map_err(|error| format!("Linking failed: {error}")))
+}
+
+async fn record(instance: &mut AgentInstance, pairing: String) -> laravel::Result<()> {
+    update!(instance {
+        pairing: Some(pairing),
+        paired_at: laravel::now(),
     })
+    .await
+}
+
+/// Waits until T3 Code answers on its port inside the container. The first start installs it
+/// and downloads its runtime, which takes a few minutes.
+async fn wait_ready(podman: &Podman, container: &str) -> Result<(), String> {
+    let probe =
+        "fetch('http://127.0.0.1:3773/').then(r => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))";
+    let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+    loop {
+        if podman.exec_in(container, &["node", "-e", probe]).await.is_ok() {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("it didn't answer within 20 minutes. Check its logs.".into());
+        }
+        tokio::time::sleep(READY_POLL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_ops::Stack;
+
+    use super::*;
+    use crate::models::parse_env;
+    use crate::support::catalog::Placement;
+
+    #[test]
+    fn the_compose_file_parses_bound_to_wireguard() {
+        let placement = Placement {
+            bind_ip: "10.213.7.3".into(),
+            web_port: 3773,
+            extra_ports: Vec::new(),
+            url: "http://10.213.7.3:3773/".into(),
+        };
+        let mut env = APP.env(&placement);
+        env.push_str("IMAGE=docker.io/library/node:22-bookworm\nT3_VERSION=0.1.16\nHUB_CA=2d2d\n");
+        let stack = Stack::parse("t3-code-abc123", APP.compose, &parse_env(&env)).unwrap();
+
+        assert!(stack.warnings.is_empty(), "{:?}", stack.warnings);
+        let t3 = &stack.services[0];
+        assert_eq!(t3.ports, ["10.213.7.3:3773:3773"]);
+        assert!(t3.command[2].contains("t3@0.1.16"));
+        assert!(t3.env.contains(&("HUB_CA".into(), "2d2d".into())));
+        assert_eq!(stack.backed_up_volumes().len(), 2);
+    }
+
+    #[test]
+    fn json_is_read_past_launcher_output() {
+        let issued: Issued =
+            parse("t3: downloading\n{\"credential\":\"AB12\",\"pairUrl\":\"https://x/pair#token=AB12\"}\n").unwrap();
+        assert_eq!(issued.credential, "AB12");
+        assert_eq!(issued.pair_url.as_deref(), Some("https://x/pair#token=AB12"));
+
+        let linked: Vec<Linked> =
+            parse("[{\"urls\":[\"https://a.internal\"],\"status\":\"reachable\",\"lastError\":null}]").unwrap();
+        assert_eq!(linked[0].status, "reachable");
+    }
+
+    #[test]
+    fn versions_are_plain() {
+        assert!(is_version("0.1.17-nightly.20261213.6158"));
+        assert!(!is_version("0.1.16 && rm"));
+        assert!(!is_version(""));
+    }
 }

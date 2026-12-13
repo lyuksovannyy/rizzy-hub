@@ -179,6 +179,16 @@ pub async fn local_hosts() -> laravel::Result<Vec<(Ipv4Addr, String)>> {
     Ok(hosts)
 }
 
+/// The WireGuard-only names and the address serving each, which deployed containers resolve
+/// without DNS.
+pub async fn internal_hosts() -> laravel::Result<Vec<(Ipv4Addr, String)>> {
+    Ok(local_hosts()
+        .await?
+        .into_iter()
+        .filter(|(_, hostname)| hostname.ends_with(".internal"))
+        .collect())
+}
+
 /// The hub-issued wildcard that covers a public hostname, if one was issued.
 async fn covering_wildcard(hostname: &str) -> laravel::Result<Option<crate::models::Certificate>> {
     if let Some((_, parent)) = hostname.split_once('.')

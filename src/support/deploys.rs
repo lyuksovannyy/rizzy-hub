@@ -13,7 +13,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, GitProvider, Server, Service};
-use crate::support::{databases, proxies};
+use crate::support::{agents, databases, proxies};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -147,6 +147,11 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
             Ok(None) => {}
             Err(error) => append_log(&mut deployment, &format!("! WireGuard name: {error}")).await?,
         }
+        match agents::deployed(&hub, &service).await {
+            Ok(Some(report)) => append_log(&mut deployment, &report).await?,
+            Ok(None) => {}
+            Err(error) => append_log(&mut deployment, &format!("! T3 Code: {error}")).await?,
+        }
     }
 
     Ok(())
@@ -208,7 +213,13 @@ async fn execute(
     let steps = match action {
         Action::Deploy => {
             let links = databases::links(service).await.map_err(|e| e.to_string())?;
-            let stack = links.stack(service).map_err(|e| e.to_string())?;
+            let mut stack = links.stack(service).map_err(|e| e.to_string())?;
+            stack.extra_hosts = proxies::internal_hosts()
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(address, name)| (name, address.to_string()))
+                .collect();
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
             }

@@ -60,7 +60,7 @@ Known gaps: no health checks or `depends_on: condition`, no image builds.
 
 ### AI
 
-**AI → Create and start** runs a `rizzy-t3-<account>` container with [T3 Code](https://github.com/pingdotgg/t3code), Claude Code and Codex inside. You sign in to Claude or ChatGPT there yourself, so the hub never sees vendor tokens. The container gets its own volumes. It gets no Podman socket and no host folders. Its port is published on `HUB_T3_BIND` (`127.0.0.1` by default). The page embeds it with the account's own token.
+**AI** lists every server with its [T3 Code](https://github.com/pingdotgg/t3code) state, installed ones first. **Install** puts T3 Code (with Claude Code and Codex) on a server as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy on the Servers page. **Open** signs the browser in with a one-time pairing link. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.
 
 ## Run it for development
 
@@ -156,8 +156,7 @@ It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restore
 | `HUB_UNLOCK_IDLE_MINUTES` | `60` | Idle time before full access locks |
 | `HUB_UNLOCK_MAX_HOURS` | `12` | Hard cap on one unlock |
 | `HUB_DATA_DIR` | `storage/app/private` | SSH keys and `known_hosts` for remote servers |
-| `HUB_T3_IMAGE` / `HUB_T3_VERSION` | `node:22-bookworm` / `0.1.16` | T3 Code container image and pinned `t3` version |
-| `HUB_T3_PORT_BASE` / `HUB_T3_BIND` / `HUB_T3_PUBLIC_HOST` | `3780` / `127.0.0.1` / APP_URL's host | Where each account's T3 Code listens and how browsers reach it |
+| `HUB_T3_IMAGE` / `HUB_T3_VERSION` | `node:22-bookworm` / `0.1.16` | T3 Code image and pinned `t3` version for new installs |
 | `HUB_TIMEZONE` | the machine's | Timezone of backup hours, such as `Europe/Berlin` |
 | `HUB_DB_CONTAINER` | `rizzy-mariadb` | The container running the hub's own MariaDB, for the hub backup |
 | `HUB_BACKUP_HOUR` / `HUB_BACKUP_KEEP` | `2` / `14` | When the hub backs itself up, and how many of those to keep |
