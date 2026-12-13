@@ -1,0 +1,31 @@
+use laravel::auth::Authenticated;
+use laravel::db::Json;
+use laravel::model::update;
+use laravel::prelude::*;
+
+use crate::models::{HomeWidget, User};
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Layout {
+    #[validate(min_items(1), max_items(16))]
+    pub widgets: Vec<HomeWidget>,
+}
+
+pub async fn update(
+    Authenticated(mut user): Authenticated<User>,
+    Valid(form): Valid<Layout>,
+) -> laravel::Result<Redirect> {
+    let mut widgets: Vec<HomeWidget> = Vec::new();
+    for widget in form.widgets {
+        if !widgets.iter().any(|w| w.kind == widget.kind) {
+            widgets.push(widget);
+        }
+    }
+    update!(user {
+        home_widgets: Json(widgets)
+    })
+    .await?;
+
+    Ok(Redirect::back())
+}

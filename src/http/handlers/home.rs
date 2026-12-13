@@ -46,6 +46,8 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             servicesError => services_error,
             host => host::stats().await,
             searchUrl => user.search_template().to_owned(),
+            widgets => user.widgets(),
+            note => user.home_note.clone(),
         },
     ))
 }

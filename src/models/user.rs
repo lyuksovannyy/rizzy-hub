@@ -1,9 +1,10 @@
 use laravel::auth::{Authenticatable, RememberToken};
+use laravel::db::Json;
 use laravel::hash::PasswordHash;
 use laravel::model::{Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Bookmark, Panel, Passkey};
+use crate::models::{Bookmark, HomeWidget, Panel, Passkey};
 
 #[model]
 #[derive(Authenticatable)]
@@ -17,6 +18,9 @@ pub struct User {
     #[serde(skip)]
     pub totp_secret: Option<String>,
     pub search_url: Option<String>,
+    #[default]
+    pub home_widgets: Json<Vec<HomeWidget>>,
+    pub home_note: Option<String>,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub created_at: Timestamp,
@@ -32,6 +36,15 @@ pub struct User {
 
 impl User {
     pub const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q={query}";
+
+    /// The startpage layout, or the default one until the user arranges their own.
+    pub fn widgets(&self) -> Vec<HomeWidget> {
+        if self.home_widgets.0.is_empty() {
+            HomeWidget::defaults()
+        } else {
+            self.home_widgets.0.clone()
+        }
+    }
 
     pub fn search_template(&self) -> &str {
         self.search_url.as_deref().unwrap_or(Self::DEFAULT_SEARCH_URL)

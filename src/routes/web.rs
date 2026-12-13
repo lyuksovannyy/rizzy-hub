@@ -8,11 +8,12 @@ use crate::http::handlers::{
     appearance_themes, appearances, backup_restores, bookmarks, certificate_authorities, container_actions,
     container_logs, containers, database_backup_schedules, database_backups, database_deployments, database_dumps,
     database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers, git_repositories,
-    home, hub_backups, local_dns, local_servers, network_syncs, panels, passkey_unlocks, passkeys, projects, proxies,
-    proxy_routes, proxy_syncs, recovery_keys, recovery_sheets, s3_destination_checks, s3_destination_priorities,
-    s3_destinations, s3_installs, server_checks, server_gateways, server_restores, server_setups, server_wireguards,
-    servers, service_backup_schedules, service_backups, service_databases, service_deployments, service_domains,
-    service_git_sources, service_installs, service_stops, services, sessions, settings, totp, unlocks, zones,
+    home, home_notes, home_widgets, hub_backups, local_dns, local_servers, network_syncs, panels, passkey_unlocks,
+    passkeys, projects, proxies, proxy_routes, proxy_syncs, recovery_keys, recovery_sheets, s3_destination_checks,
+    s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_restores,
+    server_setups, server_wireguards, servers, service_backup_schedules, service_backups, service_databases,
+    service_deployments, service_domains, service_git_sources, service_installs, service_stops, services, sessions,
+    settings, totp, unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -42,6 +43,8 @@ fn guest(route: &mut Router) {
 /// Logged in, not unlocked: the startpage and personal, low-stakes data.
 fn signed_in(route: &mut Router) {
     route.get("/", home::show);
+    route.put("/home/widgets", home_widgets::update);
+    route.put("/home/note", home_notes::update);
     route.post("/bookmarks", bookmarks::store);
     route.delete("/bookmarks/{bookmark}", bookmarks::destroy);
     route.post("/panels", panels::store);

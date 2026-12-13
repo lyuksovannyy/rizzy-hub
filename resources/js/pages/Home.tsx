@@ -1,40 +1,32 @@
-import { Form, Link } from '@inertiajs/react';
-import { useMemo, useState } from 'react';
+import { router, usePoll } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 
+import {
+    BookmarksWidget,
+    ClockWidget,
+    MachineWidget,
+    NotesWidget,
+    PanelsWidget,
+    SearchWidget,
+    ServersWidget,
+    ServicesWidget,
+} from '@/components/home/widgets';
+import type { Bookmark, HostStats, Panel, ServerRow } from '@/components/home/widgets';
+import Button from '@/components/ui/Button';
+import Icon from '@/components/ui/Icon';
+import type { IconName } from '@/components/ui/Icon';
 import AppLayout from '@/layouts/AppLayout';
 import type { Service } from '@/types';
 
-interface Bookmark {
-    uuid: string;
-    title: string;
-    url: string;
-    category: string;
-}
+type Kind = 'search' | 'clock' | 'services' | 'bookmarks' | 'machine' | 'servers' | 'notes' | 'panels';
+type Size = 'small' | 'medium' | 'large';
 
-interface Panel {
-    uuid: string;
-    title: string;
-    url: string;
-    height: number;
-}
-
-interface HostStats {
-    hostname: string;
-    uptime_secs: number;
-    load: [number, number, number];
-    cpus: number;
-    memory_total_bytes: number;
-    memory_available_bytes: number;
-    disk_total_bytes: number;
-    disk_available_bytes: number;
-}
-
-interface ServerRow {
-    uuid: string;
-    name: string;
-    host: string;
-    status: string;
-}
+// A type alias, not an interface, so Inertia accepts it as request data.
+type Widget = {
+    kind: Kind;
+    size: Size;
+};
 
 interface Props {
     bookmarks: Bookmark[];
@@ -44,255 +36,208 @@ interface Props {
     servicesError: string | null;
     host: HostStats;
     searchUrl: string;
+    widgets: Widget[];
+    note: string | null;
 }
 
-const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+const catalog: Record<Kind, { title: string; icon: IconName; framed: boolean }> = {
+    search: { title: 'Search', icon: 'search', framed: false },
+    clock: { title: 'Clock', icon: 'clock', framed: true },
+    services: { title: 'Services', icon: 'containers', framed: true },
+    bookmarks: { title: 'Bookmarks', icon: 'bookmark', framed: true },
+    machine: { title: 'This machine', icon: 'activity', framed: true },
+    servers: { title: 'Servers', icon: 'servers', framed: true },
+    notes: { title: 'Notes', icon: 'note', framed: true },
+    panels: { title: 'Panels', icon: 'grid', framed: true },
+};
 
-function uptime(seconds: number): string {
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    return days > 0 ? `${days}d ${hours}h` : `${hours}h ${Math.floor((seconds % 3600) / 60)}m`;
-}
+const spans: Record<Size, string> = {
+    small: 'md:col-span-3 xl:col-span-2',
+    medium: 'md:col-span-3 xl:col-span-4',
+    large: 'md:col-span-6',
+};
 
-function Meter({ label, used, total }: { label: string; used: number; total: number }) {
-    const percent = total > 0 ? Math.round((used / total) * 100) : 0;
+const sizes: Size[] = ['small', 'medium', 'large'];
 
-    return (
-        <div>
-            <div className="flex justify-between text-xs text-fg-muted">
-                <span>{label}</span>
-                <span>
-                    {gib(used)} / {gib(total)}
-                </span>
-            </div>
-            <div className="mt-1 h-1.5 rounded-full bg-surface-2">
-                <div
-                    className={`h-1.5 rounded-full ${percent > 85 ? 'bg-danger' : 'bg-success'}`}
-                    style={{ width: `${percent}%` }}
-                />
-            </div>
-        </div>
-    );
-}
+export default function Home(props: Props) {
+    const [customizing, setCustomizing] = useState(false);
+    const [layout, setLayout] = useState<Widget[]>(props.widgets);
+    const [dragged, setDragged] = useState<number | null>(null);
 
-function groupBy<T>(items: T[], key: (item: T) => string): [string, T[]][] {
-    const groups = new Map<string, T[]>();
-    for (const item of items) {
-        groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
-    }
-    return [...groups.entries()];
-}
+    // Live numbers while the page is open; paused while rearranging so nothing jumps.
+    const { start, stop } = usePoll(30_000, { only: ['host', 'servers', 'services', 'servicesError'] });
+    useEffect(() => (customizing ? stop() : start()), [customizing, start, stop]);
 
-export default function Home({ bookmarks, panels, servers, services, servicesError, host, searchUrl }: Props) {
-    const [editing, setEditing] = useState(false);
-    const bookmarkGroups = useMemo(() => groupBy(bookmarks, (b) => b.category), [bookmarks]);
-    const serviceGroups = useMemo(() => groupBy(services, (s) => s.group), [services]);
-
-    function search(event: React.FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        const value = new FormData(event.currentTarget).get('q');
-        const query = typeof value === 'string' ? value.trim() : '';
-        if (query) {
-            window.location.href = searchUrl.replace('{query}', encodeURIComponent(query));
+    const save = (next: Widget[]) => {
+        setLayout(next);
+        router.put(
+            '/home/widgets',
+            { widgets: next },
+            { preserveScroll: true, preserveState: true, only: ['widgets'] },
+        );
+    };
+    const move = (from: number, to: number) => {
+        if (to < 0 || to >= layout.length || from === to) {
+            return;
         }
-    }
+        const next = [...layout];
+        const [widget] = next.splice(from, 1);
+        next.splice(to, 0, widget);
+        save(next);
+    };
+    const hidden = (Object.keys(catalog) as Kind[]).filter((kind) => !layout.some((w) => w.kind === kind));
+
+    const body = (kind: Kind): ReactNode => {
+        switch (kind) {
+            case 'search':
+                return <SearchWidget searchUrl={props.searchUrl} />;
+            case 'clock':
+                return <ClockWidget />;
+            case 'services':
+                return <ServicesWidget services={props.services} error={props.servicesError} />;
+            case 'bookmarks':
+                return <BookmarksWidget bookmarks={props.bookmarks} editing={customizing} />;
+            case 'machine':
+                return <MachineWidget host={props.host} />;
+            case 'servers':
+                return <ServersWidget servers={props.servers} />;
+            case 'notes':
+                return <NotesWidget note={props.note} />;
+            case 'panels':
+                return <PanelsWidget panels={props.panels} editing={customizing} />;
+        }
+    };
 
     return (
         <AppLayout title="Start">
-            <form onSubmit={search} className="mx-auto max-w-2xl pt-6">
-                <input
-                    name="q"
-                    className="input py-3 text-base"
-                    placeholder="Search the web…"
-                    autoFocus
-                    autoComplete="off"
-                />
-            </form>
+            <div className="flex items-center justify-end gap-2">
+                {customizing && (
+                    <span className="mr-auto text-sm text-fg-muted">
+                        Drag widgets to reorder, change their width, or add and remove them.
+                    </span>
+                )}
+                <Button
+                    variant={customizing ? 'primary' : 'ghost'}
+                    icon={customizing ? 'check' : 'settings'}
+                    onClick={() => setCustomizing(!customizing)}
+                >
+                    {customizing ? 'Done' : 'Customize'}
+                </Button>
+            </div>
 
-            {serviceGroups.length > 0 && (
-                <section className="space-y-3">
-                    {serviceGroups.map(([group, items]) => (
-                        <div key={group}>
-                            <h2 className="label">{group}</h2>
-                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                                {items.map((service) => (
-                                    <a
-                                        key={service.url}
-                                        href={service.url}
-                                        className="card flex items-center gap-2 hover:border-accent/50"
-                                    >
-                                        <span
-                                            className={`h-2 w-2 rounded-full ${service.running ? 'bg-success' : 'bg-fg-subtle'}`}
-                                        />
-                                        <span className="truncate">{service.name}</span>
-                                    </a>
-                                ))}
-                            </div>
-                        </div>
+            {customizing && hidden.length > 0 && (
+                <div className="flex animate-enter flex-wrap items-center gap-2 rounded-xl border border-dashed border-line-strong p-3">
+                    <span className="text-sm text-fg-muted">Add:</span>
+                    {hidden.map((kind) => (
+                        <button
+                            key={kind}
+                            type="button"
+                            onClick={() => save([...layout, { kind, size: kind === 'clock' ? 'small' : 'medium' }])}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-line-strong px-3 py-1 text-sm hover:border-accent hover:text-accent"
+                        >
+                            <Icon name="add" size={14} />
+                            {catalog[kind].title}
+                        </button>
                     ))}
-                </section>
+                </div>
             )}
 
-            <section className="space-y-3">
-                <div className="flex items-center justify-between">
-                    <h2 className="label">Bookmarks</h2>
-                    <button className="text-xs text-fg-subtle hover:text-fg" onClick={() => setEditing(!editing)}>
-                        {editing ? 'Done' : 'Edit'}
-                    </button>
-                </div>
-                {bookmarkGroups.length === 0 && !editing && (
-                    <p className="text-sm text-fg-subtle">No bookmarks yet. Click Edit to add some.</p>
-                )}
-                <div className="grid gap-4 md:grid-cols-3">
-                    {bookmarkGroups.map(([category, items]) => (
-                        <div key={category} className="card space-y-1">
-                            <div className="text-sm font-medium text-fg">{category}</div>
-                            {items.map((bookmark) => (
-                                <div key={bookmark.uuid} className="flex items-center gap-2">
-                                    <a href={bookmark.url} className="truncate text-sm text-accent hover:underline">
-                                        {bookmark.title}
-                                    </a>
-                                    {editing && (
-                                        <Link
-                                            href={`/bookmarks/${bookmark.uuid}`}
-                                            method="delete"
-                                            as="button"
-                                            className="ml-auto text-xs text-danger"
-                                        >
-                                            remove
-                                        </Link>
+            <div className="grid grid-cols-1 gap-4 md:grid-flow-row-dense md:grid-cols-6">
+                {layout.map((widget, index) => {
+                    const meta = catalog[widget.kind];
+                    const framed = meta.framed || customizing;
+
+                    return (
+                        <section
+                            key={widget.kind}
+                            aria-label={meta.title}
+                            draggable={customizing}
+                            onDragStart={() => setDragged(index)}
+                            onDragEnd={() => setDragged(null)}
+                            onDragOver={(event) => {
+                                if (dragged !== null) {
+                                    event.preventDefault();
+                                }
+                            }}
+                            onDrop={(event) => {
+                                event.preventDefault();
+                                if (dragged !== null) {
+                                    move(dragged, index);
+                                }
+                                setDragged(null);
+                            }}
+                            className={`min-w-0 animate-enter ${spans[widget.size]} ${framed ? 'card space-y-3' : 'self-center'} ${
+                                customizing ? 'cursor-grab ring-1 ring-line-strong ring-offset-0' : ''
+                            } ${dragged === index ? 'opacity-50' : ''}`}
+                            style={{ animationDelay: `${Math.min(index, 8) * 30}ms` }}
+                        >
+                            {framed && (
+                                <header className="flex min-w-0 items-center gap-2">
+                                    {customizing && <Icon name="grip" className="text-fg-subtle" />}
+                                    <h2 className="label mb-0 flex min-w-0 items-center gap-1.5 truncate">
+                                        <Icon name={meta.icon} size={14} />
+                                        {meta.title}
+                                    </h2>
+                                    {customizing && (
+                                        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                                            <WidgetButton
+                                                label="Move earlier"
+                                                icon="up"
+                                                onClick={() => move(index, index - 1)}
+                                            />
+                                            <WidgetButton
+                                                label="Move later"
+                                                icon="down"
+                                                onClick={() => move(index, index + 1)}
+                                            />
+                                            <WidgetButton
+                                                label={`Width: ${widget.size}. Change width.`}
+                                                icon="resize"
+                                                onClick={() =>
+                                                    save(
+                                                        layout.map((w, i) =>
+                                                            i === index
+                                                                ? {
+                                                                      ...w,
+                                                                      size: sizes[
+                                                                          (sizes.indexOf(w.size) + 1) % sizes.length
+                                                                      ],
+                                                                  }
+                                                                : w,
+                                                        ),
+                                                    )
+                                                }
+                                            />
+                                            {layout.length > 1 && (
+                                                <WidgetButton
+                                                    label={`Remove ${meta.title}`}
+                                                    icon="close"
+                                                    onClick={() => save(layout.filter((_, i) => i !== index))}
+                                                />
+                                            )}
+                                        </div>
                                     )}
-                                </div>
-                            ))}
-                        </div>
-                    ))}
-                </div>
-                {editing && (
-                    <Form
-                        action="/bookmarks"
-                        method="post"
-                        resetOnSuccess
-                        className="card grid gap-2 md:grid-cols-[1fr_2fr_1fr_auto]"
-                    >
-                        {({ errors, processing }) => (
-                            <>
-                                <input name="title" className="input" placeholder="Title" />
-                                <input name="url" className="input" placeholder="https://…" />
-                                <input name="category" className="input" placeholder="Group (General)" />
-                                <button className="btn" disabled={processing}>
-                                    Add
-                                </button>
-                                {(errors.title || errors.url) && (
-                                    <p className="error md:col-span-4">{errors.title ?? errors.url}</p>
-                                )}
-                            </>
-                        )}
-                    </Form>
-                )}
-            </section>
-
-            <section className="grid gap-4 md:grid-cols-3">
-                <div className="card space-y-3">
-                    <div className="flex items-baseline justify-between">
-                        <h2 className="label">This machine</h2>
-                        <span className="text-xs text-fg-subtle">{host.hostname}</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                        {host.load.map((value, index) => (
-                            <div key={index}>
-                                <div className="text-lg font-semibold">{value.toFixed(2)}</div>
-                                <div className="text-xs text-fg-subtle">load {[1, 5, 15][index]}m</div>
-                            </div>
-                        ))}
-                    </div>
-                    <Meter
-                        label="Memory"
-                        used={host.memory_total_bytes - host.memory_available_bytes}
-                        total={host.memory_total_bytes}
-                    />
-                    <Meter
-                        label="Disk /"
-                        used={host.disk_total_bytes - host.disk_available_bytes}
-                        total={host.disk_total_bytes}
-                    />
-                    <div className="text-xs text-fg-subtle">
-                        {host.cpus} CPUs · up {uptime(host.uptime_secs)}
-                    </div>
-                </div>
-
-                <div className="card space-y-2 md:col-span-2">
-                    <h2 className="label">Servers</h2>
-                    {servers.length === 0 && (
-                        <p className="text-sm text-fg-subtle">No remote servers yet. Add them under Servers.</p>
-                    )}
-                    {servers.map((server) => (
-                        <div key={server.uuid} className="flex items-center gap-3 text-sm">
-                            <span
-                                className={`h-2 w-2 rounded-full ${
-                                    server.status === 'ready'
-                                        ? 'bg-success'
-                                        : server.status === 'unreachable'
-                                          ? 'bg-danger'
-                                          : 'bg-warning'
-                                }`}
-                            />
-                            <span>{server.name}</span>
-                            <span className="text-fg-subtle">{server.host}</span>
-                            <span className="ml-auto text-xs text-fg-subtle">{server.status}</span>
-                        </div>
-                    ))}
-                    {servicesError && <p className="text-xs text-warning">Local Podman: {servicesError}</p>}
-                </div>
-            </section>
-
-            <section className="space-y-3">
-                {panels.map((panel) => (
-                    <div key={panel.uuid} className="card space-y-2">
-                        <div className="flex items-center justify-between">
-                            <h2 className="label">{panel.title}</h2>
-                            {editing && (
-                                <Link
-                                    href={`/panels/${panel.uuid}`}
-                                    method="delete"
-                                    as="button"
-                                    className="text-xs text-danger"
-                                >
-                                    remove
-                                </Link>
+                                </header>
                             )}
-                        </div>
-                        <iframe
-                            src={panel.url}
-                            title={panel.title}
-                            className="w-full rounded-lg border-0 bg-bg"
-                            style={{ height: panel.height }}
-                            sandbox="allow-scripts allow-same-origin"
-                        />
-                    </div>
-                ))}
-                {editing && (
-                    <Form
-                        action="/panels"
-                        method="post"
-                        resetOnSuccess
-                        className="card grid gap-2 md:grid-cols-[1fr_2fr_8rem_auto]"
-                    >
-                        {({ errors, processing }) => (
-                            <>
-                                <input name="title" className="input" placeholder="Panel title" />
-                                <input name="url" className="input" placeholder="Grafana panel embed URL" />
-                                <input name="height" type="number" className="input" placeholder="Height px" />
-                                <button className="btn" disabled={processing}>
-                                    Add panel
-                                </button>
-                                {(errors.title || errors.url || errors.height) && (
-                                    <p className="error md:col-span-4">{errors.title ?? errors.url ?? errors.height}</p>
-                                )}
-                            </>
-                        )}
-                    </Form>
-                )}
-            </section>
+                            {body(widget.kind)}
+                        </section>
+                    );
+                })}
+            </div>
         </AppLayout>
+    );
+}
+
+function WidgetButton({ label, icon, onClick }: { label: string; icon: IconName; onClick: () => void }) {
+    return (
+        <button
+            type="button"
+            title={label}
+            aria-label={label}
+            onClick={onClick}
+            className="rounded-md p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg"
+        >
+            <Icon name={icon} size={14} />
+        </button>
     );
 }

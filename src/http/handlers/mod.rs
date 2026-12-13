@@ -27,6 +27,8 @@ pub mod git_providers;
 pub mod git_repositories;
 pub mod git_webhooks;
 pub mod home;
+pub mod home_notes;
+pub mod home_widgets;
 pub mod hub_backups;
 pub mod local_dns;
 pub mod local_servers;
