@@ -161,7 +161,7 @@ function ProjectCard({ project, delay, onEdit }: { project: Project; delay: numb
         >
             <div className="flex items-start gap-2">
                 <Icon name="projects" className="mt-0.5 text-fg-muted" />
-                <h2 className="min-w-0 flex-1 truncate font-medium">
+                <h2 className="min-w-0 flex-1 truncate font-medium" title={project.name}>
                     {/* The link covers the whole card; the menu sits above it. */}
                     <Link href={`/projects/${project.uuid}`} className="after:absolute after:inset-0">
                         {project.name}

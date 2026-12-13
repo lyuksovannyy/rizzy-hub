@@ -4,8 +4,23 @@ export interface AuthUser {
     email: string;
 }
 
+export interface SharedAppearance {
+    panelName: string | null;
+    theme: 'dark' | 'light' | 'system';
+    /** A preset name or #rrggbb. */
+    accent: string;
+    radius: 'none' | 'small' | 'medium' | 'large';
+    /** A preset key or an installed font's name. */
+    font: string;
+    iconStyle: 'normal' | 'duotone' | 'fill' | 'pixelated';
+    background: { url: string; kind: 'image' | 'video'; dim: number } | null;
+    favicon: string | null;
+    style: string;
+}
+
 export interface SharedProps {
     name: string;
+    appearance: SharedAppearance;
     auth: AuthUser | null;
     unlockedUntil: number | null;
     status: string | null;

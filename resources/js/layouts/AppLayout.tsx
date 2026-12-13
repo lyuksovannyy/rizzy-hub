@@ -1,8 +1,10 @@
-import { Head, Link, usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import Flash from '@/components/Flash';
+import PanelChrome from '@/components/PanelChrome';
+import PanelName from '@/components/PanelName';
 import UnlockBadge from '@/components/UnlockBadge';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
@@ -43,13 +45,13 @@ export default function AppLayout({
 
     return (
         <div className={`min-h-screen md:flex ${unlockedUntil ? 'border-t-2 border-warning' : ''}`}>
-            <Head title={title} />
+            <PanelChrome title={title} />
 
             <aside
                 className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-base)] ease-[var(--ease-out-soft)] md:sticky md:top-0 md:h-screen md:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
             >
                 <Link href="/" className="px-5 py-4 text-lg font-semibold tracking-tight">
-                    rizzy<span className="text-accent">hub</span>
+                    <PanelName />
                 </Link>
                 <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 text-sm">
                     {nav.map((item) => (

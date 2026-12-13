@@ -1,29 +1,25 @@
-import { useEffect, useState } from 'react';
+import { router, usePage } from '@inertiajs/react';
 
 import Icon from '@/components/ui/Icon';
-import { readAppearance, saveAppearance, watchSystemTheme } from '@/lib/appearance';
+import { applyAppearance } from '@/lib/appearance';
 import type { ThemeMode } from '@/lib/appearance';
+import type { SharedProps } from '@/types';
 
 const order: ThemeMode[] = ['dark', 'light', 'system'];
 
 export default function ThemeToggle() {
-    const [theme, setTheme] = useState<ThemeMode>('dark');
-
-    useEffect(() => {
-        setTheme(readAppearance().theme);
-        return watchSystemTheme();
-    }, []);
-
+    const { appearance } = usePage<SharedProps>().props;
+    const theme = appearance.theme;
     const next = order[(order.indexOf(theme) + 1) % order.length];
 
     return (
         <button
             type="button"
             title={`Theme: ${theme}. Switch to ${next}.`}
-            aria-label={`Theme: ${theme}`}
+            aria-label={`Theme: ${theme}. Switch to ${next}.`}
             onClick={() => {
-                saveAppearance({ ...readAppearance(), theme: next });
-                setTheme(next);
+                applyAppearance({ ...appearance, theme: next });
+                router.put('/appearance/theme', { theme: next }, { preserveScroll: true, preserveState: true });
             }}
             className="rounded-md p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
         >

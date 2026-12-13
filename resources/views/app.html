@@ -1,19 +1,16 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" data-accent="emerald">
+{% set look = page.props.appearance or {} %}
+<html lang="en" data-theme="{{ 'dark' if look.theme == 'system' else look.theme }}" data-accent="{{ look.accent }}" data-icons="{{ look.iconStyle }}" style="{{ look.style }}">
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="referrer" content="same-origin">
+        {% if look.theme == 'system' %}
         <script>
-            /* Applies the saved theme before first paint; resources/js/lib/appearance.ts owns the format. */
-            try {
-                var a = JSON.parse(localStorage.getItem('rizzy.appearance') || '{}'), r = document.documentElement;
-                var t = a.theme === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : a.theme;
-                if (t === 'light' || t === 'dark') r.dataset.theme = t;
-                if (typeof a.accent === 'string' && a.accent.charAt(0) === '#') r.style.setProperty('--accent', a.accent);
-                else if (a.accent) r.dataset.accent = a.accent;
-            } catch (e) {}
+            if (matchMedia('(prefers-color-scheme: light)').matches) document.documentElement.dataset.theme = 'light';
         </script>
+        {% endif %}
+        {% if look.favicon %}<link rel="icon" href="{{ look.favicon }}">{% endif %}
 
         {{ vite_react_refresh() }}
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
