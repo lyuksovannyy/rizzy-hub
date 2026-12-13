@@ -5,6 +5,7 @@ import GitSourceFields from '@/components/GitSourceFields';
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
+import { reachFor } from '@/lib/reach';
 import type {
     Backup,
     Container,
@@ -386,7 +387,9 @@ function Source({
                             className="btn-ghost"
                             onClick={() =>
                                 window.confirm('Stop deploying from Git? The current Compose file stays.') &&
-                                router.delete(`/services/${service.uuid}/git-source`, { preserveScroll: true })
+                                router.delete(`/services/${service.uuid}/git-source`, {
+                                    preserveScroll: true,
+                                })
                             }
                         >
                             Detach
@@ -600,7 +603,9 @@ function Domains({
     proxies: ProxyChoice[];
 }) {
     const [protocol, setProtocol] = useState<'http' | 'tcp' | 'udp'>('http');
-    const [scope, setScope] = useState<Scope>('public');
+    const [wireguardOnly, setWireguardOnly] = useState(false);
+    const [hostname, setHostname] = useState('');
+    const scope: Scope = wireguardOnly ? 'internal' : (reachFor(hostname) ?? 'public');
     const raw = protocol !== 'http';
     const local = scope !== 'public';
 
@@ -640,7 +645,9 @@ function Domains({
                         className="ml-auto text-xs text-red-300 hover:underline"
                         onClick={() =>
                             window.confirm(`Remove ${domain.hostname}?`) &&
-                            router.delete(`/service-domains/${domain.uuid}`, { preserveScroll: true })
+                            router.delete(`/service-domains/${domain.uuid}`, {
+                                preserveScroll: true,
+                            })
                         }
                     >
                         Remove
@@ -649,31 +656,27 @@ function Domains({
             ))}
 
             {proxies.length === 0 ? (
-                <p className="text-sm text-zinc-500">
-                    Install a reverse proxy on a server first (Servers → a server with open ports 80 and 443).
-                </p>
+                <p className="text-sm text-zinc-500">Install a reverse proxy first, on the Proxy page.</p>
             ) : (
                 <Form
                     action={`/services/${service.uuid}/domains`}
                     method="post"
                     resetOnSuccess
+                    onSuccess={() => setHostname('')}
                     options={{ preserveScroll: true }}
                     className="grid gap-3 border-t border-zinc-800 pt-3 sm:grid-cols-6"
                 >
                     {({ errors, processing }) => (
                         <>
-                            <label>
-                                <span className="label">Reach</span>
-                                <select
-                                    name="scope"
-                                    className="input"
-                                    value={scope}
-                                    onChange={(e) => setScope(e.target.value as Scope)}
-                                >
-                                    <option value="public">Internet</option>
-                                    <option value="lan">LAN</option>
-                                    <option value="internal">WireGuard only</option>
-                                </select>
+                            <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                                <input
+                                    type="checkbox"
+                                    name="wireguard_only"
+                                    value="1"
+                                    checked={wireguardOnly}
+                                    onChange={(e) => setWireguardOnly(e.target.checked)}
+                                />{' '}
+                                WireGuard only
                             </label>
                             <label className="sm:col-span-2">
                                 <span className="label">Hostname</span>
@@ -688,9 +691,14 @@ function Domains({
                                     <input
                                         name="hostname"
                                         className="input"
-                                        placeholder={scope === 'lan' ? 'mail.lan' : 'web.example.com'}
+                                        placeholder="web.example.com or mail.lan"
+                                        value={hostname}
+                                        onChange={(e) => setHostname(e.target.value)}
                                         required
                                     />
+                                )}
+                                {!wireguardOnly && reachFor(hostname) && (
+                                    <p className="mt-1 text-xs text-zinc-500">Reach: {scopeLabel[scope]}</p>
                                 )}
                                 {errors.hostname && <p className="error">{errors.hostname}</p>}
                             </label>
