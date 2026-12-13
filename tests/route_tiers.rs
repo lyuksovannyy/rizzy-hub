@@ -22,6 +22,8 @@ const UNLOCKED: &[&str] = &[
     "/git/1/repositories",
     "/backups",
     "/backups/restore-sheet",
+    "/servers/1/terminal",
+    "/servers/1/terminal/socket",
 ];
 const UNLOCKED_POSTS: &[&str] = &[
     "/projects",

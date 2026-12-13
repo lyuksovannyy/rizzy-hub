@@ -40,6 +40,14 @@ pub fn active_until(session: &Session, cookie: Option<&str>, hub: &Hub) -> Optio
     (cookie_matches && alive).then_some(until.min(started + hub.unlock_max_hours * 3600))
 }
 
+/// Seconds until the unlock's hard cap. A long-lived connection such as the web terminal never
+/// touches the idle deadline, so it ends at the cap instead.
+pub fn seconds_left(session: &Session, hub: &Hub) -> Option<u64> {
+    let started: i64 = session.get(STARTED)?;
+
+    u64::try_from(started + hub.unlock_max_hours * 3600 - now_secs()).ok()
+}
+
 /// Pushes the idle deadline forward after a privileged request.
 pub fn touch(session: &Session, hub: &Hub) {
     let Some(started) = session.get::<i64>(STARTED) else {

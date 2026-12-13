@@ -67,6 +67,12 @@ else
     say restart warn "podman-restart.service is off; deployed services stay down after a reboot"
 fi
 
+if command -v tmux >/dev/null 2>&1; then
+    say tmux ok "$(tmux -V 2>/dev/null)"
+else
+    say tmux warn "tmux is not installed; the web terminal won't survive closing its tab"
+fi
+
 if [ -d "$HOME/.config/containers/systemd" ]; then
     say quadlet ok "$HOME/.config/containers/systemd"
 else

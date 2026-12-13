@@ -230,3 +230,19 @@ async fn pages_address_a_server_by_its_uuid_and_never_show_its_id(app: Applicati
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn every_server_has_a_terminal_page(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+
+    app.get(format!("/servers/{}/terminal", nas.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Servers/Terminal")
+        .has("server.uuid")
+        .has("tmuxMissing");
+
+    Ok(())
+}

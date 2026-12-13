@@ -95,6 +95,20 @@ impl SshTarget {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// An interactive login on a terminal the caller owns: `-tt` asks the server for a pty
+    /// sized like ours, and the remote side is a fixed script, never input.
+    pub(crate) fn interactive(&self, remote_script: &str) -> Result<Command> {
+        self.validate()?;
+
+        let mut command = self.base_with(&["-tt", "-o", "ServerAliveInterval=30"]);
+        command
+            .env("TERM", "xterm-256color")
+            .arg("--")
+            .arg(format!("{RUNTIME_DIR} {remote_script}"));
+
+        Ok(command)
+    }
+
     async fn pipe(&self, remote_args: &[&str], input: &str) -> Result<std::process::Output> {
         self.pipe_for(remote_args, input, TIMEOUT).await
     }
@@ -119,6 +133,10 @@ impl SshTarget {
     }
 
     fn base(&self) -> Command {
+        self.base_with(&[])
+    }
+
+    fn base_with(&self, options: &[&str]) -> Command {
         let mut command = Command::new("ssh");
         command
             .arg("-i")
@@ -131,6 +149,7 @@ impl SshTarget {
             .args(["-o", "ConnectTimeout=10"])
             .arg("-o")
             .arg(format!("UserKnownHostsFile={}", self.known_hosts.display()))
+            .args(options)
             .arg(format!("{}@{}", self.user, self.host))
             .kill_on_drop(true);
         command
@@ -256,6 +275,18 @@ mod tests {
             remote_command(&["podman", "ps"]),
             format!("{RUNTIME_DIR} 'podman' 'ps'")
         );
+    }
+
+    #[test]
+    fn interactive_sessions_ask_for_a_pty_before_the_destination() {
+        let command = target("server.lan", "podman").interactive("exec tmux").unwrap();
+        let args: Vec<_> = command.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let tt = args.iter().position(|a| a == "-tt").unwrap();
+        let destination = args.iter().position(|a| a == "podman@server.lan").unwrap();
+
+        assert!(tt < destination);
+        assert_eq!(args[destination + 1], "--");
+        assert!(args.last().unwrap().ends_with("exec tmux"));
     }
 
     #[test]

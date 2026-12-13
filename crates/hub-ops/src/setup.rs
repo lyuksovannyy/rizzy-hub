@@ -114,10 +114,22 @@ fn hint(key: &str, os_id: Option<&str>, user: &str) -> Option<String> {
         "linger" => "Click Set up, or run once: sudo loginctl enable-linger ".to_owned() + user,
         "socket" | "restart" | "quadlet" => "Click Set up.".into(),
         "wireguard" => "Click Connect WireGuard.".into(),
+        "tmux" => format!("Run once on the server: {}", tmux_install(os_id)),
         _ => return None,
     };
 
     Some(hint)
+}
+
+fn tmux_install(os_id: Option<&str>) -> &'static str {
+    match os_id {
+        Some("debian" | "ubuntu" | "raspbian") => "sudo apt-get install -y tmux",
+        Some("fedora" | "rhel" | "centos" | "rocky" | "almalinux") => "sudo dnf install -y tmux",
+        Some("arch" | "manjaro") => "sudo pacman -S tmux",
+        Some("alpine") => "sudo apk add tmux",
+        Some("opensuse-leap" | "opensuse-tumbleweed" | "sles") => "sudo zypper install tmux",
+        _ => "install tmux with your distribution's package manager",
+    }
 }
 
 #[cfg(test)]
@@ -142,6 +154,16 @@ check\tlinger\twarn\tlinger is off\ncheck\tquadlet\tok\t/home/podman/.config/con
             Some("Run once on the server: sudo apt-get install -y podman")
         );
         assert!(preflight.checks[0].hint.is_none());
+    }
+
+    #[test]
+    fn a_missing_tmux_warns_without_blocking_and_says_how_to_install_it() {
+        let preflight = Preflight::parse("info\tos_id\tubuntu\ncheck\ttmux\twarn\ttmux is not installed\n");
+        let tmux = &preflight.checks[0];
+
+        assert!(preflight.is_ready());
+        assert!(!preflight.needs_setup());
+        assert_eq!(tmux.hint.as_deref(), Some("Run once on the server: sudo apt-get install -y tmux"));
     }
 
     #[test]

@@ -8,9 +8,10 @@ use crate::http::handlers::{
     database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers, git_repositories,
     home, hub_backups, local_servers, network_syncs, panels, passkey_unlocks, passkeys, projects, proxies,
     proxy_routes, proxy_syncs, recovery_keys, recovery_sheets, s3_destination_checks, s3_destination_priorities,
-    s3_destinations, s3_installs, server_checks, server_gateways, server_restores, server_setups, server_wireguards,
-    servers, service_backup_schedules, service_backups, service_databases, service_deployments, service_domains,
-    service_git_sources, service_installs, service_stops, services, sessions, settings, totp, unlocks, zones,
+    s3_destinations, s3_installs, server_checks, server_gateways, server_restores, server_setups, server_terminals,
+    server_wireguards, servers, service_backup_schedules, service_backups, service_databases, service_deployments,
+    service_domains, service_git_sources, service_installs, service_stops, services, sessions, settings,
+    terminal_sockets, totp, unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -103,6 +104,8 @@ fn full_access(route: &mut Router) {
     route.delete("/servers/{server}", servers::destroy);
     route.post("/servers/{server}/checks", server_checks::store);
     route.post("/servers/{server}/setups", server_setups::store);
+    route.get("/servers/{server}/terminal", server_terminals::show);
+    route.get("/servers/{server}/terminal/socket", terminal_sockets::show);
     route.post("/servers/{server}/s3", s3_installs::store);
     route.post("/servers/{server}/restores", server_restores::store);
     route.post("/servers/{server}/proxy", proxies::store);
