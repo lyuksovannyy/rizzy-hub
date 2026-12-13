@@ -1,9 +1,12 @@
+mod hub_backup;
+mod hub_restore;
+
 use laravel::config::Section;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::config::hub::Hub;
-use crate::support::backups;
+use crate::support::{backups, database_backups, hub_backups};
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
 /// recurring hub work belong here too.
@@ -12,20 +15,34 @@ fn schedule(schedule: &mut Schedule) {
     schedule.use_cache("database");
 
     schedule
-        .call(back_up_due_services)
+        .call(back_up_due)
         .name("backups")
         .every_fifteen_minutes()
         .without_overlapping_for(12.hours());
 }
 
-/// Backs up every service whose schedule says it is due, one after the other, so two services
-/// on the same machine never stop at once.
-pub async fn back_up_due_services(hub: Section<Hub>) -> laravel::Result<()> {
+/// Backs up the hub, then every managed database and every service whose schedule says it is
+/// due, one after the other, so two services on the same machine never stop at once.
+pub async fn back_up_due(hub: Section<Hub>) -> laravel::Result<()> {
     if !backups::has_destinations().await? {
         return Ok(());
     }
+    let tz = hub.timezone();
 
-    for service in backups::due().await? {
+    if hub_backups::is_due(&hub).await? && !hub_backups::busy().await? {
+        let backup = hub_backups::create("schedule").await?;
+        hub_backups::run(backup.id, Hub::clone(&hub)).await?;
+    }
+
+    for database in database_backups::due(&tz).await? {
+        if database_backups::busy(&database).await? {
+            continue;
+        }
+        let backup = database_backups::create(&database, "schedule").await?;
+        database_backups::run(backup.id, Hub::clone(&hub)).await?;
+    }
+
+    for service in backups::due(&tz).await? {
         if backups::busy(&service).await? {
             continue;
         }

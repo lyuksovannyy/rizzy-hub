@@ -27,6 +27,9 @@ pub struct Service {
     /// How many finished backups to keep; older ones are deleted from every destination.
     #[default]
     pub backup_keep: i64,
+    /// The hour of the night (in the hub's timezone) scheduled backups start.
+    #[default]
+    pub backup_hour: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

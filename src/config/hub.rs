@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use laravel::config::Section;
+use laravel::time::tz::TimeZone;
 
 /// Rizzy Hub's own settings, read from `HUB_*` variables in `.env`.
 #[derive(Debug, Clone, Section)]
@@ -36,10 +37,34 @@ pub struct Hub {
     /// The host name browsers use to reach T3 Code; defaults to APP_URL's host.
     #[env("HUB_T3_PUBLIC_HOST")]
     pub t3_public_host: Option<String>,
+
+    /// The timezone backup hours are in, such as `Europe/Berlin`; defaults to the machine's.
+    #[env("HUB_TIMEZONE")]
+    pub timezone: Option<String>,
+
+    /// The Podman container running the hub's own MariaDB, which the hub backup dumps.
+    #[env("HUB_DB_CONTAINER", default = "rizzy-mariadb")]
+    pub db_container: String,
+
+    /// The hour (0-23, in `HUB_TIMEZONE`) the hub backs itself up every night.
+    #[env("HUB_BACKUP_HOUR", default = 2)]
+    pub backup_hour: i64,
+
+    /// How many of the hub's own backups to keep.
+    #[env("HUB_BACKUP_KEEP", default = 14)]
+    pub backup_keep: i64,
 }
 
 impl Hub {
     pub fn data_dir(&self) -> PathBuf {
         PathBuf::from(&self.data_dir)
+    }
+
+    pub fn timezone(&self) -> TimeZone {
+        self.timezone
+            .as_deref()
+            .and_then(|name| TimeZone::get(name).ok())
+            .or_else(|| TimeZone::try_system().ok())
+            .unwrap_or(TimeZone::UTC)
     }
 }

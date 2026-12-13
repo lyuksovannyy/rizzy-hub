@@ -5,6 +5,7 @@
 //! interpolating strings into a local shell.
 
 pub mod archive;
+pub mod bundle;
 pub mod compose;
 pub mod database;
 mod error;

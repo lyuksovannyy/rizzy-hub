@@ -1,6 +1,7 @@
 import { Form, Link, router, usePoll } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
+import BackupScheduleForm from '@/components/BackupScheduleForm';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { Backup, Container, Deployment, Project, ProjectService, Server, Volume, VolumeKind } from '@/types';
@@ -56,6 +57,7 @@ export default function ServiceShow({
     deployments,
     backups,
     destinations,
+    timezone,
     servers,
     domains,
     proxies,
@@ -72,6 +74,7 @@ export default function ServiceShow({
     deployments: Deployment[];
     backups: Backup[];
     destinations: number;
+    timezone: string;
     servers: Server[];
     domains: DomainRow[];
     proxies: ProxyChoice[];
@@ -166,6 +169,7 @@ export default function ServiceShow({
                 service={service}
                 backups={backups}
                 destinations={destinations}
+                timezone={timezone}
                 servers={servers}
                 hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
                 active={active}
@@ -312,6 +316,7 @@ function Backups({
     service,
     backups,
     destinations,
+    timezone,
     servers,
     hasVolumes,
     active,
@@ -319,6 +324,7 @@ function Backups({
     service: ProjectService;
     backups: Backup[];
     destinations: number;
+    timezone: string;
     servers: Server[];
     hasVolumes: boolean;
     active: boolean;
@@ -354,44 +360,16 @@ function Backups({
                 </p>
             )}
 
-            <Form
+            <BackupScheduleForm
                 action={`/services/${service.id}/backup-schedule`}
-                method="put"
-                className="flex flex-wrap items-end gap-2"
-                options={{ preserveScroll: true }}
+                schedule={service.backup_schedule}
+                keep={service.backup_keep}
+                hour={service.backup_hour}
+                timezone={timezone}
             >
-                {({ errors, processing }) => (
-                    <>
-                        <label className="block">
-                            <span className="label">Schedule</span>
-                            <select name="schedule" className="input" defaultValue={service.backup_schedule}>
-                                <option value="daily">Daily</option>
-                                <option value="weekly">Weekly</option>
-                                <option value="off">Off</option>
-                            </select>
-                        </label>
-                        <label className="block w-28">
-                            <span className="label">Keep</span>
-                            <input
-                                name="keep"
-                                type="number"
-                                min={1}
-                                max={365}
-                                className="input"
-                                defaultValue={service.backup_keep}
-                            />
-                        </label>
-                        <button className="btn-ghost" disabled={processing}>
-                            Save
-                        </button>
-                        {(errors.schedule || errors.keep) && <p className="error">{errors.schedule ?? errors.keep}</p>}
-                        <p className="w-full text-xs text-zinc-500">
-                            Running containers stop while their volumes are copied, then start again; uploads happen
-                            after that. Older backups beyond the number kept are deleted from every destination.
-                        </p>
-                    </>
-                )}
-            </Form>
+                Running containers stop while their volumes are copied, then start again; uploads happen after that.
+                Older backups beyond the number kept are deleted from every destination.
+            </BackupScheduleForm>
 
             {backups.length === 0 && <p className="text-sm text-zinc-500">No backups yet.</p>}
             {backups.map((backup) => (

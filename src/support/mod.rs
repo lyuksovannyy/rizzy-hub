@@ -1,9 +1,11 @@
 pub mod agents;
 pub mod backups;
+pub mod database_backups;
 pub mod databases;
 pub mod deploys;
 pub mod dns;
 pub mod first_run;
+pub mod hub_backups;
 pub mod network;
 pub mod passkeys;
 pub mod proxies;

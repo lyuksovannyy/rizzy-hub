@@ -34,6 +34,13 @@ pub struct Database {
     pub status: String,
     pub log: Option<String>,
     pub runner: Option<String>,
+    /// For managed databases: `daily`, `weekly` or `off`. Adopted ones are backed up with their service.
+    #[default]
+    pub backup_schedule: String,
+    #[default]
+    pub backup_keep: i64,
+    #[default]
+    pub backup_hour: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
