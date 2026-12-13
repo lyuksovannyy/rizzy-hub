@@ -549,3 +549,57 @@ async fn the_proxy_and_local_dns_tabs_list_every_proxy(app: Application) -> lara
 
     Ok(())
 }
+
+#[laravel::test]
+async fn each_wireguard_name_gets_a_certificate_of_its_own(_app: Application) -> laravel::Result<()> {
+    let Setup { proxy, .. } = setup(None).await?;
+    let names = ["a.lan", "b-x1.internal", "c-y2.internal", "d.home"].map(str::to_owned);
+
+    let signed = certificates::local(proxy.id, &names).await?;
+    let mut domains: Vec<&str> = signed.iter().map(|c| c.domains.as_str()).collect();
+    domains.sort_unstable();
+    assert_eq!(domains, ["a.lan,d.home", "b-x1.internal", "c-y2.internal"]);
+
+    certificates::local(proxy.id, &names[..1]).await?;
+    let left: Vec<String> = Certificate::query()
+        .filter(Certificate::kind.eq("local"))
+        .get()
+        .await?
+        .into_iter()
+        .map(|c| c.domains)
+        .collect();
+    assert_eq!(left, ["a.lan"]);
+
+    certificates::local(proxy.id, &[]).await?;
+    assert!(
+        !Certificate::query()
+            .filter(Certificate::kind.eq("local"))
+            .exists()
+            .await?
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_wireguard_only_name_refuses_udp(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2", None).await?;
+    let Setup { proxy, service } = setup(Some(&home)).await?;
+    let mut form = domain_form(&proxy, "");
+    for (key, value) in &mut form {
+        if *key == "protocol" {
+            *value = "udp".to_owned();
+        }
+    }
+
+    app.post(format!("/services/{}/domains", service.uuid))
+        .with_cookies_from(&session)
+        .from(&format!("/services/{}", service.uuid))
+        .form(form)
+        .await
+        .assert_redirect_back_with_errors(&["protocol"]);
+    assert!(!ServiceDomain::query().exists().await?);
+
+    Ok(())
+}

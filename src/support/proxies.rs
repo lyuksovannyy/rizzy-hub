@@ -130,7 +130,7 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
     }
 
     let mut certificates: Vec<proxy::Certificate> = certificates.into_iter().map(|(_, c)| c).collect();
-    if let Some(local) = certificates::local(proxy.id, &local_names).await? {
+    for local in certificates::local(proxy.id, &local_names).await? {
         certificates.push(local.for_proxy());
     }
     let dns = if proxy.dns {
@@ -268,6 +268,9 @@ pub async fn attach(
         }
         Target::Outside { .. } => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
     };
+    if scope == Scope::Internal && route.protocol == Protocol::Udp {
+        invalid!(protocol => "WireGuard-only names can't carry UDP: the proxy can't filter UDP by sender, so the LAN could reach it too. Use TCP or HTTP.");
+    }
     if !proxy::is_valid_hostname(&hostname) {
         invalid!(hostname => "Use a full hostname such as web.example.com.");
     }

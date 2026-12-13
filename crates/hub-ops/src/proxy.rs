@@ -348,7 +348,7 @@ impl Proxy {
                 ),
                 Protocol::Tcp => (
                     "tcp",
-                    json!({ "rule": "HostSNI(`*`)", "entryPoints": [entry_point(route)], "service": name }),
+                    json!({ "rule": tcp_rule(route), "entryPoints": [entry_point(route)], "service": name }),
                     json!({ "loadBalancer": { "servers": [{ "address": format!("{}:{}", route.upstream, route.port) }] } }),
                 ),
                 Protocol::Udp => (
@@ -394,7 +394,9 @@ impl Proxy {
     }
 
     /// CoreDNS's Corefile and hosts file. It listens on the proxy's WireGuard and LAN addresses
-    /// only, so a proxy on a public server never becomes an open resolver.
+    /// only, so a proxy on a public server never becomes an open resolver. `.internal` names and
+    /// their reverse lookups are refused to anyone outside WireGuard, whichever address they ask
+    /// on, and never forwarded upstream.
     pub fn dns_files(&self) -> Option<(String, String)> {
         let dns = self.dns.as_ref()?;
         let binds: Vec<String> = [self.wg_address, self.lan_address]
@@ -412,9 +414,12 @@ impl Proxy {
             upstreams.join(" ")
         };
 
+        let binds = binds.join(" ");
+        let [a, b, c, _] = wireguard::SUBNET.octets();
         let corefile = format!(
-            ". {{\n    bind {}\n    hosts /etc/coredns/zone/hosts {{\n        ttl 60\n        reload 5s\n        fallthrough\n    }}\n    forward . {upstreams}\n    cache 60\n    errors\n}}\n",
-            binds.join(" ")
+            "internal {c}.{b}.{a}.in-addr.arpa {{\n    bind {binds}\n    acl {{\n        allow net {}/{}\n        block\n    }}\n    hosts /etc/coredns/zone/hosts {{\n        ttl 60\n        reload 5s\n    }}\n    errors\n}}\n\n. {{\n    bind {binds}\n    hosts /etc/coredns/zone/hosts {{\n        ttl 60\n        reload 5s\n        fallthrough\n    }}\n    forward . {upstreams}\n    cache 60\n    errors\n}}\n",
+            wireguard::SUBNET,
+            wireguard::PREFIX,
         );
         let hosts = dns.hosts.iter().map(|(ip, name)| format!("{ip} {name}\n")).collect();
 
@@ -484,6 +489,20 @@ fn http_rule(route: &Route) -> String {
     };
 
     format!("{host} && ({})", sources.join(" || "))
+}
+
+/// A WireGuard-only port is bound to the WireGuard address, but Linux accepts packets for any of
+/// its addresses on any interface, so a LAN device routing that subnet through the server could
+/// still reach it. Checking the source closes that.
+fn tcp_rule(route: &Route) -> String {
+    match route.scope {
+        Scope::Internal => format!(
+            "HostSNI(`*`) && ClientIP(`{}/{}`)",
+            wireguard::SUBNET,
+            wireguard::PREFIX
+        ),
+        _ => "HostSNI(`*`)".to_owned(),
+    }
 }
 
 /// For HTTPS upstreams: the transport that skips verifying their usually self-signed certificate.
@@ -661,11 +680,29 @@ mod tests {
     }
 
     #[test]
+    fn wireguard_only_raw_ports_check_the_source_too() {
+        let mut proxy = local_proxy();
+        let mut internal = proxy.routes[2].clone();
+        internal.id = 5;
+        internal.hostname = "home-blog.internal".into();
+        internal.scope = Scope::Internal;
+        internal.public_port = 3000;
+        proxy.routes.push(internal);
+        let dynamic = proxy.dynamic_config();
+
+        assert!(proxy.static_config().contains("10.213.7.1:3000/tcp"));
+        assert!(dynamic.contains("HostSNI(`*`) && ClientIP(`10.213.7.0/24`)"));
+        assert_eq!(dynamic.matches("ClientIP(`10.213.7.0/24`)").count(), 2);
+    }
+
+    #[test]
     fn the_dns_server_binds_private_addresses_and_forwards_the_rest() {
         let proxy = local_proxy();
         let (corefile, hosts) = proxy.dns_files().unwrap();
 
         assert!(corefile.contains("bind 10.213.7.1 192.168.1.5\n"));
+        assert!(corefile.starts_with("internal 7.213.10.in-addr.arpa {"));
+        assert!(corefile.contains("allow net 10.213.7.0/24\n        block\n"));
         assert!(corefile.contains("forward . 1.1.1.1 1.0.0.1\n"));
         assert!(corefile.contains("fallthrough"));
         assert_eq!(hosts, "10.213.7.1 home-blog.internal\n192.168.1.5 mail.lan\n");

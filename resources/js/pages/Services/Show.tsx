@@ -677,7 +677,10 @@ function Domains({
                                     name="wireguard_only"
                                     value="1"
                                     checked={wireguardOnly}
-                                    onChange={(e) => setWireguardOnly(e.target.checked)}
+                                    onChange={(e) => {
+                                        setWireguardOnly(e.target.checked);
+                                        if (e.target.checked && protocol === 'udp') setProtocol('tcp');
+                                    }}
                                 />{' '}
                                 WireGuard only
                             </label>
@@ -715,8 +718,11 @@ function Domains({
                                 >
                                     <option value="http">HTTPS</option>
                                     <option value="tcp">Raw TCP</option>
-                                    <option value="udp">Raw UDP</option>
+                                    <option value="udp" disabled={wireguardOnly}>
+                                        Raw UDP
+                                    </option>
                                 </select>
+                                {errors.protocol && <p className="error">{errors.protocol}</p>}
                             </label>
                             <label>
                                 <span className="label">Service port</span>
