@@ -86,7 +86,7 @@ export default function BackupsIndex({
                     Every night at {hour} the hub backs up itself: its database, the SSH and WireGuard keys in its data
                     directory, and its APP_KEY, which decrypts the S3 keys and service secrets in that database. The
                     bundle is encrypted with your recovery key and goes to every{' '}
-                    <Link href="/s3" className="text-accent hover:underline">
+                    <Link href="/s3" className="text-accent-ink hover:underline">
                         S3 destination
                     </Link>
                     . The newest {schedule.keep} are kept.
@@ -104,7 +104,7 @@ export default function BackupsIndex({
                     <li>
                         <span className="text-fg">The restore sheet</span>: endpoint, bucket and keys of your
                         destinations, and the command to run.{' '}
-                        <a className="text-accent hover:underline" href="/backups/restore-sheet">
+                        <a className="text-accent-ink hover:underline" href="/backups/restore-sheet">
                             Download it
                         </a>{' '}
                         again whenever you change destinations.
@@ -124,7 +124,7 @@ export default function BackupsIndex({
             {secret && (
                 <section className="card space-y-3 border-warning/40">
                     <h2 className="font-medium text-warning">Your recovery key, shown this once</h2>
-                    <pre className="rounded-lg bg-black p-3 font-mono text-xs break-all whitespace-pre-wrap text-fg">
+                    <pre className="rounded-lg border border-line bg-code p-3 font-mono text-xs break-all whitespace-pre-wrap text-fg">
                         {secret}
                     </pre>
                     <div className="flex gap-2">

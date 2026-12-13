@@ -165,7 +165,7 @@ export default function ServiceShow({
                         <span className="text-xs text-fg-subtle">{container.status}</span>
                         <Link
                             href={`/containers/${target}/${container.name}/logs`}
-                            className="ml-auto text-xs text-accent hover:underline"
+                            className="ml-auto text-xs text-accent-ink hover:underline"
                         >
                             Logs
                         </Link>
@@ -186,7 +186,7 @@ export default function ServiceShow({
                             <span className="text-fg-muted">{deployment.status}</span>
                             <span className="ml-auto text-xs text-fg-subtle">{deployment.created_at}</span>
                         </summary>
-                        <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
+                        <pre className="mt-2 max-h-96 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                             {deployment.log ?? 'Waiting…'}
                         </pre>
                     </details>
@@ -232,7 +232,7 @@ export default function ServiceShow({
                             {found.database ? (
                                 <Link
                                     href={`/databases/${found.database}`}
-                                    className="ml-auto text-xs text-accent hover:underline"
+                                    className="ml-auto text-xs text-accent-ink hover:underline"
                                 >
                                     Managed: dumps and backups
                                 </Link>
@@ -577,7 +577,7 @@ function Backups({
                                 )}
                             </Form>
                         )}
-                        <pre className="max-h-64 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
+                        <pre className="max-h-64 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                             {backup.log ?? 'Waiting…'}
                         </pre>
                     </div>
@@ -619,7 +619,7 @@ function Domains({
                             href={`https://${domain.hostname}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono text-accent hover:underline"
+                            className="font-mono text-accent-ink hover:underline"
                         >
                             https://{domain.hostname}
                         </a>

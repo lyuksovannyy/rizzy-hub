@@ -16,7 +16,7 @@ export default function SettingsTabs() {
                     href={tab.href}
                     className={`-mb-px border-b-2 px-3 py-2 text-sm ${
                         path === tab.href
-                            ? 'border-accent font-medium text-fg'
+                            ? 'border-accent-ink font-medium text-fg'
                             : 'border-transparent text-fg-muted hover:text-fg'
                     }`}
                 >

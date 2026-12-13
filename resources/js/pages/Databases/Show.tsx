@@ -92,7 +92,7 @@ export default function DatabaseShow({
             {service && (
                 <section className="card text-sm text-fg-muted">
                     This database runs as <span className="font-mono">{database.container}</span> in the Compose file of{' '}
-                    <Link href={`/services/${service.uuid}`} className="text-accent hover:underline">
+                    <Link href={`/services/${service.uuid}`} className="text-accent-ink hover:underline">
                         {service.name}
                     </Link>
                     . The hub only dumps it, using the credentials from that container&apos;s environment; deploying and
@@ -147,7 +147,7 @@ export default function DatabaseShow({
             {database.log !== null && !service && (
                 <section className="card space-y-2">
                     <h2 className="font-medium">Last operation</h2>
-                    <pre className="max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
+                    <pre className="max-h-96 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                         {database.log || 'Waiting…'}
                     </pre>
                 </section>
@@ -175,7 +175,7 @@ export default function DatabaseShow({
                 {service ? (
                     <p className="text-sm text-fg-muted">
                         This one is dumped with every backup of{' '}
-                        <Link href={`/services/${service.uuid}`} className="text-accent hover:underline">
+                        <Link href={`/services/${service.uuid}`} className="text-accent-ink hover:underline">
                             {service.name}
                         </Link>
                         , next to its volume, and restored with that service.

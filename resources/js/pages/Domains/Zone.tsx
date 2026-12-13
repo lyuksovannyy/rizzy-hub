@@ -296,7 +296,7 @@ export default function DomainsZone(props: Props) {
                                         </td>
                                         <td className="px-4 py-2 text-right whitespace-nowrap">
                                             {owner ? (
-                                                <span className="text-xs text-accent">managed by {owner}</span>
+                                                <span className="text-xs text-accent-ink">managed by {owner}</span>
                                             ) : (
                                                 <span className="flex justify-end gap-3 text-xs">
                                                     {editable && (

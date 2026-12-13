@@ -85,7 +85,7 @@ export default function MonacoEditor({
     }, [defaultValue, language, readOnly]);
 
     return (
-        <div className="animate-fade overflow-hidden rounded-lg border border-line-strong focus-within:border-accent">
+        <div className="animate-fade overflow-hidden rounded-lg border border-line-strong focus-within:border-accent-ink">
             <div ref={host} style={{ height: rows * lineHeight + 16 }} />
             {name && <input type="hidden" name={name} value={value} />}
         </div>

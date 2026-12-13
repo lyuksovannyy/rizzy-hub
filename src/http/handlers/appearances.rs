@@ -25,7 +25,7 @@ pub struct AppearanceForm {
     pub font: String,
     #[validate(required, one_of("normal", "duotone", "fill", "pixelated"))]
     pub icon_style: String,
-    #[validate(required, min_value(0), max_value(90))]
+    #[validate(required, min_value(40), max_value(90))]
     pub background_dim: i64,
     #[validate(mimes("jpg", "png", "webp", "gif", "mp4", "webm"), max_kilobytes(51200))]
     pub background: Option<UploadedFile>,

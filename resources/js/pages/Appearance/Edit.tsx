@@ -9,16 +9,8 @@ import PageHeader from '@/components/ui/PageHeader';
 import Segmented from '@/components/ui/Segmented';
 import AppLayout from '@/layouts/AppLayout';
 import { applyAppearance, fontStacks, iconStyles, radii } from '@/lib/appearance';
+import { accentColors, presets } from '@/lib/colors';
 import type { SharedAppearance, SharedProps } from '@/types';
-
-const swatches: Record<string, string> = {
-    emerald: '#10b981',
-    sky: '#0ea5e9',
-    violet: '#8b5cf6',
-    rose: '#f43f5e',
-    amber: '#f59e0b',
-    zinc: '#a1a1aa',
-};
 
 const fontLabels: Record<string, string> = { system: 'System', rounded: 'Rounded', serif: 'Serif', mono: 'Monospace' };
 
@@ -53,6 +45,22 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
     });
     const { data, setData, errors, processing } = form;
     const customFont = !(data.font in fontStacks);
+    const accentAdjusted = data.accent.startsWith('#') && accentColors(data.accent).adjusted;
+    const restoreDefaults = () =>
+        setData({
+            ...data,
+            panel_name: '',
+            theme: 'dark',
+            accent: 'emerald',
+            radius: 'medium',
+            font: 'system',
+            icon_style: 'normal',
+            background_dim: 70,
+            background: null,
+            remove_background: saved.background !== null,
+            favicon: null,
+            remove_favicon: saved.favicon !== null,
+        });
 
     // Preview every change live; leaving the page puts the saved look back via the layout.
     useEffect(() => {
@@ -87,8 +95,11 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                 title="Settings"
                 actions={
                     <>
+                        <Button variant="ghost" onClick={restoreDefaults} disabled={processing}>
+                            Restore defaults
+                        </Button>
                         <Button variant="ghost" onClick={() => form.reset()} disabled={!form.isDirty || processing}>
-                            Reset
+                            Undo changes
                         </Button>
                         <Button icon="check" onClick={save} disabled={!form.isDirty || processing}>
                             Save
@@ -144,7 +155,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                                 aria-pressed={data.accent === accent}
                                 onClick={() => setData('accent', accent)}
                                 className={`h-8 w-8 rounded-full border-2 ${data.accent === accent ? 'border-fg' : 'border-transparent hover:scale-110'}`}
-                                style={{ background: swatches[accent] }}
+                                style={{ background: presets[accent] }}
                             />
                         ))}
                         <label
@@ -153,13 +164,19 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                             <input
                                 type="color"
                                 aria-label="Custom accent colour"
-                                value={data.accent.startsWith('#') ? data.accent : (swatches[data.accent] ?? '#10b981')}
+                                value={data.accent.startsWith('#') ? data.accent : (presets[data.accent] ?? '#10b981')}
                                 onChange={(event) => setData('accent', event.target.value)}
                                 className="h-7 w-7 cursor-pointer rounded-full border-0 bg-transparent p-0"
                             />
                             Custom
                         </label>
                     </div>
+                    {accentAdjusted && (
+                        <p className="text-xs text-fg-subtle">
+                            This colour is close to the page or text colour, so buttons and links use a slightly darker
+                            or lighter shade of it to stay readable.
+                        </p>
+                    )}
                 </Section>
 
                 <Section title="Corners">
@@ -275,7 +292,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                         <span className="label">Dim the background · {data.background_dim}%</span>
                         <input
                             type="range"
-                            min={0}
+                            min={40}
                             max={90}
                             step={5}
                             value={data.background_dim}

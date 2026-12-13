@@ -1,8 +1,8 @@
+import { accentColors } from '@/lib/colors';
 import type { SharedAppearance } from '@/types';
 
 export type ThemeMode = SharedAppearance['theme'];
 
-export const accentPresets = ['emerald', 'sky', 'violet', 'rose', 'amber', 'zinc'] as const;
 export const radii = ['none', 'small', 'medium', 'large'] as const;
 export const iconStyles = ['normal', 'duotone', 'fill', 'pixelated'] as const;
 
@@ -29,27 +29,17 @@ export function resolvedTheme(theme: ThemeMode): 'dark' | 'light' {
     return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 
-/** Readable text on top of an accent fill: dark on light colours, white on dark ones. */
-function contrastFor(hex: string): string {
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? '#18181b' : '#ffffff';
-}
-
 /** Puts an appearance on <html>. Pages call it with the saved one; the editor with a preview. */
 export function applyAppearance(appearance: SharedAppearance): void {
     const root = document.documentElement;
     root.dataset.theme = resolvedTheme(appearance.theme);
     root.dataset.icons = appearance.iconStyle;
 
-    if (appearance.accent.startsWith('#')) {
-        root.dataset.accent = 'custom';
-        root.style.setProperty('--accent', appearance.accent);
-        root.style.setProperty('--accent-contrast', contrastFor(appearance.accent));
-    } else {
-        root.dataset.accent = appearance.accent;
-        root.style.removeProperty('--accent');
-        root.style.removeProperty('--accent-contrast');
-    }
+    const accent = accentColors(appearance.accent);
+    root.style.setProperty('--accent', accent.fill);
+    root.style.setProperty('--accent-contrast', accent.label);
+    root.style.setProperty('--accent-ink-dark', accent.inkDark);
+    root.style.setProperty('--accent-ink-light', accent.inkLight);
     root.style.setProperty('--radius', radiusValues[appearance.radius] ?? radiusValues.medium);
     root.style.setProperty(
         '--font-body',

@@ -133,7 +133,7 @@ export default function Home(props: Props) {
                             key={kind}
                             type="button"
                             onClick={() => save([...layout, { kind, size: kind === 'clock' ? 'small' : 'medium' }])}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-line-strong px-3 py-1 text-sm hover:border-accent hover:text-accent"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-line-strong px-3 py-1 text-sm hover:border-accent-ink hover:text-accent-ink"
                         >
                             <Icon name="add" size={14} />
                             {catalog[kind].title}

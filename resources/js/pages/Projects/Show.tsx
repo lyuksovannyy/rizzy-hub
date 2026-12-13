@@ -103,7 +103,7 @@ export default function ProjectShow({
                         <Link
                             key={service.uuid}
                             href={`/services/${service.uuid}`}
-                            className="card flex items-center gap-3 hover:border-accent/50"
+                            className="card flex items-center gap-3 hover:border-accent-ink/50"
                         >
                             <StatusDot status={service.status} />
                             <span className="font-medium">{service.name}</span>
@@ -120,7 +120,7 @@ export default function ProjectShow({
                         <Link
                             key={database.uuid}
                             href={`/databases/${database.uuid}`}
-                            className="card flex items-center gap-3 hover:border-accent/50"
+                            className="card flex items-center gap-3 hover:border-accent-ink/50"
                         >
                             <StatusDot status={database.status} />
                             <span className="font-medium">{database.name}</span>
@@ -146,7 +146,7 @@ export default function ProjectShow({
                                             key={app.key}
                                             className={`cursor-pointer rounded border px-2 py-1.5 text-center text-sm ${
                                                 app.key === appKey
-                                                    ? 'border-accent/50 text-fg'
+                                                    ? 'border-accent-ink/50 text-fg'
                                                     : 'border-line text-fg-muted hover:border-line-strong'
                                             }`}
                                         >
@@ -248,7 +248,7 @@ export default function ProjectShow({
                                 </div>
                                 {fromGit && git_providers.length === 0 && (
                                     <p className="text-sm text-fg-subtle">
-                                        <Link href="/git" className="text-accent hover:underline">
+                                        <Link href="/git" className="text-accent-ink hover:underline">
                                             Connect a Git account
                                         </Link>{' '}
                                         first.

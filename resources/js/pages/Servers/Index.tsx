@@ -2,6 +2,7 @@ import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import { ServerStatus } from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { Server } from '@/types';
 
@@ -48,20 +49,17 @@ export default function ServersIndex({
 
                     {servers.length === 0 && <p className="text-sm text-fg-subtle">No remote servers yet.</p>}
                     {servers.map((server) => (
-                        <div key={server.uuid} className="card flex items-center gap-3 hover:border-accent/50">
-                            <Link href={`/servers/${server.uuid}`} className="flex flex-1 items-center gap-3">
-                                <span
-                                    className={`h-2 w-2 rounded-full ${
-                                        server.status === 'ready'
-                                            ? 'bg-success'
-                                            : server.status === 'unreachable'
-                                              ? 'bg-danger'
-                                              : 'bg-warning'
-                                    }`}
-                                />
-                                <span className="font-medium">{server.name}</span>
-                                <span className="font-mono text-sm text-accent">{server.wg_address}</span>
-                                <span className="text-sm text-fg-subtle">
+                        <div
+                            key={server.uuid}
+                            className="card flex min-w-0 flex-wrap items-center gap-3 hover:border-accent-ink/50"
+                        >
+                            <Link
+                                href={`/servers/${server.uuid}`}
+                                className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
+                            >
+                                <span className="min-w-0 font-medium break-words">{server.name}</span>
+                                <span className="font-mono text-sm text-accent-ink">{server.wg_address}</span>
+                                <span className="min-w-0 text-sm break-all text-fg-subtle">
                                     {server.username}@{server.host}:{server.port}
                                 </span>
                                 {server.local && (
@@ -70,11 +68,13 @@ export default function ServersIndex({
                                     </span>
                                 )}
                                 {server.wg_gateway && (
-                                    <span className="rounded border border-accent/50 px-1.5 text-xs text-accent">
+                                    <span className="rounded border border-accent-ink/50 px-1.5 text-xs text-accent-ink">
                                         gateway
                                     </span>
                                 )}
-                                <span className="ml-auto text-xs text-fg-subtle">{server.status}</span>
+                                <span className="ml-auto">
+                                    <ServerStatus status={server.status} />
+                                </span>
                             </Link>
                             <Link href={`/servers/${server.uuid}/terminal`} className="btn-ghost text-xs">
                                 Terminal

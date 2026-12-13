@@ -9,15 +9,18 @@
 /*
  * Design tokens. Every colour, corner, font and duration in the panel reads one of these
  * variables, so appearance settings only ever change variables on <html>:
- *   data-theme="dark|light", data-accent="<preset>", or inline --accent / --radius / --font-body.
+ *   data-theme="dark|light", plus inline --accent* / --radius / --font-body from the server.
  */
 :root {
     --radius: 0.625rem;
     --font-body: 'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
     --font-code: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
+    /* Overwritten from the server's colour maths (src/support/colors.rs) on <html style>. */
     --accent: #10b981;
-    --accent-contrast: #ffffff;
+    --accent-contrast: #18181b;
+    --accent-ink-dark: #10b981;
+    --accent-ink-light: #0b7a55;
 
     --motion-fast: 120ms;
     --motion-base: 200ms;
@@ -35,7 +38,9 @@
     --line-strong: #3a3a41;
     --fg: #f4f4f5;
     --fg-muted: #a1a1aa;
-    --fg-subtle: #71717a;
+    --fg-subtle: #85858e;
+    --accent-ink: var(--accent-ink-dark);
+    --code-bg: #050506;
     --success: #34d399;
     --warning: #fbbf24;
     --danger: #f87171;
@@ -51,32 +56,13 @@
     --line-strong: #d0d0d6;
     --fg: #18181b;
     --fg-muted: #52525b;
-    --fg-subtle: #71717a;
-    --success: #059669;
-    --warning: #b45309;
-    --danger: #dc2626;
-    --info: #0284c7;
-}
-
-[data-accent='emerald'] {
-    --accent: #10b981;
-}
-[data-accent='sky'] {
-    --accent: #0ea5e9;
-}
-[data-accent='violet'] {
-    --accent: #8b5cf6;
-}
-[data-accent='rose'] {
-    --accent: #f43f5e;
-}
-[data-accent='amber'] {
-    --accent: #f59e0b;
-    --accent-contrast: #18181b;
-}
-[data-accent='zinc'] {
-    --accent: #a1a1aa;
-    --accent-contrast: #18181b;
+    --fg-subtle: #63636b;
+    --accent-ink: var(--accent-ink-light);
+    --code-bg: #f0f0f3;
+    --success: #047857;
+    --warning: #a14a07;
+    --danger: #b91c1c;
+    --info: #0369a1;
 }
 
 @theme inline {
@@ -93,6 +79,8 @@
     --color-fg-subtle: var(--fg-subtle);
     --color-accent: var(--accent);
     --color-accent-contrast: var(--accent-contrast);
+    --color-accent-ink: var(--accent-ink);
+    --color-code: var(--code-bg);
     --color-success: var(--success);
     --color-warning: var(--warning);
     --color-danger: var(--danger);
@@ -172,7 +160,7 @@
     }
 
     :focus-visible {
-        outline: 2px solid var(--accent);
+        outline: 2px solid var(--accent-ink);
         outline-offset: 2px;
     }
 
@@ -211,19 +199,19 @@
     }
 
     .input {
-        @apply w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none;
+        @apply w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent-ink focus:outline-none;
     }
 
     .btn {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast hover:brightness-110 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--fg)_14%,transparent)] hover:brightness-110 active:scale-[0.98] disabled:pointer-events-none disabled:bg-surface-2 disabled:text-fg-subtle disabled:shadow-none;
     }
 
     .btn-ghost {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line-strong px-3 py-2 text-sm text-fg hover:bg-surface-2 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line-strong px-3 py-2 text-sm text-fg hover:bg-surface-2 active:scale-[0.98] disabled:pointer-events-none disabled:border-line disabled:text-fg-subtle;
     }
 
     .btn-danger {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger hover:bg-danger/10 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger hover:bg-danger/10 active:scale-[0.98] disabled:pointer-events-none disabled:border-line disabled:text-fg-subtle;
     }
 
     .label {
