@@ -110,6 +110,10 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     update!(deployment { status: "running" }).await?;
     update!(service { status: "deploying" }).await?;
 
+    if matches!(action, Action::Deploy) {
+        agents::keep_on_wireguard(&mut service).await?;
+    }
+
     let mut log = String::new();
     let outcome = match pull(&mut service, action, &mut log).await {
         Ok(()) => execute(&service, action, &hub, &mut deployment, &mut log).await,
