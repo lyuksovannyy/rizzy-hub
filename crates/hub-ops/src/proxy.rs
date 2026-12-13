@@ -90,8 +90,78 @@ impl Scope {
     }
 }
 
+/// Where a route forwards to: an address, or a name the proxy's server resolves itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Upstream {
+    Ip(IpAddr),
+    Name(String),
+}
+
+impl Upstream {
+    /// An IPv4 or IPv6 address (brackets optional), or a hostname such as `nas.lan` or
+    /// `localhost`.
+    pub fn parse(host: &str) -> Option<Self> {
+        let host = host.trim().trim_end_matches('.');
+        let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+        if let Ok(ip) = bare.parse() {
+            return Some(Self::Ip(ip));
+        }
+        let name = host.to_ascii_lowercase();
+        let single_label = !name.contains('.') && is_valid_hostname(&format!("{name}.x"));
+        (single_label || is_valid_hostname(&name)).then_some(Self::Name(name))
+    }
+
+    /// The host as stored: no brackets around IPv6.
+    pub fn host(&self) -> String {
+        match self {
+            Self::Ip(ip) => ip.to_string(),
+            Self::Name(name) => name.clone(),
+        }
+    }
+}
+
+impl From<Ipv4Addr> for Upstream {
+    fn from(address: Ipv4Addr) -> Self {
+        Self::Ip(address.into())
+    }
+}
+
+impl std::fmt::Display for Upstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ip(IpAddr::V6(ip)) => write!(f, "[{ip}]"),
+            Self::Ip(IpAddr::V4(ip)) => write!(f, "{ip}"),
+            Self::Name(name) => f.write_str(name),
+        }
+    }
+}
+
+/// Splits a route target such as `127.0.0.1:8443`, `[fd00::5]:8443`, `nas.lan:8080` or
+/// `nas.lan` into where it goes and the port, when one was written.
+pub fn parse_target(target: &str) -> Option<(Upstream, Option<u16>)> {
+    let target = target.trim();
+    let (host, port) = if let Some(rest) = target.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        match after {
+            "" => (host, None),
+            _ => (host, Some(after.strip_prefix(':')?)),
+        }
+    } else if target.matches(':').count() == 1 {
+        let (host, port) = target.split_once(':')?;
+        (host, Some(port))
+    } else {
+        (target, None)
+    };
+    let port = match port {
+        Some(port) => Some(port.parse::<u16>().ok().filter(|p| *p > 0)?),
+        None => None,
+    };
+
+    Some((Upstream::parse(host)?, port))
+}
+
 /// One domain: `hostname` served on `public_port` (443 for HTTP), forwarded to `port` on
-/// `upstream`: the WireGuard address of the server a service runs on, or any address the
+/// `upstream`: the WireGuard address of the server a service runs on, or anything the
 /// proxy's server reaches for something the hub doesn't run, such as 127.0.0.1.
 #[derive(Debug, Clone)]
 pub struct Route {
@@ -99,7 +169,7 @@ pub struct Route {
     pub hostname: String,
     pub protocol: Protocol,
     pub scope: Scope,
-    pub upstream: Ipv4Addr,
+    pub upstream: Upstream,
     pub port: u16,
     pub public_port: u16,
     /// Public HTTP routes only: serve the hub-issued certificate that covers the hostname
@@ -650,7 +720,7 @@ mod tests {
                     id: 1,
                     hostname: "web.example.com".into(),
                     protocol: Protocol::Http,
-                    upstream: Ipv4Addr::new(10, 213, 7, 2),
+                    upstream: Ipv4Addr::new(10, 213, 7, 2).into(),
                     port: 8080,
                     public_port: 443,
                     scope: Scope::Public,
@@ -662,7 +732,7 @@ mod tests {
                     id: 2,
                     hostname: "play.example.com".into(),
                     protocol: Protocol::Tcp,
-                    upstream: Ipv4Addr::new(10, 213, 7, 3),
+                    upstream: Ipv4Addr::new(10, 213, 7, 3).into(),
                     port: 25565,
                     public_port: 25565,
                     scope: Scope::Public,
@@ -681,7 +751,7 @@ mod tests {
             hostname: hostname.into(),
             protocol,
             scope,
-            upstream: Ipv4Addr::new(10, 213, 7, 3),
+            upstream: Ipv4Addr::new(10, 213, 7, 3).into(),
             port: 8080,
             public_port: if protocol == Protocol::Http { 443 } else { 2525 },
             hub_certificate: false,
@@ -816,9 +886,41 @@ mod tests {
     }
 
     #[test]
+    fn route_targets_are_an_address_or_a_name_with_an_optional_port() {
+        let ip = |s: &str| Upstream::Ip(s.parse().unwrap());
+        let name = |s: &str| Upstream::Name(s.into());
+        for (input, expected) in [
+            ("127.0.0.1:8443", Some((ip("127.0.0.1"), Some(8443)))),
+            ("192.168.1.9", Some((ip("192.168.1.9"), None))),
+            ("[fd00::5]:8443", Some((ip("fd00::5"), Some(8443)))),
+            ("fd00::5", Some((ip("fd00::5"), None))),
+            ("NAS.lan", Some((name("nas.lan"), None))),
+            ("localhost:3000", Some((name("localhost"), Some(3000)))),
+            ("nas.lan:0", None),
+            ("nas.lan:http", None),
+            ("[fd00::5]8443", None),
+            ("bad host:80", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_target(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn ipv6_and_named_upstreams_render_as_traefik_addresses() {
+        let mut proxy = proxy();
+        proxy.routes[0].upstream = Upstream::parse("fd00::5").unwrap();
+        proxy.routes[1].upstream = Upstream::parse("nas.lan").unwrap();
+        let dynamic = proxy.dynamic_config();
+
+        assert!(dynamic.contains("http://[fd00::5]:8080"));
+        assert!(dynamic.contains("nas.lan:25565"));
+    }
+
+    #[test]
     fn https_upstreams_are_reached_without_verifying_their_certificate() {
         let mut proxy = proxy();
-        proxy.routes[0].upstream = Ipv4Addr::LOCALHOST;
+        proxy.routes[0].upstream = Ipv4Addr::LOCALHOST.into();
         proxy.routes[0].upstream_https = true;
         let dynamic = proxy.dynamic_config();
 

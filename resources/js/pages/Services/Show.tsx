@@ -48,6 +48,7 @@ interface DomainRow {
         public_port: number;
         srv_service: string | null;
         proxied: boolean;
+        managed: boolean;
     };
     server: string;
     proxy_status: string;
@@ -772,20 +773,29 @@ function Domains({
                             ))}
                         </select>
                     )}
-                    <button
-                        className="tap ml-auto text-xs text-danger hover:underline"
-                        onClick={() =>
-                            void confirm(`Remove ${domain.hostname}?`).then(
-                                (yes) =>
-                                    yes &&
-                                    router.delete(`/service-domains/${domain.uuid}`, {
-                                        preserveScroll: true,
-                                    }),
-                            )
-                        }
-                    >
-                        Remove
-                    </button>
+                    {domain.managed ? (
+                        <span
+                            className="ml-auto text-xs text-fg-subtle"
+                            title="The hub gave the service this name. It goes when the service is removed."
+                        >
+                            Kept by the hub
+                        </span>
+                    ) : (
+                        <button
+                            className="tap ml-auto text-xs text-danger hover:underline"
+                            onClick={() =>
+                                void confirm(`Remove ${domain.hostname}?`).then(
+                                    (yes) =>
+                                        yes &&
+                                        router.delete(`/service-domains/${domain.uuid}`, {
+                                            preserveScroll: true,
+                                        }),
+                                )
+                            }
+                        >
+                            Remove
+                        </button>
+                    )}
                 </div>
             ))}
 

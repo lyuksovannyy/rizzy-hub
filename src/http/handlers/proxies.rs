@@ -155,6 +155,7 @@ pub async fn update(
 pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirect> {
     if ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::managed.eq(false))
         .exists()
         .await?
     {
@@ -167,7 +168,17 @@ pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirec
         inertia::flash("error", format!("Couldn't stop Traefik: {error}"))?;
         return Ok(Redirect::back());
     }
+    // The services' own .internal names move to another proxy on their next deploy.
+    let proxy_id = proxy.id;
+    for domain in ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy_id))
+        .get()
+        .await?
+    {
+        domain.delete().await?;
+    }
     proxy.delete().await?;
+    let _ = proxies::sync_affected(&hub, proxy_id).await?;
     inertia::flash("toast", "Proxy removed.")?;
 
     Ok(Redirect::back())

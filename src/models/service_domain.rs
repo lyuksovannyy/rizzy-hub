@@ -31,6 +31,9 @@ pub struct ServiceDomain {
     /// The Authentik install whose outpost must let every request through first.
     #[serde(skip)]
     pub authentik_id: Option<u64>,
+    /// The `.internal` name the hub attached itself; removed only with its service.
+    #[default]
+    pub managed: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

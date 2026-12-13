@@ -463,31 +463,27 @@ async fn a_domain_can_route_to_something_the_hub_does_not_run(app: Application) 
     let Setup { proxy, .. } = setup(None).await?;
     cloudflare().await?;
     let http = fake_cloudflare();
-    let mailcow = |target_host: &str, hostname: &str| {
+    let mailcow = |target: &str, hostname: &str| {
         vec![
             ("hostname", hostname.to_owned()),
             ("protocol", "http".to_owned()),
-            ("target_host", target_host.to_owned()),
-            ("port", "8443".to_owned()),
+            ("target", target.to_owned()),
             ("target_https", "1".to_owned()),
         ]
     };
 
-    for (target_host, hostname, field) in [
-        ("mailcow", "mail.example.com", "target_host"),
-        ("", "mail.internal", "hostname"),
-    ] {
+    for target in ["127.0.0.1", "mail cow:8443", ""] {
         app.post(format!("/proxies/{}/routes", proxy.uuid))
             .with_cookies_from(&session)
             .from("/proxies")
-            .form(mailcow(target_host, hostname))
+            .form(mailcow(target, "mail.example.com"))
             .await
-            .assert_redirect_back_with_errors(&[field]);
+            .assert_redirect_back_with_errors(&["target"]);
     }
 
     app.post(format!("/proxies/{}/routes", proxy.uuid))
         .with_cookies_from(&session)
-        .form(mailcow("", "mail.example.com"))
+        .form(mailcow("127.0.0.1:8443", "mail.example.com"))
         .await
         .assert_redirect();
 
@@ -522,6 +518,7 @@ async fn the_hostname_decides_the_reach(_app: Application) -> laravel::Result<()
         ("nas.example.com", Scope::Public),
         ("nas.home.arpa", Scope::Public),
         ("homelab.com", Scope::Public),
+        ("nas.internal", Scope::Internal),
     ] {
         assert_eq!(proxies::scope_for(hostname), scope, "{hostname}");
     }
@@ -600,6 +597,142 @@ async fn a_wireguard_only_name_refuses_udp(app: Application) -> laravel::Result<
         .await
         .assert_redirect_back_with_errors(&["protocol"]);
     assert!(!ServiceDomain::query().exists().await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outside_route_takes_a_name_or_an_address_with_its_port(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let Setup { proxy, .. } = setup(None).await?;
+    cloudflare().await?;
+    let _http = fake_cloudflare();
+    let route = |hostname: &str, protocol: &str, target: &str, https: bool| {
+        let mut form = vec![
+            ("hostname", hostname.to_owned()),
+            ("protocol", protocol.to_owned()),
+            ("target", target.to_owned()),
+        ];
+        if https {
+            form.push(("target_https", "1".to_owned()));
+        }
+        form
+    };
+
+    for (hostname, protocol, target, https) in [
+        ("nas.example.com", "http", "nas.lan", false),
+        ("vault.example.com", "http", "vault.lan", true),
+        ("printer.example.com", "http", "[fd00::5]:631", false),
+    ] {
+        app.post(format!("/proxies/{}/routes", proxy.uuid))
+            .with_cookies_from(&session)
+            .form(route(hostname, protocol, target, https))
+            .await
+            .assert_redirect();
+    }
+    app.post(format!("/proxies/{}/routes", proxy.uuid))
+        .with_cookies_from(&session)
+        .from("/proxies")
+        .form(route("mc.example.com", "tcp", "minecraft.lan", false))
+        .await
+        .assert_redirect_back_with_errors(&["target"]);
+
+    for (hostname, target, port) in [
+        ("nas.example.com", "nas.lan", 80),
+        ("vault.example.com", "vault.lan", 443),
+        ("printer.example.com", "fd00::5", 631),
+    ] {
+        app.assert_database_has(
+            "service_domains",
+            json!({ "hostname": hostname, "target_host": target, "port": port }),
+        )
+        .await;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_wireguard_only_name_can_route_outside_the_hub(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2", None).await?;
+    let Setup { proxy, service } = setup(Some(&home)).await?;
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    proxies::ensure_internal(&hub, &service).await?;
+    let taken = Service::find_or_fail(service.id)
+        .await?
+        .internal_host
+        .expect("assigned");
+    let route = |hostname: &str, protocol: &str| {
+        vec![
+            ("hostname", hostname.to_owned()),
+            ("protocol", protocol.to_owned()),
+            ("target", "127.0.0.1:9000".to_owned()),
+        ]
+    };
+
+    for (hostname, protocol, field) in [
+        (taken.as_str(), "http", "hostname"),
+        ("nas.internal", "udp", "protocol"),
+    ] {
+        app.post(format!("/proxies/{}/routes", proxy.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .form(route(hostname, protocol))
+            .await
+            .assert_redirect_back_with_errors(&[field]);
+    }
+    app.post(format!("/proxies/{}/routes", proxy.uuid))
+        .with_cookies_from(&session)
+        .form(route("NAS.internal", "http"))
+        .await
+        .assert_redirect();
+
+    let nas = ServiceDomain::query()
+        .filter(ServiceDomain::hostname.eq("nas.internal"))
+        .first()
+        .await?
+        .expect("route saved");
+    assert_eq!(nas.scope, "internal");
+    assert!(!nas.managed);
+    assert!(
+        proxies::internal_hosts()
+            .await?
+            .contains(&("10.213.7.1".parse().unwrap(), "nas.internal".to_owned()))
+    );
+    assert!(
+        Certificate::named(&format!("local:{}:nas.internal", proxy.id))
+            .await?
+            .is_some()
+    );
+
+    app.delete(format!("/service-domains/{}", nas.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    assert!(ServiceDomain::find(nas.id).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_name_the_hub_gave_a_service_cannot_be_removed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2", None).await?;
+    let Setup { service, .. } = setup(Some(&home)).await?;
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    proxies::ensure_internal(&hub, &service).await?;
+    let domain = ServiceDomain::query().first().await?.expect("created");
+    assert!(domain.managed);
+
+    app.delete(format!("/service-domains/{}", domain.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    assert!(ServiceDomain::find(domain.id).await?.is_some());
+
+    proxies::detach(&hub, &service).await?;
+    assert!(ServiceDomain::find(domain.id).await?.is_none());
 
     Ok(())
 }
