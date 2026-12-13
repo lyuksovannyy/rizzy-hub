@@ -62,11 +62,22 @@ pub struct Removal {
 }
 
 /// Refuses a Compose file the deploy would refuse, so the mistake shows on the form.
-fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
+fn check_repository_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
     if let Err(error) = Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
         invalid!(compose => error.to_string());
     }
     Ok(())
+}
+
+/// A pasted file has no repository around it, so it can't build images.
+fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
+    match Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
+        Err(error) => invalid!(compose => error.to_string()),
+        Ok(stack) if stack.builds() => {
+            invalid!(compose => "`build:` needs a repository to build from. Deploy from Git, or point the service at an image.")
+        }
+        Ok(_) => Ok(()),
+    }
 }
 
 pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
@@ -299,7 +310,10 @@ pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) ->
         (None, Some(compose)) => compose,
         (None, None) => invalid!(compose => "The Compose file can't be empty."),
     };
-    check_compose(&compose, form.env.as_deref())?;
+    match service.source() {
+        Some(_) => check_repository_compose(&compose, form.env.as_deref())?,
+        None => check_compose(&compose, form.env.as_deref())?,
+    }
 
     update!(service {
         compose: compose,

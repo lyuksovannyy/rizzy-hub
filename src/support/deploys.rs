@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use hub_ops::compose::{self, Step};
-use hub_ops::{Podman, Target, VolumeKind};
+use hub_ops::{Podman, Stack, Target, VolumeKind};
 use laravel::model::{create, update};
 use laravel::task;
 
@@ -167,13 +167,7 @@ async fn pull(service: &mut Service, action: Action, log: &mut String) -> Result
     let (Action::Deploy, Some(source)) = (action, service.source()) else {
         return Ok(());
     };
-    let provider = match service.git_provider_id {
-        Some(id) => GitProvider::find(id).await.map_err(|e| e.to_string())?,
-        None => None,
-    };
-    let Some(provider) = provider else {
-        return Err("The Git account this service deploys from is gone. Reconnect it.".into());
-    };
+    let provider = provider(service).await?;
 
     log.push_str(&format!(
         "▸ Fetch {} from {} ({})\n",
@@ -188,6 +182,53 @@ async fn pull(service: &mut Service, action: Action, log: &mut String) -> Result
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+async fn provider(service: &Service) -> Result<GitProvider, String> {
+    let provider = match service.git_provider_id {
+        Some(id) => GitProvider::find(id).await.map_err(|e| e.to_string())?,
+        None => None,
+    };
+
+    provider.ok_or_else(|| "The Git account this service deploys from is gone. Reconnect it.".into())
+}
+
+/// Copies the repository, at the commit just fetched, to the machine that builds the images.
+/// The hub downloads it with its token and hands the server only the files.
+async fn upload_source(
+    service: &Service,
+    podman: &Podman,
+    stack: &mut Stack,
+    hub: &Hub,
+    log: &mut String,
+) -> Result<(), String> {
+    let (Some(source), Some(commit)) = (service.source(), service.commit.as_deref()) else {
+        return Err("Building images needs the service to deploy from a Git repository.".into());
+    };
+    let provider = provider(service).await?;
+
+    let workdir = hub.data_dir().join("builds").join(&service.app_name);
+    tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
+    let archive = workdir.join("source.tar.gz");
+
+    log.push_str(&format!("▸ Download {} at {}\n", source.repository, short(commit)));
+    let copied = match provider.api().archive(&source, commit, &archive).await {
+        Ok(size) => {
+            log.push_str(&format!(
+                "  {:.1} MB\n▸ Copy it to the build machine\n",
+                size as f64 / 1e6
+            ));
+            podman
+                .import_source(&stack.source_volume(), &stack.name, &archive)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    let _ = tokio::fs::remove_dir_all(&workdir).await;
+
+    let compose_dir = source.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    stack.locate_builds(&copied?, compose_dir).map_err(|e| e.to_string())
 }
 
 fn short(commit: &str) -> &str {
@@ -222,6 +263,9 @@ async fn execute(
                 .collect();
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
+            }
+            if stack.builds() {
+                upload_source(service, &podman, &mut stack, hub, log).await?;
             }
             stack.deploy_steps(&existing)
         }
