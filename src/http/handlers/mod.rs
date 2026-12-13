@@ -3,6 +3,7 @@ pub mod agent_containers;
 pub mod agents;
 pub mod backup_restores;
 pub mod bookmarks;
+pub mod certificate_authorities;
 pub mod container_actions;
 pub mod container_logs;
 pub mod containers;

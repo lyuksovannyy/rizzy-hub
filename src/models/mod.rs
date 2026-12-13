@@ -1,5 +1,6 @@
 mod backup;
 mod bookmark;
+mod certificate;
 mod database;
 mod deployment;
 mod dns_provider;
@@ -17,6 +18,7 @@ mod user;
 
 pub use backup::{Backup, BackupCopy, DatabaseBackup, HubBackup, RecoveryKey};
 pub use bookmark::Bookmark;
+pub use certificate::Certificate;
 pub use database::{Database, Endpoint};
 pub use deployment::Deployment;
 pub use dns_provider::DnsProvider;

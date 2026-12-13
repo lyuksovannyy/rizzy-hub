@@ -1,7 +1,7 @@
 use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
-use crate::models::DnsProvider;
+use crate::models::{Certificate, DnsProvider};
 use crate::support::dns::{self, ProviderKind, Zone};
 
 #[derive(Serialize)]
@@ -47,5 +47,14 @@ pub async fn index() -> laravel::Result<Page> {
         })
         .collect();
 
-    Ok(inertia::render("Domains/Index", props! { providers, kinds }))
+    let certificates = Certificate::query()
+        .filter(Certificate::kind.eq("wildcard"))
+        .order_by(Certificate::name.asc())
+        .get()
+        .await?;
+
+    Ok(inertia::render(
+        "Domains/Index",
+        props! { providers, kinds, certificates },
+    ))
 }

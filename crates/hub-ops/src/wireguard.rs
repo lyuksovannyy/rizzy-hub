@@ -192,6 +192,14 @@ pub async fn helper_opens_ports(ssh: &SshTarget) -> bool {
         .is_ok()
 }
 
+/// Whether the installed helper lets the proxy bind port 53 for its DNS server; older ones
+/// need the bootstrap run again.
+pub async fn helper_answers_dns(ssh: &SshTarget) -> bool {
+    ssh.run_with_input(&["sudo", "-n", HELPER, "dns-check"], "")
+        .await
+        .is_ok()
+}
+
 /// Copies the bootstrap script to the server, then runs it if the user has passwordless sudo.
 pub async fn install(ssh: &SshTarget) -> Result<Install> {
     let upload = format!("mkdir -p \"$(dirname \"$HOME/{BOOTSTRAP_PATH}\")\" && cat > \"$HOME/{BOOTSTRAP_PATH}\"");
@@ -334,7 +342,7 @@ mod tests {
         let script = bootstrap_script();
 
         assert!(!script.contains("@HELPER@"));
-        assert!(script.contains("rizzy-wg check|apply|status|down|ports|ports-restore"));
+        assert!(script.contains("rizzy-wg check|apply|status|down|ports|ports-check|ports-restore|dns-check"));
         assert!(!HELPER_SCRIPT.contains("RIZZY_WG_HELPER"));
     }
 

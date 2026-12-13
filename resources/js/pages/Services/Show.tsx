@@ -35,6 +35,7 @@ interface DomainRow {
         id: number;
         hostname: string;
         protocol: 'http' | 'tcp' | 'udp';
+        scope: Scope;
         port: number;
         public_port: number;
         srv_service: string | null;
@@ -49,7 +50,16 @@ interface ProxyChoice {
     id: number;
     server: string;
     address: string | null;
+    lan_address: string | null;
 }
+
+type Scope = 'public' | 'lan' | 'internal';
+
+const scopeLabel: Record<Scope, string> = {
+    public: 'internet',
+    lan: 'LAN',
+    internal: 'WireGuard only',
+};
 
 const volumeNote: Record<VolumeKind, string> = {
     named: 'backed up',
@@ -587,7 +597,9 @@ function Domains({
     proxies: ProxyChoice[];
 }) {
     const [protocol, setProtocol] = useState<'http' | 'tcp' | 'udp'>('http');
+    const [scope, setScope] = useState<Scope>('public');
     const raw = protocol !== 'http';
+    const local = scope !== 'public';
 
     return (
         <section className="card space-y-3">
@@ -611,11 +623,15 @@ function Domains({
                         </a>
                     )}
                     <span className="text-zinc-500">
-                        {domain.protocol.toUpperCase()} → port {domain.port} via {server}
+                        {domain.protocol.toUpperCase()} → port {domain.port} via {server}, {scopeLabel[domain.scope]}
                         {domain.proxied && ', Cloudflare proxied'}
                     </span>
                     <span className="text-xs text-zinc-500">
-                        {records.length > 0 ? `DNS: ${records.join(', ')}` : 'DNS managed by you'}
+                        {domain.scope !== 'public'
+                            ? 'answered by the hub DNS'
+                            : records.length > 0
+                              ? `DNS: ${records.join(', ')}`
+                              : 'DNS managed by you'}
                     </span>
                     <button
                         className="ml-auto text-xs text-red-300 hover:underline"
@@ -643,9 +659,36 @@ function Domains({
                 >
                     {({ errors, processing }) => (
                         <>
+                            <label>
+                                <span className="label">Reach</span>
+                                <select
+                                    name="scope"
+                                    className="input"
+                                    value={scope}
+                                    onChange={(e) => setScope(e.target.value as Scope)}
+                                >
+                                    <option value="public">Internet</option>
+                                    <option value="lan">LAN</option>
+                                    <option value="internal">WireGuard only</option>
+                                </select>
+                            </label>
                             <label className="sm:col-span-2">
                                 <span className="label">Hostname</span>
-                                <input name="hostname" className="input" placeholder="web.example.com" required />
+                                {scope === 'internal' ? (
+                                    <input
+                                        className="input"
+                                        value={service.internal_host ?? 'assigned on attach'}
+                                        disabled
+                                        readOnly
+                                    />
+                                ) : (
+                                    <input
+                                        name="hostname"
+                                        className="input"
+                                        placeholder={scope === 'lan' ? 'mail.lan' : 'web.example.com'}
+                                        required
+                                    />
+                                )}
                                 {errors.hostname && <p className="error">{errors.hostname}</p>}
                             </label>
                             <label>
@@ -672,7 +715,11 @@ function Domains({
                                     {proxies.map((proxy) => (
                                         <option key={proxy.id} value={proxy.id}>
                                             {proxy.server}
-                                            {proxy.address ? ` (${proxy.address})` : ''}
+                                            {scope === 'lan'
+                                                ? ` (${proxy.lan_address ?? 'no LAN address'})`
+                                                : proxy.address
+                                                  ? ` (${proxy.address})`
+                                                  : ''}
                                         </option>
                                     ))}
                                 </select>
@@ -692,13 +739,15 @@ function Domains({
                                         />
                                         {errors.public_port && <p className="error">{errors.public_port}</p>}
                                     </label>
-                                    <label className="sm:col-span-2">
-                                        <span className="label">SRV service (optional)</span>
-                                        <input name="srv_service" className="input" placeholder="minecraft" />
-                                        {errors.srv_service && <p className="error">{errors.srv_service}</p>}
-                                    </label>
+                                    {!local && (
+                                        <label className="sm:col-span-2">
+                                            <span className="label">SRV service (optional)</span>
+                                            <input name="srv_service" className="input" placeholder="minecraft" />
+                                            {errors.srv_service && <p className="error">{errors.srv_service}</p>}
+                                        </label>
+                                    )}
                                 </>
-                            ) : (
+                            ) : local ? null : (
                                 <label className="flex items-center gap-2 text-sm sm:col-span-3">
                                     <input type="checkbox" name="proxied" value="1" /> Cloudflare proxy (set SSL to Full
                                     (strict))
@@ -708,8 +757,12 @@ function Domains({
                                 Service port is the port the service publishes on its server (8080 for
                                 &quot;8080:80&quot;).{' '}
                                 {raw
-                                    ? 'Raw ports skip TLS and are never Cloudflare proxied.'
-                                    : 'The certificate is issued and renewed by the proxy.'}
+                                    ? local
+                                        ? 'The port only listens on the proxy’s LAN or WireGuard address.'
+                                        : 'Raw ports skip TLS and are never Cloudflare proxied.'
+                                    : local
+                                      ? 'Signed by the hub’s own authority: install it once per device from the Domains page.'
+                                      : 'Names in a connected DNS account get a wildcard certificate from the hub; others get one from the proxy.'}
                             </p>
                             <div className="sm:col-span-6">
                                 <button className="btn" disabled={processing}>

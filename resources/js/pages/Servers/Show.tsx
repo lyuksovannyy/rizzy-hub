@@ -9,6 +9,9 @@ import type { CheckStatus, Preflight, Server } from '@/types';
 interface ServerProxy {
     id: number;
     acme_email: string | null;
+    lan_address: string | null;
+    dns: boolean;
+    dns_upstream: string;
     status: string;
     status_detail: string | null;
     synced_at: string | null;
@@ -248,6 +251,7 @@ export default function ServerShow({
                             Attach domains from a service&apos;s page. DNS records point at{' '}
                             {publicAddress ?? 'nothing yet: set a public endpoint above'}.
                         </p>
+                        <LocalNames proxy={proxy} wgAddress={server.wg_address} />
                     </>
                 ) : (
                     <Form
@@ -354,5 +358,57 @@ export default function ServerShow({
                 </button>
             </div>
         </AppLayout>
+    );
+}
+
+function LocalNames({ proxy, wgAddress }: { proxy: ServerProxy; wgAddress: string | null }) {
+    const resolvers = [proxy.lan_address, wgAddress].filter(Boolean).join(' or ');
+
+    return (
+        <Form
+            action={`/proxies/${proxy.id}`}
+            method="put"
+            options={{ preserveScroll: true }}
+            className="space-y-3 border-t border-zinc-800 pt-3"
+        >
+            {({ errors, processing }) => (
+                <>
+                    <h3 className="text-sm font-medium">LAN and WireGuard names</h3>
+                    <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                        <Field
+                            label="LAN address of this server"
+                            name="lan_address"
+                            placeholder="192.168.1.5"
+                            defaultValue={proxy.lan_address ?? ''}
+                            error={errors.lan_address}
+                        />
+                        <Field
+                            label="Forward other names to"
+                            name="dns_upstream"
+                            defaultValue={proxy.dns_upstream}
+                            error={errors.dns_upstream}
+                        />
+                        <button className="btn" disabled={processing}>
+                            {processing ? 'Saving…' : 'Save'}
+                        </button>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" name="dns" value="1" defaultChecked={proxy.dns} /> Run a DNS server here
+                        (CoreDNS) that answers every .internal and LAN name and forwards the rest
+                    </label>
+                    <p className="text-xs text-zinc-500">
+                        {proxy.dns && resolvers
+                            ? `Point your router's DNS, or a single device's, at ${resolvers}. `
+                            : 'Once on, point your router or a device at this server for DNS. '}
+                        If this machine goes down, so does name lookup for whoever uses it, so run a second DNS server
+                        on another proxy and give the router both. Trust the hub&apos;s authority once per device:{' '}
+                        <a href="/certificate-authority" className="text-emerald-400 hover:underline">
+                            download it
+                        </a>
+                        .
+                    </p>
+                </>
+            )}
+        </Form>
     );
 }

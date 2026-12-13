@@ -86,6 +86,7 @@ export interface ProjectService {
     compose_path: string | null;
     commit: string | null;
     backup_hour: number;
+    internal_host: string | null;
     created_at: string;
     updated_at: string;
     server?: Server | null;

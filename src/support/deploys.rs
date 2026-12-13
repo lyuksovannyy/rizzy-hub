@@ -13,7 +13,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, GitProvider, Server, Service};
-use crate::support::databases;
+use crate::support::{databases, proxies};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -138,11 +138,23 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
 
     if outcome.is_ok() && matches!(action, Action::Remove { .. }) {
         service.delete().await?;
-    } else {
-        update!(service { status: service_status }).await?;
+        return Ok(());
+    }
+    update!(service { status: service_status }).await?;
+    if outcome.is_ok() && matches!(action, Action::Deploy) {
+        match proxies::ensure_internal(&hub, &service).await {
+            Ok(Some(report)) => append_log(&mut deployment, &report).await?,
+            Ok(None) => {}
+            Err(error) => append_log(&mut deployment, &format!("! WireGuard name: {error}")).await?,
+        }
     }
 
     Ok(())
+}
+
+async fn append_log(deployment: &mut Deployment, line: &str) -> laravel::Result<()> {
+    let log = format!("{}\n{line}\n", deployment.log.as_deref().unwrap_or_default());
+    update!(deployment { log: Some(tail(&log)) }).await
 }
 
 /// A service that deploys from a repository fetches its Compose file again before every deploy.

@@ -4,7 +4,7 @@ use app::models::User;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
-const SIGNED_IN: &[&str] = &["/", "/unlock"];
+const SIGNED_IN: &[&str] = &["/", "/unlock", "/certificate-authority"];
 const UNLOCKED: &[&str] = &[
     "/containers",
     "/projects",

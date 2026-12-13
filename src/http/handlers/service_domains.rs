@@ -1,4 +1,4 @@
-use hub_ops::proxy::Protocol;
+use hub_ops::proxy::{Protocol, Scope};
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
@@ -12,10 +12,13 @@ use crate::support::proxies::{self, Attachment};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewDomain {
-    #[validate(required, max_length(253))]
-    pub hostname: String,
+    /// Not needed for WireGuard-only domains, which use the service's internal name.
+    #[validate(max_length(253))]
+    pub hostname: Option<String>,
     #[validate(required, one_of("http", "tcp", "udp"))]
     pub protocol: String,
+    #[validate(one_of("public", "lan", "internal"))]
+    pub scope: Option<String>,
     /// The port the service publishes on its server.
     #[validate(required, min_value(1), max_value(65535))]
     pub port: i64,
@@ -30,15 +33,21 @@ pub struct NewDomain {
     pub proxied: bool,
 }
 
-/// Attaches a domain: the proxy routes it to the service over WireGuard, and when a connected
-/// DNS zone holds the hostname, the hub creates its records.
+/// Attaches a domain: the proxy routes it to the service over WireGuard. Public names get DNS
+/// records when a connected zone holds them; LAN and WireGuard-only names are answered by the
+/// proxies' own DNS servers.
 pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDomain>) -> laravel::Result<Redirect> {
     let Some(proxy) = Proxy::find(form.proxy).await? else {
         invalid!(proxy => "Pick a proxy.");
     };
+    let scope = form.scope.as_deref().and_then(Scope::parse).unwrap_or(Scope::Public);
+    if scope != Scope::Internal && form.hostname.as_deref().is_none_or(|h| h.trim().is_empty()) {
+        invalid!(hostname => "Enter a hostname.");
+    }
     let route = Attachment {
-        hostname: &form.hostname,
+        hostname: form.hostname.as_deref().unwrap_or_default(),
         protocol: Protocol::parse(&form.protocol).unwrap_or(Protocol::Http),
+        scope,
         port: form.port,
         public_port: form.public_port,
         srv_service: form.srv_service.as_deref(),
@@ -59,10 +68,10 @@ pub async fn destroy(hub: Section<Hub>, service_domain: ServiceDomain) -> larave
         return Ok(Redirect::back());
     }
 
-    let mut proxy = Proxy::find_or_fail(service_domain.proxy_id).await?;
+    let proxy_id = service_domain.proxy_id;
     service_domain.delete().await?;
 
-    match proxies::sync(&hub, &mut proxy).await? {
+    match proxies::sync_affected(&hub, proxy_id).await? {
         Ok(_) => inertia::flash("toast", "Domain removed.")?,
         Err(error) => inertia::flash("error", format!("Domain removed, but the proxy didn't update: {error}"))?,
     }
