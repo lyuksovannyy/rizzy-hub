@@ -3,11 +3,10 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh
 #
-# As root on a server or VM: installs Podman if it's missing, creates the user `rizzy` with what
-# rootless Podman needs, and installs the hub as that user. As root inside a container (Proxmox
-# LXC): installs the hub as root, because the container's root is already unprivileged on the host
-# and rootless Podman would need host devices passed through. As a normal user: installs the hub
+# As root (a fresh server or VM): installs Podman if it's missing, creates the user `rizzy` with
+# what rootless Podman needs, and installs the hub as that user. As a normal user: installs the hub
 # for that user and never uses sudo; anything that needs root comes back as the exact command.
+# Containers (Proxmox LXC and the like) aren't supported yet: use a VM.
 # Safe to run again: it pulls the newest image, refreshes the units and restarts the hub, and
 # never touches existing settings or keys.
 #
@@ -24,8 +23,8 @@ IMAGE="${RIZZY_IMAGE:-ghcr.io/lyuksovannyy/rizzy-hub:latest}"
 INSTALLER_URL="${RIZZY_INSTALLER_URL:-https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh}"
 CONFIG_DIR="$HOME/.config/rizzy-hub"
 QUADLET_DIR="$HOME/.config/containers/systemd"
-SYSTEMCTL="systemctl --user"
-JOURNALCTL="journalctl --user"
+HUB_ENV="$CONFIG_DIR/hub.env"
+DB_ENV="$CONFIG_DIR/mariadb.env"
 PORT=8000
 MIN_MEMORY_MB=1800
 
@@ -61,17 +60,11 @@ install_packages() {
     fi
 }
 
-# Inside a container, root's Podman needs no host devices; rootless Podman needs /dev/net/tun.
-in_container() {
+# Running the hub's containers inside an LXC container froze a Proxmox host's kernel in testing.
+refuse_containers() {
     virt=$(systemd-detect-virt -c 2>/dev/null || true)
-    [ -n "$virt" ] && [ "$virt" != none ]
-}
-
-use_system_podman() {
-    CONFIG_DIR=/root/.config/rizzy-hub
-    QUADLET_DIR=/etc/containers/systemd
-    SYSTEMCTL=systemctl
-    JOURNALCTL=journalctl
+    [ -z "$virt" ] || [ "$virt" = none ] || fail "this is a container ($virt). Installing inside a container isn't supported yet:
+use a virtual machine (on Proxmox: a VM, not a CT)."
 }
 
 # Pulling and unpacking the images on less than this swaps a small machine to a standstill.
@@ -79,7 +72,7 @@ check_memory() {
     total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
     [ "$total" -ge "$MIN_MEMORY_MB" ] || [ -n "${RIZZY_SKIP_MEMORY_CHECK:-}" ] \
         || fail "this machine has ${total} MB of memory; the hub and its database need at least 2 GB.
-Give it more memory (Proxmox: pct set <id> -memory 2048), or set RIZZY_SKIP_MEMORY_CHECK=1 to try anyway."
+Give it more memory, or set RIZZY_SKIP_MEMORY_CHECK=1 to try anyway."
 }
 
 # The first free range after every existing one, so two users never share IDs.
@@ -141,12 +134,6 @@ check_host() {
     command -v systemctl >/dev/null 2>&1 || fail "systemd is needed to run the hub's units."
     check_memory
     command -v curl >/dev/null 2>&1 || fail "curl is needed to check that the hub started."
-    [ "$SYSTEMCTL" = systemctl ] && return
-
-    if in_container && [ ! -c /dev/net/tun ]; then
-        fail "rootless Podman inside a container needs /dev/net/tun from the host. Run this installer as root
-in the container instead: the hub then uses the container's own root Podman, which needs no host device."
-    fi
     if ! systemctl --user show-environment >/dev/null 2>&1; then
         fail "there's no systemd user session for $(id -un). Log in as this user directly over SSH
 (su and sudo -u don't start one). If that still fails, run once:
@@ -241,24 +228,22 @@ EOF
 start_services() {
     step "Starting Rizzy Hub"
     user=$(id -un)
-    if [ "$SYSTEMCTL" != systemctl ] && [ "$(loginctl show-user "$user" -p Linger --value 2>/dev/null)" != yes ]; then
+    if [ "$(loginctl show-user "$user" -p Linger --value 2>/dev/null)" != yes ]; then
         loginctl enable-linger "$user" 2>/dev/null \
             || warn "couldn't keep the hub running after you log out or reboot. Run once: sudo loginctl enable-linger $user"
     fi
 
-    $SYSTEMCTL daemon-reload
-    $SYSTEMCTL enable --now podman.socket
+    systemctl --user daemon-reload
+    systemctl --user enable --now podman.socket
     # Deployed services run with --restart always; this brings them back after a reboot.
-    $SYSTEMCTL enable podman-restart.service 2>/dev/null \
+    systemctl --user enable podman-restart.service 2>/dev/null \
         || warn "podman-restart.service isn't available, so deployed services won't come back after a reboot."
 
-    if ! $SYSTEMCTL cat rizzy-hub.service >/dev/null 2>&1; then
-        flag=-user
-        [ "$SYSTEMCTL" != systemctl ] || flag=
+    if ! systemctl --user cat rizzy-hub.service >/dev/null 2>&1; then
         fail "systemd didn't pick up the Quadlet units. See why with:
-    /usr/libexec/podman/quadlet -dryrun $flag"
+    /usr/libexec/podman/quadlet -dryrun -user"
     fi
-    $SYSTEMCTL restart rizzy-mariadb.service rizzy-hub.service rizzy-hub-scheduler.service
+    systemctl --user restart rizzy-mariadb.service rizzy-hub.service rizzy-hub-scheduler.service
 }
 
 wait_for_hub() {
@@ -281,7 +266,7 @@ wait_for_hub() {
         302) code= ;;
         *)
             fail "the hub didn't answer within 3 minutes. Look at:
-    $JOURNALCTL -u rizzy-hub -n 50
+    journalctl --user -u rizzy-hub -n 50
     podman logs rizzy-hub"
             ;;
     esac
@@ -299,24 +284,18 @@ wait_for_hub() {
     note "    ssh -L $PORT:127.0.0.1:$PORT <you>@<this server>"
     note "then open http://localhost:$PORT. For a real domain, put HTTPS in front and set APP_URL."
     note "Settings: $HUB_ENV (back it up)"
-    note "Logs:     $JOURNALCTL -u rizzy-hub -f"
+    note "Logs:     journalctl --user -u rizzy-hub -f"
     note "Update:   run this installer again"
 }
 
 main() {
     [ "$(uname -s)" = Linux ] || fail "Rizzy Hub runs on Linux only."
+    refuse_containers
+    check_memory
     if [ "$(id -u)" -eq 0 ]; then
-        check_memory
-        if ! in_container; then
-            bootstrap_as_root
-            return
-        fi
-        install_packages
-        use_system_podman
-        step "Inside a container: installing as root, with the container's own Podman"
+        bootstrap_as_root
+        return
     fi
-    HUB_ENV="$CONFIG_DIR/hub.env"
-    DB_ENV="$CONFIG_DIR/mariadb.env"
     check_host
     pull_image
     install_units

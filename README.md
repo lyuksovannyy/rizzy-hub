@@ -8,9 +8,9 @@ A self-hosted personal hub: a browser startpage, your AI agents, and a small Pod
 curl -fsSL https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh
 ```
 
-No curl yet (minimal Debian images)? `wget -qO- https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh` works too, and as root the installer adds curl itself. In an LXC container (Proxmox), run it as root: the hub then uses the container's own root Podman, which is already unprivileged on the host and needs no host devices passed through. Give the machine at least 2 GB of memory; with less, pulling the images swaps it to a standstill.
+No curl yet (minimal Debian images)? `wget -qO- https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh` works too, and as root the installer adds curl itself.
 
-On a Linux server with systemd and at least 2 GB of memory. As root it installs Podman if needed and creates a `rizzy` user to run the hub (inside a container it runs the hub as root instead); as a normal user it installs for that user. It pulls the prebuilt image, writes `~/.config/rizzy-hub/hub.env` with a random `APP_KEY` and a MariaDB container with a random password, starts the hub, the database and the backup scheduler as systemd services, and prints the URL and the one-time setup code. Run it again to update; it never replaces existing settings or the key. Details in [Run it in production](#run-it-in-production-podman--quadlet).
+On a Linux server or VM with systemd and at least 2 GB of memory. Installing inside a container (Proxmox LXC and the like) isn't supported yet. As root it installs Podman if needed and creates a `rizzy` user to run the hub; as a normal user it installs for that user. It pulls the prebuilt image, writes `~/.config/rizzy-hub/hub.env` with a random `APP_KEY` and a MariaDB container with a random password, starts the hub, the database and the backup scheduler as systemd services, and prints the URL and the one-time setup code. Run it again to update; it never replaces existing settings or the key. Details in [Run it in production](#run-it-in-production-podman--quadlet).
 
 > Prototype. Built on [Laravel for Rust](https://laravel.com/rust) `0.3.0`, which is a public beta. The version is pinned exactly in `Cargo.toml` on purpose.
 
