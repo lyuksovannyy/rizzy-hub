@@ -3,11 +3,15 @@
 
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client::{self, PendingRequest, Response};
+use laravel::stream::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use tokio::io::AsyncWriteExt;
 use url::Url;
 
 const MAX_COMPOSE: usize = 200_000;
+/// A repository archive larger than this is refused rather than copied to a server.
+const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -216,6 +220,54 @@ impl<'a> Api<'a> {
             .to_owned();
 
         Ok(Snapshot { commit, compose })
+    }
+
+    /// Downloads the repository as it stood at `commit` into `path`, as a gzipped tar with one
+    /// top folder. The token never leaves the hub; the server gets the files, not the access.
+    pub async fn archive(&self, source: &Source, commit: &str, path: &std::path::Path) -> Result<u64, GitError> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(GitError::Api(format!("`{commit}` isn't a commit.")));
+        }
+        let (owner, name) = source.owner_and_name();
+        let file = format!("{commit}.tar.gz");
+        let segments: [&[&str]; 2] = match self.kind {
+            ProviderKind::GitHub => [&["repos", owner, name], &["tarball", commit]],
+            ProviderKind::Forgejo => [&["repos", owner, name], &["archive", &file]],
+        };
+
+        let response = self
+            .request(&segments, &[])?
+            .accept("*/*")
+            .timeout(std::time::Duration::from_secs(120))
+            .stream()
+            .await?;
+        if !response.successful() {
+            return Err(GitError::Api(format!(
+                "{} answered {} for the repository archive.",
+                self.kind.label(),
+                response.status().as_u16()
+            )));
+        }
+
+        let mut chunks = response.chunks();
+        let mut out = tokio::fs::File::create(path)
+            .await
+            .map_err(|e| GitError::Api(format!("Couldn't save the repository archive: {e}")))?;
+        let mut size = 0u64;
+        while let Some(chunk) = chunks.try_next().await? {
+            size += chunk.len() as u64;
+            if size > MAX_ARCHIVE {
+                return Err(GitError::Api(format!("{} is larger than 512 MB.", source.repository)));
+            }
+            out.write_all(&chunk)
+                .await
+                .map_err(|e| GitError::Api(format!("Couldn't save the repository archive: {e}")))?;
+        }
+        out.flush()
+            .await
+            .map_err(|e| GitError::Api(format!("Couldn't save the repository archive: {e}")))?;
+
+        Ok(size)
     }
 
     /// Path segments are encoded one by one, so a name can never add a segment of its own.

@@ -1,10 +1,12 @@
 //! Volume archives: `podman volume export` gzipped into a file on this machine, and the way back.
+//! Also how a repository reaches the machine that builds its images: as a volume.
 //!
 //! Archives land on the hub's disk first so a service is stopped only for as long as its
 //! volumes take to copy, never for as long as a slow S3 upload takes.
 
+use std::fs::File;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -80,6 +82,67 @@ impl Podman {
 
         copied.map(drop).map_err(OpsError::from)
     }
+}
+
+impl Podman {
+    /// Copies a repository archive from GitHub or Forgejo into `volume`, without the single
+    /// top folder those archives wrap everything in, and returns where the volume's files are
+    /// on the machine, for `podman build` to use as its context.
+    pub async fn import_source(&self, volume: &str, stack: &str, archive: &Path) -> Result<String> {
+        let stripped = archive.with_extension("stripped.tar.gz");
+        let (from, to) = (archive.to_owned(), stripped.clone());
+        tokio::task::spawn_blocking(move || strip_top_folder(&from, &to))
+            .await
+            .map_err(|error| OpsError::Io(std::io::Error::other(error)))??;
+
+        let imported = self.import_volume(volume, stack, &stripped).await;
+        let _ = tokio::fs::remove_file(&stripped).await;
+        imported?;
+
+        let mountpoint = self
+            .run(&["volume", "inspect", "--format", "{{.Mountpoint}}", volume])
+            .await?
+            .trim()
+            .to_owned();
+        if !mountpoint.starts_with('/') {
+            return Err(OpsError::Invalid {
+                what: "volume mountpoint",
+                value: mountpoint,
+            });
+        }
+
+        Ok(mountpoint)
+    }
+}
+
+/// Rewrites a gzipped tar without its first path component. Only files, folders and symlinks
+/// are kept; anything that would land outside the archive's root is dropped.
+pub fn strip_top_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(from)?));
+    let mut builder = tar::Builder::new(GzEncoder::new(File::create(to)?, Compression::fast()));
+
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path: PathBuf = entry.path()?.components().skip(1).collect();
+        if path.as_os_str().is_empty() || path.components().any(|c| !matches!(c, Component::Normal(_))) {
+            continue;
+        }
+
+        let mut header = entry.header().clone();
+        match header.entry_type() {
+            tar::EntryType::Regular | tar::EntryType::Continuous => {
+                builder.append_data(&mut header, &path, &mut entry)?
+            }
+            tar::EntryType::Directory => builder.append_data(&mut header, &path, std::io::empty())?,
+            tar::EntryType::Symlink => {
+                let target = entry.link_name()?.map(|t| t.into_owned()).unwrap_or_default();
+                builder.append_link(&mut header, &path, target)?
+            }
+            _ => {}
+        }
+    }
+
+    builder.into_inner()?.finish()?.flush()
 }
 
 /// Compresses everything `reader` yields into `writer` and returns the compressed size.
@@ -165,6 +228,38 @@ mod tests {
         let mut restored = Vec::new();
         gunzip(&mut compressed.as_slice(), &mut restored).await.unwrap();
         assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn repository_archives_lose_their_top_folder() {
+        let dir = std::env::temp_dir().join(format!("hub-ops-strip-{}", crate::hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("repo.tar.gz"), dir.join("out.tar.gz"));
+
+        let mut builder = tar::Builder::new(GzEncoder::new(File::create(&from).unwrap(), Compression::fast()));
+        let mut add = |path: &str, kind: tar::EntryType, data: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            builder.append_data(&mut header, path, data).unwrap();
+        };
+        add("egor-blog-abc/", tar::EntryType::Directory, b"");
+        add("egor-blog-abc/Containerfile", tar::EntryType::Regular, b"FROM alpine\n");
+        add("egor-blog-abc/web/index.html", tar::EntryType::Regular, b"hi");
+        builder.into_inner().unwrap().finish().unwrap();
+
+        strip_top_folder(&from, &to).unwrap();
+
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(&to).unwrap()));
+        let paths: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().display().to_string())
+            .collect();
+        assert_eq!(paths, ["Containerfile", "web/index.html"]);
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

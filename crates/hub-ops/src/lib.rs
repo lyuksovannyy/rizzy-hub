@@ -20,7 +20,7 @@ pub mod wireguard;
 
 pub use ssh::{forget_host, generate_key};
 
-pub use compose::{Stack, Step, Volume, VolumeKind};
+pub use compose::{Build, Stack, Step, Volume, VolumeKind};
 pub use database::{Engine, ManagedDatabase};
 pub use error::{OpsError, Result};
 pub use podman::{Action, Container, Podman, RunSpec, Service};

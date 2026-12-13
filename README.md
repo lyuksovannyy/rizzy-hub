@@ -48,7 +48,9 @@ A **project** groups **services**. A service is one Compose file, deployed with 
 
 There is no `podman compose`: the hub reads the Compose file itself and runs one `podman run` per Compose service, on a network named after the service, where each container is reachable by its Compose name. Names are prefixed with the service's `app_name` (`blog-x1y2z3-web`), so two projects can both have a `web`.
 
-Supported Compose keys: `image`, `command`, `entrypoint`, `environment`, `ports`, `volumes` (short and long form), `restart` (default `unless-stopped`), `depends_on` (start order only), `labels`, `working_dir`, `user`. `${VAR}`, `${VAR:-default}` and `${VAR:?error}` are filled from the service's environment box, which is stored encrypted. Other keys are ignored with a warning; `build` and relative bind mounts (`./data`) are refused.
+Supported Compose keys: `image`, `command`, `entrypoint`, `environment`, `ports`, `volumes` (short and long form), `restart` (default `unless-stopped`), `depends_on` (start order only), `labels`, `working_dir`, `user`. `${VAR}`, `${VAR:-default}` and `${VAR:?error}` are filled from the service's environment box, which is stored encrypted. Other keys are ignored with a warning; relative bind mounts (`./data`) are refused.
+
+`build` (a context path, or `context`, `dockerfile`, `args` and `target`) works for services that deploy from a Git repository. On every deploy the hub downloads the repository at the fetched commit with its own token, copies the files into a temporary Podman volume on the target server, runs `podman build --pull=newer` there and removes the copy. Paths are relative to the Compose file and can't leave the repository. Without `image`, the result is tagged `localhost/<app>-<service>:latest`. A pasted Compose file can't use `build`.
 
 Volumes are listed per service: named volumes are the service's data (what backups will cover), host paths are flagged as never backed up. Removing a service keeps its named volumes unless you tick the box.
 

@@ -18,10 +18,12 @@ pub const SERVICE_LABEL: &str = "rizzy.service";
 
 pub(crate) const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Keys that are understood, or deliberately and harmlessly dropped.
 const SUPPORTED: &[&str] = &[
     "image",
+    "build",
     "command",
     "entrypoint",
     "environment",
@@ -50,10 +52,21 @@ pub struct Stack {
     pub extra_hosts: Vec<(String, String)>,
 }
 
+/// How a service's image is built from the repository its Compose file came from. Paths are
+/// relative to the Compose file until `Stack::locate_builds` pins them on the target machine.
+#[derive(Debug, Clone, Serialize)]
+pub struct Build {
+    pub context: String,
+    pub dockerfile: Option<String>,
+    pub args: Vec<(String, String)>,
+    pub target: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StackService {
     pub name: String,
     pub image: String,
+    pub build: Option<Build>,
     pub command: Vec<String>,
     pub entrypoint: Option<Vec<String>>,
     pub env: Vec<(String, String)>,
@@ -187,13 +200,6 @@ impl Stack {
         declared: &BTreeMap<String, Option<String>>,
         env: &BTreeMap<String, String>,
     ) -> Result<StackService> {
-        if body.contains_key("build") {
-            return Err(invalid(
-                "service",
-                &format!("{name} uses `build`; building images isn't supported yet, point it at an image"),
-            ));
-        }
-
         let ignored: Vec<String> = body
             .keys()
             .filter_map(scalar)
@@ -204,11 +210,12 @@ impl Stack {
                 .push(format!("{name}: ignored unsupported keys: {}", ignored.join(", ")));
         }
 
-        let image = body
-            .get("image")
-            .and_then(scalar)
-            .filter(|i| !i.is_empty())
-            .ok_or_else(|| invalid("service", &format!("{name} has no image")))?;
+        let build = body.get("build").map(|b| self.build(name, b, env)).transpose()?;
+        let image = match (body.get("image").and_then(scalar).filter(|i| !i.is_empty()), &build) {
+            (Some(image), _) => image,
+            (None, Some(_)) => format!("localhost/{}-{name}:latest", self.name),
+            (None, None) => return Err(invalid("service", &format!("{name} has no image"))),
+        };
         if image.starts_with('-') || image.chars().any(char::is_whitespace) {
             return Err(invalid("image", &image));
         }
@@ -240,6 +247,7 @@ impl Stack {
         Ok(StackService {
             name: name.to_owned(),
             image,
+            build,
             command: command(body.get("command"))?,
             entrypoint: body.get("entrypoint").map(|e| command(Some(e))).transpose()?,
             env: environment(body.get("environment"), env),
@@ -251,6 +259,100 @@ impl Stack {
             working_dir: body.get("working_dir").and_then(scalar),
             user: body.get("user").and_then(scalar),
         })
+    }
+
+    fn build(&mut self, service: &str, value: &Value, env: &BTreeMap<String, String>) -> Result<Build> {
+        let build = match value {
+            Value::Mapping(map) => {
+                let ignored: Vec<String> = map
+                    .keys()
+                    .filter_map(scalar)
+                    .filter(|key| !matches!(key.as_str(), "context" | "dockerfile" | "args" | "target"))
+                    .collect();
+                if !ignored.is_empty() {
+                    self.warnings.push(format!(
+                        "{service}: ignored unsupported build keys: {}",
+                        ignored.join(", ")
+                    ));
+                }
+                Build {
+                    context: map.get("context").and_then(scalar).unwrap_or_else(|| ".".to_owned()),
+                    dockerfile: map.get("dockerfile").and_then(scalar),
+                    args: environment(map.get("args"), env),
+                    target: map.get("target").and_then(scalar),
+                }
+            }
+            other => Build {
+                context: scalar(other).unwrap_or_default(),
+                dockerfile: None,
+                args: Vec::new(),
+                target: None,
+            },
+        };
+
+        if !is_relative_path(&build.context) {
+            return Err(invalid(
+                "build context",
+                &format!("{service}: `{}` must be a folder in the repository", build.context),
+            ));
+        }
+        if let Some(dockerfile) = &build.dockerfile
+            && !is_relative_path(dockerfile)
+        {
+            return Err(invalid(
+                "dockerfile",
+                &format!("{service}: `{dockerfile}` must be a file in the repository"),
+            ));
+        }
+        if let Some(target) = &build.target
+            && !is_valid_name(target)
+        {
+            return Err(invalid("build target", target));
+        }
+        if let Some((key, _)) = build
+            .args
+            .iter()
+            .find(|(key, _)| key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            return Err(invalid("build arg", key));
+        }
+
+        Ok(build)
+    }
+
+    /// Whether deploying needs the repository on the target machine.
+    pub fn builds(&self) -> bool {
+        self.services.iter().any(|s| s.build.is_some())
+    }
+
+    /// The volume a deploy copies the repository into before building, and removes after.
+    pub fn source_volume(&self) -> String {
+        format!("{}-source", self.name)
+    }
+
+    /// Turns every build's paths into absolute ones under `root`, the repository's copy on the
+    /// target machine. `compose_dir` is the Compose file's folder in the repository, which
+    /// Compose resolves contexts against. Nothing may point outside the repository.
+    pub fn locate_builds(&mut self, root: &str, compose_dir: &str) -> Result<()> {
+        let root = root.trim_end_matches('/');
+        for service in &mut self.services {
+            let Some(build) = &mut service.build else { continue };
+            let outside = || {
+                invalid(
+                    "build context",
+                    &format!("{}: points outside the repository", service.name),
+                )
+            };
+
+            let context = inside(&format!("{compose_dir}/{}", build.context)).ok_or_else(outside)?;
+            if let Some(dockerfile) = &build.dockerfile {
+                let file = inside(&format!("{context}/{dockerfile}")).ok_or_else(outside)?;
+                build.dockerfile = Some(format!("{root}/{file}"));
+            }
+            build.context = format!("{root}/{context}");
+        }
+
+        Ok(())
     }
 
     fn mount(
@@ -368,11 +470,39 @@ impl Stack {
             ));
         }
 
-        let images: BTreeSet<&str> = self.services.iter().map(|s| s.image.as_str()).collect();
+        let built: BTreeSet<&str> = self
+            .services
+            .iter()
+            .filter(|s| s.build.is_some())
+            .map(|s| s.image.as_str())
+            .collect();
+        let images: BTreeSet<&str> = self
+            .services
+            .iter()
+            .map(|s| s.image.as_str())
+            .filter(|image| !built.contains(image))
+            .collect();
         for image in images {
             let mut pull = Step::new(format!("Pull {image}"), vec!["pull".into(), image.to_owned()]);
             pull.timeout = PULL_TIMEOUT;
             steps.push(pull);
+        }
+
+        for service in &self.services {
+            if let Some(build) = &service.build {
+                let mut step = Step::new(format!("Build {}", service.name), self.build_args(service, build));
+                step.timeout = BUILD_TIMEOUT;
+                steps.push(step);
+            }
+        }
+        if self.builds() {
+            steps.push(
+                Step::new(
+                    "Remove the repository copy",
+                    args(["volume", "rm", "--force", &self.source_volume()]),
+                )
+                .tolerant(),
+            );
         }
 
         for service in &self.services {
@@ -393,6 +523,23 @@ impl Stack {
         }
 
         steps
+    }
+
+    fn build_args(&self, service: &StackService, build: &Build) -> Vec<String> {
+        let mut command = args(["build", "--pull=newer", "--tag"]);
+        command.push(service.image.clone());
+        command.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
+        if let Some(dockerfile) = &build.dockerfile {
+            command.extend(["--file".into(), dockerfile.clone()]);
+        }
+        for (key, value) in &build.args {
+            command.extend(["--build-arg".into(), format!("{key}={value}")]);
+        }
+        if let Some(target) = &build.target {
+            command.extend(["--target".into(), target.clone()]);
+        }
+        command.push(build.context.clone());
+        command
     }
 
     fn run_args(&self, service: &StackService) -> Vec<String> {
@@ -488,6 +635,38 @@ pub fn remove_steps(stack: &str, containers: &[String], volumes: &[String]) -> V
 /// `--volumes` takes the container's anonymous volumes with it; named volumes stay.
 fn remove_args(name: &str) -> Vec<String> {
     args(["rm", "--force", "--volumes", name])
+}
+
+/// A path as a Compose file may write it for a build: relative, plain characters. `..` is
+/// allowed here; `inside` resolves it once the Compose file's folder is known.
+fn is_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 300
+        && !path.starts_with(['/', '~', '-'])
+        && !path.contains("://")
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+}
+
+/// Resolves `..` and refuses any path that climbs above the repository root.
+fn inside(path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+
+    Some(if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    })
 }
 
 fn invalid(what: &'static str, value: &str) -> OpsError {
@@ -898,9 +1077,90 @@ volumes:
     }
 
     #[test]
+    fn built_services_are_built_from_the_repository_instead_of_pulled() {
+        let yaml = "
+services:
+  web:
+    build:
+      context: ../web
+      dockerfile: docker/Containerfile
+      args: [VERSION, MODE=prod]
+      target: runtime
+  worker:
+    build: .
+    image: ghcr.io/egor/worker:dev
+  cache:
+    image: redis:7
+";
+        let env = BTreeMap::from([("VERSION".to_owned(), "1.2".to_owned())]);
+        let mut stack = Stack::parse("blog", yaml, &env).unwrap();
+        assert!(stack.builds());
+        stack.locate_builds("/vol/_data/", "deploy").unwrap();
+        let steps = stack.deploy_steps(&[]);
+        let titles: Vec<&str> = steps.iter().map(|s| s.title.as_str()).collect();
+
+        assert!(titles.contains(&"Pull redis:7"));
+        assert!(
+            !titles
+                .iter()
+                .any(|t| t.contains("worker:dev") || t.contains("localhost/"))
+        );
+        assert_eq!(
+            steps.iter().find(|s| s.title == "Build web").unwrap().args,
+            [
+                "build",
+                "--pull=newer",
+                "--tag",
+                "localhost/blog-web:latest",
+                "--label",
+                "rizzy.stack=blog",
+                "--file",
+                "/vol/_data/web/docker/Containerfile",
+                "--build-arg",
+                "VERSION=1.2",
+                "--build-arg",
+                "MODE=prod",
+                "--target",
+                "runtime",
+                "/vol/_data/web",
+            ]
+        );
+        assert_eq!(
+            steps
+                .iter()
+                .find(|s| s.title == "Build worker")
+                .unwrap()
+                .args
+                .last()
+                .unwrap(),
+            "/vol/_data/deploy"
+        );
+        let removed = titles.iter().position(|t| *t == "Remove the repository copy").unwrap();
+        assert!(removed < titles.iter().position(|t| *t == "Start web").unwrap());
+        assert!(steps[removed].args.contains(&"blog-source".to_owned()));
+    }
+
+    #[test]
+    fn builds_never_reach_outside_the_repository() {
+        let mut stack = Stack::parse("s", "services: {app: {build: ../..}}", &BTreeMap::new()).unwrap();
+        assert!(stack.locate_builds("/v", "deploy").is_err());
+
+        let mut stack = Stack::parse(
+            "s",
+            "services: {app: {build: {context: ., dockerfile: ../../x}}}",
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(stack.locate_builds("/v", "").is_err());
+    }
+
+    #[test]
     fn unsafe_or_unsupported_files_are_refused() {
         let refused = [
-            "services: {app: {build: .}}",
+            "services: {app: {build: /srv/app}}",
+            "services: {app: {build: 'https://example.com/app.git'}}",
+            "services: {app: {build: {context: ., dockerfile: '-f'}}}",
+            "services: {app: {build: {context: ., target: 'a b'}}}",
             "services: {app: {ports: ['80']}}",
             "services: {app: {image: '--privileged'}}",
             "services: {app: {image: x, volumes: ['./data:/data']}}",
