@@ -1,3 +1,4 @@
+use laravel::db::Json;
 use laravel::model::{HasMany, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
@@ -11,6 +12,8 @@ pub struct Project {
     pub id: u64,
     pub uuid: Uuid,
     pub name: String,
+    #[default]
+    pub tags: Json<Vec<String>>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -19,3 +22,20 @@ pub struct Project {
 }
 
 crate::models::public_id!(Project);
+
+impl Project {
+    pub const MAX_TAGS: usize = 8;
+
+    /// Tags typed as "infra, Storage, infra": trimmed, deduplicated ignoring case, first spelling kept.
+    pub fn parse_tags(input: &str) -> Vec<String> {
+        let mut tags: Vec<String> = Vec::new();
+        for tag in input.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            let tag: String = tag.chars().take(24).collect();
+            if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                tags.push(tag);
+            }
+        }
+        tags.truncate(Self::MAX_TAGS);
+        tags
+    }
+}

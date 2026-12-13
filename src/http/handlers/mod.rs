@@ -1,5 +1,8 @@
 pub mod accounts;
-pub mod agent_containers;
+pub mod agent_instances;
+pub mod agent_mains;
+pub mod agent_pairings;
+pub mod agent_sign_ins;
 pub mod agents;
 pub mod backup_restores;
 pub mod bookmarks;

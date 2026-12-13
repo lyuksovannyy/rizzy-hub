@@ -66,6 +66,7 @@ export interface Server {
 export interface Project {
     uuid: string;
     name: string;
+    tags: string[];
     created_at: string;
     services?: ProjectService[];
 }

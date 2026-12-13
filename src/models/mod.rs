@@ -1,3 +1,4 @@
+mod agent_instance;
 mod backup;
 mod bookmark;
 mod certificate;
@@ -16,6 +17,7 @@ mod service;
 mod service_domain;
 mod user;
 
+pub use agent_instance::AgentInstance;
 pub use backup::{Backup, BackupCopy, DatabaseBackup, HubBackup, RecoveryKey};
 pub use bookmark::Bookmark;
 pub use certificate::Certificate;

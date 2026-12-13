@@ -1,0 +1,31 @@
+services:
+    t3:
+        image: ${IMAGE}
+        restart: unless-stopped
+        ports:
+            - '${BIND_IP}:${PORT}:3773'
+        environment:
+            T3CODE_HOME: /data/t3
+            T3CODE_HOST: 0.0.0.0
+            T3CODE_PORT: '3773'
+            T3CODE_NO_BROWSER: 'true'
+            HOME: /data/home
+            NPM_CONFIG_PREFIX: /data/npm
+            PATH: /data/npm/bin:/usr/local/bin:/usr/bin:/bin
+            # The hub's authority signs every .internal name, so linked instances trust each other.
+            HUB_CA: ${HUB_CA}
+            NODE_EXTRA_CA_CERTS: /data/hub-ca.pem
+        working_dir: /workspace
+        command:
+            - sh
+            - -c
+            - >-
+                node -e "require('fs').writeFileSync('/data/hub-ca.pem', Buffer.from(process.env.HUB_CA, 'hex'))"
+                && npm install --global --no-fund --no-audit t3@${T3_VERSION} @anthropic-ai/claude-code @openai/codex
+                && exec t3 serve /workspace
+        volumes:
+            - data:/data
+            - workspace:/workspace
+volumes:
+    data:
+    workspace:

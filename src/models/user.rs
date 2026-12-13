@@ -18,8 +18,6 @@ pub struct User {
     pub totp_secret: Option<String>,
     pub search_url: Option<String>,
     #[serde(skip)]
-    pub t3_token: Option<String>,
-    #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

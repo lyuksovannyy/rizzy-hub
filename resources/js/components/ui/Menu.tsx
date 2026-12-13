@@ -46,7 +46,7 @@ export default function Menu({
                     event.stopPropagation();
                     setOpen((value) => !value);
                 }}
-                className="rounded-md p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg"
+                className={trigger ? 'btn-ghost' : 'rounded-md p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg'}
             >
                 {trigger ?? <Icon name="more" />}
             </button>
