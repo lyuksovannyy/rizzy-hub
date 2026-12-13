@@ -22,6 +22,7 @@ const UNLOCKED: &[&str] = &[
 const UNLOCKED_POSTS: &[&str] = &[
     "/projects",
     "/projects/1/services",
+    "/projects/1/installs",
     "/services/1/deployments",
     "/services/1/stops",
     "/services/1/backups",

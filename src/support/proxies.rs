@@ -4,8 +4,9 @@
 use std::net::IpAddr;
 
 use hub_ops::proxy::{self, Protocol, Route};
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::time::Timestamp;
+use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{DnsProvider, Proxy, Server, Service, ServiceDomain};
@@ -88,6 +89,109 @@ async fn routes(proxy: &Proxy) -> laravel::Result<Result<Vec<Route>, String>> {
     }
 
     Ok(Ok(routes))
+}
+
+/// A domain to attach to a service, as the person asked for it.
+pub struct Attachment<'a> {
+    pub hostname: &'a str,
+    pub protocol: Protocol,
+    /// The port the service publishes on its server.
+    pub port: i64,
+    /// Raw services only; defaults to `port`.
+    pub public_port: Option<i64>,
+    pub srv_service: Option<&'a str>,
+    pub proxied: bool,
+}
+
+/// Records the domain, creates its DNS records where a connected zone holds it and pushes the
+/// proxy's routes. Returns what happened, one line each, and whether any of it failed.
+pub async fn attach(
+    hub: &Hub,
+    service: &Service,
+    mut proxy: Proxy,
+    route: Attachment<'_>,
+) -> laravel::Result<(String, bool)> {
+    if upstream(service).await?.is_none() {
+        invalid!(hostname => "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.");
+    }
+    let hostname = route.hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !proxy::is_valid_hostname(&hostname) {
+        invalid!(hostname => "Use a full hostname such as web.example.com.");
+    }
+    let protocol = route.protocol;
+    let public_port = match protocol {
+        Protocol::Http => 443,
+        _ => route.public_port.unwrap_or(route.port),
+    };
+
+    let taken = ServiceDomain::query().filter(ServiceDomain::proxy_id.eq(proxy.id));
+    if protocol == Protocol::Http {
+        if taken
+            .filter(ServiceDomain::protocol.eq("http"))
+            .filter(ServiceDomain::hostname.eq(hostname.as_str()))
+            .exists()
+            .await?
+        {
+            invalid!(hostname => "This proxy already serves that hostname.");
+        }
+    } else {
+        if public_port < 80 || proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
+            invalid!(public_port => "Pick a port of 80 or above other than 80, 443, 22 and 51820.");
+        }
+        if taken
+            .filter(ServiceDomain::protocol.eq(protocol.slug()))
+            .filter(ServiceDomain::public_port.eq(public_port))
+            .exists()
+            .await?
+        {
+            invalid!(public_port => "This proxy already uses that port.");
+        }
+    }
+
+    let domain = create!(ServiceDomain {
+        service: service,
+        proxy: &proxy,
+        hostname: &hostname,
+        protocol: protocol.slug(),
+        port: route.port,
+        public_port,
+        srv_service: route
+            .srv_service
+            .filter(|s| !s.is_empty() && protocol != Protocol::Http),
+        proxied: route.proxied && protocol == Protocol::Http,
+    })
+    .await?;
+
+    let proxy_server = Server::find_or_fail(proxy.server_id).await?;
+    let mut report = Vec::new();
+    let mut failed = false;
+    match publish_dns(&domain, &proxy_server).await? {
+        Ok(Some(records)) => report.push(format!("DNS: created {records}.")),
+        Ok(None) => report.push(format!(
+            "No connected DNS zone holds {hostname}; point it at {} yourself.",
+            public_address(&proxy_server).unwrap_or_else(|| proxy_server.host.clone())
+        )),
+        Err(error) => {
+            failed = true;
+            report.push(format!("DNS: {error}"));
+        }
+    }
+    match sync(hub, &mut proxy).await? {
+        Ok(_) => report.push(format!("{} now routes {hostname}.", proxy_server.name)),
+        Err(error) => {
+            failed = true;
+            report.push(format!("Proxy: {error}"));
+        }
+    }
+    if protocol != Protocol::Http {
+        report.push(format!(
+            "Open {} port {public_port} in {}'s cloud firewall if it has one.",
+            protocol.slug().to_uppercase(),
+            proxy_server.name
+        ));
+    }
+
+    Ok((report.join("\n"), failed))
 }
 
 /// Where the proxy reaches a service: its machine's WireGuard address. Services on the hub's
