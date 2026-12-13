@@ -160,7 +160,7 @@ async fn databases_on_one_server_get_their_own_wireguard_ports(_app: Application
     assert_eq!(databases::free_port(Engine::MariaDb, Some(nas.id)).await?, 3306);
     database(&project, Some(nas.id), 3306).await?;
     assert_eq!(databases::free_port(Engine::MariaDb, Some(nas.id)).await?, 3307);
-    assert_eq!(databases::free_port(Engine::MariaDb, None).await?, 0);
+    assert_eq!(databases::free_port(Engine::MariaDb, None).await?, 3306);
 
     Ok(())
 }
@@ -211,6 +211,24 @@ async fn a_database_on_the_hub_machine_is_not_offered_to_remote_services(_app: A
 
     assert!(!links.variables.contains_key("DB_MAIN_HOST"));
     assert!(links.warnings.iter().any(|w| w.contains("DB_MAIN_*")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_on_the_hub_machine_is_offered_once_that_machine_joined(_app: Application) -> laravel::Result<()> {
+    let project = create!(Project { name: "Lab" }).await?;
+    let vps = server("vps", Some("10.213.7.3")).await?;
+    let mut hub = server("hub", Some("10.213.7.5")).await?;
+    update!(hub { local: true }).await?;
+    database(&project, None, 3306).await?;
+    let remote = service(&project, Some(vps.id)).await?;
+
+    let links = links(&remote).await?;
+
+    assert_eq!(links.variables["DB_MAIN_HOST"], "10.213.7.5");
+    assert_eq!(links.variables["DB_MAIN_PORT"], "3306");
+    assert!(links.networks.is_empty());
 
     Ok(())
 }

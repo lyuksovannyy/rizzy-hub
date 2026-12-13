@@ -45,7 +45,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .order_by(Database::name.asc())
         .get()
         .await?;
-    let servers = Server::query().order_by(Server::name.asc()).get().await?;
+    let servers = Server::placeable().await?;
     let engines: Vec<_> = Engine::ALL
         .into_iter()
         .map(|e| json!({ "key": e.key(), "label": e.label(), "version": e.default_version() }))

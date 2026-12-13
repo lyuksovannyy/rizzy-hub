@@ -90,20 +90,21 @@ async fn routes(proxy: &Proxy) -> laravel::Result<Result<Vec<Route>, String>> {
     Ok(Ok(routes))
 }
 
-/// Where the proxy reaches a service: its server's WireGuard address. Services on the hub's own
-/// machine have none unless that machine was added as a server.
+/// Where the proxy reaches a service: its machine's WireGuard address. Services on the hub's
+/// own machine have one once that machine joined the network.
 pub async fn upstream(service: &Service) -> laravel::Result<Option<std::net::Ipv4Addr>> {
-    let Some(server_id) = service.server_id else {
-        return Ok(None);
-    };
-
-    Ok(Server::find_or_fail(server_id).await?.wireguard_ip())
+    Ok(Server::machine(service.server_id)
+        .await?
+        .as_ref()
+        .and_then(Server::wireguard_ip))
 }
 
 /// The address the internet reaches the proxy's server on: its public WireGuard endpoint if
 /// set, otherwise its SSH host. Private and loopback addresses don't count.
 pub fn public_address(server: &Server) -> Option<String> {
-    public_host(server.wg_endpoint.as_deref().unwrap_or(&server.host))
+    let fallback = (!server.local).then_some(server.host.as_str());
+
+    public_host(server.wg_endpoint.as_deref().or(fallback)?)
 }
 
 fn public_host(value: &str) -> Option<String> {
