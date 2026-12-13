@@ -1,5 +1,6 @@
+use laravel::db::Json;
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use hub_ops::Engine;
@@ -10,23 +11,31 @@ use crate::support::{catalog, deploys};
 
 #[laravel::input]
 #[validate(authenticated)]
-pub struct NewProject {
+pub struct ProjectForm {
     #[validate(required, max_length(100))]
     pub name: String,
+    /// Comma-separated.
+    #[validate(max_length(300))]
+    pub tags: Option<String>,
 }
 
 pub async fn index() -> laravel::Result<Page> {
     let projects = Project::query()
         .with(Project::services)
-        .order_by(Project::name.asc())
+        .order_by(Project::created_at.desc())
         .get()
         .await?;
 
     Ok(inertia::render("Projects/Index", props! { projects }))
 }
 
-pub async fn store(Valid(form): Valid<NewProject>) -> laravel::Result<Redirect> {
-    let project = create!(Project { name: &form.name }).await?;
+pub async fn store(Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect> {
+    let tags = Json(Project::parse_tags(form.tags.as_deref().unwrap_or_default()));
+    let project = create!(Project {
+        name: &form.name,
+        tags: tags
+    })
+    .await?;
 
     Ok(redirect!(show, &project))
 }
@@ -69,6 +78,17 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         "Projects/Show",
         props! { project, services, databases, servers, engines, git_providers, catalog, proxies },
     ))
+}
+
+pub async fn update(mut project: Project, Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect> {
+    let tags = Json(Project::parse_tags(form.tags.as_deref().unwrap_or_default()));
+    update!(project {
+        name: form.name,
+        tags: tags
+    })
+    .await?;
+
+    Ok(Redirect::back())
 }
 
 pub async fn destroy(project: Project) -> laravel::Result<Redirect> {
