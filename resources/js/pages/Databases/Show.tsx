@@ -124,9 +124,11 @@ export default function DatabaseShow({
                             </table>
                         </div>
                     ))}
-                    {!server && (
+                    {connections.length < 2 && (
                         <p className="text-xs text-amber-300">
-                            On this machine the database is reachable only by services on this machine.
+                            Only services on the same machine can reach this database. To reach it from other servers,
+                            connect its machine to WireGuard (for the hub&apos;s own machine: Add this machine on the
+                            Servers page), then deploy the database again.
                         </p>
                     )}
                 </section>

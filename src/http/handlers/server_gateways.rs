@@ -15,6 +15,13 @@ pub struct GatewayForm {
 /// other server dials.
 pub async fn update(mut server: Server, Valid(form): Valid<GatewayForm>) -> laravel::Result<Redirect> {
     let endpoint = form.endpoint.filter(|endpoint| !endpoint.trim().is_empty());
+    if server.local && endpoint.is_none() {
+        inertia::flash(
+            "error",
+            "The hub reaches this machine at an internal address. Enter the public address or DDNS name other servers dial.",
+        )?;
+        return Ok(Redirect::back());
+    }
     if let Err(error) = hub_ops::wireguard::endpoint(endpoint.as_deref().unwrap_or(&server.host)) {
         inertia::flash("error", error.to_string())?;
         return Ok(Redirect::back());

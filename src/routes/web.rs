@@ -5,10 +5,11 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     accounts, agent_containers, agents, backup_restores, bookmarks, container_actions, container_logs, containers,
     database_deployments, database_dumps, databases, dns_providers, dns_records, domains, first_run, home,
-    network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_syncs, s3_destination_checks,
-    s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_restores,
-    server_setups, server_wireguards, servers, service_backup_schedules, service_backups, service_databases,
-    service_deployments, service_domains, service_stops, services, sessions, settings, totp, unlocks, zones,
+    local_servers, network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_syncs,
+    s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
+    server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
+    service_databases, service_deployments, service_domains, service_stops, services, sessions, settings, totp,
+    unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -79,6 +80,7 @@ fn full_access(route: &mut Router) {
 
     route.get("/servers", servers::index);
     route.post("/servers", servers::store);
+    route.post("/servers/local", local_servers::store);
     route.get("/servers/{server}", servers::show);
     route.put("/servers/{server}", servers::update);
     route.delete("/servers/{server}", servers::destroy);

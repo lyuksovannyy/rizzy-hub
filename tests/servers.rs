@@ -146,3 +146,67 @@ async fn connecting_without_a_gateway_explains_what_to_do(app: Application) -> l
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn the_hub_machine_joins_the_network_once(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    add(&app, &session, "oracle", "203.0.113.9").await?;
+
+    for _ in 0..2 {
+        app.post("/servers/local")
+            .with_cookies_from(&session)
+            .form([("username", "egor")])
+            .await
+            .assert_redirect();
+    }
+
+    let local = Server::this_machine().await?.expect("the hub machine was added");
+    assert_eq!(local.host, hub_ops::host::ssh_address());
+    assert_eq!(local.username, "egor");
+    assert_eq!(local.wg_address.as_deref(), Some("10.213.7.2"));
+    assert!(local.wg_public_key.is_some());
+    assert!(!local.public_key.is_empty());
+    app.assert_database_count("servers", 2).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_hub_machine_is_placed_as_local_and_needs_an_endpoint_to_be_the_gateway(
+    app: Application,
+) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    app.post("/servers/local")
+        .with_cookies_from(&session)
+        .form([("username", "egor")])
+        .await;
+    let local = Server::this_machine().await?.unwrap();
+    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+
+    assert_eq!(Server::placement(local.id).await?, None);
+    assert_eq!(Server::placement(nas.id).await?, Some(nas.id));
+    assert_eq!(
+        Server::placeable().await?.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [nas.id]
+    );
+
+    app.put(format!("/servers/{}/gateway", local.id))
+        .with_cookies_from(&session)
+        .from(&format!("/servers/{}", local.id))
+        .form([("endpoint", "")])
+        .await
+        .assert_redirect();
+    assert!(!Server::find_or_fail(local.id).await?.wg_gateway);
+
+    app.put(format!("/servers/{}/gateway", local.id))
+        .with_cookies_from(&session)
+        .from(&format!("/servers/{}", local.id))
+        .form([("endpoint", "home.example.com")])
+        .await
+        .assert_redirect();
+    let local = Server::find_or_fail(local.id).await?;
+    assert!(local.wg_gateway);
+    assert_eq!(local.gateway_endpoint().unwrap(), "home.example.com:51820");
+
+    Ok(())
+}

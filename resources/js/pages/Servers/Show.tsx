@@ -70,6 +70,24 @@ export default function ServerShow({
                 <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300 select-all">
                     {authorizedKeys}
                 </pre>
+                {server.local && (
+                    <>
+                        <p className="text-sm text-zinc-400">
+                            This is the machine the hub runs on. The hub still talks to it over SSH, at{' '}
+                            <code>{server.host}</code>, because from inside its container it can&apos;t reach the
+                            host&apos;s systemd or root any other way. If no SSH server runs here yet, start one once
+                            (root; on Debian and Ubuntu the unit is <code>ssh</code>):
+                        </p>
+                        <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300 select-all">
+                            sudo systemctl enable --now sshd
+                        </pre>
+                        <p className="text-xs text-zinc-500">
+                            That opens port 22 on your network too. Key-only login (PasswordAuthentication no) is enough
+                            for most home setups. If Check server can&apos;t connect, set the real address below to this
+                            machine&apos;s LAN IP.
+                        </p>
+                    </>
+                )}
             </section>
 
             <section className="card space-y-3">
