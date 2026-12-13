@@ -25,13 +25,19 @@ validate() {
     [ "$(grep -c '^\[Interface\]$' "$1")" = 1 ] || refuse "expected exactly one [Interface] section"
 }
 
-# A gateway forwards between peers and opens its UDP port; the hub never sends these lines...
-gateway_hooks() {
+# Every machine accepts what arrives over the hub's network, so a default-drop firewall (ufw,
+# a VPS image) doesn't hide its services from the others. A gateway also forwards between peers
+# and opens its UDP port. The hub never sends these lines...
+hooks() {
     awk -v port="$2" -v fw="$3" '
         { print }
         /^\[Interface\]$/ {
-            print "PostUp = sysctl -q -w net.ipv4.ip_forward=1"
+            if (port != "") print "PostUp = sysctl -q -w net.ipv4.ip_forward=1"
             if (fw == "yes") {
+                print "PostUp = iptables -I INPUT -i %i -j ACCEPT"
+                print "PostDown = iptables -D INPUT -i %i -j ACCEPT || true"
+            }
+            if (fw == "yes" && port != "") {
                 print "PostUp = iptables -I FORWARD -i %i -o %i -j ACCEPT"
                 print "PostUp = iptables -I INPUT -p udp --dport " port " -j ACCEPT"
                 print "PostDown = iptables -D FORWARD -i %i -o %i -j ACCEPT || true"
@@ -93,13 +99,9 @@ case "${1:-}" in
         validate "$tmp"
 
         port=$(sed -n 's/^ListenPort = //p' "$tmp")
-        if [ -n "$port" ]; then
-            fw=no
-            command -v iptables >/dev/null 2>&1 && fw=yes
-            gateway_hooks "$tmp" "$port" "$fw" > "$final"
-        else
-            cp "$tmp" "$final"
-        fi
+        fw=no
+        command -v iptables >/dev/null 2>&1 && fw=yes
+        hooks "$tmp" "$port" "$fw" > "$final"
 
         before=$(grep -E '^(Address|ListenPort|PostUp) = ' "$CONF" 2>/dev/null || true)
         after=$(grep -E '^(Address|ListenPort|PostUp) = ' "$final")
