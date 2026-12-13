@@ -1,7 +1,7 @@
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::time::Timestamp;
 
-use crate::models::{S3Destination, Service};
+use crate::models::{Database, S3Destination, Service};
 
 /// One archive of every volume a service owns, kept under `prefix` on each destination.
 #[model]
@@ -89,4 +89,70 @@ pub struct BackupCopy {
     pub backup: BelongsTo<Backup>,
     #[belongs_to]
     pub s3_destination: BelongsTo<S3Destination>,
+}
+
+/// A dump of a managed database, stored under `key` on every destination that took it.
+#[model]
+pub struct DatabaseBackup {
+    pub id: u64,
+    pub database_id: u64,
+    #[default]
+    pub trigger: String,
+    #[default]
+    pub status: String,
+    pub key: String,
+    #[default]
+    pub size_bytes: i64,
+    /// Names of the destinations holding it, one per line.
+    pub stored_on: Option<String>,
+    pub log: Option<String>,
+    pub finished_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub database: BelongsTo<Database>,
+}
+
+impl DatabaseBackup {
+    pub fn is_active(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "running")
+    }
+}
+
+/// The public half of a recovery key. The newest one seals new hub backups.
+#[model]
+pub struct RecoveryKey {
+    pub id: u64,
+    pub recipient: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl RecoveryKey {
+    pub async fn current() -> laravel::Result<Option<Self>> {
+        RecoveryKey::query().order_by(RecoveryKey::id.desc()).first().await
+    }
+}
+
+/// A sealed copy of the hub itself: its database, its keys and its APP_KEY.
+#[model]
+pub struct HubBackup {
+    pub id: u64,
+    pub recovery_key_id: u64,
+    #[default]
+    pub trigger: String,
+    #[default]
+    pub status: String,
+    pub key: String,
+    #[default]
+    pub size_bytes: i64,
+    pub stored_on: Option<String>,
+    pub log: Option<String>,
+    pub finished_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub recovery_key: BelongsTo<RecoveryKey>,
 }

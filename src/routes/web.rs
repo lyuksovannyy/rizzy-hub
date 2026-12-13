@@ -4,12 +4,13 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     accounts, agent_containers, agents, backup_restores, bookmarks, container_actions, container_logs, containers,
-    database_deployments, database_dumps, databases, dns_providers, dns_records, domains, first_run, home,
-    local_servers, network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_syncs,
-    s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
-    server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
-    service_databases, service_deployments, service_domains, service_installs, service_stops, services, sessions,
-    settings, totp, unlocks, zones,
+    database_backup_schedules, database_backups, database_deployments, database_dumps, database_restores, databases,
+    dns_providers, dns_records, domains, first_run, home, hub_backups, local_servers, network_syncs, panels,
+    passkey_unlocks, passkeys, projects, proxies, proxy_syncs, recovery_keys, recovery_sheets, s3_destination_checks,
+    s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_restores,
+    server_setups, server_wireguards, servers, service_backup_schedules, service_backups, service_databases,
+    service_deployments, service_domains, service_installs, service_stops, services, sessions, settings, totp, unlocks,
+    zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -78,6 +79,17 @@ fn full_access(route: &mut Router) {
     route.delete("/databases/{database}", databases::destroy);
     route.post("/databases/{database}/deployments", database_deployments::store);
     route.get("/databases/{database}/dump", database_dumps::show);
+    route.post("/databases/{database}/backups", database_backups::store);
+    route.put(
+        "/databases/{database}/backup-schedule",
+        database_backup_schedules::update,
+    );
+    route.post("/database-backups/{database_backup}/restores", database_restores::store);
+
+    route.get("/backups", hub_backups::index);
+    route.post("/backups", hub_backups::store);
+    route.post("/backups/recovery-key", recovery_keys::store);
+    route.get("/backups/restore-sheet", recovery_sheets::show);
 
     route.get("/servers", servers::index);
     route.post("/servers", servers::store);

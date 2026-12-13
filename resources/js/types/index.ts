@@ -80,6 +80,7 @@ export interface ProjectService {
     status: string;
     backup_schedule: 'daily' | 'weekly' | 'off';
     backup_keep: number;
+    backup_hour: number;
     created_at: string;
     updated_at: string;
     server?: Server | null;
@@ -117,9 +118,24 @@ export interface Database {
     username: string | null;
     status: string;
     log: string | null;
+    backup_schedule: 'daily' | 'weekly' | 'off';
+    backup_keep: number;
+    backup_hour: number;
     created_at: string;
     updated_at: string;
     server?: Server | null;
+}
+
+/** A dump of a managed database, or a sealed copy of the hub itself. */
+export interface DumpBackup {
+    id: number;
+    trigger: 'schedule' | 'manual';
+    status: 'queued' | 'running' | 'succeeded' | 'failed';
+    key: string;
+    size_bytes: number;
+    stored_on: string | null;
+    log: string | null;
+    created_at: string;
 }
 
 export interface Deployment {

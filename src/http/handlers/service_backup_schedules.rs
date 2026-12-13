@@ -11,12 +11,21 @@ pub struct BackupSchedule {
     pub schedule: String,
     #[validate(required, min_value(1), max_value(365))]
     pub keep: i64,
+    /// The hour, in the hub's timezone, the nightly window opens.
+    #[serde(default = "night")]
+    #[validate(min_value(0), max_value(23))]
+    pub hour: i64,
+}
+
+fn night() -> i64 {
+    3
 }
 
 pub async fn update(mut service: Service, Valid(form): Valid<BackupSchedule>) -> laravel::Result<Redirect> {
     update!(service {
         backup_schedule: &form.schedule,
         backup_keep: form.keep,
+        backup_hour: form.hour,
     })
     .await?;
     inertia::flash("toast", "Backup schedule saved.")?;

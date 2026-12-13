@@ -8,6 +8,8 @@ ContainerName=rizzy-hub-scheduler
 Image=localhost/rizzy-hub:latest
 Exec=rizzy-hub schedule:work
 Network=rizzy.network
+# Backup hours follow the host's timezone...
+Timezone=local
 # Same storage and Podman socket as the hub: backups read volumes and stage archives under storage...
 Volume=rizzy-hub-storage:/app/storage
 Volume=%t/podman/podman.sock:/run/podman/podman.sock

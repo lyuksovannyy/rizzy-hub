@@ -8,7 +8,7 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Database, Project, Server, Service};
+use crate::models::{Database, DatabaseBackup, Project, S3Destination, Server, Service};
 use crate::support::databases::{self, Action};
 
 #[laravel::input]
@@ -95,7 +95,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewDa
     Ok(redirect!(show, &database))
 }
 
-pub async fn show(mut database: Database) -> laravel::Result<Page> {
+pub async fn show(hub: Section<Hub>, mut database: Database) -> laravel::Result<Page> {
     databases::recover(&mut database).await?;
     let project = Project::find_or_fail(database.project_id).await?;
     let server = Server::machine(database.server_id).await?;
@@ -109,10 +109,18 @@ pub async fn show(mut database: Database) -> laravel::Result<Page> {
         "image": database.kind().image(database.version.as_deref().unwrap_or("latest")),
     });
     let connections = connections(&database, server.as_ref());
+    let backups = DatabaseBackup::query()
+        .filter(DatabaseBackup::database_id.eq(database.id))
+        .order_by(DatabaseBackup::id.desc())
+        .limit(30)
+        .get()
+        .await?;
+    let destinations = S3Destination::query().count().await?;
+    let timezone = hub.timezone().iana_name().unwrap_or("UTC").to_owned();
 
     Ok(inertia::render(
         "Databases/Show",
-        props! { database, project, server, service, engine, connections },
+        props! { database, project, server, service, engine, connections, backups, destinations, timezone },
     ))
 }
 

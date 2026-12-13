@@ -99,6 +99,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
         .await?;
     let backups = backup_list(&service).await?;
     let destinations = S3Destination::by_priority().await?.len();
+    let timezone = hub.timezone().iana_name().unwrap_or("UTC").to_owned();
     let servers = Server::placeable().await?;
     let env = service.env.as_deref().cloned().unwrap_or_default();
     let links = databases::links(&service).await?;
@@ -139,6 +140,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             deployments,
             backups,
             destinations,
+            timezone,
             servers,
             domains,
             proxies,
