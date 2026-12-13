@@ -6,7 +6,7 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::config::hub::Hub;
-use crate::support::{backups, database_backups, hub_backups, proxies};
+use crate::support::{agents, backups, database_backups, hub_backups, proxies};
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
 /// recurring hub work belong here too.
@@ -25,6 +25,17 @@ fn schedule(schedule: &mut Schedule) {
         .name("certificates")
         .daily_at("04:30")
         .without_overlapping_for(2.hours());
+
+    schedule
+        .call(link_agents)
+        .name("t3-links")
+        .hourly()
+        .without_overlapping_for(1.hours());
+}
+
+/// Links T3 Code instances that came up since, and keeps idle links from expiring.
+pub async fn link_agents(hub: Section<Hub>) -> laravel::Result<()> {
+    agents::pair(&hub).await
 }
 
 /// Renews wildcard certificates and the proxies' local ones before they expire.

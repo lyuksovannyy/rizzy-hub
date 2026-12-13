@@ -5,6 +5,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use hub_ops::proxy::{self, Dns, Protocol, Route, Scope, Upstream};
+use hub_ops::wireguard::{self, Install};
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -35,6 +36,35 @@ pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String
     .await?;
 
     Ok(outcome)
+}
+
+/// Installs Traefik on a server. Binding 80 and 443 as the rootless user needs one root
+/// change, which the WireGuard helper makes; older helpers are reinstalled first. `Err` says
+/// what the person has to do.
+pub async fn install(hub: &Hub, server: &Server, acme_email: Option<&str>) -> laravel::Result<Result<String, String>> {
+    let ssh = server.ssh(hub);
+    if !wireguard::helper_opens_ports(&ssh).await {
+        match wireguard::install(&ssh).await {
+            Ok(Install::Installed(_)) => {}
+            Ok(Install::NeedsRoot { command, reason }) => {
+                return Ok(Err(format!(
+                    "The proxy on {} needs root once to open ports 80 and 443. On the server, run:\n{command}\n\nThen try again. ({reason})",
+                    server.name
+                )));
+            }
+            Err(error) => return Ok(Err(format!("{}: {error}", server.name))),
+        }
+    }
+
+    let mut proxy = create!(Proxy {
+        server: server,
+        acme_email: acme_email,
+    })
+    .await?;
+
+    Ok(sync(hub, &mut proxy)
+        .await?
+        .map_err(|error| format!("Traefik didn't start on {}: {error}", server.name)))
 }
 
 /// Syncs the proxy that serves a changed domain, then every proxy running a DNS server, since
