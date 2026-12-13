@@ -1,0 +1,355 @@
+import { Form, Link, router } from '@inertiajs/react';
+import { useState } from 'react';
+
+import Field from '@/components/Field';
+import StatusDot from '@/components/StatusDot';
+import AppLayout from '@/layouts/AppLayout';
+import { reachFor, reachLabel, type Reach } from '@/lib/reach';
+
+interface Proxy {
+    uuid: string;
+    acme_email: string | null;
+    lan_address: string | null;
+    status: string;
+    status_detail: string | null;
+    synced_at: string | null;
+}
+
+interface Route {
+    domain: {
+        uuid: string;
+        hostname: string;
+        protocol: 'http' | 'tcp' | 'udp';
+        scope: Reach;
+        target_host: string | null;
+        target_https: boolean;
+        port: number;
+        public_port: number;
+    };
+    service: { uuid: string; name: string } | null;
+}
+
+interface ProxyEntry {
+    proxy: Proxy;
+    server: { uuid: string; name: string; wg_address: string | null };
+    publicAddress: string | null;
+    routes: Route[];
+}
+
+interface Machine {
+    uuid: string;
+    name: string;
+    host: string;
+}
+
+export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntry[]; machines: Machine[] }) {
+    return (
+        <AppLayout title="Proxy">
+            <div className="flex items-center gap-3">
+                <h1 className="text-xl font-semibold">Reverse proxy</h1>
+                <span className="text-sm text-zinc-500">
+                    Hostnames ending in .lan or .home stay on your home network; every other name is served to the
+                    internet.
+                </span>
+            </div>
+
+            {proxies.length === 0 && (
+                <p className="text-sm text-zinc-500">
+                    No proxy yet. Pick the machine that will take the traffic below.
+                </p>
+            )}
+            {proxies.map((entry) => (
+                <ProxyCard key={entry.proxy.uuid} entry={entry} />
+            ))}
+
+            {machines.length > 0 ? (
+                <Install machines={machines} />
+            ) : (
+                proxies.length === 0 && (
+                    <p className="text-sm text-zinc-500">
+                        Add a server and connect it to WireGuard on the{' '}
+                        <Link href="/servers" className="underline">
+                            Servers
+                        </Link>{' '}
+                        page first.
+                    </p>
+                )
+            )}
+        </AppLayout>
+    );
+}
+
+function Install({ machines }: { machines: Machine[] }) {
+    return (
+        <Form action="/proxies" method="post" options={{ preserveScroll: true }} className="card space-y-3">
+            {({ errors, processing }) => (
+                <>
+                    <h2 className="font-medium">Add a proxy</h2>
+                    <p className="text-sm text-zinc-400">
+                        Installs Traefik on that machine as a rootless Quadlet. It serves domains on ports 80 and 443,
+                        reaches services over WireGuard, and gets and renews Let&apos;s Encrypt certificates itself.
+                        Pick a machine with open ports, such as your VPS; services on machines without open ports are
+                        reached through it.
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                        <label>
+                            <span className="label">Machine that routes the traffic</span>
+                            <select name="server" className="input">
+                                {machines.map((machine) => (
+                                    <option key={machine.uuid} value={machine.uuid}>
+                                        {machine.name} ({machine.host})
+                                    </option>
+                                ))}
+                            </select>
+                            {errors.server && <p className="error">{errors.server}</p>}
+                        </label>
+                        <Field
+                            label="Email for Let's Encrypt (optional)"
+                            name="acme_email"
+                            type="email"
+                            error={errors.acme_email}
+                        />
+                        <button className="btn" disabled={processing}>
+                            {processing ? 'Installing…' : 'Install proxy'}
+                        </button>
+                    </div>
+                    <p className="text-xs text-zinc-500">
+                        Needs WireGuard connected on that machine. The rizzy-wg helper lets the hub&apos;s user bind
+                        ports 80 and up and opens the proxy&apos;s ports in iptables; on a VPS, also allow TCP 80 and
+                        443 in the provider&apos;s firewall (Oracle: the subnet&apos;s security list).
+                    </p>
+                </>
+            )}
+        </Form>
+    );
+}
+
+function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry: ProxyEntry }) {
+    const [busy, setBusy] = useState(false);
+
+    return (
+        <section className="card space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+                <StatusDot status={proxy.status} />
+                <h2 className="font-medium">
+                    <Link href={`/servers/${server.uuid}`} className="hover:underline">
+                        {server.name}
+                    </Link>
+                </h2>
+                <span className="text-sm text-zinc-400">Traefik {proxy.status}</span>
+                {proxy.synced_at && <span className="text-xs text-zinc-500">last pushed {proxy.synced_at}</span>}
+                <div className="ml-auto flex gap-2">
+                    <button
+                        className="btn-ghost"
+                        disabled={busy}
+                        onClick={() =>
+                            router.post(
+                                `/proxies/${proxy.uuid}/syncs`,
+                                {},
+                                {
+                                    onStart: () => setBusy(true),
+                                    onFinish: () => setBusy(false),
+                                    preserveScroll: true,
+                                },
+                            )
+                        }
+                    >
+                        {busy ? 'Pushing…' : 'Push config'}
+                    </button>
+                    <button
+                        className="btn-danger"
+                        onClick={() =>
+                            window.confirm('Stop and remove the proxy? Certificates stay on the server.') &&
+                            router.delete(`/proxies/${proxy.uuid}`, { preserveScroll: true })
+                        }
+                    >
+                        Remove
+                    </button>
+                </div>
+            </div>
+            {proxy.status_detail && (
+                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-zinc-300">
+                    {proxy.status_detail}
+                </pre>
+            )}
+            <p className="text-xs text-zinc-500">
+                Internet names point at {publicAddress ?? 'nothing yet: set a public endpoint on the server'}. LAN names
+                are served on {proxy.lan_address ?? 'nothing yet: set the LAN address below'}.
+            </p>
+
+            <Hosts routes={routes} />
+            <LanAddress proxy={proxy} />
+            <OutsideRoute proxy={proxy} />
+        </section>
+    );
+}
+
+function Hosts({ routes }: { routes: Route[] }) {
+    if (routes.length === 0) {
+        return (
+            <p className="border-t border-zinc-800 pt-3 text-sm text-zinc-500">
+                No hosts yet. Attach domains from a service&apos;s page, or route to something outside the hub below.
+            </p>
+        );
+    }
+
+    return (
+        <div className="space-y-2 border-t border-zinc-800 pt-3">
+            <h3 className="text-sm font-medium">Hosts</h3>
+            {routes.map(({ domain, service }) => (
+                <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
+                    <span className="font-mono">
+                        {domain.protocol === 'http'
+                            ? `https://${domain.hostname}`
+                            : `${domain.hostname}:${domain.public_port}`}
+                    </span>
+                    <span className="text-zinc-400">
+                        →{' '}
+                        {service ? (
+                            <Link href={`/services/${service.uuid}`} className="text-emerald-400 hover:underline">
+                                {service.name}
+                            </Link>
+                        ) : (
+                            <>
+                                {domain.target_https ? 'https://' : ''}
+                                {domain.target_host}
+                            </>
+                        )}
+                        :{domain.port}
+                    </span>
+                    <span className="text-xs text-zinc-500">{reachLabel[domain.scope]}</span>
+                    <button
+                        className="ml-auto text-xs text-red-300 hover:underline"
+                        onClick={() =>
+                            window.confirm(`Remove ${domain.hostname}?`) &&
+                            router.delete(`/service-domains/${domain.uuid}`, {
+                                preserveScroll: true,
+                            })
+                        }
+                    >
+                        Remove
+                    </button>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+function LanAddress({ proxy }: { proxy: Proxy }) {
+    return (
+        <Form
+            action={`/proxies/${proxy.uuid}`}
+            method="put"
+            options={{ preserveScroll: true }}
+            className="grid gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-[1fr_auto] sm:items-end"
+        >
+            {({ errors, processing }) => (
+                <>
+                    <Field
+                        label="LAN address of this machine (for .lan and .home names)"
+                        name="lan_address"
+                        placeholder="192.168.1.5"
+                        defaultValue={proxy.lan_address ?? ''}
+                        error={errors.lan_address}
+                    />
+                    <button className="btn-ghost" disabled={processing}>
+                        {processing ? 'Saving…' : 'Save'}
+                    </button>
+                </>
+            )}
+        </Form>
+    );
+}
+
+function OutsideRoute({ proxy }: { proxy: Proxy }) {
+    const [protocol, setProtocol] = useState<'http' | 'tcp' | 'udp'>('http');
+    const [hostname, setHostname] = useState('');
+    const reach = reachFor(hostname);
+    const raw = protocol !== 'http';
+
+    return (
+        <Form
+            action={`/proxies/${proxy.uuid}/routes`}
+            method="post"
+            resetOnSuccess
+            onSuccess={() => setHostname('')}
+            options={{ preserveScroll: true }}
+            className="grid gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-6 sm:items-end"
+        >
+            {({ errors, processing }) => (
+                <>
+                    <h3 className="text-sm font-medium sm:col-span-6">Route to something outside the hub</h3>
+                    <label className="sm:col-span-2">
+                        <span className="label">Hostname</span>
+                        <input
+                            name="hostname"
+                            className="input"
+                            placeholder="mail.example.com or nas.lan"
+                            value={hostname}
+                            onChange={(e) => setHostname(e.target.value)}
+                            required
+                        />
+                        {errors.hostname && <p className="error">{errors.hostname}</p>}
+                    </label>
+                    <div className="pb-2 text-sm text-zinc-400">{reach ? reachLabel[reach] : ''}</div>
+                    <label>
+                        <span className="label">Type</span>
+                        <select
+                            name="protocol"
+                            className="input"
+                            value={protocol}
+                            onChange={(e) => setProtocol(e.target.value as 'http' | 'tcp' | 'udp')}
+                        >
+                            <option value="http">HTTPS</option>
+                            <option value="tcp">Raw TCP</option>
+                            <option value="udp">Raw UDP</option>
+                        </select>
+                    </label>
+                    <Field
+                        label="Target address"
+                        name="target_host"
+                        placeholder="127.0.0.1"
+                        error={errors.target_host}
+                    />
+                    <Field
+                        label="Target port"
+                        name="port"
+                        type="number"
+                        min={1}
+                        max={65535}
+                        required
+                        error={errors.port}
+                    />
+                    {raw ? (
+                        <Field
+                            label="Public port"
+                            name="public_port"
+                            type="number"
+                            min={1}
+                            max={65535}
+                            placeholder="same"
+                            error={errors.public_port}
+                        />
+                    ) : (
+                        <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                            <input type="checkbox" name="target_https" value="1" /> Target speaks HTTPS (not verified)
+                        </label>
+                    )}
+                    <div className={raw ? 'sm:col-span-5' : 'sm:col-span-4'}>
+                        <button className="btn" disabled={processing}>
+                            {processing ? 'Adding…' : 'Add route'}
+                        </button>
+                    </div>
+                    {errors.proxy && <p className="error sm:col-span-6">{errors.proxy}</p>}
+                    <p className="text-xs text-zinc-500 sm:col-span-6">
+                        For things already running that the hub didn&apos;t deploy, such as a Docker container or a
+                        system service. 127.0.0.1 is this proxy&apos;s machine. A web interface still on port 80 or 443
+                        must move first (Mailcow: HTTP_BIND and HTTPS_BIND=127.0.0.1, HTTP_PORT=8080, HTTPS_PORT=8443).
+                        Ports another program already holds, such as a mail server&apos;s own 25 or 993, are refused:
+                        those keep working without the proxy.
+                    </p>
+                </>
+            )}
+        </Form>
+    );
+}

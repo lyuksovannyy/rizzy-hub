@@ -96,9 +96,9 @@ export default function DomainsIndex({
                             </div>
                         ))}
                         <p className="border-t border-zinc-800 pt-3 text-sm text-zinc-400">
-                            LAN and WireGuard-only names (.lan, .home.arpa, .home, .internal) are signed by the
-                            hub&apos;s own authority. Install it once on each device and they open without warnings; it
-                            can&apos;t sign any other name.{' '}
+                            LAN and WireGuard-only names (.lan, .home, .internal) are signed by the hub&apos;s own
+                            authority. Install it once on each device and they open without warnings; it can&apos;t sign
+                            any other name.{' '}
                             <a href="/certificate-authority" className="text-emerald-400 hover:underline">
                                 Download the authority
                             </a>

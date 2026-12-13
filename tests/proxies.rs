@@ -254,9 +254,12 @@ async fn an_unreachable_server_gets_no_proxy(app: Application) -> laravel::Resul
     let session = unlocked(&app).await?;
     let vps = server("vps", "10.213.7.1", None).await?;
 
-    app.post(format!("/servers/{}/proxy", vps.uuid))
+    app.post("/proxies")
         .with_cookies_from(&session)
-        .form([("acme_email", "me@example.com")])
+        .form([
+            ("server", vps.uuid.to_string()),
+            ("acme_email", "me@example.com".to_owned()),
+        ])
         .await
         .assert_redirect();
 
@@ -279,14 +282,17 @@ async fn services_on_the_hub_machine_route_to_its_wireguard_address(_app: Applic
     Ok(())
 }
 
-fn domain_form(proxy: &Proxy, scope: &str, hostname: &str) -> Vec<(&'static str, String)> {
-    vec![
+fn domain_form(proxy: &Proxy, hostname: &str) -> Vec<(&'static str, String)> {
+    let mut form = vec![
         ("hostname", hostname.to_owned()),
-        ("scope", scope.to_owned()),
         ("protocol", "http".to_owned()),
         ("port", "8080".to_owned()),
         ("proxy", proxy.uuid.to_string()),
-    ]
+    ];
+    if hostname.is_empty() {
+        form.push(("wireguard_only", "1".to_owned()));
+    }
+    form
 }
 
 #[laravel::test]
@@ -301,7 +307,7 @@ async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Ap
     app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .from(&back)
-        .form(domain_form(&proxy, "lan", "mail.lan"))
+        .form(domain_form(&proxy, "mail.lan"))
         .await
         .assert_redirect_back_with_errors(&["proxy"]);
 
@@ -309,21 +315,19 @@ async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Ap
         lan_address: Some("192.168.1.5")
     })
     .await?;
-    for (scope, hostname, field) in [
-        ("lan", "mail.example.com", "hostname"),
-        ("public", "mail.lan", "hostname"),
-    ] {
+    for hostname in ["nas.home.arpa", "mine.internal", ""] {
+        let form = domain_form(&proxy, hostname);
         app.post(format!("/services/{}/domains", service.uuid))
             .with_cookies_from(&session)
             .from(&back)
-            .form(domain_form(&proxy, scope, hostname))
+            .form(&form[..4])
             .await
-            .assert_redirect_back_with_errors(&[field]);
+            .assert_redirect_back_with_errors(&["hostname"]);
     }
 
     app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
-        .form(domain_form(&proxy, "lan", "Mail.lan"))
+        .form(domain_form(&proxy, "Mail.lan"))
         .await
         .assert_redirect();
 
@@ -350,7 +354,7 @@ async fn the_wireguard_name_is_chosen_once_and_survives_a_rename(app: Applicatio
 
     app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
-        .form(domain_form(&proxy, "internal", ""))
+        .form(domain_form(&proxy, ""))
         .await
         .assert_redirect();
 
@@ -403,16 +407,21 @@ async fn a_proxy_lan_address_must_be_private(app: Application) -> laravel::Resul
         .form([("lan_address", "203.0.113.5")])
         .await
         .assert_redirect_back_with_errors(&["lan_address"]);
-    app.put(format!("/proxies/{}", proxy.uuid))
+    app.put(format!("/local-dns/{}", proxy.uuid))
         .with_cookies_from(&session)
-        .from("/servers")
-        .form([("lan_address", "192.168.1.5"), ("dns_upstream", "1.1.1.1; rm")])
+        .from("/local-dns")
+        .form([("dns_upstream", "1.1.1.1; rm")])
         .await
         .assert_redirect_back_with_errors(&["dns_upstream"]);
 
     app.put(format!("/proxies/{}", proxy.uuid))
         .with_cookies_from(&session)
-        .form([("lan_address", "192.168.1.5"), ("dns_upstream", "9.9.9.9")])
+        .form([("lan_address", "192.168.1.5")])
+        .await
+        .assert_redirect();
+    app.put(format!("/local-dns/{}", proxy.uuid))
+        .with_cookies_from(&session)
+        .form([("dns_upstream", "9.9.9.9")])
         .await
         .assert_redirect();
     let saved = Proxy::find_or_fail(proxy.id).await?;
@@ -454,33 +463,36 @@ async fn a_domain_can_route_to_something_the_hub_does_not_run(app: Application) 
     let Setup { proxy, .. } = setup(None).await?;
     cloudflare().await?;
     let http = fake_cloudflare();
-    let mailcow = |target_host: &str, scope: &str| {
+    let mailcow = |target_host: &str, hostname: &str| {
         vec![
-            ("hostname", "mail.example.com".to_owned()),
+            ("hostname", hostname.to_owned()),
             ("protocol", "http".to_owned()),
-            ("scope", scope.to_owned()),
             ("target_host", target_host.to_owned()),
             ("port", "8443".to_owned()),
             ("target_https", "1".to_owned()),
         ]
     };
 
-    for (target_host, scope, field) in [("mailcow", "public", "target_host"), ("", "internal", "scope")] {
+    for (target_host, hostname, field) in [
+        ("mailcow", "mail.example.com", "target_host"),
+        ("", "mail.internal", "hostname"),
+    ] {
         app.post(format!("/proxies/{}/routes", proxy.uuid))
             .with_cookies_from(&session)
-            .from("/servers")
-            .form(mailcow(target_host, scope))
+            .from("/proxies")
+            .form(mailcow(target_host, hostname))
             .await
             .assert_redirect_back_with_errors(&[field]);
     }
 
     app.post(format!("/proxies/{}/routes", proxy.uuid))
         .with_cookies_from(&session)
-        .form(mailcow("", "public"))
+        .form(mailcow("", "mail.example.com"))
         .await
         .assert_redirect();
 
     let route = ServiceDomain::query().first().await?.expect("route saved");
+    assert_eq!(route.scope, "public");
     assert_eq!(route.service_id, None);
     assert_eq!(route.target_host.as_deref(), Some("127.0.0.1"));
     assert!(route.target_https);
@@ -496,6 +508,44 @@ async fn a_domain_can_route_to_something_the_hub_does_not_run(app: Application) 
         .await
         .assert_redirect();
     app.assert_database_count("service_domains", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_hostname_decides_the_reach(_app: Application) -> laravel::Result<()> {
+    use hub_ops::proxy::Scope;
+
+    for (hostname, scope) in [
+        ("nas.lan", Scope::Lan),
+        ("Grafana.HOME.", Scope::Lan),
+        ("nas.example.com", Scope::Public),
+        ("nas.home.arpa", Scope::Public),
+        ("homelab.com", Scope::Public),
+    ] {
+        assert_eq!(proxies::scope_for(hostname), scope, "{hostname}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_proxy_and_local_dns_tabs_list_every_proxy(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let Setup { proxy, .. } = setup(None).await?;
+    let spare = server("spare", "10.213.7.3", None).await?;
+
+    app.get("/proxies")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see(&proxy.uuid.to_string())
+        .assert_see(&spare.uuid.to_string());
+    app.get("/local-dns")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see(&proxy.uuid.to_string());
 
     Ok(())
 }
