@@ -17,7 +17,8 @@ use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::config::hub::Hub;
-use crate::models::{Backup, BackupCopy, Database, Deployment, S3Destination, Server, Service};
+use crate::models::{Backup, BackupCopy, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
+use crate::support::database_backups;
 use crate::support::deploys::{self, tail};
 
 pub async fn has_destinations() -> laravel::Result<bool> {
@@ -641,6 +642,20 @@ pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize
         }
         if let Some(backup) = Backup::latest_restorable(service.id).await? {
             restore(&backup, Some(server), hub.clone()).await?;
+            started += 1;
+        }
+    }
+
+    for mut database in Database::query()
+        .filter(Database::server_id.eq(server.id))
+        .get()
+        .await?
+    {
+        if !database.is_managed() || database_backups::busy(&database).await? {
+            continue;
+        }
+        if let Some(backup) = DatabaseBackup::latest_restorable(database.id).await? {
+            database_backups::restore(&mut database, &backup, hub.clone()).await?;
             started += 1;
         }
     }
