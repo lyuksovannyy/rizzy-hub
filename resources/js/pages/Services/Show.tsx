@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import GitSourceFields from '@/components/GitSourceFields';
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import StatusDot from '@/components/StatusDot';
+import CodeEditor from '@/components/ui/CodeEditor';
 import AppLayout from '@/layouts/AppLayout';
 import { reachFor } from '@/lib/reach';
 import type {
@@ -280,14 +281,13 @@ export default function ServiceShow({
                                 {warning}
                             </p>
                         ))}
-                        <textarea
+                        <CodeEditor
                             key={service.commit ?? 'manual'}
                             name={git ? undefined : 'compose'}
+                            language="yaml"
                             rows={16}
-                            className="input font-mono text-xs"
                             defaultValue={service.compose}
                             readOnly={!!git}
-                            spellCheck={false}
                         />
                         {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
                         {variables.length > 0 && (
@@ -304,13 +304,7 @@ export default function ServiceShow({
                         )}
                         <label className="block">
                             <span className="label">Environment (KEY=value per line, stored encrypted)</span>
-                            <textarea
-                                name="env"
-                                rows={4}
-                                className="input font-mono text-xs"
-                                defaultValue={env}
-                                spellCheck={false}
-                            />
+                            <CodeEditor name="env" language="ini" rows={4} defaultValue={env} />
                             {errors.env && <p className="error">{errors.env}</p>}
                         </label>
                         <button className="btn" disabled={processing}>
