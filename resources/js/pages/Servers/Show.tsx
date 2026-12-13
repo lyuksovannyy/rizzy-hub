@@ -2,7 +2,9 @@ import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
-import StatusDot from '@/components/StatusDot';
+import StatusDot, { ServerStatus } from '@/components/StatusDot';
+import Button from '@/components/ui/Button';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { CheckStatus, Preflight, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -53,19 +55,24 @@ export default function ServerShow({
         (c) => c.status !== 'ok' && ['linger', 'socket', 'restart', 'quadlet'].includes(c.key),
     );
 
+    const noGateway = 'Choose a gateway below first.';
+
     return (
         <AppLayout title={server.name}>
-            <div className="flex items-center gap-3">
-                <Link href="/servers" className="text-sm text-fg-muted hover:text-fg">
-                    ← Servers
-                </Link>
-                <h1 className="text-xl font-semibold">{server.name}</h1>
-                <span className="font-mono text-sm text-accent-ink">{server.wg_address}</span>
-                <span className="text-sm text-fg-subtle">
-                    {server.username}@{server.host}:{server.port}
-                </span>
-                <span className="ml-auto text-xs text-fg-subtle">{server.status}</span>
-            </div>
+            <PageHeader
+                back={{ href: '/servers', label: 'Servers' }}
+                icon="servers"
+                title={server.name}
+                description={
+                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="font-mono text-accent-ink">{server.wg_address}</span>
+                        <span className="break-all">
+                            {server.username}@{server.host}:{server.port}
+                        </span>
+                    </span>
+                }
+                actions={<ServerStatus status={server.status} />}
+            />
 
             <section className="card space-y-2">
                 <h2 className="font-medium">1. Let the hub in</h2>
@@ -148,13 +155,14 @@ export default function ServerShow({
             <section className="card space-y-3">
                 <div className="flex items-center gap-2">
                     <h2 className="font-medium">3. WireGuard</h2>
-                    <button
-                        className="btn ml-auto"
-                        disabled={busy || !gateway}
+                    <Button
+                        className="ml-auto"
+                        disabled={busy}
+                        reason={gateway ? null : noGateway}
                         onClick={() => run(`/servers/${server.uuid}/wireguard`)}
                     >
                         {busy ? 'Working…' : 'Connect WireGuard'}
-                    </button>
+                    </Button>
                 </div>
                 <p className="text-sm text-fg-muted">
                     This server&apos;s permanent network address is{' '}
@@ -218,7 +226,7 @@ export default function ServerShow({
                 <div className="card flex items-center gap-3 text-sm">
                     <StatusDot status={proxy.status} />
                     <span>This machine runs the reverse proxy.</span>
-                    <Link href="/proxies" className="ml-auto text-accent-ink hover:underline">
+                    <Link href="/proxies" className="tap ml-auto text-accent-ink hover:underline">
                         Manage it on the Proxy page
                     </Link>
                 </div>
@@ -231,7 +239,13 @@ export default function ServerShow({
             >
                 {({ errors, processing }) => (
                     <>
-                        <Field label="Name" name="name" defaultValue={server.name} error={errors.name} />
+                        <Field
+                            label="Name"
+                            name="name"
+                            defaultValue={server.name}
+                            maxLength={100}
+                            error={errors.name}
+                        />
                         <Field label="Real address" name="host" defaultValue={server.host} error={errors.host} />
                         <Field
                             label="SSH user"

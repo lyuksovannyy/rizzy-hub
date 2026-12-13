@@ -1,22 +1,18 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form } from '@inertiajs/react';
 
 import Field from '@/components/Field';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination } from '@/types';
 
 export default function S3Edit({ destination: d }: { destination: S3Destination }) {
     return (
         <AppLayout title={`Edit ${d.name}`}>
-            <div className="flex items-center gap-3">
-                <Link href="/s3" className="text-sm text-fg-muted hover:text-fg">
-                    ← S3
-                </Link>
-                <h1 className="text-xl font-semibold">{d.name}</h1>
-            </div>
+            <PageHeader back={{ href: '/s3', label: 'S3' }} icon="s3" title={d.name} />
             <Form action={`/s3/${d.uuid}`} method="put" className="card max-w-xl space-y-3">
                 {({ errors, processing }) => (
                     <>
-                        <Field label="Name" name="name" defaultValue={d.name} error={errors.name} />
+                        <Field label="Name" name="name" defaultValue={d.name} maxLength={100} error={errors.name} />
                         <Field label="Endpoint" name="endpoint" defaultValue={d.endpoint} error={errors.endpoint} />
                         <div className="grid grid-cols-2 gap-2">
                             <Field label="Bucket" name="bucket" defaultValue={d.bucket} error={errors.bucket} />

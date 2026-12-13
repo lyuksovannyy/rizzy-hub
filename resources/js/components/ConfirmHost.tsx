@@ -27,7 +27,7 @@ export default function ConfirmHost() {
                 </button>
                 <button
                     type="button"
-                    autoFocus
+                    data-autofocus
                     className={request?.danger ? 'btn-danger' : 'btn'}
                     onClick={() => answer(true)}
                 >

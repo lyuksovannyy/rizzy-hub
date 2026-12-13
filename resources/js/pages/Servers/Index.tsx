@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import Field from '@/components/Field';
 import { ServerStatus } from '@/components/StatusDot';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Server } from '@/types';
 
@@ -21,6 +22,11 @@ export default function ServersIndex({
 
     return (
         <AppLayout title="Servers">
+            <PageHeader
+                icon="servers"
+                title="Servers"
+                description="Machines the hub deploys to. Each one joins the hub's WireGuard network and keeps its address there for life."
+            />
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-2">
                     <div className="card flex flex-wrap items-center gap-3 text-sm">
@@ -120,7 +126,7 @@ export default function ServersIndex({
                                     permanent 10.213.7.x address; apps use that one, so a new real IP is a one-field
                                     change here.
                                 </p>
-                                <Field label="Name" name="name" placeholder="nas" error={errors.name} />
+                                <Field label="Name" name="name" placeholder="nas" maxLength={100} error={errors.name} />
                                 <Field
                                     label="Real address"
                                     name="host"

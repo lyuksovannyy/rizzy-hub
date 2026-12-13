@@ -12,8 +12,23 @@ const colors: Record<string, string> = {
     failed: 'bg-danger',
 };
 
+const labels: Record<string, string> = { new: 'Not deployed yet' };
+
+/** A service, database or job status slug in words: "not deployed yet", "running". */
+export function statusLabel(status: string): string {
+    const words = labels[status] ?? status.replaceAll('-', ' ');
+    return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 export default function StatusDot({ status }: { status: string }) {
-    return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${colors[status] ?? 'bg-warning'}`} />;
+    return (
+        <span
+            role="img"
+            aria-label={statusLabel(status)}
+            title={statusLabel(status)}
+            className={`inline-block h-2 w-2 shrink-0 rounded-full ${colors[status] ?? 'bg-warning'}`}
+        />
+    );
 }
 
 const serverStates: Record<string, { label: string; tone: Tone }> = {

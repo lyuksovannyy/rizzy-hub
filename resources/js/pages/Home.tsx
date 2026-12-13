@@ -110,6 +110,8 @@ export default function Home(props: Props) {
 
     return (
         <AppLayout title="Start">
+            {/* The start page leads with its widgets, not a title bar; the heading is for screen readers. */}
+            <h1 className="sr-only">Start</h1>
             <div className="flex items-center justify-end gap-2">
                 {customizing && (
                     <span className="mr-auto text-sm text-fg-muted">
@@ -235,7 +237,7 @@ function WidgetButton({ label, icon, onClick }: { label: string; icon: IconName;
             title={label}
             aria-label={label}
             onClick={onClick}
-            className="rounded-md p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg"
+            className="tap justify-center p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg"
         >
             <Icon name={icon} size={14} />
         </button>

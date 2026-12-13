@@ -40,7 +40,7 @@ export default function AppLayout({
     children: ReactNode;
     wide?: boolean;
 }) {
-    const { auth, unlockedUntil } = usePage<SharedProps>().props;
+    const { auth, unlockedUntil, appearance } = usePage<SharedProps>().props;
     const path = usePage().url.split('?')[0];
     const [navOpen, setNavOpen] = useState(false);
 
@@ -59,6 +59,9 @@ export default function AppLayout({
 
     return (
         <div className={`min-h-screen lg:flex ${unlockedUntil ? 'border-t-2 border-warning' : ''}`}>
+            <a href="#main" className="skip-link">
+                Skip to content
+            </a>
             <PanelChrome title={title} />
             <ConfirmHost />
 
@@ -83,6 +86,7 @@ export default function AppLayout({
                         <Link
                             key={item.href}
                             href={item.href}
+                            aria-current={isActive(item.href, path) ? 'page' : undefined}
                             className={`flex items-center gap-3 rounded-lg px-3 py-2 ${
                                 isActive(item.href, path)
                                     ? 'bg-surface-2 font-medium text-fg'
@@ -91,18 +95,26 @@ export default function AppLayout({
                         >
                             <Icon name={item.icon} className={isActive(item.href, path) ? 'text-accent-ink' : ''} />
                             {item.label}
+                            {!unlockedUntil && item.href !== '/' && (
+                                <span className="ml-auto text-fg-subtle" title="Asks for your password first">
+                                    <Icon name="lock" size={12} />
+                                    <span className="sr-only">(locked)</span>
+                                </span>
+                            )}
                         </Link>
                     ))}
                 </nav>
                 <div className="flex items-center gap-1 border-t border-line px-3 py-3 text-sm">
-                    <span className="min-w-0 flex-1 truncate px-2 text-fg-muted">{auth?.name}</span>
+                    <span className="min-w-0 flex-1 truncate px-2 text-fg-muted" title={auth?.name}>
+                        {auth?.name}
+                    </span>
                     <ThemeToggle />
                     <Link
                         href="/logout"
                         method="post"
                         as="button"
                         title="Log out"
-                        className="rounded-md p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
+                        className="tap rounded-md p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
                     >
                         <Icon name="logout" />
                     </Link>
@@ -117,7 +129,10 @@ export default function AppLayout({
             )}
 
             <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-3 px-4 pt-4 sm:px-6 lg:px-8">
+                {/* Sticky, so whether full access is unlocked (and Lock now) never scrolls away. */}
+                <div
+                    className={`sticky top-0 z-10 flex items-center gap-3 px-4 py-2 backdrop-blur sm:px-6 lg:px-8 ${appearance.background ? 'bg-surface/50' : 'bg-bg/85'}`}
+                >
                     <button
                         type="button"
                         aria-label="Open navigation"
@@ -131,7 +146,9 @@ export default function AppLayout({
                     </div>
                 </div>
                 <main
-                    className={`mx-auto animate-enter space-y-6 px-4 py-6 sm:px-6 lg:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
+                    id="main"
+                    tabIndex={-1}
+                    className={`mx-auto animate-enter space-y-6 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
                 >
                     <Flash />
                     {children}

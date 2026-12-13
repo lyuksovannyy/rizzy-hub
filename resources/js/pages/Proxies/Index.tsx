@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import Field from '@/components/Field';
 import StatusDot from '@/components/StatusDot';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { reachFor, reachLabel, type Reach } from '@/lib/reach';
 import { confirm } from '@/lib/confirm';
@@ -47,13 +48,11 @@ interface Machine {
 export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntry[]; machines: Machine[] }) {
     return (
         <AppLayout title="Proxy">
-            <div className="flex items-center gap-3">
-                <h1 className="text-xl font-semibold">Reverse proxy</h1>
-                <span className="text-sm text-fg-subtle">
-                    Hostnames ending in .lan or .home stay on your home network; every other name is served to the
-                    internet.
-                </span>
-            </div>
+            <PageHeader
+                icon="proxy"
+                title="Reverse proxy"
+                description="Hostnames ending in .lan or .home stay on your home network; every other name is served to the internet."
+            />
 
             {proxies.length === 0 && (
                 <p className="text-sm text-fg-subtle">
@@ -226,7 +225,7 @@ function Hosts({ routes }: { routes: Route[] }) {
                     </span>
                     <span className="text-xs text-fg-subtle">{reachLabel[domain.scope]}</span>
                     <button
-                        className="ml-auto text-xs text-danger hover:underline"
+                        className="tap ml-auto text-xs text-danger hover:underline"
                         onClick={() =>
                             void confirm(`Remove ${domain.hostname}?`).then(
                                 (yes) =>

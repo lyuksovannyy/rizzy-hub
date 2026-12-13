@@ -2,6 +2,7 @@ import { Form, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { GitProvider } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -22,6 +23,11 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
 
     return (
         <AppLayout title="Git">
+            <PageHeader
+                icon="git"
+                title="Git"
+                description="Accounts the hub deploys from. A push to a connected repository redeploys its service."
+            />
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-3">
                     {providers.length === 0 && (
@@ -39,7 +45,7 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
                                 {services} service{services === 1 ? '' : 's'}
                             </span>
                             <button
-                                className="text-xs text-fg-subtle hover:text-danger"
+                                className="tap text-xs text-fg-subtle hover:text-danger"
                                 onClick={() =>
                                     void confirm(`Disconnect ${provider.name}? The hub forgets the token.`).then(
                                         (yes) =>

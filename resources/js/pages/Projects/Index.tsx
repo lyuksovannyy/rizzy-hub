@@ -10,6 +10,7 @@ import EmptyState from '@/components/ui/EmptyState';
 import Icon from '@/components/ui/Icon';
 import Menu, { MenuItem } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
+import Field from '@/components/Field';
 import AppLayout from '@/layouts/AppLayout';
 import { timeAgo } from '@/lib/time';
 import type { Project } from '@/types';
@@ -102,7 +103,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                                             <button
                                                 type="button"
                                                 onClick={() => setTags([])}
-                                                className="w-full pt-1 text-left text-xs text-fg-muted hover:text-fg"
+                                                className="tap w-full pt-1 text-left text-xs text-fg-muted hover:text-fg"
                                             >
                                                 Clear
                                             </button>
@@ -205,14 +206,16 @@ function ProjectCard({ project, delay, onEdit }: { project: Project; delay: numb
                     ))}
                 </div>
             )}
-            <div className="mt-auto flex items-center gap-2 text-xs text-fg-subtle">
-                <span title={new Date(project.created_at).toLocaleString()}>Created {timeAgo(project.created_at)}</span>
-                <span className="ml-auto flex gap-1">
+            <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-subtle">
+                <span className="whitespace-nowrap" title={new Date(project.created_at).toLocaleString()}>
+                    Created {timeAgo(project.created_at)}
+                </span>
+                <span className="ml-auto flex min-w-0 flex-wrap gap-1">
                     {project.services?.map((service) => (
                         <StatusDot key={service.uuid} status={service.status} />
                     ))}
                 </span>
-                <span className="font-medium text-fg">
+                <span className="font-medium whitespace-nowrap text-fg">
                     {count} service{count === 1 ? '' : 's'}
                 </span>
             </div>
@@ -234,27 +237,22 @@ function ProjectDialog({ project, onClose }: { project: Project | 'new' | null; 
             >
                 {({ errors, processing }) => (
                     <>
-                        <label className="block">
-                            <span className="label">Name</span>
-                            <input
-                                className="input"
-                                name="name"
-                                defaultValue={existing?.name}
-                                placeholder="Home lab"
-                                autoFocus
-                            />
-                            {errors.name && <p className="error">{errors.name}</p>}
-                        </label>
-                        <label className="block">
-                            <span className="label">Tags, comma separated</span>
-                            <input
-                                className="input"
-                                name="tags"
-                                defaultValue={existing?.tags.join(', ')}
-                                placeholder="infra, storage"
-                            />
-                            {errors.tags && <p className="error">{errors.tags}</p>}
-                        </label>
+                        <Field
+                            label="Name"
+                            name="name"
+                            defaultValue={existing?.name}
+                            placeholder="Home lab"
+                            maxLength={100}
+                            error={errors.name}
+                        />
+                        <Field
+                            label="Tags, comma separated"
+                            name="tags"
+                            defaultValue={existing?.tags.join(', ')}
+                            placeholder="infra, storage"
+                            maxLength={300}
+                            error={errors.tags}
+                        />
                         <div className="flex justify-end gap-2 pt-1">
                             <Button type="button" variant="ghost" onClick={onClose}>
                                 Cancel
