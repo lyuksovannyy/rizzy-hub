@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::User;
+use crate::models::{Appearance, User};
 use crate::support::unlock;
 
 pub struct HandleInertiaRequests;
@@ -18,8 +18,11 @@ impl inertia::Middleware for HandleInertiaRequests {
         let unlocked_until =
             session.and_then(|session| unlock::active_until(session, request.cookie(unlock::COOKIE).as_deref(), hub));
 
+        let appearance = Appearance::current().await?;
+
         Ok(props! {
             name => config.app.name.clone(),
+            appearance => Appearance::shared(appearance.as_ref()),
             auth => user.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
             unlockedUntil => unlocked_until,
             status => session.and_then(|session| session.get::<String>("status")),

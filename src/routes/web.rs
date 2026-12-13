@@ -1,22 +1,26 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::MiddlewareGroup;
+use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_instances, agent_mains, agent_pairings, agent_sign_ins, agents, backup_restores, bookmarks,
-    certificate_authorities, container_actions, container_logs, containers, database_backup_schedules,
-    database_backups, database_deployments, database_dumps, database_restores, databases, dns_providers, dns_records,
-    domains, first_run, git_providers, git_repositories, home, hub_backups, local_dns, local_servers, network_syncs,
-    panels, passkey_unlocks, passkeys, projects, proxies, proxy_routes, proxy_syncs, recovery_keys, recovery_sheets,
-    s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
-    server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
-    service_databases, service_deployments, service_domains, service_git_sources, service_installs, service_stops,
-    services, sessions, settings, totp, unlocks, zones,
+    accounts, agent_instances, agent_mains, agent_pairings, agent_sign_ins, agents, appearance_files,
+    appearance_themes, appearances, backup_restores, bookmarks, certificate_authorities, container_actions,
+    container_logs, containers, database_backup_schedules, database_backups, database_deployments, database_dumps,
+    database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers, git_repositories,
+    home, hub_backups, local_dns, local_servers, network_syncs, panels, passkey_unlocks, passkeys, projects, proxies,
+    proxy_routes, proxy_syncs, recovery_keys, recovery_sheets, s3_destination_checks, s3_destination_priorities,
+    s3_destinations, s3_installs, server_checks, server_gateways, server_restores, server_setups, server_wireguards,
+    servers, service_backup_schedules, service_backups, service_databases, service_deployments, service_domains,
+    service_git_sources, service_installs, service_stops, services, sessions, settings, totp, unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
 /// The three tiers every route belongs to. `tests/route_tiers.rs` walks them.
 pub fn routes(route: &mut Router) {
+    // The panel's own background and favicon, shown on the sign-in page too.
+    route.get("/appearance/{file}", appearance_files::show);
+
     route.middleware(RedirectIfAuthenticated).group(guest);
     route.middleware(Authenticate).group(signed_in);
     route.middleware(unlocked()).group(full_access);
@@ -51,11 +55,17 @@ fn signed_in(route: &mut Router) {
 
     route.get("/certificate-authority", certificate_authorities::show);
 
+    route.put("/appearance/theme", appearance_themes::update);
+
     route.post("/logout", sessions::destroy);
 }
 
 /// Unlocked: anything that can touch a server, an AI agent, or another account.
 fn full_access(route: &mut Router) {
+    route.get("/appearance", appearances::edit);
+    route
+        .put("/appearance", appearances::update)
+        .middleware(LimitUploads::megabytes(60));
     route.get("/containers", containers::index);
     route.get("/containers/{server}/{name}/logs", container_logs::show);
     route.post("/containers/{server}/{name}/actions", container_actions::store);
