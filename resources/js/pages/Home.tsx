@@ -59,15 +59,15 @@ function Meter({ label, used, total }: { label: string; used: number; total: num
 
     return (
         <div>
-            <div className="flex justify-between text-xs text-zinc-400">
+            <div className="flex justify-between text-xs text-fg-muted">
                 <span>{label}</span>
                 <span>
                     {gib(used)} / {gib(total)}
                 </span>
             </div>
-            <div className="mt-1 h-1.5 rounded-full bg-zinc-800">
+            <div className="mt-1 h-1.5 rounded-full bg-surface-2">
                 <div
-                    className={`h-1.5 rounded-full ${percent > 85 ? 'bg-red-500' : 'bg-emerald-500'}`}
+                    className={`h-1.5 rounded-full ${percent > 85 ? 'bg-danger' : 'bg-success'}`}
                     style={{ width: `${percent}%` }}
                 />
             </div>
@@ -119,10 +119,10 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                                     <a
                                         key={service.url}
                                         href={service.url}
-                                        className="card flex items-center gap-2 hover:border-emerald-700"
+                                        className="card flex items-center gap-2 hover:border-accent/50"
                                     >
                                         <span
-                                            className={`h-2 w-2 rounded-full ${service.running ? 'bg-emerald-500' : 'bg-zinc-600'}`}
+                                            className={`h-2 w-2 rounded-full ${service.running ? 'bg-success' : 'bg-fg-subtle'}`}
                                         />
                                         <span className="truncate">{service.name}</span>
                                     </a>
@@ -136,23 +136,20 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
             <section className="space-y-3">
                 <div className="flex items-center justify-between">
                     <h2 className="label">Bookmarks</h2>
-                    <button className="text-xs text-zinc-500 hover:text-white" onClick={() => setEditing(!editing)}>
+                    <button className="text-xs text-fg-subtle hover:text-fg" onClick={() => setEditing(!editing)}>
                         {editing ? 'Done' : 'Edit'}
                     </button>
                 </div>
                 {bookmarkGroups.length === 0 && !editing && (
-                    <p className="text-sm text-zinc-500">No bookmarks yet. Click Edit to add some.</p>
+                    <p className="text-sm text-fg-subtle">No bookmarks yet. Click Edit to add some.</p>
                 )}
                 <div className="grid gap-4 md:grid-cols-3">
                     {bookmarkGroups.map(([category, items]) => (
                         <div key={category} className="card space-y-1">
-                            <div className="text-sm font-medium text-zinc-300">{category}</div>
+                            <div className="text-sm font-medium text-fg">{category}</div>
                             {items.map((bookmark) => (
                                 <div key={bookmark.uuid} className="flex items-center gap-2">
-                                    <a
-                                        href={bookmark.url}
-                                        className="truncate text-sm text-emerald-300 hover:underline"
-                                    >
+                                    <a href={bookmark.url} className="truncate text-sm text-accent hover:underline">
                                         {bookmark.title}
                                     </a>
                                     {editing && (
@@ -160,7 +157,7 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                                             href={`/bookmarks/${bookmark.uuid}`}
                                             method="delete"
                                             as="button"
-                                            className="ml-auto text-xs text-red-400"
+                                            className="ml-auto text-xs text-danger"
                                         >
                                             remove
                                         </Link>
@@ -198,13 +195,13 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                 <div className="card space-y-3">
                     <div className="flex items-baseline justify-between">
                         <h2 className="label">This machine</h2>
-                        <span className="text-xs text-zinc-500">{host.hostname}</span>
+                        <span className="text-xs text-fg-subtle">{host.hostname}</span>
                     </div>
                     <div className="grid grid-cols-3 gap-2 text-center">
                         {host.load.map((value, index) => (
                             <div key={index}>
                                 <div className="text-lg font-semibold">{value.toFixed(2)}</div>
-                                <div className="text-xs text-zinc-500">load {[1, 5, 15][index]}m</div>
+                                <div className="text-xs text-fg-subtle">load {[1, 5, 15][index]}m</div>
                             </div>
                         ))}
                     </div>
@@ -218,7 +215,7 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                         used={host.disk_total_bytes - host.disk_available_bytes}
                         total={host.disk_total_bytes}
                     />
-                    <div className="text-xs text-zinc-500">
+                    <div className="text-xs text-fg-subtle">
                         {host.cpus} CPUs · up {uptime(host.uptime_secs)}
                     </div>
                 </div>
@@ -226,25 +223,25 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                 <div className="card space-y-2 md:col-span-2">
                     <h2 className="label">Servers</h2>
                     {servers.length === 0 && (
-                        <p className="text-sm text-zinc-500">No remote servers yet. Add them under Servers.</p>
+                        <p className="text-sm text-fg-subtle">No remote servers yet. Add them under Servers.</p>
                     )}
                     {servers.map((server) => (
                         <div key={server.uuid} className="flex items-center gap-3 text-sm">
                             <span
                                 className={`h-2 w-2 rounded-full ${
                                     server.status === 'ready'
-                                        ? 'bg-emerald-500'
+                                        ? 'bg-success'
                                         : server.status === 'unreachable'
-                                          ? 'bg-red-500'
-                                          : 'bg-amber-500'
+                                          ? 'bg-danger'
+                                          : 'bg-warning'
                                 }`}
                             />
                             <span>{server.name}</span>
-                            <span className="text-zinc-500">{server.host}</span>
-                            <span className="ml-auto text-xs text-zinc-500">{server.status}</span>
+                            <span className="text-fg-subtle">{server.host}</span>
+                            <span className="ml-auto text-xs text-fg-subtle">{server.status}</span>
                         </div>
                     ))}
-                    {servicesError && <p className="text-xs text-amber-400">Local Podman: {servicesError}</p>}
+                    {servicesError && <p className="text-xs text-warning">Local Podman: {servicesError}</p>}
                 </div>
             </section>
 
@@ -258,7 +255,7 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                                     href={`/panels/${panel.uuid}`}
                                     method="delete"
                                     as="button"
-                                    className="text-xs text-red-400"
+                                    className="text-xs text-danger"
                                 >
                                     remove
                                 </Link>
@@ -267,7 +264,7 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                         <iframe
                             src={panel.url}
                             title={panel.title}
-                            className="w-full rounded-lg border-0 bg-zinc-950"
+                            className="w-full rounded-lg border-0 bg-bg"
                             style={{ height: panel.height }}
                             sandbox="allow-scripts allow-same-origin"
                         />

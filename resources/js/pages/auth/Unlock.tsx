@@ -43,7 +43,7 @@ export default function Unlock({ hasPasskeys, hasTotp }: Props) {
                         Use passkey
                     </button>
                     {passkeyError && <p className="error">{passkeyError}</p>}
-                    <div className="text-center text-xs text-zinc-500">or</div>
+                    <div className="text-center text-xs text-fg-subtle">or</div>
                 </div>
             )}
 
@@ -76,11 +76,11 @@ export default function Unlock({ hasPasskeys, hasTotp }: Props) {
                 )}
             </Form>
 
-            <div className="flex justify-between text-xs text-zinc-500">
+            <div className="flex justify-between text-xs text-fg-subtle">
                 {hasTotp ? (
                     <button
                         type="button"
-                        className="hover:text-white"
+                        className="hover:text-fg"
                         onClick={() => setMethod(method === 'password' ? 'code' : 'password')}
                     >
                         {method === 'password' ? 'Use an authenticator code' : 'Use your password'}
@@ -88,7 +88,7 @@ export default function Unlock({ hasPasskeys, hasTotp }: Props) {
                 ) : (
                     <span />
                 )}
-                <Link href="/" className="hover:text-white">
+                <Link href="/" className="hover:text-fg">
                     Back to start
                 </Link>
             </div>

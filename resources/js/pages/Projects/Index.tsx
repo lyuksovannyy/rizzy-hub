@@ -11,7 +11,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
             <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
                 <div className="space-y-2">
                     {projects.length === 0 && (
-                        <p className="text-sm text-zinc-500">
+                        <p className="text-sm text-fg-subtle">
                             No projects yet. A project groups the services of one app.
                         </p>
                     )}
@@ -19,7 +19,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                         <Link
                             key={project.uuid}
                             href={`/projects/${project.uuid}`}
-                            className="card flex items-center gap-3 hover:border-emerald-700"
+                            className="card flex items-center gap-3 hover:border-accent/50"
                         >
                             <span className="font-medium">{project.name}</span>
                             <span className="flex gap-1">
@@ -27,7 +27,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                                     <StatusDot key={service.uuid} status={service.status} />
                                 ))}
                             </span>
-                            <span className="ml-auto text-xs text-zinc-500">
+                            <span className="ml-auto text-xs text-fg-subtle">
                                 {project.services?.length ?? 0} service{project.services?.length === 1 ? '' : 's'}
                             </span>
                         </Link>

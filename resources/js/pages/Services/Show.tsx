@@ -124,13 +124,13 @@ export default function ServiceShow({
     return (
         <AppLayout title={service.name}>
             <div className="flex flex-wrap items-center gap-3">
-                <Link href={`/projects/${project.uuid}`} className="text-sm text-zinc-400 hover:text-white">
+                <Link href={`/projects/${project.uuid}`} className="text-sm text-fg-muted hover:text-fg">
                     ← {project.name}
                 </Link>
                 <StatusDot status={service.status} />
                 <h1 className="text-xl font-semibold">{service.name}</h1>
-                <span className="font-mono text-xs text-zinc-500">{service.app_name}</span>
-                <span className="text-sm text-zinc-500">on {server?.name ?? 'this machine'}</span>
+                <span className="font-mono text-xs text-fg-subtle">{service.app_name}</span>
+                <span className="text-sm text-fg-subtle">on {server?.name ?? 'this machine'}</span>
                 <div className="ml-auto flex gap-2">
                     <button
                         className="btn"
@@ -151,20 +151,20 @@ export default function ServiceShow({
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Containers</h2>
-                {containers.error && <p className="text-sm text-red-300">{containers.error}</p>}
+                {containers.error && <p className="text-sm text-danger">{containers.error}</p>}
                 {!containers.error && containers.list.length === 0 && (
-                    <p className="text-sm text-zinc-500">Nothing running yet. Deploy to start it.</p>
+                    <p className="text-sm text-fg-subtle">Nothing running yet. Deploy to start it.</p>
                 )}
                 {containers.list.map((container) => (
                     <div key={container.id} className="flex flex-wrap items-center gap-3 text-sm">
                         <StatusDot status={container.state === 'running' ? 'running' : 'stopped'} />
                         <span className="font-mono">{container.name}</span>
-                        <span className="text-zinc-500">{container.image}</span>
-                        <span className="text-zinc-500">{container.ports.join(', ')}</span>
-                        <span className="text-xs text-zinc-500">{container.status}</span>
+                        <span className="text-fg-subtle">{container.image}</span>
+                        <span className="text-fg-subtle">{container.ports.join(', ')}</span>
+                        <span className="text-xs text-fg-subtle">{container.status}</span>
                         <Link
                             href={`/containers/${target}/${container.name}/logs`}
-                            className="ml-auto text-xs text-emerald-400 hover:underline"
+                            className="ml-auto text-xs text-accent hover:underline"
                         >
                             Logs
                         </Link>
@@ -176,16 +176,16 @@ export default function ServiceShow({
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Deployments</h2>
-                {deployments.length === 0 && <p className="text-sm text-zinc-500">None yet.</p>}
+                {deployments.length === 0 && <p className="text-sm text-fg-subtle">None yet.</p>}
                 {deployments.map((deployment, index) => (
                     <details key={deployment.id} open={index === 0} className="text-sm">
                         <summary className="flex cursor-pointer items-center gap-3">
                             <StatusDot status={deployment.status === 'running' ? 'deploying' : deployment.status} />
                             <span className="font-medium">{deployment.action}</span>
-                            <span className="text-zinc-400">{deployment.status}</span>
-                            <span className="ml-auto text-xs text-zinc-500">{deployment.created_at}</span>
+                            <span className="text-fg-muted">{deployment.status}</span>
+                            <span className="ml-auto text-xs text-fg-subtle">{deployment.created_at}</span>
                         </summary>
-                        <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-zinc-300">
+                        <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                             {deployment.log ?? 'Waiting…'}
                         </pre>
                     </details>
@@ -205,15 +205,15 @@ export default function ServiceShow({
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Volumes</h2>
-                {stack.volumes.length === 0 && <p className="text-sm text-zinc-500">This service keeps no data.</p>}
+                {stack.volumes.length === 0 && <p className="text-sm text-fg-subtle">This service keeps no data.</p>}
                 {stack.volumes.map((volume) => (
                     <div key={`${volume.service}-${volume.target}`} className="flex flex-wrap gap-3 text-sm">
                         <span className="font-mono">{volume.source}</span>
-                        <span className="text-zinc-500">
+                        <span className="text-fg-subtle">
                             → {volume.service}:{volume.target}
                         </span>
                         <span
-                            className={`ml-auto text-xs ${volume.kind === 'named' ? 'text-zinc-500' : 'text-amber-300'}`}
+                            className={`ml-auto text-xs ${volume.kind === 'named' ? 'text-fg-subtle' : 'text-warning'}`}
                         >
                             {volumeNote[volume.kind]}
                         </span>
@@ -227,11 +227,11 @@ export default function ServiceShow({
                     {detected.map((found) => (
                         <div key={found.service} className="flex flex-wrap items-center gap-3 text-sm">
                             <span className="font-mono">{found.service}</span>
-                            <span className="text-zinc-500">{found.engine}</span>
+                            <span className="text-fg-subtle">{found.engine}</span>
                             {found.database ? (
                                 <Link
                                     href={`/databases/${found.database}`}
-                                    className="ml-auto text-xs text-emerald-400 hover:underline"
+                                    className="ml-auto text-xs text-accent hover:underline"
                                 >
                                     Managed: dumps and backups
                                 </Link>
@@ -251,7 +251,7 @@ export default function ServiceShow({
                             )}
                         </div>
                     ))}
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-fg-subtle">
                         Managing a database here never changes the Compose file. Its volume is then backed up as a dump,
                         which is consistent, rather than as raw files.
                     </p>
@@ -271,12 +271,12 @@ export default function ServiceShow({
                         <h2 className="font-medium">
                             Compose file
                             {git && (
-                                <span className="ml-2 text-xs text-zinc-500">read-only, from {git.compose_path}</span>
+                                <span className="ml-2 text-xs text-fg-subtle">read-only, from {git.compose_path}</span>
                             )}
                         </h2>
-                        {stack.error && <p className="text-sm text-red-300">{stack.error}</p>}
+                        {stack.error && <p className="text-sm text-danger">{stack.error}</p>}
                         {stack.warnings.map((warning) => (
-                            <p key={warning} className="text-sm text-amber-300">
+                            <p key={warning} className="text-sm text-warning">
                                 {warning}
                             </p>
                         ))}
@@ -291,7 +291,7 @@ export default function ServiceShow({
                         />
                         {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
                         {variables.length > 0 && (
-                            <p className="text-xs text-zinc-500">
+                            <p className="text-xs text-fg-subtle">
                                 From the project&apos;s databases:{' '}
                                 {variables.map((name) => (
                                     <code key={name} className="mr-1">
@@ -323,13 +323,13 @@ export default function ServiceShow({
             <Form
                 action={`/services/${service.uuid}`}
                 method="delete"
-                className="card space-y-3 border-red-900/60"
+                className="card space-y-3 border-danger/40"
                 onBefore={() => window.confirm(`Remove ${service.name}?`)}
             >
                 {({ processing }) => (
                     <>
                         <h2 className="font-medium">Remove</h2>
-                        <p className="text-sm text-zinc-400">
+                        <p className="text-sm text-fg-muted">
                             Removes the containers and network. Volumes stay unless you tick the box below.
                         </p>
                         <label className="flex items-center gap-2 text-sm">
@@ -369,14 +369,14 @@ function Source({
             <div className="flex flex-wrap items-center gap-3">
                 <h2 className="font-medium">Source</h2>
                 {git ? (
-                    <span className="text-sm text-zinc-400">
+                    <span className="text-sm text-fg-muted">
                         <span className="font-mono">{git.repository}</span> · {git.branch} ·{' '}
                         <span className="font-mono">{git.compose_path}</span>
-                        {git.commit && <span className="font-mono text-zinc-500"> @ {git.commit.slice(0, 12)}</span>}
+                        {git.commit && <span className="font-mono text-fg-subtle"> @ {git.commit.slice(0, 12)}</span>}
                         {git.provider ? ` via ${git.provider.name}` : ' (its Git account is gone)'}
                     </span>
                 ) : (
-                    <span className="text-sm text-zinc-500">Compose file edited here</span>
+                    <span className="text-sm text-fg-subtle">Compose file edited here</span>
                 )}
                 <div className="ml-auto flex gap-2">
                     <button className="btn-ghost" onClick={() => setEditing(!editing)}>
@@ -432,7 +432,7 @@ function Source({
 
             {git && git.webhook_secret && (
                 <div className="space-y-2 text-sm">
-                    <p className="text-zinc-400">
+                    <p className="text-fg-muted">
                         Every deploy fetches the branch again. To redeploy on push, add a webhook in the repository
                         settings: payload URL and secret below, content type <code>application/json</code>, push events
                         only.
@@ -455,7 +455,7 @@ function Source({
                             onFocus={(e) => e.target.select()}
                         />
                     </label>
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-fg-subtle">
                         GitHub can only deliver it if this hub is reachable from the internet at that address. A Forgejo
                         on your own network can reach it directly.
                     </p>
@@ -501,7 +501,7 @@ function Backups({
                 </button>
             </div>
             {destinations === 0 && (
-                <p className="text-sm text-amber-300">
+                <p className="text-sm text-warning">
                     Backups need an S3 destination.{' '}
                     <Link href="/s3" className="underline">
                         Configure one
@@ -510,7 +510,7 @@ function Backups({
                 </p>
             )}
             {destinations === 1 && (
-                <p className="text-xs text-zinc-500">
+                <p className="text-xs text-fg-subtle">
                     Only one destination: if it is lost, so are the backups. A second one gets a copy automatically.
                 </p>
             )}
@@ -526,20 +526,20 @@ function Backups({
                 Older backups beyond the number kept are deleted from every destination.
             </BackupScheduleForm>
 
-            {backups.length === 0 && <p className="text-sm text-zinc-500">No backups yet.</p>}
+            {backups.length === 0 && <p className="text-sm text-fg-subtle">No backups yet.</p>}
             {backups.map((backup) => (
-                <details key={backup.uuid} className="border-t border-zinc-800 pt-2 text-sm">
+                <details key={backup.uuid} className="border-t border-line pt-2 text-sm">
                     <summary className="flex cursor-pointer flex-wrap items-center gap-3">
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
-                        <span className="text-zinc-300">{backup.created_at}</span>
-                        <span className="text-zinc-500">{backup.trigger}</span>
-                        <span className="text-zinc-500">{backup.size}</span>
+                        <span className="text-fg">{backup.created_at}</span>
+                        <span className="text-fg-subtle">{backup.trigger}</span>
+                        <span className="text-fg-subtle">{backup.size}</span>
                         <span className="ml-auto flex gap-2 text-xs">
                             {backup.copies.map((copy) => (
                                 <span
                                     key={copy.destination}
                                     title={copy.detail ?? undefined}
-                                    className={copy.status === 'failed' ? 'text-red-300' : 'text-zinc-400'}
+                                    className={copy.status === 'failed' ? 'text-danger' : 'text-fg-muted'}
                                 >
                                     {copy.destination}: {copy.status}
                                 </span>
@@ -547,7 +547,7 @@ function Backups({
                         </span>
                     </summary>
                     <div className="mt-2 space-y-2">
-                        <p className="font-mono text-xs text-zinc-500">
+                        <p className="font-mono text-xs text-fg-subtle">
                             {[...backup.volumes, ...backup.dumps.map((d) => `dump: ${d}`)].join(', ')}
                         </p>
                         {backup.status === 'succeeded' && (
@@ -583,7 +583,7 @@ function Backups({
                                 )}
                             </Form>
                         )}
-                        <pre className="max-h-64 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-zinc-300">
+                        <pre className="max-h-64 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                             {backup.log ?? 'Waiting…'}
                         </pre>
                     </div>
@@ -612,7 +612,7 @@ function Domains({
     return (
         <section className="card space-y-3">
             <h2 className="font-medium">Domains</h2>
-            {domains.length === 0 && <p className="text-sm text-zinc-500">No domains yet.</p>}
+            {domains.length === 0 && <p className="text-sm text-fg-subtle">No domains yet.</p>}
             {domains.map(({ domain, server, proxy_status, records }) => (
                 <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
                     <StatusDot status={proxy_status} />
@@ -625,16 +625,16 @@ function Domains({
                             href={`https://${domain.hostname}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono text-emerald-400 hover:underline"
+                            className="font-mono text-accent hover:underline"
                         >
                             https://{domain.hostname}
                         </a>
                     )}
-                    <span className="text-zinc-500">
+                    <span className="text-fg-subtle">
                         {domain.protocol.toUpperCase()} → port {domain.port} via {server}, {scopeLabel[domain.scope]}
                         {domain.proxied && ', Cloudflare proxied'}
                     </span>
-                    <span className="text-xs text-zinc-500">
+                    <span className="text-xs text-fg-subtle">
                         {domain.scope !== 'public'
                             ? 'answered by the hub DNS'
                             : records.length > 0
@@ -642,7 +642,7 @@ function Domains({
                               : 'DNS managed by you'}
                     </span>
                     <button
-                        className="ml-auto text-xs text-red-300 hover:underline"
+                        className="ml-auto text-xs text-danger hover:underline"
                         onClick={() =>
                             window.confirm(`Remove ${domain.hostname}?`) &&
                             router.delete(`/service-domains/${domain.uuid}`, {
@@ -656,7 +656,7 @@ function Domains({
             ))}
 
             {proxies.length === 0 ? (
-                <p className="text-sm text-zinc-500">Install a reverse proxy first, on the Proxy page.</p>
+                <p className="text-sm text-fg-subtle">Install a reverse proxy first, on the Proxy page.</p>
             ) : (
                 <Form
                     action={`/services/${service.uuid}/domains`}
@@ -664,7 +664,7 @@ function Domains({
                     resetOnSuccess
                     onSuccess={() => setHostname('')}
                     options={{ preserveScroll: true }}
-                    className="grid gap-3 border-t border-zinc-800 pt-3 sm:grid-cols-6"
+                    className="grid gap-3 border-t border-line pt-3 sm:grid-cols-6"
                 >
                     {({ errors, processing }) => (
                         <>
@@ -698,7 +698,7 @@ function Domains({
                                     />
                                 )}
                                 {!wireguardOnly && reachFor(hostname) && (
-                                    <p className="mt-1 text-xs text-zinc-500">Reach: {scopeLabel[scope]}</p>
+                                    <p className="mt-1 text-xs text-fg-subtle">Reach: {scopeLabel[scope]}</p>
                                 )}
                                 {errors.hostname && <p className="error">{errors.hostname}</p>}
                             </label>
@@ -764,7 +764,7 @@ function Domains({
                                     (strict))
                                 </label>
                             )}
-                            <p className="text-xs text-zinc-500 sm:col-span-6">
+                            <p className="text-xs text-fg-subtle sm:col-span-6">
                                 Service port is the port the service publishes on its server (8080 for
                                 &quot;8080:80&quot;).{' '}
                                 {raw

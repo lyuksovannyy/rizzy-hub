@@ -6,49 +6,200 @@
 @source not '../../storage';
 @source not '../../target';
 
-@theme {
-    --font-sans:
-        'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
-        'Noto Color Emoji';
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+/*
+ * Design tokens. Every colour, corner, font and duration in the panel reads one of these
+ * variables, so appearance settings only ever change variables on <html>:
+ *   data-theme="dark|light", data-accent="<preset>", or inline --accent / --radius / --font-body.
+ */
+:root {
+    --radius: 0.625rem;
+    --font-body: 'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+    --font-code: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    --accent: #10b981;
+    --accent-contrast: #ffffff;
+
+    --motion-fast: 120ms;
+    --motion-base: 200ms;
+    --motion-slow: 320ms;
+    --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root,
+[data-theme='dark'] {
+    color-scheme: dark;
+    --bg: #09090b;
+    --surface: #111113;
+    --surface-2: #1b1b1f;
+    --line: #26262b;
+    --line-strong: #3a3a41;
+    --fg: #f4f4f5;
+    --fg-muted: #a1a1aa;
+    --fg-subtle: #71717a;
+    --success: #34d399;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --info: #38bdf8;
+}
+
+[data-theme='light'] {
+    color-scheme: light;
+    --bg: #f6f6f7;
+    --surface: #ffffff;
+    --surface-2: #f0f0f2;
+    --line: #e4e4e7;
+    --line-strong: #d0d0d6;
+    --fg: #18181b;
+    --fg-muted: #52525b;
+    --fg-subtle: #71717a;
+    --success: #059669;
+    --warning: #b45309;
+    --danger: #dc2626;
+    --info: #0284c7;
+}
+
+[data-accent='emerald'] {
+    --accent: #10b981;
+}
+[data-accent='sky'] {
+    --accent: #0ea5e9;
+}
+[data-accent='violet'] {
+    --accent: #8b5cf6;
+}
+[data-accent='rose'] {
+    --accent: #f43f5e;
+}
+[data-accent='amber'] {
+    --accent: #f59e0b;
+    --accent-contrast: #18181b;
+}
+[data-accent='zinc'] {
+    --accent: #a1a1aa;
+    --accent-contrast: #18181b;
+}
+
+@theme inline {
+    --font-sans: var(--font-body);
+    --font-mono: var(--font-code);
+
+    --color-bg: var(--bg);
+    --color-surface: var(--surface);
+    --color-surface-2: var(--surface-2);
+    --color-line: var(--line);
+    --color-line-strong: var(--line-strong);
+    --color-fg: var(--fg);
+    --color-fg-muted: var(--fg-muted);
+    --color-fg-subtle: var(--fg-subtle);
+    --color-accent: var(--accent);
+    --color-accent-contrast: var(--accent-contrast);
+    --color-success: var(--success);
+    --color-warning: var(--warning);
+    --color-danger: var(--danger);
+    --color-info: var(--info);
+
+    --radius-sm: calc(var(--radius) * 0.5);
+    --radius-md: calc(var(--radius) * 0.75);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+
+    --animate-enter: enter var(--motion-slow) var(--ease-out-soft) both;
+    --animate-fade: fade var(--motion-base) ease-out both;
+    --animate-pop: pop var(--motion-base) var(--ease-out-soft) both;
+}
+
+@keyframes enter {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+}
+
+@keyframes fade {
+    from {
+        opacity: 0;
+    }
+}
+
+@keyframes pop {
+    from {
+        opacity: 0;
+        transform: scale(0.96) translateY(-4px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --motion-fast: 0ms;
+        --motion-base: 0ms;
+        --motion-slow: 0ms;
+    }
+
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0ms !important;
+        scroll-behavior: auto !important;
+    }
 }
 
 @layer base {
-    html {
-        color-scheme: dark;
+    body {
+        @apply bg-bg text-fg antialiased;
     }
 
-    body {
-        @apply bg-zinc-950 text-zinc-100 antialiased;
+    a,
+    button,
+    input,
+    select,
+    textarea {
+        transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+        transition-duration: var(--motion-fast);
+        transition-timing-function: ease-out;
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+    }
+
+    ::selection {
+        background: color-mix(in oklab, var(--accent) 35%, transparent);
     }
 }
 
 @layer components {
     .card {
-        @apply rounded-xl border border-zinc-800 bg-zinc-900/60 p-4;
+        @apply rounded-xl border border-line bg-surface p-4;
+    }
+
+    .card-interactive {
+        @apply hover:-translate-y-0.5 hover:border-line-strong hover:bg-surface-2 hover:shadow-lg hover:shadow-black/10;
     }
 
     .input {
-        @apply w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none;
+        @apply w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none;
     }
 
     .btn {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast hover:brightness-110 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
     }
 
     .btn-ghost {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-zinc-700 px-3 py-2 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line-strong px-3 py-2 text-sm text-fg hover:bg-surface-2 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
     }
 
     .btn-danger {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-red-900 px-3 py-2 text-sm text-red-300 hover:bg-red-950 disabled:opacity-50;
+        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger hover:bg-danger/10 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
     }
 
     .label {
-        @apply mb-1 block text-xs font-medium tracking-wide text-zinc-400 uppercase;
+        @apply mb-1 block text-xs font-medium tracking-wide text-fg-muted uppercase;
     }
 
     .error {
-        @apply mt-1 text-xs text-red-400;
+        @apply mt-1 text-xs text-danger;
     }
 }

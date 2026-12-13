@@ -12,9 +12,9 @@ interface ServerProxy {
 }
 
 const badge: Record<CheckStatus, string> = {
-    ok: 'bg-emerald-950 text-emerald-300 border-emerald-800',
-    warn: 'bg-amber-950 text-amber-300 border-amber-800',
-    fail: 'bg-red-950 text-red-300 border-red-800',
+    ok: 'bg-success/10 text-success border-success/40',
+    warn: 'bg-warning/10 text-warning border-warning/40',
+    fail: 'bg-danger/10 text-danger border-danger/40',
 };
 
 export default function ServerShow({
@@ -53,38 +53,38 @@ export default function ServerShow({
     return (
         <AppLayout title={server.name}>
             <div className="flex items-center gap-3">
-                <Link href="/servers" className="text-sm text-zinc-400 hover:text-white">
+                <Link href="/servers" className="text-sm text-fg-muted hover:text-fg">
                     ← Servers
                 </Link>
                 <h1 className="text-xl font-semibold">{server.name}</h1>
-                <span className="font-mono text-sm text-emerald-300">{server.wg_address}</span>
-                <span className="text-sm text-zinc-500">
+                <span className="font-mono text-sm text-accent">{server.wg_address}</span>
+                <span className="text-sm text-fg-subtle">
                     {server.username}@{server.host}:{server.port}
                 </span>
-                <span className="ml-auto text-xs text-zinc-500">{server.status}</span>
+                <span className="ml-auto text-xs text-fg-subtle">{server.status}</span>
             </div>
 
             <section className="card space-y-2">
                 <h2 className="font-medium">1. Let the hub in</h2>
-                <p className="text-sm text-zinc-400">
+                <p className="text-sm text-fg-muted">
                     Run this once on the server, logged in as <code>{server.username}</code>. It authorizes this
                     hub&apos;s own key for that user only.
                 </p>
-                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300 select-all">
+                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-fg select-all">
                     {authorizedKeys}
                 </pre>
                 {server.local && (
                     <>
-                        <p className="text-sm text-zinc-400">
+                        <p className="text-sm text-fg-muted">
                             This is the machine the hub runs on. The hub still talks to it over SSH, at{' '}
                             <code>{server.host}</code>, because from inside its container it can&apos;t reach the
                             host&apos;s systemd or root any other way. If no SSH server runs here yet, start one once
                             (root; on Debian and Ubuntu the unit is <code>ssh</code>):
                         </p>
-                        <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300 select-all">
+                        <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-fg select-all">
                             sudo systemctl enable --now sshd
                         </pre>
-                        <p className="text-xs text-zinc-500">
+                        <p className="text-xs text-fg-subtle">
                             That opens port 22 on your network too. Key-only login (PasswordAuthentication no) is enough
                             for most home setups. If Check server can&apos;t connect, set the real address below to this
                             machine&apos;s LAN IP.
@@ -115,14 +115,14 @@ export default function ServerShow({
                         )}
                     </div>
                 </div>
-                <p className="text-sm text-zinc-400">
+                <p className="text-sm text-fg-muted">
                     The check is read-only. Set up only enables the Podman socket, restart on boot, lingering and the
                     Quadlet folder for this user. It never installs packages, touches sshd or firewalls, or uses sudo;
                     anything that needs root shows the exact command for you to run.
                 </p>
                 {preflight ? (
                     <div className="space-y-2">
-                        <div className="text-xs text-zinc-500">
+                        <div className="text-xs text-fg-subtle">
                             {preflight.hostname} · {preflight.os_id} · {preflight.user} (uid {preflight.uid}) · checked{' '}
                             {server.checked_at}
                         </div>
@@ -134,15 +134,15 @@ export default function ServerShow({
                                     {check.status}
                                 </span>
                                 <span className="w-20 font-medium">{check.key}</span>
-                                <span className="text-zinc-400">{check.detail}</span>
+                                <span className="text-fg-muted">{check.detail}</span>
                                 {check.hint && (
-                                    <code className="basis-full pl-36 text-xs text-amber-300">{check.hint}</code>
+                                    <code className="basis-full pl-36 text-xs text-warning">{check.hint}</code>
                                 )}
                             </div>
                         ))}
                     </div>
                 ) : (
-                    <p className="text-sm text-zinc-500">Not checked yet.</p>
+                    <p className="text-sm text-fg-subtle">Not checked yet.</p>
                 )}
             </section>
 
@@ -157,9 +157,9 @@ export default function ServerShow({
                         {busy ? 'Working…' : 'Connect WireGuard'}
                     </button>
                 </div>
-                <p className="text-sm text-zinc-400">
+                <p className="text-sm text-fg-muted">
                     This server&apos;s permanent network address is{' '}
-                    <code className="text-emerald-300">{server.wg_address}</code>. Point apps at it, never at the real
+                    <code className="text-accent">{server.wg_address}</code>. Point apps at it, never at the real
                     address.{' '}
                     {gateway
                         ? server.wg_gateway
@@ -167,14 +167,14 @@ export default function ServerShow({
                             : `It dials the gateway, ${gateway.name}.`
                         : 'Choose a gateway below before connecting.'}
                 </p>
-                <p className="text-sm text-zinc-400">
+                <p className="text-sm text-fg-muted">
                     WireGuard needs root once. Connect installs it itself if <code>{server.username}</code> has
                     passwordless sudo; otherwise run this once on the server, then click Connect again:
                 </p>
-                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300 select-all">
+                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-fg select-all">
                     {bootstrap}
                 </pre>
-                <details className="text-sm text-zinc-400">
+                <details className="text-sm text-fg-muted">
                     <summary className="cursor-pointer">What that script does as root</summary>
                     <p className="mt-2">
                         It installs wireguard-tools, then a helper at /usr/local/sbin/rizzy-wg, and a sudoers rule that
@@ -183,7 +183,7 @@ export default function ServerShow({
                         could run a command. On the gateway it also turns on IP forwarding and adds two iptables rules
                         for its UDP port and for traffic between servers.
                     </p>
-                    <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs text-zinc-300">
+                    <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs text-fg">
                         {bootstrapScript}
                     </pre>
                 </details>
@@ -191,7 +191,7 @@ export default function ServerShow({
                 <Form
                     action={`/servers/${server.uuid}/gateway`}
                     method="put"
-                    className="flex flex-wrap items-end gap-2 border-t border-zinc-800 pt-3"
+                    className="flex flex-wrap items-end gap-2 border-t border-line pt-3"
                 >
                     {({ errors, processing }) => (
                         <>
@@ -210,7 +210,7 @@ export default function ServerShow({
                         </>
                     )}
                 </Form>
-                <p className="text-xs text-zinc-500">
+                <p className="text-xs text-fg-subtle">
                     The gateway is the one machine with an open UDP port, such as a VPS or a home server behind a
                     forwarded port. For a VPS, also allow UDP 51820 in the provider&apos;s firewall (Oracle: the
                     subnet&apos;s security list). After changing the gateway, use Sync network on the Servers page.
@@ -221,7 +221,7 @@ export default function ServerShow({
                 <div className="card flex items-center gap-3 text-sm">
                     <StatusDot status={proxy.status} />
                     <span>This machine runs the reverse proxy.</span>
-                    <Link href="/proxies" className="ml-auto text-emerald-400 hover:underline">
+                    <Link href="/proxies" className="ml-auto text-accent hover:underline">
                         Manage it on the Proxy page
                     </Link>
                 </div>
@@ -246,7 +246,7 @@ export default function ServerShow({
                         <button className="btn-ghost" disabled={processing}>
                             Save
                         </button>
-                        <p className="text-xs text-zinc-500 sm:col-span-5">
+                        <p className="text-xs text-fg-subtle sm:col-span-5">
                             Replacing the machine? Change the real address here. The WireGuard address and keys stay, so
                             nothing that talks to {server.wg_address} changes; authorize the hub&apos;s key on the new
                             machine, check it, and connect WireGuard again.
@@ -271,7 +271,7 @@ export default function ServerShow({
                             Restore all
                         </button>
                     </div>
-                    <p className="text-sm text-zinc-400">
+                    <p className="text-sm text-fg-muted">
                         Once the new machine is checked and on WireGuard, this restores the newest backup of{' '}
                         {restorable.join(', ')} and deploys them again.
                     </p>

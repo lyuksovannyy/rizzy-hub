@@ -37,14 +37,14 @@ export default function DomainsIndex({
         <AppLayout title="Domains">
             <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
                 <div className="space-y-4">
-                    {providers.length === 0 && <p className="text-sm text-zinc-500">No DNS provider connected yet.</p>}
+                    {providers.length === 0 && <p className="text-sm text-fg-subtle">No DNS provider connected yet.</p>}
                     {providers.map(({ provider, label, zones, error }) => (
                         <section key={provider.uuid} className="card space-y-3">
                             <div className="flex items-center gap-2">
                                 <h2 className="font-medium">{provider.name}</h2>
-                                <span className="text-xs text-zinc-500">{label}</span>
+                                <span className="text-xs text-fg-subtle">{label}</span>
                                 <button
-                                    className="ml-auto text-xs text-zinc-500 hover:text-red-400"
+                                    className="ml-auto text-xs text-fg-subtle hover:text-danger"
                                     onClick={() =>
                                         window.confirm(
                                             `Disconnect ${provider.name}? Records stay at ${label}; the hub just forgets the token.`,
@@ -56,22 +56,22 @@ export default function DomainsIndex({
                             </div>
                             {error && <p className="error">{error}</p>}
                             {!error && zones.length === 0 && (
-                                <p className="text-sm text-zinc-500">This token can&apos;t see any zones.</p>
+                                <p className="text-sm text-fg-subtle">This token can&apos;t see any zones.</p>
                             )}
-                            <div className="divide-y divide-zinc-800">
+                            <div className="divide-y divide-line">
                                 {zones.map((zone) => (
                                     <Link
                                         key={zone.id}
                                         href={`/domains/${provider.uuid}/zones/${zone.id}`}
-                                        className="flex items-center gap-3 py-2 hover:text-emerald-300"
+                                        className="flex items-center gap-3 py-2 hover:text-accent"
                                     >
                                         <span
                                             className={`h-2 w-2 rounded-full ${
-                                                zone.status === 'active' ? 'bg-emerald-500' : 'bg-amber-500'
+                                                zone.status === 'active' ? 'bg-success' : 'bg-warning'
                                             }`}
                                         />
                                         <span className="font-medium">{zone.name}</span>
-                                        <span className="ml-auto text-xs text-zinc-500">{zone.status}</span>
+                                        <span className="ml-auto text-xs text-fg-subtle">{zone.status}</span>
                                     </Link>
                                 ))}
                             </div>
@@ -80,26 +80,26 @@ export default function DomainsIndex({
 
                     <section className="card space-y-3">
                         <h2 className="font-medium">Certificates</h2>
-                        <p className="text-sm text-zinc-400">
+                        <p className="text-sm text-fg-muted">
                             Names in a connected account get a wildcard from Let&apos;s Encrypt, issued by the hub so
                             the token never leaves it: web.example.com is covered by *.example.com, a.sub.example.com by
                             *.sub.example.com. They renew a month before expiry.
                         </p>
-                        {certificates.length === 0 && <p className="text-sm text-zinc-500">No wildcards yet.</p>}
+                        {certificates.length === 0 && <p className="text-sm text-fg-subtle">No wildcards yet.</p>}
                         {certificates.map((certificate) => (
                             <div key={certificate.id} className="flex flex-wrap items-center gap-3 text-sm">
                                 <span className="font-mono">{certificate.name}</span>
-                                <span className="text-xs text-zinc-500">
+                                <span className="text-xs text-fg-subtle">
                                     {certificate.expires_at ? `until ${certificate.expires_at}` : 'not issued yet'}
                                 </span>
                                 {certificate.error && <span className="error">{certificate.error}</span>}
                             </div>
                         ))}
-                        <p className="border-t border-zinc-800 pt-3 text-sm text-zinc-400">
+                        <p className="border-t border-line pt-3 text-sm text-fg-muted">
                             LAN and WireGuard-only names (.lan, .home, .internal) are signed by the hub&apos;s own
                             authority. Install it once on each device and they open without warnings; it can&apos;t sign
                             any other name.{' '}
-                            <a href="/certificate-authority" className="text-emerald-400 hover:underline">
+                            <a href="/certificate-authority" className="text-accent hover:underline">
                                 Download the authority
                             </a>
                         </p>
@@ -130,7 +130,7 @@ export default function DomainsIndex({
                                 autoComplete="off"
                                 error={errors.token}
                             />
-                            <p className="text-xs text-zinc-500">
+                            <p className="text-xs text-fg-subtle">
                                 Create a Cloudflare API token with only <b>Zone › Zone › Read</b> and{' '}
                                 <b>Zone › DNS › Edit</b>, limited to the zones you want here. Never use the Global API
                                 Key. The token is stored encrypted.

@@ -62,14 +62,14 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
     return (
         <AppLayout title={`${server.name} terminal`} wide>
             <div className="flex items-center gap-3">
-                <Link href={`/servers/${server.uuid}`} className="text-sm text-zinc-400 hover:text-white">
+                <Link href={`/servers/${server.uuid}`} className="text-sm text-fg-muted hover:text-fg">
                     ← {server.name}
                 </Link>
                 <h1 className="font-semibold">Terminal</h1>
-                <span className="text-sm text-zinc-500">
+                <span className="text-sm text-fg-subtle">
                     {server.username}@{server.host}
                 </span>
-                <span className="ml-auto text-xs text-zinc-500">
+                <span className="ml-auto text-xs text-fg-subtle">
                     {status === 'open' ? 'connected · tmux session "rizzy"' : status}
                 </span>
                 {status === 'closed' && (
@@ -79,12 +79,12 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
                 )}
             </div>
             {tmuxMissing && (
-                <div className="card text-sm text-amber-300">
+                <div className="card text-sm text-warning">
                     tmux isn&apos;t installed on this server, so the shell ends when you close this tab. Check server on
                     the server page shows the command that installs it.
                 </div>
             )}
-            <div className="rounded-xl border border-zinc-800 bg-black p-2">
+            <div className="rounded-xl border border-line bg-black p-2">
                 <div ref={element} className="h-[75vh] overflow-hidden" />
             </div>
         </AppLayout>

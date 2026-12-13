@@ -81,30 +81,30 @@ export default function BackupsIndex({
                 </button>
             </div>
 
-            <section className="card space-y-2 text-sm text-zinc-400">
+            <section className="card space-y-2 text-sm text-fg-muted">
                 <p>
                     Every night at {hour} the hub backs up itself: its database, the SSH and WireGuard keys in its data
                     directory, and its APP_KEY, which decrypts the S3 keys and service secrets in that database. The
                     bundle is encrypted with your recovery key and goes to every{' '}
-                    <Link href="/s3" className="text-emerald-400 hover:underline">
+                    <Link href="/s3" className="text-accent hover:underline">
                         S3 destination
                     </Link>
                     . The newest {schedule.keep} are kept.
                 </p>
-                <p className="text-zinc-300">
+                <p className="text-fg">
                     To rebuild the hub on a new machine you need two things this machine can&apos;t give you once it is
                     gone:
                 </p>
                 <ol className="list-decimal space-y-1 pl-5">
                     <li>
-                        <span className="text-zinc-300">The recovery key.</span> The hub stores only its public half and
+                        <span className="text-fg">The recovery key.</span> The hub stores only its public half and
                         can&apos;t show it again. Lose it and these backups can&apos;t be opened by anyone, you
                         included.
                     </li>
                     <li>
-                        <span className="text-zinc-300">The restore sheet</span>: endpoint, bucket and keys of your
+                        <span className="text-fg">The restore sheet</span>: endpoint, bucket and keys of your
                         destinations, and the command to run.{' '}
-                        <a className="text-emerald-400 hover:underline" href="/backups/restore-sheet">
+                        <a className="text-accent hover:underline" href="/backups/restore-sheet">
                             Download it
                         </a>{' '}
                         again whenever you change destinations.
@@ -115,16 +115,16 @@ export default function BackupsIndex({
                     README section &ldquo;Restoring the hub&rdquo; has the steps.
                 </p>
                 {sheet_outdated && (
-                    <p className="text-amber-300">
+                    <p className="text-warning">
                         A destination changed after the recovery key was made. Download the restore sheet again.
                     </p>
                 )}
             </section>
 
             {secret && (
-                <section className="card space-y-3 border-amber-700/60">
-                    <h2 className="font-medium text-amber-300">Your recovery key, shown this once</h2>
-                    <pre className="rounded-lg bg-black p-3 font-mono text-xs break-all whitespace-pre-wrap text-zinc-100">
+                <section className="card space-y-3 border-warning/40">
+                    <h2 className="font-medium text-warning">Your recovery key, shown this once</h2>
+                    <pre className="rounded-lg bg-black p-3 font-mono text-xs break-all whitespace-pre-wrap text-fg">
                         {secret}
                     </pre>
                     <div className="flex gap-2">
@@ -149,12 +149,12 @@ export default function BackupsIndex({
                     </button>
                 </div>
                 {recovery_key ? (
-                    <p className="text-sm text-zinc-400">
+                    <p className="text-sm text-fg-muted">
                         Made {recovery_key.createdAt}. Public half:{' '}
-                        <span className="font-mono text-xs break-all text-zinc-300">{recovery_key.recipient}</span>
+                        <span className="font-mono text-xs break-all text-fg">{recovery_key.recipient}</span>
                     </p>
                 ) : (
-                    <p className="text-sm text-amber-300">No recovery key yet, so the hub is not backing itself up.</p>
+                    <p className="text-sm text-warning">No recovery key yet, so the hub is not backing itself up.</p>
                 )}
             </section>
 
