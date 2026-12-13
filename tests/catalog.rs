@@ -137,7 +137,7 @@ async fn installs_are_refused_where_they_could_not_be_reached(app: Application) 
 }
 
 #[laravel::test]
-async fn on_the_hubs_own_machine_an_app_serves_the_lan_at_the_hubs_address(app: Application) -> laravel::Result<()> {
+async fn on_the_hubs_own_machine_an_app_listens_on_its_wireguard_address(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     create!(Server {
         name: "hub",
@@ -159,8 +159,8 @@ async fn on_the_hubs_own_machine_an_app_serves_the_lan_at_the_hubs_address(app: 
 
     let service = Service::query().first().await?.expect("installed");
     assert_eq!(service.server_id, None);
-    assert_eq!(service.variables()["BIND_IP"], "0.0.0.0");
-    assert_eq!(service.variables()["ROOT_URL"], "http://localhost:3000/");
+    assert_eq!(service.variables()["BIND_IP"], "10.213.7.9");
+    assert_eq!(service.variables()["ROOT_URL"], "http://10.213.7.9:3000/");
 
     Ok(())
 }

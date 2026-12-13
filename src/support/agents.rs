@@ -56,13 +56,9 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
             server.name
         )));
     }
-    let Some(mut placement) = catalog::place(&APP, server.placement(), Some(server), None).await? else {
+    let Some(placement) = catalog::place(&APP, server.placement(), Some(server), None).await? else {
         return Ok(Err("That server has no WireGuard address yet.".into()));
     };
-    if let Some(ip) = server.wireguard_ip() {
-        placement.bind_ip = ip.to_string();
-        placement.url = format!("http://{ip}:{}/", placement.web_port);
-    }
 
     let authority = certificates::authority().await?;
     let mut env = APP.env(&placement);
