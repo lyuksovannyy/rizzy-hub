@@ -1,6 +1,7 @@
 import { Form, Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { ServerStatus } from '@/components/StatusDot';
 import Icon from '@/components/ui/Icon';
 import type { Service, SharedProps } from '@/types';
 
@@ -128,7 +129,7 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
                                 key={service.url}
                                 href={service.url}
                                 title={service.url}
-                                className="flex min-w-0 items-center gap-2 rounded-lg border border-line bg-bg/40 px-3 py-2 text-sm hover:border-accent/50 hover:bg-surface-2"
+                                className="flex min-w-0 items-center gap-2 rounded-lg border border-line bg-bg/40 px-3 py-2 text-sm hover:border-accent-ink/50 hover:bg-surface-2"
                             >
                                 <span
                                     className={`h-2 w-2 shrink-0 rounded-full ${service.running ? 'bg-success' : 'bg-fg-subtle'}`}
@@ -160,7 +161,7 @@ export function BookmarksWidget({ bookmarks, editing }: { bookmarks: Bookmark[];
                                 <a
                                     href={bookmark.url}
                                     title={bookmark.url}
-                                    className="truncate text-sm text-fg hover:text-accent"
+                                    className="truncate text-sm text-fg hover:text-accent-ink"
                                 >
                                     {bookmark.title}
                                 </a>
@@ -265,8 +266,6 @@ export function MachineWidget({ host }: { host: HostStats }) {
     );
 }
 
-const serverDot: Record<string, string> = { ready: 'bg-success', unreachable: 'bg-danger' };
-
 export function ServersWidget({ servers }: { servers: ServerRow[] }) {
     if (servers.length === 0) {
         return <p className="text-sm text-fg-subtle">No remote servers yet. Add them under Servers.</p>;
@@ -276,10 +275,15 @@ export function ServersWidget({ servers }: { servers: ServerRow[] }) {
         <ul className="divide-y divide-line">
             {servers.map((server) => (
                 <li key={server.uuid} className="flex min-w-0 items-center gap-3 py-2 text-sm">
-                    <span className={`h-2 w-2 shrink-0 rounded-full ${serverDot[server.status] ?? 'bg-warning'}`} />
-                    <span className="truncate">{server.name}</span>
-                    <span className="hidden truncate text-fg-subtle sm:inline">{server.host}</span>
-                    <span className="ml-auto shrink-0 text-xs text-fg-subtle">{server.status}</span>
+                    <span className="truncate" title={server.name}>
+                        {server.name}
+                    </span>
+                    <span className="hidden truncate text-fg-subtle sm:inline" title={server.host}>
+                        {server.host}
+                    </span>
+                    <span className="ml-auto shrink-0">
+                        <ServerStatus status={server.status} />
+                    </span>
                 </li>
             ))}
         </ul>

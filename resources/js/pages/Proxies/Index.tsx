@@ -168,7 +168,7 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
                 </div>
             </div>
             {proxy.status_detail && (
-                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
+                <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                     {proxy.status_detail}
                 </pre>
             )}
@@ -206,7 +206,7 @@ function Hosts({ routes }: { routes: Route[] }) {
                     <span className="text-fg-muted">
                         →{' '}
                         {service ? (
-                            <Link href={`/services/${service.uuid}`} className="text-accent hover:underline">
+                            <Link href={`/services/${service.uuid}`} className="text-accent-ink hover:underline">
                                 {service.name}
                             </Link>
                         ) : (

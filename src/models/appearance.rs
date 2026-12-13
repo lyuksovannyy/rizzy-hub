@@ -2,6 +2,8 @@ use laravel::model::{create, model};
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
+use crate::support::colors;
+
 /// How the panel looks, for the whole hub. One row, created on first save.
 #[model]
 pub struct Appearance {
@@ -73,7 +75,7 @@ impl Appearance {
             return json!({
                 "panelName": null, "theme": "dark", "accent": "emerald", "radius": "medium",
                 "font": "system", "iconStyle": "normal", "background": null, "favicon": null,
-                "style": "",
+                "style": style_for("emerald", "medium", "system"),
             });
         };
         let version = a.updated_at.as_second();
@@ -88,7 +90,7 @@ impl Appearance {
             "background": a.background.as_ref().map(|_| json!({
                 "url": format!("/appearance/background?v={version}"),
                 "kind": if a.background_is_video() { "video" } else { "image" },
-                "dim": a.background_dim,
+                "dim": a.background_dim.clamp(40, 90),
             })),
             "favicon": a.favicon.as_ref().map(|_| format!("/appearance/favicon?v={version}")),
             "style": a.inline_style(),
@@ -96,33 +98,24 @@ impl Appearance {
     }
 
     /// CSS variables for <html style>, so the first paint already has them. Every value comes
-    /// from a fixed table or was validated as #rrggbb or a plain font name on save.
+    /// from a fixed table, from colour maths on a validated #rrggbb, or from a plain font name.
     pub fn inline_style(&self) -> String {
-        let mut style = String::new();
-        if self.accent.starts_with('#') {
-            style.push_str(&format!(
-                "--accent:{};--accent-contrast:{};",
-                self.accent,
-                contrast_for(&self.accent)
-            ));
-        }
-        if let Some((_, value)) = RADII.iter().find(|(key, _)| *key == self.radius) {
-            style.push_str(&format!("--radius:{value};"));
-        }
-        match FONTS.iter().find(|(key, _)| *key == self.font) {
-            Some((_, stack)) => style.push_str(&format!("--font-body:{stack};")),
-            None => style.push_str(&format!(
-                "--font-body:'{}', ui-sans-serif, system-ui, sans-serif;",
-                self.font
-            )),
-        }
-        style
+        style_for(&self.accent, &self.radius, &self.font)
     }
 }
 
-/// Dark text on light accents, white on dark ones (relative luminance).
-fn contrast_for(hex: &str) -> &'static str {
-    let channel = |i: usize| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f64 / 255.0;
-    let luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-    if luminance > 0.6 { "#18181b" } else { "#ffffff" }
+fn style_for(accent: &str, radius: &str, font: &str) -> String {
+    let accent = colors::accent(accent);
+    let mut style = format!(
+        "--accent:{};--accent-contrast:{};--accent-ink-dark:{};--accent-ink-light:{};",
+        accent.fill, accent.label, accent.ink_dark, accent.ink_light
+    );
+    if let Some((_, value)) = RADII.iter().find(|(key, _)| *key == radius) {
+        style.push_str(&format!("--radius:{value};"));
+    }
+    match FONTS.iter().find(|(key, _)| *key == font) {
+        Some((_, stack)) => style.push_str(&format!("--font-body:{stack};")),
+        None => style.push_str(&format!("--font-body:'{font}', ui-sans-serif, system-ui, sans-serif;")),
+    }
+    style
 }

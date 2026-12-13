@@ -63,7 +63,7 @@ export default function DomainsIndex({
                                     <Link
                                         key={zone.id}
                                         href={`/domains/${provider.uuid}/zones/${zone.id}`}
-                                        className="flex items-center gap-3 py-2 hover:text-accent"
+                                        className="flex items-center gap-3 py-2 hover:text-accent-ink"
                                     >
                                         <span
                                             className={`h-2 w-2 rounded-full ${
@@ -99,7 +99,7 @@ export default function DomainsIndex({
                             LAN and WireGuard-only names (.lan, .home, .internal) are signed by the hub&apos;s own
                             authority. Install it once on each device and they open without warnings; it can&apos;t sign
                             any other name.{' '}
-                            <a href="/certificate-authority" className="text-accent hover:underline">
+                            <a href="/certificate-authority" className="text-accent-ink hover:underline">
                                 Download the authority
                             </a>
                         </p>

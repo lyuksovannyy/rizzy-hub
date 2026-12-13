@@ -64,7 +64,7 @@ export default function AppLayout({
                                     : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
                             }`}
                         >
-                            <Icon name={item.icon} className={isActive(item.href, path) ? 'text-accent' : ''} />
+                            <Icon name={item.icon} className={isActive(item.href, path) ? 'text-accent-ink' : ''} />
                             {item.label}
                         </Link>
                     ))}

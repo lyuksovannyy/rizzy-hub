@@ -40,7 +40,7 @@ export default function DumpBackupList({
                         <p className="font-mono text-xs break-all text-fg-subtle">{backup.key}</p>
                         {action && backup.status === 'succeeded' && action(backup)}
                         {backup.log && (
-                            <pre className="max-h-64 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
+                            <pre className="max-h-64 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                                 {backup.log}
                             </pre>
                         )}

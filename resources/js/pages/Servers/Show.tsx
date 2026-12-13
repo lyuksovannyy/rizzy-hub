@@ -57,7 +57,7 @@ export default function ServerShow({
                     ← Servers
                 </Link>
                 <h1 className="text-xl font-semibold">{server.name}</h1>
-                <span className="font-mono text-sm text-accent">{server.wg_address}</span>
+                <span className="font-mono text-sm text-accent-ink">{server.wg_address}</span>
                 <span className="text-sm text-fg-subtle">
                     {server.username}@{server.host}:{server.port}
                 </span>
@@ -70,7 +70,7 @@ export default function ServerShow({
                     Run this once on the server, logged in as <code>{server.username}</code>. It authorizes this
                     hub&apos;s own key for that user only.
                 </p>
-                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-fg select-all">
+                <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 font-mono text-xs text-fg select-all">
                     {authorizedKeys}
                 </pre>
                 {server.local && (
@@ -81,7 +81,7 @@ export default function ServerShow({
                             host&apos;s systemd or root any other way. If no SSH server runs here yet, start one once
                             (root; on Debian and Ubuntu the unit is <code>ssh</code>):
                         </p>
-                        <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-fg select-all">
+                        <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 font-mono text-xs text-fg select-all">
                             sudo systemctl enable --now sshd
                         </pre>
                         <p className="text-xs text-fg-subtle">
@@ -159,7 +159,7 @@ export default function ServerShow({
                 </div>
                 <p className="text-sm text-fg-muted">
                     This server&apos;s permanent network address is{' '}
-                    <code className="text-accent">{server.wg_address}</code>. Point apps at it, never at the real
+                    <code className="text-accent-ink">{server.wg_address}</code>. Point apps at it, never at the real
                     address.{' '}
                     {gateway
                         ? server.wg_gateway
@@ -171,7 +171,7 @@ export default function ServerShow({
                     WireGuard needs root once. Connect installs it itself if <code>{server.username}</code> has
                     passwordless sudo; otherwise run this once on the server, then click Connect again:
                 </p>
-                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs text-fg select-all">
+                <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 font-mono text-xs text-fg select-all">
                     {bootstrap}
                 </pre>
                 <details className="text-sm text-fg-muted">
@@ -183,7 +183,7 @@ export default function ServerShow({
                         could run a command. On the gateway it also turns on IP forwarding and adds two iptables rules
                         for its UDP port and for traffic between servers.
                     </p>
-                    <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-black p-3 font-mono text-xs text-fg">
+                    <pre className="mt-2 max-h-96 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs text-fg">
                         {bootstrapScript}
                     </pre>
                 </details>
@@ -221,7 +221,7 @@ export default function ServerShow({
                 <div className="card flex items-center gap-3 text-sm">
                     <StatusDot status={proxy.status} />
                     <span>This machine runs the reverse proxy.</span>
-                    <Link href="/proxies" className="ml-auto text-accent hover:underline">
+                    <Link href="/proxies" className="ml-auto text-accent-ink hover:underline">
                         Manage it on the Proxy page
                     </Link>
                 </div>

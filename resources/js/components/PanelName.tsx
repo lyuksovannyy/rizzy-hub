@@ -15,7 +15,7 @@ export default function PanelName() {
 
     return (
         <span>
-            rizzy<span className="text-accent">hub</span>
+            rizzy<span className="text-accent-ink">hub</span>
         </span>
     );
 }

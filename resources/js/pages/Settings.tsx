@@ -85,7 +85,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                     <h2 className="font-medium">Authenticator codes</h2>
                     {hasTotp ? (
                         <div className="flex items-center justify-between text-sm">
-                            <span className="text-accent">On. You can unlock with a 6-digit code.</span>
+                            <span className="text-accent-ink">On. You can unlock with a 6-digit code.</span>
                             <Link href="/settings/totp" method="delete" as="button" className="btn-danger">
                                 Turn off
                             </Link>

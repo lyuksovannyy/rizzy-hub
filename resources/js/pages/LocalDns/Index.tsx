@@ -47,7 +47,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                 </p>
                 <p>
                     Trust the hub&apos;s authority once per device so local HTTPS names open without warnings:{' '}
-                    <a href="/certificate-authority" className="text-accent hover:underline">
+                    <a href="/certificate-authority" className="text-accent-ink hover:underline">
                         download it
                     </a>
                     .

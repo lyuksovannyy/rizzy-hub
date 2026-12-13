@@ -24,7 +24,7 @@ export default function ContainerLogs({ server, name, logs, error, tail }: Props
                 </button>
             </div>
             {error && <div className="card text-sm text-danger">{error}</div>}
-            <pre className="max-h-[75vh] overflow-auto rounded-xl border border-line bg-black p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg">
+            <pre className="max-h-[75vh] overflow-auto rounded-xl border border-line border border-line bg-code p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg">
                 {logs || 'No output.'}
             </pre>
         </AppLayout>
