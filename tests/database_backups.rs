@@ -1,4 +1,4 @@
-use app::models::{Database, DatabaseBackup, Project, S3Destination, User};
+use app::models::{Database, DatabaseBackup, Project, S3Destination, Server, User};
 use app::support::database_backups;
 use laravel::http::Method;
 use laravel::http::client;
@@ -173,6 +173,38 @@ async fn an_unfinished_dump_is_not_restored(app: Application) -> laravel::Result
         .assert_redirect();
 
     assert_eq!(Database::find_or_fail(main.id).await?.status, "running");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_replaced_server_offers_to_restore_its_databases_too(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let server = create!(Server {
+        name: "oracle",
+        host: "203.0.113.9",
+        username: "podman",
+        public_key: "ssh-ed25519 AAAA rizzy-hub",
+    })
+    .await?;
+    let mut main = database("main", "running", None).await?;
+    update!(main {
+        server_id: Some(server.id)
+    })
+    .await?;
+    let mut never_backed_up = database("scratch", "running", None).await?;
+    update!(never_backed_up {
+        server_id: Some(server.id)
+    })
+    .await?;
+    finished(&main, "succeeded").await?;
+
+    app.get(format!("/servers/{}", server.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("restorable", json!(["main"]));
 
     Ok(())
 }

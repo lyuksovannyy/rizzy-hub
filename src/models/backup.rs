@@ -118,6 +118,15 @@ impl DatabaseBackup {
     pub fn is_active(&self) -> bool {
         matches!(self.status.as_str(), "queued" | "running")
     }
+
+    pub async fn latest_restorable(database_id: u64) -> laravel::Result<Option<Self>> {
+        DatabaseBackup::query()
+            .filter(DatabaseBackup::database_id.eq(database_id))
+            .filter(DatabaseBackup::status.eq("succeeded"))
+            .order_by(DatabaseBackup::id.desc())
+            .first()
+            .await
+    }
 }
 
 /// The public half of a recovery key. The newest one seals new hub backups.
