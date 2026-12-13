@@ -4096,7 +4096,7 @@ name = "rizzy-hub"
 version = "0.1.0"
 dependencies = [
  "hex",
- "hmac",
+ "hmac 0.13.0",
  "hub-ops",
  "laravel-rust",
  "mimalloc",
