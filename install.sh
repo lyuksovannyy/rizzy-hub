@@ -1,10 +1,12 @@
 #!/bin/sh
-# Rizzy Hub installer for a Linux server with rootless Podman.
+# Rizzy Hub installer for a Linux server with Podman.
 #
 #   curl -fsSL https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh
 #
-# As root (a fresh server): installs Podman if it's missing, creates the user `rizzy` with what
-# rootless Podman needs, and installs the hub as that user. As a normal user: installs the hub
+# As root on a server or VM: installs Podman if it's missing, creates the user `rizzy` with what
+# rootless Podman needs, and installs the hub as that user. As root inside a container (Proxmox
+# LXC): installs the hub as root, because the container's root is already unprivileged on the host
+# and rootless Podman would need host devices passed through. As a normal user: installs the hub
 # for that user and never uses sudo; anything that needs root comes back as the exact command.
 # Safe to run again: it pulls the newest image, refreshes the units and restarts the hub, and
 # never touches existing settings or keys.
@@ -22,9 +24,10 @@ IMAGE="${RIZZY_IMAGE:-ghcr.io/lyuksovannyy/rizzy-hub:latest}"
 INSTALLER_URL="${RIZZY_INSTALLER_URL:-https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh}"
 CONFIG_DIR="$HOME/.config/rizzy-hub"
 QUADLET_DIR="$HOME/.config/containers/systemd"
-HUB_ENV="$CONFIG_DIR/hub.env"
-DB_ENV="$CONFIG_DIR/mariadb.env"
+SYSTEMCTL="systemctl --user"
+JOURNALCTL="journalctl --user"
 PORT=8000
+MIN_MEMORY_MB=1800
 
 step() { printf '\033[1;34m==>\033[0m %s\n' "$1"; }
 note() { printf '    %s\n' "$1"; }
@@ -58,67 +61,44 @@ install_packages() {
     fi
 }
 
-# Rootless Podman gives containers a network through pasta or slirp4netns, and both need a TUN device.
-check_tun() {
-    [ -c /dev/net/tun ] && return
-    if [ "$(systemd-detect-virt -c 2>/dev/null)" = lxc ]; then
-        fail "this LXC container has no /dev/net/tun, which rootless Podman needs for container networking.
-On the Proxmox host (replace <id> with this container's ID):
-    pct set <id> -dev0 /dev/net/tun
-    pct reboot <id>
-If pct refuses, add this line to /etc/pve/lxc/<id>.conf and restart the container:
-    dev0: /dev/net/tun
-On Proxmox before 8.1, or other LXC hosts, add these two lines to the container's config instead:
-    lxc.cgroup2.devices.allow: c 10:200 rwm
-    lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"
-    fi
-    fail "there's no /dev/net/tun, which rootless Podman needs for container networking. Load it with: modprobe tun"
+# Inside a container, root's Podman needs no host devices; rootless Podman needs /dev/net/tun.
+in_container() {
+    virt=$(systemd-detect-virt -c 2>/dev/null || true)
+    [ -n "$virt" ] && [ "$virt" != none ]
 }
 
-# The highest user ID this machine can map. Inside an unprivileged container that's often only 65535.
-max_mapped_id() {
-    awk 'BEGIN { max = 0 } { if ($1 + $3 - 1 > max) max = $1 + $3 - 1 } END { print max }' "$1"
+use_system_podman() {
+    CONFIG_DIR=/root/.config/rizzy-hub
+    QUADLET_DIR=/etc/containers/systemd
+    SYSTEMCTL=systemctl
+    JOURNALCTL=journalctl
 }
 
-# A free range after every existing one, so two users never share IDs. When the machine can't map
-# 65536 IDs past 100000 (an unprivileged LXC container), take what fits above the normal users.
-subid_range() {
-    start=$(awk -F: 'BEGIN { end = 100000 } { if ($2 + $3 > end) end = $2 + $3 } END { print end }' "$1" 2>/dev/null || echo 100000)
-    max=$(max_mapped_id "$2")
-    if [ $((start + 65535)) -le "$max" ]; then
-        echo "$start-$((start + 65535))"
-        return
-    fi
-    start=10000
-    while IFS=: read -r _ from count; do
-        [ $((from + count)) -le "$start" ] || start=$((from + count))
-    done <"$1"
-    [ $((max - start)) -ge 1000 ] || fail "this machine can only map user IDs up to $max, which leaves no room for $user's containers."
-    warn "this machine can only map user IDs up to $max (an unprivileged container?), so $user gets $start-$max.
-Images that run as a user ID above $((max - start + 1)) won't start."
-    echo "$start-$max"
+# Pulling and unpacking the images on less than this swaps a small machine to a standstill.
+check_memory() {
+    total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+    [ "$total" -ge "$MIN_MEMORY_MB" ] || [ -n "${RIZZY_SKIP_MEMORY_CHECK:-}" ] \
+        || fail "this machine has ${total} MB of memory; the hub and its database need at least 2 GB.
+Give it more memory (Proxmox: pct set <id> -memory 2048), or set RIZZY_SKIP_MEMORY_CHECK=1 to try anyway."
+}
+
+# The first free range after every existing one, so two users never share IDs.
+next_subid_start() {
+    awk -F: 'BEGIN { end = 100000 } { if ($2 + $3 > end) end = $2 + $3 } END { print end }' "$1" 2>/dev/null || echo 100000
 }
 
 # Root only prepares the machine; the hub itself always runs rootless as $RIZZY_USER.
 bootstrap_as_root() {
     user="${RIZZY_USER:-rizzy}"
     install_packages
-    check_tun
 
     step "Preparing the user $user"
     if ! id "$user" >/dev/null 2>&1; then
         useradd -m -s /bin/bash "$user"
         note "Created $user. It has no password: log in with your SSH key, or set one with: passwd $user"
     fi
-    touch /etc/subuid /etc/subgid
-    if ! grep -q "^$user:" /etc/subuid; then
-        range=$(subid_range /etc/subuid /proc/self/uid_map)
-        usermod --add-subuids "$range" "$user"
-    fi
-    if ! grep -q "^$user:" /etc/subgid; then
-        range=$(subid_range /etc/subgid /proc/self/gid_map)
-        usermod --add-subgids "$range" "$user"
-    fi
+    grep -q "^$user:" /etc/subuid 2>/dev/null || usermod --add-subuids "$(next_subid_start /etc/subuid)-$(($(next_subid_start /etc/subuid) + 65535))" "$user"
+    grep -q "^$user:" /etc/subgid 2>/dev/null || usermod --add-subgids "$(next_subid_start /etc/subgid)-$(($(next_subid_start /etc/subgid) + 65535))" "$user"
     loginctl enable-linger "$user"
 
     uid=$(id -u "$user")
@@ -159,6 +139,14 @@ check_host() {
     [ "$major" -ge 5 ] || warn "Podman $version works, but stopping deployed services cleanly needs 5.1 or newer."
 
     command -v systemctl >/dev/null 2>&1 || fail "systemd is needed to run the hub's units."
+    check_memory
+    command -v curl >/dev/null 2>&1 || fail "curl is needed to check that the hub started."
+    [ "$SYSTEMCTL" = systemctl ] && return
+
+    if in_container && [ ! -c /dev/net/tun ]; then
+        fail "rootless Podman inside a container needs /dev/net/tun from the host. Run this installer as root
+in the container instead: the hub then uses the container's own root Podman, which needs no host device."
+    fi
     if ! systemctl --user show-environment >/dev/null 2>&1; then
         fail "there's no systemd user session for $(id -un). Log in as this user directly over SSH
 (su and sudo -u don't start one). If that still fails, run once:
@@ -169,9 +157,6 @@ check_host() {
         fail "$(id -un) has no subordinate user IDs, which rootless Podman needs. Run once:
     sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un)"
     fi
-
-    command -v curl >/dev/null 2>&1 || fail "curl is needed to check that the hub started."
-    check_tun
 }
 
 pull_image() {
@@ -256,22 +241,24 @@ EOF
 start_services() {
     step "Starting Rizzy Hub"
     user=$(id -un)
-    if [ "$(loginctl show-user "$user" -p Linger --value 2>/dev/null)" != yes ]; then
+    if [ "$SYSTEMCTL" != systemctl ] && [ "$(loginctl show-user "$user" -p Linger --value 2>/dev/null)" != yes ]; then
         loginctl enable-linger "$user" 2>/dev/null \
             || warn "couldn't keep the hub running after you log out or reboot. Run once: sudo loginctl enable-linger $user"
     fi
 
-    systemctl --user daemon-reload
-    systemctl --user enable --now podman.socket
+    $SYSTEMCTL daemon-reload
+    $SYSTEMCTL enable --now podman.socket
     # Deployed services run with --restart always; this brings them back after a reboot.
-    systemctl --user enable podman-restart.service 2>/dev/null \
+    $SYSTEMCTL enable podman-restart.service 2>/dev/null \
         || warn "podman-restart.service isn't available, so deployed services won't come back after a reboot."
 
-    if ! systemctl --user cat rizzy-hub.service >/dev/null 2>&1; then
+    if ! $SYSTEMCTL cat rizzy-hub.service >/dev/null 2>&1; then
+        flag=-user
+        [ "$SYSTEMCTL" != systemctl ] || flag=
         fail "systemd didn't pick up the Quadlet units. See why with:
-    /usr/libexec/podman/quadlet -dryrun -user"
+    /usr/libexec/podman/quadlet -dryrun $flag"
     fi
-    systemctl --user restart rizzy-mariadb.service rizzy-hub.service rizzy-hub-scheduler.service
+    $SYSTEMCTL restart rizzy-mariadb.service rizzy-hub.service rizzy-hub-scheduler.service
 }
 
 wait_for_hub() {
@@ -294,7 +281,7 @@ wait_for_hub() {
         302) code= ;;
         *)
             fail "the hub didn't answer within 3 minutes. Look at:
-    journalctl --user -u rizzy-hub -n 50
+    $JOURNALCTL -u rizzy-hub -n 50
     podman logs rizzy-hub"
             ;;
     esac
@@ -312,16 +299,24 @@ wait_for_hub() {
     note "    ssh -L $PORT:127.0.0.1:$PORT <you>@<this server>"
     note "then open http://localhost:$PORT. For a real domain, put HTTPS in front and set APP_URL."
     note "Settings: $HUB_ENV (back it up)"
-    note "Logs:     journalctl --user -u rizzy-hub -f"
+    note "Logs:     $JOURNALCTL -u rizzy-hub -f"
     note "Update:   run this installer again"
 }
 
 main() {
     [ "$(uname -s)" = Linux ] || fail "Rizzy Hub runs on Linux only."
     if [ "$(id -u)" -eq 0 ]; then
-        bootstrap_as_root
-        return
+        check_memory
+        if ! in_container; then
+            bootstrap_as_root
+            return
+        fi
+        install_packages
+        use_system_podman
+        step "Inside a container: installing as root, with the container's own Podman"
     fi
+    HUB_ENV="$CONFIG_DIR/hub.env"
+    DB_ENV="$CONFIG_DIR/mariadb.env"
     check_host
     pull_image
     install_units
