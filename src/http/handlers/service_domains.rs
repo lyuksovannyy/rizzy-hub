@@ -12,13 +12,14 @@ use crate::support::proxies::{self, Attachment, Target};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewDomain {
-    /// Not needed for WireGuard-only domains, which use the service's internal name.
+    /// Not needed for WireGuard-only domains, which use the service's internal name. Its
+    /// suffix decides the reach otherwise: .lan and .home stay on the LAN.
     #[validate(max_length(253))]
     pub hostname: Option<String>,
     #[validate(required, one_of("http", "tcp", "udp"))]
     pub protocol: String,
-    #[validate(one_of("public", "lan", "internal"))]
-    pub scope: Option<String>,
+    #[serde(default)]
+    pub wireguard_only: bool,
     /// The port the service publishes on its server.
     #[validate(required, min_value(1), max_value(65535))]
     pub port: i64,
@@ -40,12 +41,16 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     let Some(proxy) = Proxy::by_uuid(&form.proxy).await? else {
         invalid!(proxy => "Pick a proxy.");
     };
-    let scope = form.scope.as_deref().and_then(Scope::parse).unwrap_or(Scope::Public);
-    if scope != Scope::Internal && form.hostname.as_deref().is_none_or(|h| h.trim().is_empty()) {
+    let hostname = form.hostname.as_deref().unwrap_or_default();
+    let scope = if form.wireguard_only {
+        Scope::Internal
+    } else if hostname.trim().is_empty() {
         invalid!(hostname => "Enter a hostname.");
-    }
+    } else {
+        proxies::scope_for(hostname.trim())
+    };
     let route = Attachment {
-        hostname: form.hostname.as_deref().unwrap_or_default(),
+        hostname,
         protocol: Protocol::parse(&form.protocol).unwrap_or(Protocol::Http),
         scope,
         port: form.port,

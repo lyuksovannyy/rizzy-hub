@@ -1,4 +1,4 @@
-use hub_ops::proxy::{Protocol, Scope};
+use hub_ops::proxy::Protocol;
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
@@ -15,8 +15,6 @@ pub struct NewRoute {
     pub hostname: String,
     #[validate(required, one_of("http", "tcp", "udp"))]
     pub protocol: String,
-    #[validate(one_of("public", "lan"))]
-    pub scope: Option<String>,
     /// Where the proxy's server reaches it; 127.0.0.1 when left empty.
     #[validate(max_length(15))]
     pub target_host: Option<String>,
@@ -38,11 +36,10 @@ pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>
     let Ok(address) = target_host.unwrap_or("127.0.0.1").parse() else {
         invalid!(target_host => "Use an IPv4 address the proxy's server reaches, such as 127.0.0.1.");
     };
-    let scope = form.scope.as_deref().and_then(Scope::parse).unwrap_or(Scope::Public);
     let route = Attachment {
         hostname: &form.hostname,
         protocol: Protocol::parse(&form.protocol).unwrap_or(Protocol::Http),
-        scope,
+        scope: proxies::scope_for(&form.hostname),
         port: form.port,
         public_port: form.public_port,
         srv_service: None,
