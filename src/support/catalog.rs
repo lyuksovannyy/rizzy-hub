@@ -131,10 +131,10 @@ pub async fn place(
     hostname: Option<&str>,
 ) -> laravel::Result<Option<Placement>> {
     let wireguard_ip = machine.and_then(Server::wireguard_ip);
-    let bind_ip = match (server_id, wireguard_ip) {
-        (Some(_), Some(ip)) => ip.to_string(),
+    let (bind_ip, address) = match (server_id, wireguard_ip) {
+        (Some(_), Some(ip)) => (ip.to_string(), ip.to_string()),
         (Some(_), None) => return Ok(None),
-        (None, _) => "0.0.0.0".to_owned(),
+        (None, _) => ("0.0.0.0".to_owned(), hub_host()),
     };
 
     let mut taken = published_ports(server_id).await?;
@@ -151,10 +151,7 @@ pub async fn place(
 
     let url = match hostname {
         Some(host) => format!("https://{host}/"),
-        None => match wireguard_ip {
-            Some(ip) => format!("http://{ip}:{web_port}/"),
-            None => format!("http://localhost:{web_port}/"),
-        },
+        None => format!("http://{address}:{web_port}/"),
     };
 
     Ok(Some(Placement {
@@ -163,6 +160,15 @@ pub async fn place(
         extra_ports,
         url,
     }))
+}
+
+/// The hub machine's address as browsers know it, from APP_URL, so a local app's link works
+/// wherever the hub itself does.
+fn hub_host() -> String {
+    url::Url::parse(&laravel::config().app.url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "localhost".to_owned())
 }
 
 /// Host ports the services already on a machine publish, read from their Compose files.

@@ -27,10 +27,42 @@ impl inertia::Middleware for HandleInertiaRequests {
     }
 
     fn configure(&self, config: inertia::Config) -> inertia::Config {
-        config.encrypt_history(true)
+        config.encrypt_history(secure_context(&laravel::config().app.url))
     }
 
     fn error_page(&self) -> Option<&str> {
         Some("Error")
+    }
+}
+
+/// Whether browsers treat APP_URL as a secure context. History encryption needs Web Crypto,
+/// which exists only there, and without it every Inertia visit fails, so a hub served over
+/// plain http on a LAN address keeps its history unencrypted instead.
+fn secure_context(app_url: &str) -> bool {
+    let Ok(url) = url::Url::parse(app_url) else {
+        return false;
+    };
+
+    url.scheme() == "https"
+        || match url.host() {
+            Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secure_context;
+
+    #[test]
+    fn history_is_encrypted_only_where_browsers_offer_web_crypto() {
+        assert!(secure_context("https://hub.example.com"));
+        assert!(secure_context("http://localhost:8000"));
+        assert!(secure_context("http://127.0.0.1:8000"));
+        assert!(secure_context("http://[::1]:8000"));
+        assert!(!secure_context("http://192.168.0.113:8000"));
+        assert!(!secure_context("http://hub.lan"));
     }
 }
