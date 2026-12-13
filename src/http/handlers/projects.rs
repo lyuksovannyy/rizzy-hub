@@ -1,5 +1,5 @@
-use laravel::inertia::{self, Page, props};
 use laravel::db::Json;
+use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 
@@ -31,7 +31,11 @@ pub async fn index() -> laravel::Result<Page> {
 
 pub async fn store(Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect> {
     let tags = Json(Project::parse_tags(form.tags.as_deref().unwrap_or_default()));
-    let project = create!(Project { name: &form.name, tags: tags }).await?;
+    let project = create!(Project {
+        name: &form.name,
+        tags: tags
+    })
+    .await?;
 
     Ok(redirect!(show, &project))
 }
@@ -78,7 +82,11 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
 
 pub async fn update(mut project: Project, Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect> {
     let tags = Json(Project::parse_tags(form.tags.as_deref().unwrap_or_default()));
-    update!(project { name: form.name, tags: tags }).await?;
+    update!(project {
+        name: form.name,
+        tags: tags
+    })
+    .await?;
 
     Ok(Redirect::back())
 }
