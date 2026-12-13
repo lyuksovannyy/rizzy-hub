@@ -12,7 +12,7 @@ use laravel::model::{create, update};
 use laravel::task;
 
 use crate::config::hub::Hub;
-use crate::models::{Deployment, Server, Service};
+use crate::models::{Deployment, GitProvider, Server, Service};
 use crate::support::databases;
 
 const MAX_LOG: usize = 256 * 1024;
@@ -111,7 +111,10 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     update!(service { status: "deploying" }).await?;
 
     let mut log = String::new();
-    let outcome = execute(&service, action, &hub, &mut deployment, &mut log).await;
+    let outcome = match pull(&mut service, action, &mut log).await {
+        Ok(()) => execute(&service, action, &hub, &mut deployment, &mut log).await,
+        Err(error) => Err(error),
+    };
     let (status, service_status) = match &outcome {
         Ok(()) => (
             "succeeded",
@@ -140,6 +143,38 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// A service that deploys from a repository fetches its Compose file again before every deploy.
+async fn pull(service: &mut Service, action: Action, log: &mut String) -> Result<(), String> {
+    let (Action::Deploy, Some(source)) = (action, service.source()) else {
+        return Ok(());
+    };
+    let provider = match service.git_provider_id {
+        Some(id) => GitProvider::find(id).await.map_err(|e| e.to_string())?,
+        None => None,
+    };
+    let Some(provider) = provider else {
+        return Err("The Git account this service deploys from is gone. Reconnect it.".into());
+    };
+
+    log.push_str(&format!(
+        "▸ Fetch {} from {} ({})\n",
+        source.path, source.repository, source.branch
+    ));
+    let snapshot = provider.api().snapshot(&source).await.map_err(|e| e.to_string())?;
+    log.push_str(&format!("  commit {}\n", short(&snapshot.commit)));
+
+    update!(service {
+        compose: snapshot.compose,
+        commit: Some(snapshot.commit),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
 
 async fn execute(

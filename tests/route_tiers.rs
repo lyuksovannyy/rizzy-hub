@@ -18,6 +18,8 @@ const UNLOCKED: &[&str] = &[
     "/s3",
     "/databases/1",
     "/databases/1/dump",
+    "/git",
+    "/git/1/repositories",
 ];
 const UNLOCKED_POSTS: &[&str] = &[
     "/projects",
@@ -44,6 +46,7 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/services/1/domains",
     "/servers/1/wireguard",
     "/network/syncs",
+    "/git",
 ];
 
 async fn user() -> laravel::Result<User> {

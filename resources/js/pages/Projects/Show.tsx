@@ -2,9 +2,10 @@ import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import GitSourceFields from '@/components/GitSourceFields';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
-import type { Database, Project, ProjectService, Server } from '@/types';
+import type { Database, GitProvider, Project, ProjectService, Server } from '@/types';
 
 const example = `services:
   web:
@@ -29,13 +30,16 @@ export default function ProjectShow({
     databases,
     servers,
     engines,
+    git_providers,
 }: {
     project: Project;
     services: ProjectService[];
     databases: Database[];
     servers: Server[];
     engines: EngineOption[];
+    git_providers: Pick<GitProvider, 'id' | 'name'>[];
 }) {
+    const [fromGit, setFromGit] = useState(false);
     const [engine, setEngine] = useState(engines[0]?.key ?? 'mariadb');
     const defaultVersion = engines.find((e) => e.key === engine)?.version ?? '';
 
@@ -119,17 +123,48 @@ export default function ProjectShow({
                                     </select>
                                     {errors.server && <p className="error">{errors.server}</p>}
                                 </label>
-                                <label className="block">
-                                    <span className="label">Compose file</span>
-                                    <textarea
-                                        name="compose"
-                                        rows={12}
-                                        className="input font-mono text-xs"
-                                        defaultValue={example}
-                                        spellCheck={false}
-                                    />
-                                    {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
-                                </label>
+                                <div className="flex gap-1 text-sm">
+                                    <button
+                                        type="button"
+                                        className={fromGit ? 'btn-ghost' : 'btn'}
+                                        onClick={() => setFromGit(false)}
+                                    >
+                                        Paste Compose
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={fromGit ? 'btn' : 'btn-ghost'}
+                                        onClick={() => setFromGit(true)}
+                                    >
+                                        From Git
+                                    </button>
+                                </div>
+                                {fromGit && git_providers.length === 0 && (
+                                    <p className="text-sm text-zinc-500">
+                                        <Link href="/git" className="text-emerald-400 hover:underline">
+                                            Connect a Git account
+                                        </Link>{' '}
+                                        first.
+                                    </p>
+                                )}
+                                {fromGit && git_providers.length > 0 && (
+                                    <GitSourceFields providers={git_providers} errors={errors} />
+                                )}
+                                {!fromGit && (
+                                    <label className="block">
+                                        <span className="label">Compose file</span>
+                                        <textarea
+                                            name="compose"
+                                            rows={12}
+                                            className="input font-mono text-xs"
+                                            defaultValue={example}
+                                            spellCheck={false}
+                                        />
+                                        {errors.compose && (
+                                            <p className="error whitespace-pre-line">{errors.compose}</p>
+                                        )}
+                                    </label>
+                                )}
                                 <label className="block">
                                     <span className="label">Environment (KEY=value per line, fills ${'{VAR}'})</span>
                                     <textarea
@@ -143,7 +178,8 @@ export default function ProjectShow({
                                 </label>
                                 <p className="text-xs text-zinc-500">
                                     Deployed with Podman only, one container per Compose service on a network of its
-                                    own. Images only: <code>build</code> isn&apos;t supported yet.
+                                    own. Images only: <code>build</code> isn&apos;t supported yet. From Git, every
+                                    deploy fetches the Compose file from the branch again.
                                 </p>
                                 <button className="btn w-full" disabled={processing}>
                                     Add service

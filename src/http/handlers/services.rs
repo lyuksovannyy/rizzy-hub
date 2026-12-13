@@ -7,9 +7,10 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
+use crate::http::handlers::service_git_sources::{self, GitSource};
 use crate::models::{
-    Backup, BackupCopy, Database, Deployment, ManagedDnsRecord, Project, Proxy, S3Destination, Server, Service,
-    ServiceDomain, parse_env,
+    Backup, BackupCopy, Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, S3Destination, Server,
+    Service, ServiceDomain, parse_env,
 };
 use crate::support::deploys::{self, Action};
 use crate::support::proxies;
@@ -23,17 +24,28 @@ pub struct NewService {
     /// `local`, or a server's ID.
     #[validate(required, max_length(20))]
     pub server: String,
-    #[validate(required, max_length(200000))]
-    pub compose: String,
+    /// Left out when the Compose file comes from a repository.
+    #[validate(max_length(200000))]
+    pub compose: Option<String>,
     #[validate(max_length(65535))]
     pub env: Option<String>,
+    /// A connected Git account's ID; the next three fields then say where the Compose file is.
+    #[validate(max_length(20))]
+    pub git_provider: Option<String>,
+    #[validate(max_length(201))]
+    pub repository: Option<String>,
+    #[validate(max_length(200))]
+    pub branch: Option<String>,
+    #[validate(max_length(300))]
+    pub compose_path: Option<String>,
 }
 
 #[laravel::input]
 #[validate(authenticated)]
 pub struct ServiceChanges {
-    #[validate(required, max_length(200000))]
-    pub compose: String,
+    /// Ignored while the service deploys from a repository.
+    #[validate(max_length(200000))]
+    pub compose: Option<String>,
     #[validate(max_length(65535))]
     pub env: Option<String>,
 }
@@ -58,7 +70,24 @@ fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
 }
 
 pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
-    check_compose(&form.compose, form.env.as_deref())?;
+    let git = match &form.git_provider {
+        Some(provider) => {
+            let source = GitSource {
+                git_provider: provider.clone(),
+                repository: form.repository.clone().unwrap_or_default(),
+                branch: form.branch.clone().unwrap_or_default(),
+                compose_path: form.compose_path.clone().unwrap_or_default(),
+            };
+            Some(service_git_sources::fetch(&source, form.env.as_deref()).await?)
+        }
+        None => {
+            let Some(compose) = form.compose.as_deref() else {
+                invalid!(compose => "Paste a Compose file, or pick a repository.");
+            };
+            check_compose(compose, form.env.as_deref())?;
+            None
+        }
+    };
 
     let server_id = match form.server.as_str() {
         "local" => None,
@@ -70,15 +99,28 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
         }
     };
 
-    let service = create!(Service {
+    let mut service = create!(Service {
         project: &project,
         server_id,
         name: &form.name,
         app_name: Service::app_name_for(&form.name),
-        compose: &form.compose,
+        compose: form.compose.as_deref().unwrap_or_default(),
         env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
     })
     .await?;
+
+    if let Some((provider, source, snapshot)) = git {
+        update!(service {
+            git_provider_id: Some(provider.id),
+            repository: Some(source.repository),
+            branch: Some(source.branch),
+            compose_path: Some(source.path),
+            commit: Some(snapshot.commit),
+            compose: snapshot.compose,
+            webhook_secret: Some(hub_ops::hex(24)),
+        })
+        .await?;
+    }
 
     Ok(redirect!(show, &service))
 }
@@ -120,6 +162,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
     let variables: Vec<&String> = links.variables.keys().collect();
     let domains = domain_rows(&service).await?;
     let proxies = proxy_choices().await?;
+    let git = git_props(&service).await?;
+    let git_providers = GitProvider::query().order_by(GitProvider::name.asc()).get().await?;
     let target = service.target();
     let app_name = service.app_name.clone();
     let hub = Hub::clone(&hub);
@@ -142,6 +186,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             servers,
             domains,
             proxies,
+            git,
+            git_providers,
             containers => inertia::lazy(async move || {
                 let listed = match deploys::podman(&lookup, &hub).await {
                     Ok(podman) => podman.stack_containers(&app_name).await.map_err(|e| e.to_string()),
@@ -154,6 +200,27 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             }),
         },
     ))
+}
+
+/// Where the Compose file comes from, and what to paste into the provider's webhook form.
+async fn git_props(service: &Service) -> laravel::Result<serde_json::Value> {
+    let Some(source) = service.source() else {
+        return Ok(serde_json::Value::Null);
+    };
+    let provider = match service.git_provider_id {
+        Some(id) => GitProvider::find(id).await?,
+        None => None,
+    };
+
+    Ok(json!({
+        "provider": provider.as_ref().map(|p| json!({ "id": p.id, "name": p.name, "kind": p.kind, "base_url": p.base_url })),
+        "repository": source.repository,
+        "branch": source.branch,
+        "compose_path": source.path,
+        "commit": service.commit,
+        "webhook_url": laravel::url::to(&format!("/api/git/webhooks/{}", service.id)),
+        "webhook_secret": service.webhook_secret.as_deref(),
+    }))
 }
 
 /// The newest backups, each with where its copies went.
@@ -222,10 +289,15 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
 }
 
 pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {
-    check_compose(&form.compose, form.env.as_deref())?;
+    let compose = match (service.source(), form.compose) {
+        (Some(_), _) => service.compose.clone(),
+        (None, Some(compose)) => compose,
+        (None, None) => invalid!(compose => "The Compose file can't be empty."),
+    };
+    check_compose(&compose, form.env.as_deref())?;
 
     update!(service {
-        compose: &form.compose,
+        compose: compose,
         env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
     })
     .await?;

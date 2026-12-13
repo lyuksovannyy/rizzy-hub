@@ -28,6 +28,9 @@ totp-rs = { version = "6", features = ["gen_secret", "otpauth", "qr"] }
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
 url = "2"
 rusty-s3 = "0.12"
+hmac = "0.13"
+sha2 = "0.11"
+hex = "0.4"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

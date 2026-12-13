@@ -1,9 +1,21 @@
 import { Form, Link, router, usePoll } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
+import GitSourceFields from '@/components/GitSourceFields';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
-import type { Backup, Container, Deployment, Project, ProjectService, Server, Volume, VolumeKind } from '@/types';
+import type {
+    Backup,
+    Container,
+    Deployment,
+    GitProvider,
+    GitSource,
+    Project,
+    ProjectService,
+    Server,
+    Volume,
+    VolumeKind,
+} from '@/types';
 
 interface DetectedDatabase {
     service: string;
@@ -59,6 +71,8 @@ export default function ServiceShow({
     servers,
     domains,
     proxies,
+    git,
+    git_providers,
     containers,
 }: {
     service: ProjectService;
@@ -75,6 +89,8 @@ export default function ServiceShow({
     servers: Server[];
     domains: DomainRow[];
     proxies: ProxyChoice[];
+    git: GitSource | null;
+    git_providers: GitProvider[];
     containers: { list: Container[]; error: string | null };
 }) {
     const isActive = (status: string) => status === 'queued' || status === 'running';
@@ -226,6 +242,8 @@ export default function ServiceShow({
                 </section>
             )}
 
+            <Source service={service} git={git} providers={git_providers} />
+
             <Form
                 action={`/services/${service.id}`}
                 method="put"
@@ -234,7 +252,12 @@ export default function ServiceShow({
             >
                 {({ errors, processing }) => (
                     <>
-                        <h2 className="font-medium">Compose file</h2>
+                        <h2 className="font-medium">
+                            Compose file
+                            {git && (
+                                <span className="ml-2 text-xs text-zinc-500">read-only, from {git.compose_path}</span>
+                            )}
+                        </h2>
                         {stack.error && <p className="text-sm text-red-300">{stack.error}</p>}
                         {stack.warnings.map((warning) => (
                             <p key={warning} className="text-sm text-amber-300">
@@ -242,10 +265,12 @@ export default function ServiceShow({
                             </p>
                         ))}
                         <textarea
-                            name="compose"
+                            key={service.commit ?? 'manual'}
+                            name={git ? undefined : 'compose'}
                             rows={16}
                             className="input font-mono text-xs"
                             defaultValue={service.compose}
+                            readOnly={!!git}
                             spellCheck={false}
                         />
                         {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
@@ -305,6 +330,120 @@ export default function ServiceShow({
                 )}
             </Form>
         </AppLayout>
+    );
+}
+
+function Source({
+    service,
+    git,
+    providers,
+}: {
+    service: ProjectService;
+    git: GitSource | null;
+    providers: GitProvider[];
+}) {
+    const [editing, setEditing] = useState(false);
+
+    if (!git && providers.length === 0) {
+        return null;
+    }
+
+    return (
+        <section className="card space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+                <h2 className="font-medium">Source</h2>
+                {git ? (
+                    <span className="text-sm text-zinc-400">
+                        <span className="font-mono">{git.repository}</span> · {git.branch} ·{' '}
+                        <span className="font-mono">{git.compose_path}</span>
+                        {git.commit && <span className="font-mono text-zinc-500"> @ {git.commit.slice(0, 12)}</span>}
+                        {git.provider ? ` via ${git.provider.name}` : ' (its Git account is gone)'}
+                    </span>
+                ) : (
+                    <span className="text-sm text-zinc-500">Compose file edited here</span>
+                )}
+                <div className="ml-auto flex gap-2">
+                    <button className="btn-ghost" onClick={() => setEditing(!editing)}>
+                        {editing ? 'Cancel' : git ? 'Change' : 'Deploy from Git'}
+                    </button>
+                    {git && (
+                        <button
+                            className="btn-ghost"
+                            onClick={() =>
+                                window.confirm('Stop deploying from Git? The current Compose file stays.') &&
+                                router.delete(`/services/${service.id}/git-source`, { preserveScroll: true })
+                            }
+                        >
+                            Detach
+                        </button>
+                    )}
+                </div>
+            </div>
+
+            {editing && (
+                <Form
+                    action={`/services/${service.id}/git-source`}
+                    method="put"
+                    className="space-y-3"
+                    options={{ preserveScroll: true }}
+                    onSuccess={() => setEditing(false)}
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <GitSourceFields
+                                providers={providers}
+                                errors={errors}
+                                initial={
+                                    git
+                                        ? {
+                                              provider: git.provider?.id,
+                                              repository: git.repository,
+                                              branch: git.branch,
+                                              compose_path: git.compose_path,
+                                          }
+                                        : undefined
+                                }
+                            />
+                            <button className="btn" disabled={processing}>
+                                {processing ? 'Fetching…' : 'Save source'}
+                            </button>
+                        </>
+                    )}
+                </Form>
+            )}
+
+            {git && git.webhook_secret && (
+                <div className="space-y-2 text-sm">
+                    <p className="text-zinc-400">
+                        Every deploy fetches the branch again. To redeploy on push, add a webhook in the repository
+                        settings: payload URL and secret below, content type <code>application/json</code>, push events
+                        only.
+                    </p>
+                    <label className="block">
+                        <span className="label">Payload URL</span>
+                        <input
+                            className="input font-mono text-xs"
+                            readOnly
+                            value={git.webhook_url}
+                            onFocus={(e) => e.target.select()}
+                        />
+                    </label>
+                    <label className="block">
+                        <span className="label">Secret</span>
+                        <input
+                            className="input font-mono text-xs"
+                            readOnly
+                            value={git.webhook_secret}
+                            onFocus={(e) => e.target.select()}
+                        />
+                    </label>
+                    <p className="text-xs text-zinc-500">
+                        GitHub can only deliver it if this hub is reachable from the internet at that address. A Forgejo
+                        on your own network can reach it directly.
+                    </p>
+                </div>
+            )}
+        </section>
     );
 }
 
