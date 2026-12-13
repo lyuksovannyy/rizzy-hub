@@ -55,9 +55,7 @@ impl SshTarget {
         self.validate()?;
 
         let mut command = self.base();
-        command
-            .arg("--")
-            .arg(remote_args.iter().map(|arg| quote(arg)).collect::<Vec<_>>().join(" "));
+        command.arg("--").arg(remote_command(remote_args));
 
         Ok(command)
     }
@@ -169,6 +167,17 @@ pub async fn generate_key(path: &Path) -> Result<String> {
     Ok(public.trim().to_owned())
 }
 
+/// With `UsePAM no` in sshd, a session gets no `XDG_RUNTIME_DIR`, so `systemctl --user` can't
+/// find the user's manager and rootless Podman keeps its state somewhere else than the services
+/// lingering starts. The fallback is where logind puts it.
+const RUNTIME_DIR: &str = r#"[ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)";"#;
+
+fn remote_command(remote_args: &[&str]) -> String {
+    let args: Vec<String> = remote_args.iter().map(|arg| quote(arg)).collect();
+
+    format!("{RUNTIME_DIR} {}", args.join(" "))
+}
+
 fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', r"'\''"))
 }
@@ -239,6 +248,14 @@ mod tests {
             key_path: "/tmp/key".into(),
             known_hosts: "/tmp/known_hosts".into(),
         }
+    }
+
+    #[test]
+    fn remote_commands_get_a_runtime_dir_even_without_pam() {
+        assert_eq!(
+            remote_command(&["podman", "ps"]),
+            format!("{RUNTIME_DIR} 'podman' 'ps'")
+        );
     }
 
     #[test]
