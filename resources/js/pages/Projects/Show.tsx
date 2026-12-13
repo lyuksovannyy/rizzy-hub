@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import GitSourceFields from '@/components/GitSourceFields';
 import StatusDot from '@/components/StatusDot';
+import CodeEditor from '@/components/ui/CodeEditor';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, GitProvider, Project, ProjectService, Server } from '@/types';
 
@@ -243,13 +244,7 @@ export default function ProjectShow({
                                 {!fromGit && (
                                     <label className="block">
                                         <span className="label">Compose file</span>
-                                        <textarea
-                                            name="compose"
-                                            rows={12}
-                                            className="input font-mono text-xs"
-                                            defaultValue={example}
-                                            spellCheck={false}
-                                        />
+                                        <CodeEditor name="compose" language="yaml" rows={12} defaultValue={example} />
                                         {errors.compose && (
                                             <p className="error whitespace-pre-line">{errors.compose}</p>
                                         )}
@@ -257,13 +252,7 @@ export default function ProjectShow({
                                 )}
                                 <label className="block">
                                     <span className="label">Environment (KEY=value per line, fills ${'{VAR}'})</span>
-                                    <textarea
-                                        name="env"
-                                        rows={3}
-                                        className="input font-mono text-xs"
-                                        spellCheck={false}
-                                        placeholder="DB_PASSWORD=change-me"
-                                    />
+                                    <CodeEditor name="env" language="ini" rows={3} defaultValue="" />
                                     {errors.env && <p className="error">{errors.env}</p>}
                                 </label>
                                 <p className="text-xs text-fg-subtle">
