@@ -227,7 +227,7 @@ impl Podman {
         Ok(tokio::fs::metadata(path).await?.len())
     }
 
-    async fn run(&self, args: &[&str]) -> Result<String> {
+    pub(crate) async fn run(&self, args: &[&str]) -> Result<String> {
         let output = self.exec(args).await?;
 
         if !output.status.success() {
@@ -265,7 +265,7 @@ impl Podman {
         self.output(command, timeout).await
     }
 
-    fn command(&self, args: &[&str]) -> Result<Command> {
+    pub(crate) fn command(&self, args: &[&str]) -> Result<Command> {
         Ok(match &self.target {
             Target::Local => {
                 let mut command = Command::new("podman");
@@ -295,6 +295,13 @@ impl Podman {
             .map_err(OpsError::Io)
     }
 
+    pub(crate) fn spawn_error(&self, source: std::io::Error) -> OpsError {
+        OpsError::Spawn {
+            program: self.program().into(),
+            source,
+        }
+    }
+
     fn program(&self) -> &'static str {
         if matches!(self.target, Target::Local) {
             "podman"
@@ -318,7 +325,7 @@ impl Podman {
     }
 }
 
-fn check_name(name: &str) -> Result<()> {
+pub(crate) fn check_name(name: &str) -> Result<()> {
     if is_valid_name(name) {
         Ok(())
     } else {

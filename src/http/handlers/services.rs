@@ -8,11 +8,12 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{
-    Database, Deployment, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
+    Backup, BackupCopy, Database, Deployment, ManagedDnsRecord, Project, Proxy, S3Destination, Server, Service,
+    ServiceDomain, parse_env,
 };
-use crate::support::databases;
 use crate::support::deploys::{self, Action};
 use crate::support::proxies;
+use crate::support::{backups, databases};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -96,6 +97,9 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
         .limit(10)
         .get()
         .await?;
+    let backups = backup_list(&service).await?;
+    let destinations = S3Destination::by_priority().await?.len();
+    let servers = Server::query().order_by(Server::name.asc()).get().await?;
     let env = service.env.as_deref().cloned().unwrap_or_default();
     let links = databases::links(&service).await?;
     let adopted = Database::query()
@@ -133,6 +137,9 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             detected,
             variables,
             deployments,
+            backups,
+            destinations,
+            servers,
             domains,
             proxies,
             containers => inertia::lazy(async move || {
@@ -147,6 +154,53 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             }),
         },
     ))
+}
+
+/// The newest backups, each with where its copies went.
+async fn backup_list(service: &Service) -> laravel::Result<Vec<serde_json::Value>> {
+    let backups = Backup::query()
+        .filter(Backup::service_id.eq(service.id))
+        .order_by(Backup::id.desc())
+        .limit(20)
+        .get()
+        .await?;
+    let destinations = S3Destination::by_priority().await?;
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::backup_id.is_in(backups.iter().map(|b| b.id).collect::<Vec<_>>()))
+        .get()
+        .await?;
+
+    Ok(backups
+        .into_iter()
+        .map(|backup| {
+            let copies: Vec<_> = destinations
+                .iter()
+                .filter_map(|destination| {
+                    let copy = copies
+                        .iter()
+                        .find(|c| c.backup_id == backup.id && c.s3_destination_id == destination.id)?;
+                    Some(json!({
+                        "destination": destination.name,
+                        "status": copy.status,
+                        "detail": copy.detail,
+                    }))
+                })
+                .collect();
+            let volumes = backup.volume_names();
+            let dumps = backup.dump_names();
+            json!({
+                "id": backup.id,
+                "trigger": backup.trigger,
+                "status": backup.status,
+                "size": backups::human_size(backup.size_bytes.max(0) as u64),
+                "volumes": volumes,
+                "dumps": dumps,
+                "log": backup.log,
+                "created_at": backup.created_at,
+                "copies": copies,
+            })
+        })
+        .collect())
 }
 
 /// Compose services running a database image the hub knows how to dump, offered for adoption.

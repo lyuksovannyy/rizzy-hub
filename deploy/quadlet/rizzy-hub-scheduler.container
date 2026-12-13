@@ -1,0 +1,21 @@
+[Unit]
+Description=Rizzy Hub scheduler (backups and other recurring work)
+Requires=rizzy-mariadb.service
+After=rizzy-mariadb.service rizzy-hub.service
+
+[Container]
+ContainerName=rizzy-hub-scheduler
+Image=localhost/rizzy-hub:latest
+Exec=rizzy-hub schedule:work
+Network=rizzy.network
+# Same storage and Podman socket as the hub: backups read volumes and stage archives under storage...
+Volume=rizzy-hub-storage:/app/storage
+Volume=%t/podman/podman.sock:/run/podman/podman.sock
+EnvironmentFile=%h/.config/rizzy-hub/hub.env
+SecurityLabelDisable=true
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

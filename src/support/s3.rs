@@ -1,14 +1,25 @@
 //! A small S3 client: requests are presigned with `rusty-s3` and sent with Laravel's HTTP client,
 //! so tests can fake every call.
 
+use std::path::Path;
 use std::time::Duration;
 
 use laravel::http::client;
+use laravel::stream::TryStreamExt;
+use rusty_s3::actions::CreateMultipartUpload;
 use rusty_s3::{Bucket as Location, Credentials, S3Action, UrlStyle};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 const SIGNATURE_LIFETIME: Duration = Duration::from_secs(300);
 const CHECK_OBJECT: &str = ".rizzy-hub-check";
+
+/// Each part of a large upload is held in memory while it is sent. S3 allows 10,000 parts,
+/// so one object can be up to about 320 GiB...
+pub const PART_SIZE: usize = 32 * 1024 * 1024;
+
+/// A slow destination gets this long per request, which covers one part...
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// One bucket on one S3-compatible endpoint, with the keys to write to it.
 pub struct Bucket {
@@ -22,6 +33,10 @@ pub enum S3Error {
     Endpoint(String),
     #[error("could not reach the endpoint: {0}")]
     Unreachable(String),
+    #[error("could not read or write the local file: {0}")]
+    File(#[from] std::io::Error),
+    #[error("unexpected answer to {0}")]
+    Unexpected(&'static str),
     #[error("{action} was refused with HTTP {status}: {reason}")]
     Refused {
         action: &'static str,
@@ -66,11 +81,142 @@ impl Bucket {
             .put_object(Some(&self.credentials), key)
             .sign(SIGNATURE_LIFETIME);
         let response = client::put(url.as_str())
+            .timeout(REQUEST_TIMEOUT)
             .body(body, "application/octet-stream")
             .await
             .map_err(|error| S3Error::Unreachable(error.to_string()))?;
 
         refused("Upload", response.status().as_u16(), &response.text())
+    }
+
+    /// Uploads a file of any size, in parts when it is larger than one part, and returns its size.
+    pub async fn upload(&self, key: &str, path: &Path) -> Result<u64, S3Error> {
+        let mut file = tokio::fs::File::open(path).await?;
+        let size = file.metadata().await?.len();
+
+        if size <= PART_SIZE as u64 {
+            let mut body = Vec::with_capacity(size as usize);
+            file.read_to_end(&mut body).await?;
+            self.put(key, body).await?;
+            return Ok(size);
+        }
+
+        let upload_id = self.start_multipart(key).await?;
+        match self.send_parts(key, &upload_id, &mut file).await {
+            Ok(()) => Ok(size),
+            Err(error) => {
+                let url = self
+                    .location
+                    .abort_multipart_upload(Some(&self.credentials), key, &upload_id)
+                    .sign(SIGNATURE_LIFETIME);
+                let _ = client::delete(url.as_str()).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Downloads an object into a file without holding it in memory.
+    pub async fn download(&self, key: &str, path: &Path) -> Result<u64, S3Error> {
+        let url = self
+            .location
+            .get_object(Some(&self.credentials), key)
+            .sign(SIGNATURE_LIFETIME);
+        let response = client::get(url.as_str())
+            .timeout(REQUEST_TIMEOUT)
+            .stream()
+            .await
+            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let body = response
+                .into_response()
+                .await
+                .map(|r| r.text().into_owned())
+                .unwrap_or_default();
+            return refused("Download", status, &body).map(|()| 0);
+        }
+
+        let mut file = tokio::fs::File::create(path).await?;
+        let mut chunks = response.chunks();
+        let mut written = 0;
+        while let Some(chunk) = chunks
+            .try_next()
+            .await
+            .map_err(|error| S3Error::Unreachable(error.to_string()))?
+        {
+            file.write_all(&chunk).await?;
+            written += chunk.len() as u64;
+        }
+        file.flush().await?;
+
+        Ok(written)
+    }
+
+    async fn start_multipart(&self, key: &str) -> Result<String, S3Error> {
+        let url = self
+            .location
+            .create_multipart_upload(Some(&self.credentials), key)
+            .sign(SIGNATURE_LIFETIME);
+        let response = client::post(url.as_str())
+            .await
+            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+        refused("Upload", response.status().as_u16(), &response.text())?;
+
+        let started = CreateMultipartUpload::parse_response(&response.text())
+            .map_err(|_| S3Error::Unexpected("starting a multipart upload"))?;
+
+        Ok(started.upload_id().to_owned())
+    }
+
+    async fn send_parts(&self, key: &str, upload_id: &str, file: &mut tokio::fs::File) -> Result<(), S3Error> {
+        let mut etags = Vec::new();
+        let mut part = Vec::with_capacity(PART_SIZE);
+
+        loop {
+            part.clear();
+            (&mut *file).take(PART_SIZE as u64).read_to_end(&mut part).await?;
+            if part.is_empty() {
+                break;
+            }
+
+            let number = u16::try_from(etags.len() + 1).map_err(|_| S3Error::Unexpected("a file this large"))?;
+            let url = self
+                .location
+                .upload_part(Some(&self.credentials), key, number, upload_id)
+                .sign(SIGNATURE_LIFETIME);
+            let response = client::put(url.as_str())
+                .timeout(REQUEST_TIMEOUT)
+                .body(part.clone(), "application/octet-stream")
+                .await
+                .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+            refused("Upload", response.status().as_u16(), &response.text())?;
+
+            let etag = response
+                .header("etag")
+                .ok_or(S3Error::Unexpected("an uploaded part without an ETag"))?;
+            etags.push(etag.to_owned());
+        }
+
+        let complete = self.location.complete_multipart_upload(
+            Some(&self.credentials),
+            key,
+            upload_id,
+            etags.iter().map(String::as_str),
+        );
+        let url = complete.sign(SIGNATURE_LIFETIME);
+        let response = client::post(url.as_str())
+            .body(complete.body().into_bytes(), "application/xml")
+            .await
+            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+        let status = response.status().as_u16();
+        refused("Upload", status, &response.text())?;
+
+        // S3 can answer 200 and still report a failure in the body...
+        if response.text().contains("<Error>") {
+            return refused("Upload", 500, &response.text());
+        }
+
+        Ok(())
     }
 
     pub async fn delete(&self, key: &str) -> Result<(), S3Error> {

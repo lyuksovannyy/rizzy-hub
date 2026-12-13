@@ -4,6 +4,7 @@
 //! can't reach it. Every command is spawned with an argument vector; nothing is built by
 //! interpolating strings into a local shell.
 
+pub mod archive;
 pub mod compose;
 pub mod database;
 mod error;

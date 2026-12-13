@@ -77,9 +77,29 @@ export interface ProjectService {
     app_name: string;
     compose: string;
     status: string;
+    backup_schedule: 'daily' | 'weekly' | 'off';
+    backup_keep: number;
     created_at: string;
     updated_at: string;
     server?: Server | null;
+}
+
+export interface BackupCopy {
+    destination: string;
+    status: 'queued' | 'running' | 'succeeded' | 'failed';
+    detail: string | null;
+}
+
+export interface Backup {
+    id: number;
+    trigger: 'schedule' | 'manual';
+    status: 'queued' | 'running' | 'succeeded' | 'failed';
+    size: string;
+    volumes: string[];
+    dumps: string[];
+    log: string | null;
+    created_at: string;
+    copies: BackupCopy[];
 }
 
 export interface Database {
@@ -104,7 +124,7 @@ export interface Database {
 export interface Deployment {
     id: number;
     service_id: number;
-    action: 'deploy' | 'stop' | 'remove';
+    action: 'deploy' | 'stop' | 'remove' | 'restore';
     status: 'queued' | 'running' | 'succeeded' | 'failed';
     log: string | null;
     created_at: string;

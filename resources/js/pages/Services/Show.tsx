@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
-import type { Container, Deployment, Project, ProjectService, Server, Volume, VolumeKind } from '@/types';
+import type { Backup, Container, Deployment, Project, ProjectService, Server, Volume, VolumeKind } from '@/types';
 
 interface DetectedDatabase {
     service: string;
@@ -39,9 +39,9 @@ interface ProxyChoice {
 }
 
 const volumeNote: Record<VolumeKind, string> = {
-    named: 'owned by this service, will be backed up',
-    external: 'shared, not owned by this service',
-    bind: 'host path, never backed up',
+    named: 'backed up',
+    external: 'shared with other services, not backed up',
+    bind: 'host path, not backed up',
 };
 
 export default function ServiceShow({
@@ -54,6 +54,9 @@ export default function ServiceShow({
     detected,
     variables,
     deployments,
+    backups,
+    destinations,
+    servers,
     domains,
     proxies,
     containers,
@@ -67,12 +70,16 @@ export default function ServiceShow({
     detected: DetectedDatabase[];
     variables: string[];
     deployments: Deployment[];
+    backups: Backup[];
+    destinations: number;
+    servers: Server[];
     domains: DomainRow[];
     proxies: ProxyChoice[];
     containers: { list: Container[]; error: string | null };
 }) {
-    const active = deployments.some((d) => d.status === 'queued' || d.status === 'running');
-    const { start, stop } = usePoll(1500, { only: ['service', 'deployments'] }, { autoStart: false });
+    const isActive = (status: string) => status === 'queued' || status === 'running';
+    const active = deployments.some((d) => isActive(d.status)) || backups.some((b) => isActive(b.status));
+    const { start, stop } = usePoll(1500, { only: ['service', 'deployments', 'backups'] }, { autoStart: false });
     const wasActive = useRef(active);
 
     useEffect(() => {
@@ -155,6 +162,15 @@ export default function ServiceShow({
                 ))}
             </section>
 
+            <Backups
+                service={service}
+                backups={backups}
+                destinations={destinations}
+                servers={servers}
+                hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
+                active={active}
+            />
+
             <section className="card space-y-2">
                 <h2 className="font-medium">Volumes</h2>
                 {stack.volumes.length === 0 && <p className="text-sm text-zinc-500">This service keeps no data.</p>}
@@ -165,7 +181,7 @@ export default function ServiceShow({
                             → {volume.service}:{volume.target}
                         </span>
                         <span
-                            className={`ml-auto text-xs ${volume.kind === 'bind' ? 'text-amber-300' : 'text-zinc-500'}`}
+                            className={`ml-auto text-xs ${volume.kind === 'named' ? 'text-zinc-500' : 'text-amber-300'}`}
                         >
                             {volumeNote[volume.kind]}
                         </span>
@@ -289,6 +305,158 @@ export default function ServiceShow({
                 )}
             </Form>
         </AppLayout>
+    );
+}
+
+function Backups({
+    service,
+    backups,
+    destinations,
+    servers,
+    hasVolumes,
+    active,
+}: {
+    service: ProjectService;
+    backups: Backup[];
+    destinations: number;
+    servers: Server[];
+    hasVolumes: boolean;
+    active: boolean;
+}) {
+    const blocked =
+        destinations === 0 ? 'Add an S3 destination first.' : !hasVolumes ? 'No named volumes to back up.' : null;
+
+    return (
+        <section className="card space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-medium">Backups</h2>
+                <button
+                    className="btn ml-auto"
+                    disabled={active || blocked !== null}
+                    title={blocked ?? undefined}
+                    onClick={() => router.post(`/services/${service.id}/backups`, {}, { preserveScroll: true })}
+                >
+                    Back up now
+                </button>
+            </div>
+            {destinations === 0 && (
+                <p className="text-sm text-amber-300">
+                    Backups need an S3 destination.{' '}
+                    <Link href="/s3" className="underline">
+                        Configure one
+                    </Link>{' '}
+                    to turn them on.
+                </p>
+            )}
+            {destinations === 1 && (
+                <p className="text-xs text-zinc-500">
+                    Only one destination: if it is lost, so are the backups. A second one gets a copy automatically.
+                </p>
+            )}
+
+            <Form
+                action={`/services/${service.id}/backup-schedule`}
+                method="put"
+                className="flex flex-wrap items-end gap-2"
+                options={{ preserveScroll: true }}
+            >
+                {({ errors, processing }) => (
+                    <>
+                        <label className="block">
+                            <span className="label">Schedule</span>
+                            <select name="schedule" className="input" defaultValue={service.backup_schedule}>
+                                <option value="daily">Daily</option>
+                                <option value="weekly">Weekly</option>
+                                <option value="off">Off</option>
+                            </select>
+                        </label>
+                        <label className="block w-28">
+                            <span className="label">Keep</span>
+                            <input
+                                name="keep"
+                                type="number"
+                                min={1}
+                                max={365}
+                                className="input"
+                                defaultValue={service.backup_keep}
+                            />
+                        </label>
+                        <button className="btn-ghost" disabled={processing}>
+                            Save
+                        </button>
+                        {(errors.schedule || errors.keep) && <p className="error">{errors.schedule ?? errors.keep}</p>}
+                        <p className="w-full text-xs text-zinc-500">
+                            Running containers stop while their volumes are copied, then start again; uploads happen
+                            after that. Older backups beyond the number kept are deleted from every destination.
+                        </p>
+                    </>
+                )}
+            </Form>
+
+            {backups.length === 0 && <p className="text-sm text-zinc-500">No backups yet.</p>}
+            {backups.map((backup) => (
+                <details key={backup.id} className="border-t border-zinc-800 pt-2 text-sm">
+                    <summary className="flex cursor-pointer flex-wrap items-center gap-3">
+                        <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
+                        <span className="text-zinc-300">{backup.created_at}</span>
+                        <span className="text-zinc-500">{backup.trigger}</span>
+                        <span className="text-zinc-500">{backup.size}</span>
+                        <span className="ml-auto flex gap-2 text-xs">
+                            {backup.copies.map((copy) => (
+                                <span
+                                    key={copy.destination}
+                                    title={copy.detail ?? undefined}
+                                    className={copy.status === 'failed' ? 'text-red-300' : 'text-zinc-400'}
+                                >
+                                    {copy.destination}: {copy.status}
+                                </span>
+                            ))}
+                        </span>
+                    </summary>
+                    <div className="mt-2 space-y-2">
+                        <p className="font-mono text-xs text-zinc-500">
+                            {[...backup.volumes, ...backup.dumps.map((d) => `dump: ${d}`)].join(', ')}
+                        </p>
+                        {backup.status === 'succeeded' && (
+                            <Form
+                                action={`/backups/${backup.id}/restores`}
+                                method="post"
+                                className="flex flex-wrap items-end gap-2"
+                                options={{ preserveScroll: true }}
+                                onBefore={() =>
+                                    window.confirm(
+                                        `Replace ${service.name}'s volumes with this backup? Its current data is overwritten.`,
+                                    )
+                                }
+                            >
+                                {({ processing }) => (
+                                    <>
+                                        <select
+                                            name="server"
+                                            className="input w-auto"
+                                            defaultValue={service.server_id?.toString() ?? 'local'}
+                                        >
+                                            <option value="local">This machine</option>
+                                            {servers.map((s) => (
+                                                <option key={s.id} value={s.id}>
+                                                    {s.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <button className="btn-ghost" disabled={processing || active}>
+                                            Restore here
+                                        </button>
+                                    </>
+                                )}
+                            </Form>
+                        )}
+                        <pre className="max-h-64 overflow-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-zinc-300">
+                            {backup.log ?? 'Waiting…'}
+                        </pre>
+                    </div>
+                </details>
+            ))}
+        </section>
     );
 }
 

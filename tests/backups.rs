@@ -1,0 +1,401 @@
+use app::models::{Backup, BackupCopy, Project, S3Destination, Server, Service, User};
+use app::support::backups;
+use app::support::s3::{Bucket, PART_SIZE};
+use laravel::http::Method;
+use laravel::http::client::{self, Request};
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql', '/srv/certs:/certs']\nvolumes:\n  data:\n";
+const NO_VOLUMES: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.27\n";
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+async fn service(compose: &str, status: &str) -> laravel::Result<Service> {
+    let project = create!(Project { name: "Lab" }).await?;
+
+    create!(Service {
+        project: &project,
+        server_id: None,
+        name: "Wiki",
+        app_name: Service::app_name_for("Wiki"),
+        compose,
+        status,
+    })
+    .await
+}
+
+async fn destination(name: &str, endpoint: &str, priority: i64) -> laravel::Result<S3Destination> {
+    create!(S3Destination {
+        name,
+        endpoint,
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK123",
+        secret_key: "secret",
+        path_style: true,
+        priority,
+    })
+    .await
+}
+
+async fn finished_backup(service: &Service, status: &str) -> laravel::Result<Backup> {
+    let mut backup = backups::create(service, "schedule").await?;
+    update!(backup {
+        status,
+        volumes: Some("wiki-abc123_data".to_owned()),
+        dumps: Some("main.sql".to_owned()),
+    })
+    .await?;
+
+    Ok(backup)
+}
+
+#[laravel::test]
+async fn backing_up_needs_an_s3_destination(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service(COMPOSE, "running").await?;
+
+    app.post(format!("/services/{}/backups", service.id))
+        .with_cookies_from(&session)
+        .from(&format!("/services/{}", service.id))
+        .await
+        .assert_redirect();
+
+    app.assert_database_count("backups", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_gets_one_copy_per_destination_in_priority_order(_app: Application) -> laravel::Result<()> {
+    let service = service(COMPOSE, "running").await?;
+    let slow = destination("remote", "https://s3.example.com", 5).await?;
+    let local = destination("local", "http://10.213.7.2:3900", 0).await?;
+
+    let backup = backups::create(&service, "manual").await?;
+
+    assert!(backup.prefix.starts_with(&format!("rizzy-hub/{}/", service.app_name)));
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::backup_id.eq(backup.id))
+        .order_by(BackupCopy::id.asc())
+        .get()
+        .await?;
+    let order: Vec<u64> = copies.iter().map(|c| c.s3_destination_id).collect();
+    assert_eq!(order, vec![local.id, slow.id]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_running_services_with_volumes_and_no_recent_backup_are_due(app: Application) -> laravel::Result<()> {
+    let due = service(COMPOSE, "running").await?;
+    let mut off = service(COMPOSE, "running").await?;
+    update!(off { backup_schedule: "off" }).await?;
+    service(NO_VOLUMES, "running").await?;
+    service(COMPOSE, "stopped").await?;
+
+    let ids: Vec<u64> = backups::due().await?.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![due.id]);
+
+    finished_backup(&due, "failed").await?;
+    assert!(backups::due().await?.is_empty());
+
+    app.travel(25.hours());
+    assert_eq!(backups::due().await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn old_backups_are_deleted_from_every_destination(_app: Application) -> laravel::Result<()> {
+    let http = client::fake();
+    let mut service = service(COMPOSE, "running").await?;
+    update!(service { backup_keep: 2 }).await?;
+    destination("local", "http://10.213.7.2:3900", 0).await?;
+    destination("remote", "https://s3.example.com", 1).await?;
+
+    let oldest = finished_backup(&service, "succeeded").await?;
+    let failed = finished_backup(&service, "failed").await?;
+    let kept = [
+        finished_backup(&service, "succeeded").await?,
+        finished_backup(&service, "succeeded").await?,
+    ];
+
+    backups::prune(&service).await?;
+
+    let left: Vec<u64> = Backup::query().get().await?.iter().map(|b| b.id).collect();
+    assert_eq!(left, vec![kept[0].id, kept[1].id]);
+    for host in ["10.213.7.2:3900", "s3.example.com"] {
+        for key in [oldest.key("wiki-abc123_data"), oldest.dump_key("main.sql")] {
+            http.assert_sent(|request| {
+                request.method() == Method::DELETE && request.url().contains(host) && request.url().contains(&key)
+            });
+        }
+    }
+    assert!(failed.id < kept[0].id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unreachable_destination_keeps_the_backup_for_the_next_prune(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("s3.example.com/*", client::failed_connection());
+    let mut service = service(COMPOSE, "running").await?;
+    update!(service { backup_keep: 1 }).await?;
+    destination("remote", "https://s3.example.com", 0).await?;
+
+    let old = finished_backup(&service, "succeeded").await?;
+    finished_backup(&service, "succeeded").await?;
+
+    backups::prune(&service).await?;
+
+    assert!(Backup::find(old.id).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn large_archives_are_uploaded_in_parts(_app: Application) -> laravel::Result<()> {
+    let http = client::fake().with("10.213.7.2:3900/*", |request: &Request| {
+        let url = request.url();
+        if *request.method() == Method::POST && url.contains("uploads") {
+            client::response().body(
+                "<InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>backups</Bucket><Key>a</Key><UploadId>up-1</UploadId></InitiateMultipartUploadResult>",
+            )
+        } else if *request.method() == Method::PUT {
+            client::response().header("etag", "\"part\"")
+        } else {
+            client::response().body("<CompleteMultipartUploadResult><ETag>\"all\"</ETag></CompleteMultipartUploadResult>")
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("rizzy-upload-{}", std::process::id()));
+    tokio::fs::create_dir_all(&dir).await?;
+    let path = dir.join("big.tar.gz");
+    tokio::fs::write(&path, vec![1u8; PART_SIZE + 10]).await?;
+
+    let bucket = Bucket::new("http://10.213.7.2:3900", true, "backups", "garage", "GK1", "secret").unwrap();
+    let size = bucket.upload("a", &path).await.unwrap();
+    tokio::fs::remove_dir_all(&dir).await?;
+
+    assert_eq!(size, PART_SIZE as u64 + 10);
+    let parts = http
+        .sent()
+        .iter()
+        .filter(|request| *request.method() == Method::PUT)
+        .map(|request| request.body().len())
+        .collect::<Vec<_>>();
+    assert_eq!(parts, vec![PART_SIZE, 10]);
+    http.assert_sent(|request| {
+        *request.method() == Method::POST
+            && request.url().contains("uploadId=up-1")
+            && String::from_utf8_lossy(request.body()).contains("<PartNumber>2</PartNumber>")
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_schedule_can_be_changed_or_turned_off(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service(COMPOSE, "running").await?;
+    let path = format!("/services/{}", service.id);
+
+    app.put(format!("{path}/backup-schedule"))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("schedule", "weekly"), ("keep", "14")])
+        .await
+        .assert_redirect_to(&path);
+
+    let saved = Service::find_or_fail(service.id).await?;
+    assert_eq!(saved.backup_schedule, "weekly");
+    assert_eq!(saved.backup_keep, 14);
+
+    app.put(format!("{path}/backup-schedule"))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("schedule", "hourly"), ("keep", "0")])
+        .await
+        .assert_redirect_back_with_errors(&["schedule", "keep"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unfinished_backup_is_not_restored(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service(COMPOSE, "running").await?;
+    let backup = finished_backup(&service, "failed").await?;
+
+    app.post(format!("/backups/{}/restores", backup.id))
+        .with_cookies_from(&session)
+        .from(&format!("/services/{}", service.id))
+        .form([("server", "local")])
+        .await
+        .assert_redirect();
+
+    app.assert_database_count("deployments", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_service_page_lists_backups_and_the_server_page_offers_a_restore(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let server = create!(Server {
+        name: "oracle",
+        host: "203.0.113.9",
+        username: "podman",
+        public_key: "ssh-ed25519 AAAA rizzy-hub",
+    })
+    .await?;
+    let mut service = service(COMPOSE, "running").await?;
+    update!(service {
+        server_id: Some(server.id)
+    })
+    .await?;
+    destination("local", "http://10.213.7.2:3900", 0).await?;
+    finished_backup(&service, "succeeded").await?;
+
+    app.get(format!("/services/{}", service.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Services/Show")
+        .has_count("backups", 1)
+        .equals("destinations", 1)
+        .equals("backups.0.copies.0.destination", "local");
+
+    app.get(format!("/servers/{}", server.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("restorable", json!(["Wiki"]));
+
+    Ok(())
+}
+
+/// A whole backup and restore against a real S3 server and the local `podman`. Set
+/// `RIZZY_E2E_S3="http://127.0.0.1:3900 <access key> <secret key>"` (a bucket named `backups`)
+/// and run `cargo test --test backups -- --ignored`.
+#[laravel::test]
+#[ignore = "needs Podman and a real S3 server"]
+async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> laravel::Result<()> {
+    let settings = std::env::var("RIZZY_E2E_S3").expect("RIZZY_E2E_S3 is set");
+    let [endpoint, access_key, secret_key]: [&str; 3] =
+        settings.split_whitespace().collect::<Vec<_>>().try_into().unwrap();
+    create!(S3Destination {
+        name: "garage",
+        endpoint,
+        region: "garage",
+        bucket: "backups",
+        access_key,
+        secret_key,
+        path_style: true,
+    })
+    .await?;
+    let compose = "services:\n  app:\n    image: docker.io/library/alpine:3\n    command: ['sleep', '600']\n    volumes: ['data:/data']\nvolumes:\n  data:\n";
+    let service = service(compose, "running").await?;
+    let podman = hub_ops::Podman::local();
+    let stack = service.stack().unwrap();
+    let container = stack.container_name("app");
+    // Pulls are skipped: a registry's rate limit isn't what this test is about...
+    for step in stack.deploy_steps(&[]).iter().filter(|s| !s.title.starts_with("Pull")) {
+        podman.step(step).await.unwrap();
+    }
+    let exec = |script: &'static str| {
+        let step = hub_ops::Step {
+            title: script.into(),
+            args: ["exec", &container, "sh", "-c", script].map(String::from).to_vec(),
+            timeout: std::time::Duration::from_secs(120),
+            may_fail: false,
+        };
+        let podman = podman.clone();
+        async move { podman.step(&step).await.unwrap() }
+    };
+    exec("head -c 40000000 /dev/urandom > /data/big && echo original > /data/note").await;
+    let checksum = exec("md5sum /data/big").await;
+    let hub = app::config::hub::Hub {
+        data_dir: std::env::temp_dir().join("rizzy-e2e").display().to_string(),
+        ..app.config().section::<app::config::hub::Hub>().clone()
+    };
+
+    let backup = backups::create(&service, "manual").await?;
+    backups::run(backup.id, hub.clone()).await?;
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(backup.status, "succeeded", "{:?}", backup.log);
+    assert!(backup.size_bytes > 40_000_000);
+
+    exec("echo changed > /data/note && rm /data/big").await;
+    let deployment = backups::restore(&backup, None, hub).await?;
+    for _ in 0..240 {
+        let restored = app::models::Deployment::find_or_fail(deployment.id).await?;
+        assert_ne!(restored.status, "failed", "{:?}", restored.log);
+        if restored.status == "succeeded" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    // The redeploy that follows a restore pulls the image, so read the volume directly...
+    let volume = format!("{}:/data", stack.backed_up_volumes()[0]);
+    let read = |script: &'static str| {
+        let step = hub_ops::Step {
+            title: script.into(),
+            args: [
+                "run",
+                "--rm",
+                "--pull",
+                "never",
+                "-v",
+                &volume,
+                "docker.io/library/alpine:3",
+                "sh",
+                "-c",
+                script,
+            ]
+            .map(String::from)
+            .to_vec(),
+            timeout: std::time::Duration::from_secs(120),
+            may_fail: false,
+        };
+        let podman = podman.clone();
+        async move { podman.step(&step).await.unwrap() }
+    };
+    assert_eq!(read("cat /data/note").await.trim(), "original");
+    assert_eq!(
+        read("md5sum /data/big").await.split_whitespace().next(),
+        checksum.split_whitespace().next()
+    );
+
+    for step in hub_ops::compose::remove_steps(
+        &service.app_name,
+        std::slice::from_ref(&container),
+        &stack.backed_up_volumes(),
+    ) {
+        let _ = podman.step(&step).await;
+    }
+
+    Ok(())
+}

@@ -1,3 +1,4 @@
+mod backup;
 mod bookmark;
 mod database;
 mod deployment;
@@ -13,6 +14,7 @@ mod service;
 mod service_domain;
 mod user;
 
+pub use backup::{Backup, BackupCopy};
 pub use bookmark::Bookmark;
 pub use database::{Database, Endpoint};
 pub use deployment::Deployment;

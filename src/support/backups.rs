@@ -1,0 +1,558 @@
+//! Backups and restores of a service's volumes.
+//!
+//! A backup stops the service's running containers, exports each volume it owns into a gzipped
+//! archive on the hub's disk, starts the containers again, and only then uploads the archives
+//! to every S3 destination in priority order. The service is down for the copy, never for a
+//! slow upload. Databases adopted from the service's Compose file are also dumped first, while
+//! they still run, so a backup holds an engine-level copy next to the raw volume. Background work like deploys: a backup cut short by a restart is simply retried
+//! by the next scheduled run.
+
+use std::path::{Path, PathBuf};
+
+use hub_ops::{Action as ContainerAction, Podman};
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::task;
+
+use crate::config::hub::Hub;
+use crate::models::{Backup, BackupCopy, Database, Deployment, S3Destination, Server, Service};
+use crate::support::deploys::{self, tail};
+
+pub async fn has_destinations() -> laravel::Result<bool> {
+    S3Destination::query().exists().await
+}
+
+pub async fn busy(service: &Service) -> laravel::Result<bool> {
+    let backing_up = Backup::query()
+        .filter(Backup::service_id.eq(service.id))
+        .filter(Backup::status.is_in(["queued", "running"]))
+        .exists()
+        .await?;
+
+    Ok(backing_up || deploys::busy(service).await?)
+}
+
+/// The services whose schedule says a backup is due: running, owning at least one volume, and
+/// without a backup attempt inside the schedule's interval. A failed attempt counts, so a broken
+/// backup is retried on the next interval rather than every few minutes.
+pub async fn due() -> laravel::Result<Vec<Service>> {
+    let mut due = Vec::new();
+
+    for service in Service::query().filter(Service::status.eq("running")).get().await? {
+        let Some(hours) = interval_hours(&service.backup_schedule) else {
+            continue;
+        };
+        if service
+            .stack()
+            .map(|s| s.backed_up_volumes().is_empty())
+            .unwrap_or(true)
+        {
+            continue;
+        }
+
+        let since = laravel::now().timestamp() - hours.hours();
+        let recent = Backup::query()
+            .filter(Backup::service_id.eq(service.id))
+            .filter(Backup::created_at.gt(since))
+            .exists()
+            .await?;
+        if !recent {
+            due.push(service);
+        }
+    }
+
+    Ok(due)
+}
+
+pub fn interval_hours(schedule: &str) -> Option<i64> {
+    match schedule {
+        "daily" => Some(24),
+        "weekly" => Some(24 * 7),
+        _ => None,
+    }
+}
+
+/// Records a backup with one pending copy per destination, in priority order.
+pub async fn create(service: &Service, trigger: &str) -> laravel::Result<Backup> {
+    let prefix = format!(
+        "rizzy-hub/{}/{}-{}",
+        service.app_name,
+        laravel::now().format("%Y%m%d-%H%M%S"),
+        laravel::str::random(4).to_ascii_lowercase()
+    );
+    let backup = create!(Backup {
+        service: service,
+        trigger,
+        status: "queued",
+        prefix,
+    })
+    .await?;
+
+    for destination in S3Destination::by_priority().await? {
+        create!(BackupCopy {
+            backup: &backup,
+            s3_destination: &destination,
+            status: "queued",
+        })
+        .await?;
+    }
+
+    Ok(backup)
+}
+
+/// Records a backup and runs it without waiting for it.
+pub async fn start(service: &Service, trigger: &str, hub: Hub) -> laravel::Result<Backup> {
+    let backup = create(service, trigger).await?;
+    let id = backup.id;
+    task::background(async move { run(id, hub).await })?;
+
+    Ok(backup)
+}
+
+pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
+    let mut backup = Backup::find_or_fail(id).await?;
+    let service = Service::find_or_fail(backup.service_id).await?;
+    update!(backup { status: "running" }).await?;
+
+    let workdir = hub.data_dir().join("backups").join(id.to_string());
+    let mut log = String::new();
+    let outcome = archive_and_upload(&service, &hub, &mut backup, &workdir, &mut log).await;
+    let _ = tokio::fs::remove_dir_all(&workdir).await;
+
+    let status = match outcome {
+        Ok(()) => "succeeded",
+        Err(error) => {
+            log.push_str(&format!("\n✗ {error}\n"));
+            "failed"
+        }
+    };
+    update!(backup {
+        status,
+        log: Some(tail(&log)),
+        finished_at: laravel::now(),
+    })
+    .await?;
+
+    if status == "succeeded" {
+        prune(&service).await?;
+    }
+
+    Ok(())
+}
+
+async fn archive_and_upload(
+    service: &Service,
+    hub: &Hub,
+    backup: &mut Backup,
+    workdir: &Path,
+    log: &mut String,
+) -> Result<(), String> {
+    let volumes = service.stack().map_err(|e| e.to_string())?.backed_up_volumes();
+    if volumes.is_empty() {
+        return Err("The Compose file declares no named volumes, so there is nothing to back up.".into());
+    }
+
+    tokio::fs::create_dir_all(workdir.join("dumps"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let (dumps, dumped) = dump_databases(service, hub, workdir, log).await?;
+    let podman = deploys::podman(service, hub).await.map_err(|e| e.to_string())?;
+    let size = archive(&podman, service, &volumes, workdir, log).await?;
+
+    update!(backup {
+        volumes: Some(volumes.join("\n")),
+        dumps: Some(dumps.join("\n")).filter(|d| !d.is_empty()),
+        size_bytes: (size + dumped) as i64,
+        log: Some(tail(log)),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    upload(backup, workdir, log).await
+}
+
+/// Dumps every database the hub adopted from this service's Compose file, while it still runs.
+/// Its volume is archived as well: a stopped container's files are consistent and restore as is,
+/// while the dump survives an engine upgrade and can be loaded anywhere.
+async fn dump_databases(
+    service: &Service,
+    hub: &Hub,
+    workdir: &Path,
+    log: &mut String,
+) -> Result<(Vec<String>, u64), String> {
+    let databases = Database::query()
+        .filter(Database::service_id.eq(service.id))
+        .get()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    let mut total = 0;
+
+    for database in databases {
+        let file = format!("{}.{}", database.name, database.kind().dump_extension());
+        log.push_str(&format!("▸ Dump {} ({})\n", database.name, database.kind().label()));
+        total += database
+            .dump(hub, &workdir.join("dumps").join(&file))
+            .await
+            .map_err(|e| e.to_string())?;
+        files.push(file);
+    }
+
+    Ok((files, total))
+}
+
+/// Stops what runs, exports every volume, and starts the same containers again whatever happened.
+async fn archive(
+    podman: &Podman,
+    service: &Service,
+    volumes: &[String],
+    workdir: &Path,
+    log: &mut String,
+) -> Result<u64, String> {
+    let running: Vec<String> = podman
+        .stack_containers(&service.app_name)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|c| c.is_running())
+        .map(|c| c.name)
+        .collect();
+
+    for name in &running {
+        log.push_str(&format!("▸ Stop {name}\n"));
+        podman
+            .act(name, ContainerAction::Stop)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mut exported = Ok(0);
+    for volume in volumes {
+        log.push_str(&format!("▸ Archive {volume}\n"));
+        match podman.export_volume(volume, &archive_path(workdir, volume)).await {
+            Ok(size) => {
+                log.push_str(&format!("  {}\n", human_size(size)));
+                exported = exported.map(|total| total + size);
+            }
+            Err(error) => {
+                exported = Err(error.to_string());
+                break;
+            }
+        }
+    }
+
+    for name in running.iter().rev() {
+        log.push_str(&format!("▸ Start {name}\n"));
+        if let Err(error) = podman.act(name, ContainerAction::Start).await {
+            log.push_str(&format!("  ! {error}\n"));
+        }
+    }
+
+    exported
+}
+
+/// Every destination gets its copy, one after the other, fastest-priority first. The backup
+/// stands when at least one destination holds every archive.
+async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<(), String> {
+    let copies = copies_in_order(backup.id).await.map_err(|e| e.to_string())?;
+    if copies.is_empty() {
+        return Err("No S3 destination is configured.".into());
+    }
+
+    let mut stored = 0;
+    for (mut copy, destination) in copies {
+        log.push_str(&format!("▸ Upload to {}\n", destination.name));
+        update!(copy { status: "running" }).await.map_err(|e| e.to_string())?;
+
+        let result = upload_to(&destination, backup, workdir).await;
+        let (status, detail) = match &result {
+            Ok(()) => {
+                stored += 1;
+                ("succeeded", None)
+            }
+            Err(error) => {
+                log.push_str(&format!("  ! {error}\n"));
+                ("failed", Some(error.clone()))
+            }
+        };
+        update!(copy {
+            status,
+            detail,
+            finished_at: laravel::now(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    if stored == 0 {
+        return Err("No destination accepted the backup.".into());
+    }
+
+    Ok(())
+}
+
+async fn upload_to(destination: &S3Destination, backup: &Backup, workdir: &Path) -> Result<(), String> {
+    let bucket = destination.client().map_err(|e| e.to_string())?;
+
+    for volume in backup.volume_names() {
+        bucket
+            .upload(&backup.key(volume), &archive_path(workdir, volume))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    for file in backup.dump_names() {
+        bucket
+            .upload(&backup.dump_key(file), &workdir.join("dumps").join(file))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
+}
+
+async fn copies_in_order(backup_id: u64) -> laravel::Result<Vec<(BackupCopy, S3Destination)>> {
+    let mut copies = Vec::new();
+
+    for destination in S3Destination::by_priority().await? {
+        let copy = BackupCopy::query()
+            .filter(BackupCopy::backup_id.eq(backup_id))
+            .filter(BackupCopy::s3_destination_id.eq(destination.id))
+            .first()
+            .await?;
+        if let Some(copy) = copy {
+            copies.push((copy, destination));
+        }
+    }
+
+    Ok(copies)
+}
+
+/// Keeps the service's newest `backup_keep` good backups and deletes every finished one older
+/// than those, from every destination.
+pub async fn prune(service: &Service) -> laravel::Result<()> {
+    let keep = service.backup_keep.max(1) as usize;
+    let good = Backup::query()
+        .filter(Backup::service_id.eq(service.id))
+        .filter(Backup::status.eq("succeeded"))
+        .order_by(Backup::id.desc())
+        .get()
+        .await?;
+    let Some(oldest_kept) = good.get(keep - 1) else {
+        return Ok(());
+    };
+
+    let expired = Backup::query()
+        .filter(Backup::service_id.eq(service.id))
+        .filter(Backup::id.lt(oldest_kept.id))
+        .filter(Backup::status.is_in(["succeeded", "failed"]))
+        .get()
+        .await?;
+
+    for backup in expired {
+        if delete_objects(&backup).await {
+            backup.delete().await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Deletes the backup's archives everywhere they might be. A destination that can't be reached
+/// keeps the row, so the next prune tries again.
+async fn delete_objects(backup: &Backup) -> bool {
+    let Ok(copies) = copies_in_order(backup.id).await else {
+        return false;
+    };
+    let mut all_gone = true;
+
+    for (_, destination) in copies {
+        let Ok(bucket) = destination.client() else {
+            all_gone = false;
+            continue;
+        };
+        let keys = backup
+            .volume_names()
+            .into_iter()
+            .map(|v| backup.key(v))
+            .chain(backup.dump_names().into_iter().map(|f| backup.dump_key(f)));
+        for key in keys {
+            if bucket.delete(&key).await.is_err() {
+                all_gone = false;
+            }
+        }
+    }
+
+    all_gone
+}
+
+/// Restores a backup onto `server` (None = the hub's own machine) and deploys the service there.
+/// Restoring onto another server moves the service; whatever still runs on the old one stays.
+pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> laravel::Result<Deployment> {
+    let service = Service::find_or_fail(backup.service_id).await?;
+    let deployment = create!(Deployment {
+        service: &service,
+        action: "restore",
+        status: "queued",
+    })
+    .await?;
+
+    let (deployment_id, backup_id, server_id) = (deployment.id, backup.id, server.map(|s| s.id));
+    task::background(async move { run_restore(deployment_id, backup_id, server_id, hub).await })?;
+
+    Ok(deployment)
+}
+
+async fn run_restore(deployment_id: u64, backup_id: u64, server_id: Option<u64>, hub: Hub) -> laravel::Result<()> {
+    let mut deployment = Deployment::find_or_fail(deployment_id).await?;
+    let backup = Backup::find_or_fail(backup_id).await?;
+    let mut service = Service::find_or_fail(backup.service_id).await?;
+    update!(deployment { status: "running" }).await?;
+
+    if service.server_id != server_id {
+        update!(service { server_id }).await?;
+    }
+
+    let workdir = hub.data_dir().join("restores").join(deployment_id.to_string());
+    let mut log = String::new();
+    let outcome = download_and_import(&service, &backup, &hub, &workdir, &mut log).await;
+    let _ = tokio::fs::remove_dir_all(&workdir).await;
+
+    let status = match &outcome {
+        Ok(()) => "succeeded",
+        Err(error) => {
+            log.push_str(&format!("\n✗ {error}\n"));
+            "failed"
+        }
+    };
+    update!(deployment {
+        status,
+        log: Some(tail(&log)),
+        finished_at: laravel::now(),
+    })
+    .await?;
+
+    if outcome.is_ok() {
+        deploys::start(&service, deploys::Action::Deploy, hub).await?;
+    } else {
+        update!(service { status: "failed" }).await?;
+    }
+
+    Ok(())
+}
+
+async fn download_and_import(
+    service: &Service,
+    backup: &Backup,
+    hub: &Hub,
+    workdir: &Path,
+    log: &mut String,
+) -> Result<(), String> {
+    let volumes: Vec<String> = backup.volume_names().into_iter().map(str::to_owned).collect();
+    tokio::fs::create_dir_all(workdir).await.map_err(|e| e.to_string())?;
+
+    // Everything is downloaded before anything is touched, so a dead destination leaves the
+    // service as it was...
+    download(backup, &volumes, workdir, log).await?;
+
+    let podman = deploys::podman(service, hub).await.map_err(|e| e.to_string())?;
+    let containers = podman
+        .stack_containers(&service.app_name)
+        .await
+        .map_err(|e| e.to_string())?;
+    for container in containers {
+        log.push_str(&format!("▸ Remove {}\n", container.name));
+        podman
+            .act(&container.name, ContainerAction::Remove)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    for volume in &volumes {
+        log.push_str(&format!("▸ Restore {volume}\n"));
+        podman
+            .import_volume(volume, &service.app_name, &archive_path(workdir, volume))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    log.push_str("▸ Deploying with the restored volumes\n");
+    Ok(())
+}
+
+/// Takes the archives from the first destination, by priority, that holds them all.
+async fn download(backup: &Backup, volumes: &[String], workdir: &Path, log: &mut String) -> Result<(), String> {
+    for (copy, destination) in copies_in_order(backup.id).await.map_err(|e| e.to_string())? {
+        if copy.status != "succeeded" {
+            continue;
+        }
+        log.push_str(&format!("▸ Download from {}\n", destination.name));
+
+        match download_from(&destination, backup, volumes, workdir).await {
+            Ok(size) => {
+                log.push_str(&format!("  {}\n", human_size(size)));
+                return Ok(());
+            }
+            Err(error) => log.push_str(&format!("  ! {error}\n")),
+        }
+    }
+
+    Err("No destination could provide this backup.".into())
+}
+
+async fn download_from(
+    destination: &S3Destination,
+    backup: &Backup,
+    volumes: &[String],
+    workdir: &Path,
+) -> Result<u64, String> {
+    let bucket = destination.client().map_err(|e| e.to_string())?;
+    let mut total = 0;
+
+    for volume in volumes {
+        total += bucket
+            .download(&backup.key(volume), &archive_path(workdir, volume))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(total)
+}
+
+/// Restores the newest good backup of every service on `server`, for a machine that was
+/// replaced: the server row keeps its WireGuard address and only its real address changed.
+pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize> {
+    let services = Service::query().filter(Service::server_id.eq(server.id)).get().await?;
+    let mut started = 0;
+
+    for service in services {
+        if busy(&service).await? {
+            continue;
+        }
+        if let Some(backup) = Backup::latest_restorable(service.id).await? {
+            restore(&backup, Some(server), hub.clone()).await?;
+            started += 1;
+        }
+    }
+
+    Ok(started)
+}
+
+fn archive_path(workdir: &Path, volume: &str) -> PathBuf {
+    workdir.join(format!("{volume}.tar.gz"))
+}
+
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}

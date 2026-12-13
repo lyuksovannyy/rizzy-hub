@@ -3,12 +3,12 @@ use laravel::http::MiddlewareGroup;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_containers, agents, bookmarks, container_actions, container_logs, containers, database_deployments,
-    database_dumps, databases, dns_providers, dns_records, domains, first_run, home, network_syncs, panels,
-    passkey_unlocks, passkeys, projects, proxies, proxy_syncs, s3_destination_checks, s3_destination_priorities,
-    s3_destinations, s3_installs, server_checks, server_gateways, server_setups, server_wireguards, servers,
-    service_databases, service_deployments, service_domains, service_stops, services, sessions, settings, totp,
-    unlocks, zones,
+    accounts, agent_containers, agents, backup_restores, bookmarks, container_actions, container_logs, containers,
+    database_deployments, database_dumps, databases, dns_providers, dns_records, domains, first_run, home,
+    network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_syncs, s3_destination_checks,
+    s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_restores,
+    server_setups, server_wireguards, servers, service_backup_schedules, service_backups, service_databases,
+    service_deployments, service_domains, service_stops, services, sessions, settings, totp, unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -65,6 +65,9 @@ fn full_access(route: &mut Router) {
     route.delete("/services/{service}", services::destroy);
     route.post("/services/{service}/deployments", service_deployments::store);
     route.post("/services/{service}/stops", service_stops::store);
+    route.post("/services/{service}/backups", service_backups::store);
+    route.put("/services/{service}/backup-schedule", service_backup_schedules::update);
+    route.post("/backups/{backup}/restores", backup_restores::store);
     route.post("/services/{service}/domains", service_domains::store);
     route.delete("/service-domains/{service_domain}", service_domains::destroy);
     route.post("/services/{service}/databases", service_databases::store);
@@ -82,6 +85,7 @@ fn full_access(route: &mut Router) {
     route.post("/servers/{server}/checks", server_checks::store);
     route.post("/servers/{server}/setups", server_setups::store);
     route.post("/servers/{server}/s3", s3_installs::store);
+    route.post("/servers/{server}/restores", server_restores::store);
     route.post("/servers/{server}/proxy", proxies::store);
     route.delete("/proxies/{proxy}", proxies::destroy);
     route.post("/proxies/{proxy}/syncs", proxy_syncs::store);
