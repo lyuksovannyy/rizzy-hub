@@ -48,37 +48,38 @@ export default function ServersIndex({
 
                     {servers.length === 0 && <p className="text-sm text-fg-subtle">No remote servers yet.</p>}
                     {servers.map((server) => (
-                        <Link
-                            key={server.uuid}
-                            href={`/servers/${server.uuid}`}
-                            className="card flex items-center gap-3 hover:border-accent/50"
-                        >
-                            <span
-                                className={`h-2 w-2 rounded-full ${
-                                    server.status === 'ready'
-                                        ? 'bg-success'
-                                        : server.status === 'unreachable'
-                                          ? 'bg-danger'
-                                          : 'bg-warning'
-                                }`}
-                            />
-                            <span className="font-medium">{server.name}</span>
-                            <span className="font-mono text-sm text-accent">{server.wg_address}</span>
-                            <span className="text-sm text-fg-subtle">
-                                {server.username}@{server.host}:{server.port}
-                            </span>
-                            {server.local && (
-                                <span className="rounded border border-line-strong px-1.5 text-xs text-fg">
-                                    this machine
+                        <div key={server.uuid} className="card flex items-center gap-3 hover:border-accent/50">
+                            <Link href={`/servers/${server.uuid}`} className="flex flex-1 items-center gap-3">
+                                <span
+                                    className={`h-2 w-2 rounded-full ${
+                                        server.status === 'ready'
+                                            ? 'bg-success'
+                                            : server.status === 'unreachable'
+                                              ? 'bg-danger'
+                                              : 'bg-warning'
+                                    }`}
+                                />
+                                <span className="font-medium">{server.name}</span>
+                                <span className="font-mono text-sm text-accent">{server.wg_address}</span>
+                                <span className="text-sm text-fg-subtle">
+                                    {server.username}@{server.host}:{server.port}
                                 </span>
-                            )}
-                            {server.wg_gateway && (
-                                <span className="rounded border border-accent/50 px-1.5 text-xs text-accent">
-                                    gateway
-                                </span>
-                            )}
-                            <span className="ml-auto text-xs text-fg-subtle">{server.status}</span>
-                        </Link>
+                                {server.local && (
+                                    <span className="rounded border border-line-strong px-1.5 text-xs text-fg">
+                                        this machine
+                                    </span>
+                                )}
+                                {server.wg_gateway && (
+                                    <span className="rounded border border-accent/50 px-1.5 text-xs text-accent">
+                                        gateway
+                                    </span>
+                                )}
+                                <span className="ml-auto text-xs text-fg-subtle">{server.status}</span>
+                            </Link>
+                            <Link href={`/servers/${server.uuid}/terminal`} className="btn-ghost text-xs">
+                                Terminal
+                            </Link>
+                        </div>
                     ))}
                 </div>
 

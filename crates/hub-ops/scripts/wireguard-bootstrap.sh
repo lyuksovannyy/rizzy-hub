@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rizzy Hub WireGuard bootstrap. Run once as root:
 #     sudo sh wireguard-bootstrap.sh <ssh user>
-# It installs wireguard-tools, the rizzy-wg helper below, and one sudoers rule that lets
+# It installs wireguard-tools, tmux (for the hub's web terminal), the rizzy-wg helper below, and one sudoers rule that lets
 # <ssh user> run that helper and nothing else as root. Running it again changes nothing new.
 set -eu
 
@@ -14,6 +14,7 @@ command -v systemctl >/dev/null 2>&1 || { echo "wireguard: systemd is required" 
 packages=""
 command -v wg-quick >/dev/null 2>&1 || packages="wireguard-tools"
 command -v visudo >/dev/null 2>&1 || packages="$packages sudo"
+command -v tmux >/dev/null 2>&1 || packages="$packages tmux"
 if [ -n "$packages" ]; then
     . /etc/os-release
     case "${ID:-} ${ID_LIKE:-}" in

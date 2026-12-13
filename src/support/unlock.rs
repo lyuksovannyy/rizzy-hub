@@ -2,8 +2,12 @@
 //! that ends after an idle period, at a hard cap, on Lock, or when the browser drops the
 //! session-only unlock cookie.
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
 use laravel::cookie::Cookie;
 use laravel::prelude::*;
+use tokio::sync::watch;
 
 use crate::config::hub::Hub;
 
@@ -13,6 +17,40 @@ const STARTED: &str = "unlock.started";
 const UNTIL: &str = "unlock.until";
 const NONCE: &str = "unlock.nonce";
 const INTENDED: &str = "unlock.intended";
+
+/// Unlocks with a long-lived connection open, such as the web terminal, keyed by nonce. A
+/// connection can't write the session, so its activity lives here and counts as use...
+static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Mutex::default);
+
+struct Live {
+    active_at: i64,
+    locked: watch::Sender<bool>,
+}
+
+/// A long-lived connection's hold on the unlock it was opened under.
+pub struct Lease {
+    nonce: String,
+    started: i64,
+    idle_secs: i64,
+    max_secs: i64,
+    pub locked: watch::Receiver<bool>,
+}
+
+impl Lease {
+    pub fn record_activity(&self) {
+        if let Some(live) = live().get_mut(&self.nonce) {
+            live.active_at = wall_secs();
+        }
+    }
+
+    /// Idle or past the hard cap, the same rules a page request gets.
+    pub fn is_expired(&self) -> bool {
+        let now = wall_secs();
+        let active_at = live().get(&self.nonce).map_or(0, |live| live.active_at);
+
+        now >= active_at + self.idle_secs || now >= self.started + self.max_secs
+    }
+}
 
 /// Starts full access and returns the session-only cookie that must come back with every
 /// privileged request.
@@ -34,6 +72,7 @@ pub fn active_until(session: &Session, cookie: Option<&str>, hub: &Hub) -> Optio
     let started: i64 = session.get(STARTED)?;
     let until: i64 = session.get(UNTIL)?;
 
+    let until = live_until(&nonce, hub).map_or(until, |live_until| until.max(live_until));
     let cookie_matches = cookie.is_some_and(|value| value == nonce);
     let alive = now < until && now < started + hub.unlock_max_hours * 3600;
 
@@ -48,9 +87,41 @@ pub fn touch(session: &Session, hub: &Hub) {
 
     let until = (now_secs() + hub.unlock_idle_minutes * 60).min(started + hub.unlock_max_hours * 3600);
     session.put(UNTIL, until);
+
+    if let Some(nonce) = session.get::<String>(NONCE)
+        && let Some(live) = live().get_mut(&nonce)
+    {
+        live.active_at = now_secs();
+    }
+}
+
+/// Registers a long-lived connection under this session's unlock. Revoking the unlock tells
+/// every lease to close.
+pub fn lease(session: &Session, hub: &Hub) -> Option<Lease> {
+    let nonce: String = session.get(NONCE)?;
+    let started: i64 = session.get(STARTED)?;
+    let mut live = live();
+    let entry = live.entry(nonce.clone()).or_insert_with(|| Live {
+        active_at: now_secs(),
+        locked: watch::channel(false).0,
+    });
+
+    Some(Lease {
+        nonce,
+        started,
+        idle_secs: hub.unlock_idle_minutes * 60,
+        max_secs: hub.unlock_max_hours * 3600,
+        locked: entry.locked.subscribe(),
+    })
 }
 
 pub fn revoke(session: &Session) {
+    if let Some(nonce) = session.get::<String>(NONCE)
+        && let Some(live) = live().remove(&nonce)
+    {
+        let _ = live.locked.send(true);
+    }
+
     session.forget(STARTED);
     session.forget(UNTIL);
     session.forget(NONCE);
@@ -62,6 +133,23 @@ pub fn remember_intended(session: &Session, url: String) {
 
 pub fn take_intended(session: &Session) -> String {
     session.pull::<String>(INTENDED).unwrap_or_else(|| "/".to_owned())
+}
+
+fn live_until(nonce: &str, hub: &Hub) -> Option<i64> {
+    live()
+        .get(nonce)
+        .map(|live| live.active_at + hub.unlock_idle_minutes * 60)
+}
+
+fn live() -> std::sync::MutexGuard<'static, HashMap<String, Live>> {
+    LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A lease runs outside any request, where `laravel::now()` isn't available...
+fn wall_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
 fn now_secs() -> i64 {

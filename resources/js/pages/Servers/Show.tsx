@@ -279,6 +279,9 @@ export default function ServerShow({
             )}
 
             <div className="flex gap-2">
+                <Link href={`/servers/${server.uuid}/terminal`} className="btn-ghost">
+                    Terminal
+                </Link>
                 <Link href={`/containers?server=${server.uuid}`} className="btn-ghost">
                     Containers on {server.name}
                 </Link>

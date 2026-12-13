@@ -1,0 +1,160 @@
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::HeaderMap;
+use axum::http::header::{HOST, ORIGIN};
+use hub_ops::SshTarget;
+use hub_ops::terminal::{self, Terminal};
+use laravel::config::Section;
+use laravel::prelude::*;
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::config::hub::Hub;
+use crate::models::Server;
+use crate::support::unlock::{self, Lease};
+
+#[laravel::query]
+pub struct TerminalSize {
+    #[default = 24]
+    #[validate(min_value(1), max_value(500))]
+    pub rows: u32,
+    #[default = 80]
+    #[validate(min_value(1), max_value(1000))]
+    pub cols: u32,
+}
+
+#[derive(Deserialize)]
+struct Resize {
+    rows: u16,
+    cols: u16,
+}
+
+/// Upgrades to a WebSocket that carries a shell on the server: binary frames are terminal
+/// bytes both ways, text frames from the browser are `{"rows","cols"}` resizes.
+pub async fn show(
+    hub: Section<Hub>,
+    session: Session,
+    server: Server,
+    Query(size): Query<TerminalSize>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> laravel::Result<Response> {
+    if !is_same_origin(&headers) {
+        return Err(laravel::abort(403));
+    }
+
+    let lease = unlock::lease(&session, &hub).ok_or_else(|| laravel::abort(403))?;
+    let ssh = server.ssh(&hub);
+    let rows = u16::try_from(size.rows).unwrap_or(24);
+    let cols = u16::try_from(size.cols).unwrap_or(80);
+
+    Ok(upgrade
+        .on_upgrade(move |socket| relay(socket, ssh, rows, cols, lease))
+        .into_response())
+}
+
+/// Cookies ride along on cross-site WebSocket handshakes, so the browser's Origin must be
+/// this hub...
+fn is_same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let Some(host) = headers.get(HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+
+    origin
+        .split_once("://")
+        .is_some_and(|(_, origin_host)| origin_host.trim_end_matches('/') == host)
+}
+
+/// Pumps bytes until either side ends or full access ends: Lock now, the idle timeout or the
+/// hard cap. Killing the local `ssh` detaches from tmux; the session keeps running on the server.
+async fn relay(mut socket: WebSocket, ssh: SshTarget, rows: u16, cols: u16, mut lease: Lease) {
+    let Terminal { pty, mut child } = match terminal::open(&ssh, rows, cols) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            let _ = socket.send(Message::Text(format!("\r\n{error}\r\n").into())).await;
+            return;
+        }
+    };
+    let (mut output, mut input) = pty.into_split();
+    let mut buffer = vec![0u8; 16 * 1024];
+    let mut expiry = tokio::time::interval(Duration::from_secs(15));
+
+    loop {
+        tokio::select! {
+            read = output.read(&mut buffer) => match read {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if socket.send(Message::Binary(buffer[..n].to_vec().into())).await.is_err() {
+                        break;
+                    }
+                }
+            },
+            message = socket.recv() => match message {
+                Some(Ok(Message::Binary(bytes))) => {
+                    lease.record_activity();
+                    if input.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(size) = serde_json::from_str::<Resize>(&text) {
+                        let _ = terminal::resize(&input, size.rows, size.cols);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+            _ = lease.locked.changed() => {
+                let _ = socket
+                    .send(Message::Text("\r\nLocked. Unlock again to reconnect.\r\n".into()))
+                    .await;
+                break;
+            }
+            _ = expiry.tick() => {
+                if !lease.is_expired() {
+                    continue;
+                }
+                let _ = socket
+                    .send(Message::Text("\r\nFull access ended. Unlock again to reconnect.\r\n".into()))
+                    .await;
+                break;
+            }
+        }
+    }
+
+    let _ = child.kill().await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(origin: Option<&str>, host: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, host.parse().unwrap());
+        if let Some(origin) = origin {
+            headers.insert(ORIGIN, origin.parse().unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn only_the_hubs_own_pages_may_open_a_terminal() {
+        assert!(is_same_origin(&headers(Some("https://hub.lan"), "hub.lan")));
+        assert!(is_same_origin(&headers(
+            Some("http://10.213.7.1:8000"),
+            "10.213.7.1:8000"
+        )));
+        assert!(is_same_origin(&headers(None, "hub.lan")));
+        assert!(!is_same_origin(&headers(Some("https://evil.example"), "hub.lan")));
+        assert!(!is_same_origin(&headers(
+            Some("https://hub.lan.evil.example"),
+            "hub.lan"
+        )));
+    }
+}

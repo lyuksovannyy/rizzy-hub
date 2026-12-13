@@ -15,6 +15,7 @@ pub mod podman;
 pub mod proxy;
 pub mod setup;
 pub mod ssh;
+pub mod terminal;
 pub mod wireguard;
 
 pub use ssh::{forget_host, generate_key};

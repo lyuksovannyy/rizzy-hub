@@ -15,6 +15,7 @@ use crate::http::handlers::{
     service_deployments, service_domains, service_git_sources, service_installs, service_stops, services, sessions,
     settings, totp, unlocks, zones,
 };
+use crate::http::handlers::{server_terminals, terminal_sockets};
 use crate::http::middleware::require_unlock;
 
 /// The three tiers every route belongs to. `tests/route_tiers.rs` walks them.
@@ -118,6 +119,8 @@ fn full_access(route: &mut Router) {
     route.delete("/servers/{server}", servers::destroy);
     route.post("/servers/{server}/checks", server_checks::store);
     route.post("/servers/{server}/setups", server_setups::store);
+    route.get("/servers/{server}/terminal", server_terminals::show);
+    route.get("/servers/{server}/terminal/socket", terminal_sockets::show);
     route.post("/servers/{server}/s3", s3_installs::store);
     route.post("/servers/{server}/restores", server_restores::store);
 
