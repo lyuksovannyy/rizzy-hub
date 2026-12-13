@@ -87,6 +87,9 @@ if [ ! -e "$quadlet" ] || [ "$(cat "$quadlet")" != "$unit_text" ]; then
     printf '%s\n' "$unit_text" > "$quadlet"
     systemctl --user daemon-reload
     restart=yes
+elif ! systemctl --user cat "$unit.service" >/dev/null 2>&1; then
+    # Written by an earlier push whose reload failed.
+    systemctl --user daemon-reload
 fi
 
 if [ "$restart" = yes ] || ! systemctl --user is-active --quiet "$unit.service"; then
@@ -137,6 +140,8 @@ if [ ! -e "$dns_quadlet" ] || [ "$(cat "$dns_quadlet")" != "$dns_text" ]; then
     printf '%s\n' "$dns_text" > "$dns_quadlet"
     systemctl --user daemon-reload
     dns_restart=yes
+elif ! systemctl --user cat "$dns_unit.service" >/dev/null 2>&1; then
+    systemctl --user daemon-reload
 fi
 
 if [ "$dns_restart" = yes ] || ! systemctl --user is-active --quiet "$dns_unit.service"; then
