@@ -3,14 +3,14 @@ use laravel::http::MiddlewareGroup;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_containers, agents, backup_restores, bookmarks, container_actions, container_logs, containers,
-    database_backup_schedules, database_backups, database_deployments, database_dumps, database_restores, databases,
-    dns_providers, dns_records, domains, first_run, git_providers, git_repositories, home, hub_backups, local_servers,
-    network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_syncs, recovery_keys, recovery_sheets,
-    s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
-    server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
-    service_databases, service_deployments, service_domains, service_git_sources, service_installs, service_stops,
-    services, sessions, settings, totp, unlocks, zones,
+    accounts, agent_containers, agents, backup_restores, bookmarks, certificate_authorities, container_actions,
+    container_logs, containers, database_backup_schedules, database_backups, database_deployments, database_dumps,
+    database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers, git_repositories,
+    home, hub_backups, local_servers, network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_syncs,
+    recovery_keys, recovery_sheets, s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs,
+    server_checks, server_gateways, server_restores, server_setups, server_wireguards, servers,
+    service_backup_schedules, service_backups, service_databases, service_deployments, service_domains,
+    service_git_sources, service_installs, service_stops, services, sessions, settings, totp, unlocks, zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -47,6 +47,8 @@ fn signed_in(route: &mut Router) {
     route.delete("/unlock", unlocks::destroy);
     route.post("/unlock/passkey/options", passkey_unlocks::create);
     route.post("/unlock/passkey", passkey_unlocks::store);
+
+    route.get("/certificate-authority", certificate_authorities::show);
 
     route.post("/logout", sessions::destroy);
 }
@@ -104,6 +106,7 @@ fn full_access(route: &mut Router) {
     route.post("/servers/{server}/s3", s3_installs::store);
     route.post("/servers/{server}/restores", server_restores::store);
     route.post("/servers/{server}/proxy", proxies::store);
+    route.put("/proxies/{proxy}", proxies::update);
     route.delete("/proxies/{proxy}", proxies::destroy);
     route.post("/proxies/{proxy}/syncs", proxy_syncs::store);
 

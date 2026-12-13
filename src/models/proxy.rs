@@ -10,6 +10,14 @@ pub struct Proxy {
     pub id: u64,
     pub server_id: u64,
     pub acme_email: Option<String>,
+    /// Its address on the home network: LAN names and its DNS server answer there.
+    pub lan_address: Option<String>,
+    /// Whether CoreDNS runs next to Traefik and answers for every local name.
+    #[default]
+    pub dns: bool,
+    /// Space-separated resolvers the DNS server forwards every other name to.
+    #[default]
+    pub dns_upstream: String,
     #[default]
     pub status: String,
     pub status_detail: Option<String>,
@@ -19,4 +27,17 @@ pub struct Proxy {
 
     #[belongs_to]
     pub server: BelongsTo<Server>,
+}
+
+impl Proxy {
+    pub fn lan_ip(&self) -> Option<std::net::Ipv4Addr> {
+        self.lan_address.as_deref().and_then(|address| address.parse().ok())
+    }
+
+    pub fn upstreams(&self) -> Vec<std::net::IpAddr> {
+        self.dns_upstream
+            .split_whitespace()
+            .filter_map(|address| address.parse().ok())
+            .collect()
+    }
 }

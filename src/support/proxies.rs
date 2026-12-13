@@ -1,28 +1,25 @@
-//! The reverse proxies as the database sees them: which routes each one serves, and the DNS
-//! records that point a domain at its proxy.
+//! The reverse proxies as the database sees them: which routes each one serves, the
+//! certificates it needs, the names its DNS server answers, and the DNS records that point a
+//! public domain at its proxy.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
-use hub_ops::proxy::{self, Protocol, Route};
+use hub_ops::proxy::{self, Dns, Protocol, Route, Scope};
 use laravel::model::{create, update};
+use laravel::task;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
-use crate::models::{DnsProvider, Proxy, Server, Service, ServiceDomain};
+use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain};
+use crate::support::certificates;
 use crate::support::dns::{self, RecordInput, Srv, Zone};
 
 /// Pushes every route of the proxy to its server and records how that went.
 pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String, String>> {
     let server = Server::find_or_fail(proxy.server_id).await?;
-    let outcome = match routes(proxy).await? {
-        Ok(routes) => {
-            let config = proxy::Proxy {
-                acme_email: proxy.acme_email.clone(),
-                routes,
-            };
-            config.apply(&server.ssh(hub)).await.map_err(|error| error.to_string())
-        }
+    let outcome = match config(proxy, &server).await? {
+        Ok(config) => config.apply(&server.ssh(hub)).await.map_err(|error| error.to_string()),
         Err(error) => Err(error),
     };
 
@@ -40,6 +37,22 @@ pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String
     Ok(outcome)
 }
 
+/// Syncs the proxy that serves a changed domain, then every proxy running a DNS server, since
+/// each of those answers for every local name.
+pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<String, String>> {
+    let mut outcome = Ok(String::new());
+    if let Some(mut proxy) = Proxy::find(proxy_id).await? {
+        outcome = sync(hub, &mut proxy).await?;
+    }
+    for mut other in Proxy::query().filter(Proxy::dns.eq(true)).get().await? {
+        if other.id != proxy_id {
+            let _ = sync(hub, &mut other).await?;
+        }
+    }
+
+    Ok(outcome)
+}
+
 /// Drops a service's domains and their DNS records, then updates the proxies that served them.
 pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
     let domains = ServiceDomain::query()
@@ -47,6 +60,7 @@ pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
         .get()
         .await?;
     let mut proxy_ids: Vec<u64> = domains.iter().map(|domain| domain.proxy_id).collect();
+    proxy_ids.sort_unstable();
     proxy_ids.dedup();
 
     for domain in domains {
@@ -54,15 +68,13 @@ pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
         domain.delete().await?;
     }
     for id in proxy_ids {
-        if let Some(mut proxy) = Proxy::find(id).await? {
-            let _ = sync(hub, &mut proxy).await?;
-        }
+        let _ = sync_affected(hub, id).await?;
     }
 
     Ok(())
 }
 
-async fn routes(proxy: &Proxy) -> laravel::Result<Result<Vec<Route>, String>> {
+async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy::Proxy, String>> {
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy.id))
         .order_by(ServiceDomain::id.asc())
@@ -70,6 +82,8 @@ async fn routes(proxy: &Proxy) -> laravel::Result<Result<Vec<Route>, String>> {
         .await?;
 
     let mut routes = Vec::new();
+    let mut local_names = Vec::new();
+    let mut certificates = Vec::new();
     for domain in domains {
         let service = Service::find_or_fail(domain.service_id).await?;
         let Some(upstream) = upstream(&service).await? else {
@@ -78,23 +92,99 @@ async fn routes(proxy: &Proxy) -> laravel::Result<Result<Vec<Route>, String>> {
                 service.name
             )));
         };
+        let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
+        let scope = domain.scope_kind();
+        let mut hub_certificate = false;
+        if protocol == Protocol::Http {
+            if scope == Scope::Public {
+                if let Some(wildcard) = covering_wildcard(&domain.hostname).await? {
+                    hub_certificate = true;
+                    if !certificates.iter().any(|(id, _)| *id == wildcard.id) {
+                        certificates.push((wildcard.id, wildcard.for_proxy()));
+                    }
+                }
+            } else if !local_names.contains(&domain.hostname) {
+                local_names.push(domain.hostname.clone());
+            }
+        }
         routes.push(Route {
             id: domain.id,
             hostname: domain.hostname.clone(),
-            protocol: Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http),
+            protocol,
+            scope,
             upstream,
             port: u16::try_from(domain.port).unwrap_or_default(),
             public_port: u16::try_from(domain.public_port).unwrap_or_default(),
+            hub_certificate,
         });
     }
 
-    Ok(Ok(routes))
+    let mut certificates: Vec<proxy::Certificate> = certificates.into_iter().map(|(_, c)| c).collect();
+    if let Some(local) = certificates::local(proxy.id, &local_names).await? {
+        certificates.push(local.for_proxy());
+    }
+    let dns = if proxy.dns {
+        Some(Dns {
+            hosts: local_hosts().await?,
+            upstreams: proxy.upstreams(),
+        })
+    } else {
+        None
+    };
+
+    Ok(Ok(proxy::Proxy {
+        acme_email: proxy.acme_email.clone(),
+        routes,
+        certificates,
+        wg_address: server.wireguard_ip(),
+        lan_address: proxy.lan_ip(),
+        dns,
+    }))
+}
+
+/// Every local name on every proxy, with the address its proxy serves it on.
+pub async fn local_hosts() -> laravel::Result<Vec<(Ipv4Addr, String)>> {
+    let mut hosts = Vec::new();
+    for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
+        let server = Server::find_or_fail(proxy.server_id).await?;
+        let domains = ServiceDomain::query()
+            .filter(ServiceDomain::proxy_id.eq(proxy.id))
+            .filter(ServiceDomain::scope.is_in(["lan", "internal"]))
+            .order_by(ServiceDomain::hostname.asc())
+            .get()
+            .await?;
+        for domain in domains {
+            let address = match domain.scope_kind() {
+                Scope::Lan => proxy.lan_ip(),
+                _ => server.wireguard_ip(),
+            };
+            if let Some(address) = address
+                && !hosts.contains(&(address, domain.hostname.clone()))
+            {
+                hosts.push((address, domain.hostname));
+            }
+        }
+    }
+
+    Ok(hosts)
+}
+
+/// The hub-issued wildcard that covers a public hostname, if one was issued.
+async fn covering_wildcard(hostname: &str) -> laravel::Result<Option<crate::models::Certificate>> {
+    if let Some((_, parent)) = hostname.split_once('.')
+        && let Some(found) = certificates::wildcard(parent).await?
+    {
+        return Ok(Some(found));
+    }
+    certificates::wildcard(hostname).await
 }
 
 /// A domain to attach to a service, as the person asked for it.
 pub struct Attachment<'a> {
+    /// Ignored for WireGuard-only domains: those use the service's own internal name.
     pub hostname: &'a str,
     pub protocol: Protocol,
+    pub scope: Scope,
     /// The port the service publishes on its server.
     pub port: i64,
     /// Raw services only; defaults to `port`.
@@ -103,20 +193,45 @@ pub struct Attachment<'a> {
     pub proxied: bool,
 }
 
+/// LAN for local names such as `grafana.lan`, public for everything else.
+pub fn scope_for(hostname: &str) -> Scope {
+    if certificates::is_local_name(hostname) {
+        Scope::Lan
+    } else {
+        Scope::Public
+    }
+}
+
 /// Records the domain, creates its DNS records where a connected zone holds it and pushes the
 /// proxy's routes. Returns what happened, one line each, and whether any of it failed.
 pub async fn attach(
     hub: &Hub,
     service: &Service,
-    mut proxy: Proxy,
+    proxy: Proxy,
     route: Attachment<'_>,
 ) -> laravel::Result<(String, bool)> {
     if upstream(service).await?.is_none() {
         invalid!(hostname => "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.");
     }
-    let hostname = route.hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+    let scope = route.scope;
+    let hostname = match scope {
+        Scope::Internal => internal_host(service).await?,
+        _ => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
+    };
     if !proxy::is_valid_hostname(&hostname) {
         invalid!(hostname => "Use a full hostname such as web.example.com.");
+    }
+    match scope {
+        Scope::Public if certificates::is_local_name(&hostname) => {
+            invalid!(hostname => "That's a local name. Pick LAN to serve it on the home network.");
+        }
+        Scope::Lan if !certificates::is_local_name(&hostname) || hostname.ends_with(".internal") => {
+            invalid!(hostname => "LAN names end in .lan, .home.arpa or .home, such as mail.lan.");
+        }
+        Scope::Lan if proxy.lan_ip().is_none() => {
+            invalid!(proxy => "Give this proxy its LAN address on the Servers page first.");
+        }
+        _ => {}
     }
     let protocol = route.protocol;
     let public_port = match protocol {
@@ -136,7 +251,7 @@ pub async fn attach(
         }
     } else {
         if public_port < 80 || proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
-            invalid!(public_port => "Pick a port of 80 or above other than 80, 443, 22 and 51820.");
+            invalid!(public_port => "Pick a port of 80 or above other than 80, 443 and 51820.");
         }
         if taken
             .filter(ServiceDomain::protocol.eq(protocol.slug()))
@@ -148,42 +263,50 @@ pub async fn attach(
         }
     }
 
+    let public = scope == Scope::Public;
     let domain = create!(ServiceDomain {
         service: service,
         proxy: &proxy,
         hostname: &hostname,
         protocol: protocol.slug(),
+        scope: scope.slug(),
         port: route.port,
         public_port,
         srv_service: route
             .srv_service
-            .filter(|s| !s.is_empty() && protocol != Protocol::Http),
-        proxied: route.proxied && protocol == Protocol::Http,
+            .filter(|s| public && !s.is_empty() && protocol != Protocol::Http),
+        proxied: public && route.proxied && protocol == Protocol::Http,
     })
     .await?;
 
     let proxy_server = Server::find_or_fail(proxy.server_id).await?;
     let mut report = Vec::new();
     let mut failed = false;
-    match publish_dns(&domain, &proxy_server).await? {
-        Ok(Some(records)) => report.push(format!("DNS: created {records}.")),
-        Ok(None) => report.push(format!(
-            "No connected DNS zone holds {hostname}; point it at {} yourself.",
-            public_address(&proxy_server).unwrap_or_else(|| proxy_server.host.clone())
-        )),
-        Err(error) => {
-            failed = true;
-            report.push(format!("DNS: {error}"));
+    if public {
+        match publish_dns(&domain, &proxy_server).await? {
+            Ok(Some(records)) => report.push(format!("DNS: created {records}.")),
+            Ok(None) => report.push(format!(
+                "No connected DNS zone holds {hostname}; point it at {} yourself.",
+                public_address(&proxy_server).unwrap_or_else(|| proxy_server.host.clone())
+            )),
+            Err(error) => {
+                failed = true;
+                report.push(format!("DNS: {error}"));
+            }
         }
     }
-    match sync(hub, &mut proxy).await? {
+    match sync_affected(hub, proxy.id).await? {
         Ok(_) => report.push(format!("{} now routes {hostname}.", proxy_server.name)),
         Err(error) => {
             failed = true;
             report.push(format!("Proxy: {error}"));
         }
     }
-    if protocol != Protocol::Http {
+    if public && protocol == Protocol::Http && request_wildcard(hub, &hostname).await? {
+        report
+            .push("Asking Let's Encrypt for a wildcard certificate; it replaces the per-name one in a minute.".into());
+    }
+    if public && protocol != Protocol::Http {
         report.push(format!(
             "Open {} port {public_port} in {}'s cloud firewall if it has one.",
             protocol.slug().to_uppercase(),
@@ -192,6 +315,202 @@ pub async fn attach(
     }
 
     Ok((report.join("\n"), failed))
+}
+
+/// Starts issuing the wildcard that covers a hostname in a connected zone, unless a fresh one
+/// exists. The proxies serving names under it are synced once it arrives.
+async fn request_wildcard(hub: &Hub, hostname: &str) -> laravel::Result<bool> {
+    if hub.acme_directory.is_empty() {
+        return Ok(false);
+    }
+    let Some((provider, zone)) = find_zone(hostname).await? else {
+        return Ok(false);
+    };
+    let base = certificates::wildcard_base(hostname, &zone.name);
+    if certificates::wildcard(&base).await?.is_some_and(|c| c.is_fresh()) {
+        return Ok(false);
+    }
+
+    let hub = Hub::clone(hub);
+    task::background(async move {
+        if let Ok(Ok(())) = certificates::issue_wildcard(&hub.acme_directory, &provider, &zone, &base).await {
+            resync_public(&hub).await?;
+        }
+        Ok(())
+    })?;
+
+    Ok(true)
+}
+
+/// Renews the wildcards that are due and the local certificates near expiry, then syncs every
+/// proxy so they serve the new ones. Wildcards nothing uses any more are dropped.
+pub async fn renew_certificates(hub: &Hub) -> laravel::Result<()> {
+    let mut changed = false;
+    for certificate in crate::models::Certificate::query()
+        .filter(crate::models::Certificate::kind.eq("wildcard"))
+        .get()
+        .await?
+    {
+        let base = certificate.name.trim_start_matches("*.").to_owned();
+        let used = ServiceDomain::query()
+            .filter(ServiceDomain::scope.eq("public"))
+            .get()
+            .await?
+            .iter()
+            .any(|d| d.hostname == base || d.hostname.split_once('.').is_some_and(|(_, parent)| parent == base));
+        if !used {
+            certificate.delete().await?;
+            changed = true;
+            continue;
+        }
+        if certificate.is_fresh() || hub.acme_directory.is_empty() {
+            continue;
+        }
+        if let Some((provider, zone)) = find_zone(&base).await? {
+            changed |= matches!(
+                certificates::issue_wildcard(&hub.acme_directory, &provider, &zone, &base).await?,
+                Ok(())
+            );
+        }
+    }
+
+    let local_due = crate::models::Certificate::query()
+        .filter(crate::models::Certificate::kind.eq("local"))
+        .get()
+        .await?
+        .iter()
+        .any(|c| !c.is_fresh());
+    if changed || local_due {
+        resync_public(hub).await?;
+    }
+
+    Ok(())
+}
+
+async fn resync_public(hub: &Hub) -> laravel::Result<()> {
+    for mut proxy in Proxy::query().get().await? {
+        let _ = sync(hub, &mut proxy).await?;
+    }
+
+    Ok(())
+}
+
+/// The service's WireGuard-only name, `<project>-<service>-<hash>.internal`. Chosen the first
+/// time it's needed and stored, so renaming the project or service never changes it.
+pub async fn internal_host(service: &Service) -> laravel::Result<String> {
+    let mut service = Service::find_or_fail(service.id).await?;
+    if let Some(host) = &service.internal_host {
+        return Ok(host.clone());
+    }
+    let project = Project::find_or_fail(service.project_id).await?;
+    let host = loop {
+        let candidate = internal_name(&project.name, &service.name, &hub_ops::hex(3));
+        if !Service::query()
+            .filter(Service::internal_host.eq(candidate.as_str()))
+            .exists()
+            .await?
+        {
+            break candidate;
+        }
+    };
+    update!(service {
+        internal_host: Some(host.clone())
+    })
+    .await?;
+
+    Ok(host)
+}
+
+pub fn internal_name(project: &str, service: &str, hash: &str) -> String {
+    let slug = |name: &str| -> String {
+        let slug: String = name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let slug = slug
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let slug: String = slug.chars().take(26).collect();
+        let slug = slug.trim_end_matches('-');
+        if slug.is_empty() {
+            "app".to_owned()
+        } else {
+            slug.to_owned()
+        }
+    };
+
+    format!("{}-{}-{hash}.internal", slug(project), slug(service))
+}
+
+/// Gives a freshly deployed service its WireGuard-only HTTPS name on the first port it
+/// publishes, served by the proxy on its own machine or else the gateway's. Does nothing when
+/// it already has one, publishes nothing, or no proxy is in reach.
+pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
+    if ServiceDomain::query()
+        .filter(ServiceDomain::service_id.eq(service.id))
+        .filter(ServiceDomain::scope.eq("internal"))
+        .exists()
+        .await?
+        || upstream(service).await?.is_none()
+    {
+        return Ok(None);
+    }
+    let Some(port) = service.stack().ok().and_then(|stack| first_published_port(&stack)) else {
+        return Ok(None);
+    };
+    let Some(proxy) = nearest_proxy(service).await? else {
+        return Ok(None);
+    };
+
+    let route = Attachment {
+        hostname: "",
+        protocol: Protocol::Http,
+        scope: Scope::Internal,
+        port: i64::from(port),
+        public_port: None,
+        srv_service: None,
+        proxied: false,
+    };
+    let (report, _) = attach(hub, service, proxy, route).await?;
+
+    Ok(Some(report))
+}
+
+async fn nearest_proxy(service: &Service) -> laravel::Result<Option<Proxy>> {
+    if let Some(machine) = Server::machine(service.server_id).await?
+        && let Some(proxy) = Proxy::query().filter(Proxy::server_id.eq(machine.id)).first().await?
+    {
+        return Ok(Some(proxy));
+    }
+    if let Some(gateway) = Server::query().filter(Server::wg_gateway.eq(true)).first().await?
+        && let Some(proxy) = Proxy::query().filter(Proxy::server_id.eq(gateway.id)).first().await?
+    {
+        return Ok(Some(proxy));
+    }
+
+    Proxy::query().order_by(Proxy::id.asc()).first().await
+}
+
+/// The host side of the first port mapping that isn't bound to loopback.
+pub fn first_published_port(stack: &hub_ops::Stack) -> Option<u16> {
+    stack
+        .services
+        .iter()
+        .flat_map(|service| service.ports.iter())
+        .find_map(|mapping| published_port(mapping))
+}
+
+fn published_port(mapping: &str) -> Option<u16> {
+    let mapping = mapping.split('/').next()?;
+    let parts: Vec<&str> = mapping.rsplitn(3, ':').collect();
+    match parts.as_slice() {
+        [_, host] => host.parse().ok(),
+        [_, host, ip] if !ip.starts_with("127.") && *ip != "localhost" && *ip != "[::1]" => host.parse().ok(),
+        _ => None,
+    }
 }
 
 /// Where the proxy reaches a service: its machine's WireGuard address. Services on the hub's
@@ -313,7 +632,26 @@ async fn find_zone(hostname: &str) -> laravel::Result<Option<(DnsProvider, Zone)
 
 #[cfg(test)]
 mod tests {
-    use super::public_host;
+    use super::{internal_name, public_host, published_port};
+
+    #[test]
+    fn internal_names_are_typeable_and_end_in_the_hash() {
+        assert_eq!(
+            internal_name("Project 1", "Mailing_1", "a1b2c3"),
+            "project-1-mailing-1-a1b2c3.internal"
+        );
+        assert_eq!(internal_name("!!!", "", "a1b2c3"), "app-app-a1b2c3.internal");
+        let long = internal_name(&"x".repeat(80), &"y".repeat(80), "a1b2c3");
+        assert!(long.split('.').next().unwrap().len() <= 63);
+    }
+
+    #[test]
+    fn only_ports_reachable_over_the_network_count() {
+        assert_eq!(published_port("8080:80"), Some(8080));
+        assert_eq!(published_port("0.0.0.0:8080:80/tcp"), Some(8080));
+        assert_eq!(published_port("127.0.0.1:8080:80"), None);
+        assert_eq!(published_port("80"), None);
+    }
 
     #[test]
     fn dns_points_at_the_public_side_only() {

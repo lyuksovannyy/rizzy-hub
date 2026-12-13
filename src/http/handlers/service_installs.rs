@@ -78,6 +78,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
         let route = Attachment {
             hostname,
             protocol: Protocol::Http,
+            scope: proxies::scope_for(hostname),
             port: i64::from(placement.web_port),
             public_port: None,
             srv_service: None,

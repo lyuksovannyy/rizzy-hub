@@ -17,7 +17,22 @@ interface KindOption {
     supported: boolean;
 }
 
-export default function DomainsIndex({ providers, kinds }: { providers: ProviderZones[]; kinds: KindOption[] }) {
+interface WildcardCertificate {
+    id: number;
+    name: string;
+    expires_at: string | null;
+    error: string | null;
+}
+
+export default function DomainsIndex({
+    providers,
+    kinds,
+    certificates,
+}: {
+    providers: ProviderZones[];
+    kinds: KindOption[];
+    certificates: WildcardCertificate[];
+}) {
     return (
         <AppLayout title="Domains">
             <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
@@ -62,6 +77,33 @@ export default function DomainsIndex({ providers, kinds }: { providers: Provider
                             </div>
                         </section>
                     ))}
+
+                    <section className="card space-y-3">
+                        <h2 className="font-medium">Certificates</h2>
+                        <p className="text-sm text-zinc-400">
+                            Names in a connected account get a wildcard from Let&apos;s Encrypt, issued by the hub so
+                            the token never leaves it: web.example.com is covered by *.example.com, a.sub.example.com by
+                            *.sub.example.com. They renew a month before expiry.
+                        </p>
+                        {certificates.length === 0 && <p className="text-sm text-zinc-500">No wildcards yet.</p>}
+                        {certificates.map((certificate) => (
+                            <div key={certificate.id} className="flex flex-wrap items-center gap-3 text-sm">
+                                <span className="font-mono">{certificate.name}</span>
+                                <span className="text-xs text-zinc-500">
+                                    {certificate.expires_at ? `until ${certificate.expires_at}` : 'not issued yet'}
+                                </span>
+                                {certificate.error && <span className="error">{certificate.error}</span>}
+                            </div>
+                        ))}
+                        <p className="border-t border-zinc-800 pt-3 text-sm text-zinc-400">
+                            LAN and WireGuard-only names (.lan, .home.arpa, .home, .internal) are signed by the
+                            hub&apos;s own authority. Install it once on each device and they open without warnings; it
+                            can&apos;t sign any other name.{' '}
+                            <a href="/certificate-authority" className="text-emerald-400 hover:underline">
+                                Download the authority
+                            </a>
+                        </p>
+                    </section>
                 </div>
 
                 <Form action="/domains/providers" method="post" resetOnSuccess className="card space-y-3 self-start">

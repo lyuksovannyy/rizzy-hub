@@ -53,6 +53,11 @@ pub struct Hub {
     /// How many of the hub's own backups to keep.
     #[env("HUB_BACKUP_KEEP", default = 14)]
     pub backup_keep: i64,
+
+    /// The ACME directory wildcard certificates come from. Empty turns wildcards off, so every
+    /// public name gets a per-name certificate from its proxy instead.
+    #[env("HUB_ACME_DIRECTORY", default = "https://acme-v02.api.letsencrypt.org/directory")]
+    pub acme_directory: String,
 }
 
 impl Hub {

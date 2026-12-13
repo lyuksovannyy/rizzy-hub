@@ -4,9 +4,12 @@
 //! Traefik is used because it issues and renews Let's Encrypt certificates on its own and reloads
 //! routes from a watched directory, so the hub never has to schedule renewals or restarts for
 //! HTTP routes. Raw TCP/UDP ports are static entry points: adding or removing one restarts it.
+//!
+//! Next to it a proxy can run CoreDNS, which answers for the WireGuard-only and LAN names and
+//! forwards everything else, so a router or a device can use it as its only resolver.
 
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -15,10 +18,20 @@ use crate::{Result, SshTarget, wireguard};
 
 pub const SCRIPT: &str = include_str!("../scripts/proxy.sh");
 pub const IMAGE: &str = "docker.io/library/traefik:v3.7";
+pub const DNS_IMAGE: &str = "docker.io/coredns/coredns:1.15.0";
 pub const UNIT: &str = "rizzy-proxy";
 
-/// Ports the proxy never hands to a raw route: SSH, the web entry points and WireGuard.
-pub const RESERVED_PORTS: [u16; 4] = [22, 80, 443, wireguard::LISTEN_PORT];
+/// Ports the proxy never hands to a raw route: SSH, DNS, the web entry points and WireGuard.
+pub const RESERVED_PORTS: [u16; 5] = [22, 53, 80, 443, wireguard::LISTEN_PORT];
+
+/// Where LAN names may be reached from: private ranges, which include the WireGuard subnet.
+const LAN_SOURCES: [&str; 5] = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "127.0.0.0/8",
+    "fc00::/7",
+];
 
 const TIMEOUT: Duration = Duration::from_secs(600);
 const RESOLVER: &str = "letsencrypt";
@@ -49,6 +62,34 @@ impl Protocol {
     }
 }
 
+/// Who can reach a name: anyone on the internet, devices on the home network, or only machines
+/// in the WireGuard network. The last two get certificates from the hub's own authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Public,
+    Lan,
+    Internal,
+}
+
+impl Scope {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "public" => Some(Self::Public),
+            "lan" => Some(Self::Lan),
+            "internal" => Some(Self::Internal),
+            _ => None,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Lan => "lan",
+            Self::Internal => "internal",
+        }
+    }
+}
+
 /// One domain: `hostname` served on `public_port` (443 for HTTP), forwarded to `port` on the
 /// WireGuard address of the server the service runs on.
 #[derive(Debug, Clone)]
@@ -56,30 +97,68 @@ pub struct Route {
     pub id: u64,
     pub hostname: String,
     pub protocol: Protocol,
+    pub scope: Scope,
     pub upstream: Ipv4Addr,
     pub port: u16,
     pub public_port: u16,
+    /// Public HTTP routes only: serve the hub-issued certificate that covers the hostname
+    /// instead of asking Let's Encrypt for one over HTTP.
+    pub hub_certificate: bool,
+}
+
+/// A certificate and its key, PEM encoded, that Traefik serves to whichever hostname it covers.
+#[derive(Debug, Clone)]
+pub struct Certificate {
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+/// The names the proxy's DNS server answers for itself; it forwards everything else.
+#[derive(Debug, Clone, Default)]
+pub struct Dns {
+    pub hosts: Vec<(Ipv4Addr, String)>,
+    pub upstreams: Vec<IpAddr>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Proxy {
     pub acme_email: Option<String>,
     pub routes: Vec<Route>,
+    pub certificates: Vec<Certificate>,
+    /// The proxy's own WireGuard address: WireGuard-only names are served there.
+    pub wg_address: Option<Ipv4Addr>,
+    /// The proxy's address on the home network: LAN names are served there.
+    pub lan_address: Option<Ipv4Addr>,
+    pub dns: Option<Dns>,
 }
 
 impl Proxy {
-    /// Writes the config, creates the unit on first use, opens the ports and (re)starts Traefik
-    /// only when its entry points changed.
+    /// Writes the config, creates the units on first use, opens the ports and (re)starts
+    /// Traefik only when its entry points changed. Keys travel on stdin, never as arguments.
     pub async fn apply(&self, ssh: &SshTarget) -> Result<String> {
         let ports = self.open_ports(ssh).await?;
+        ssh.run_with_input(&["sh", "-c", CERTS_SCRIPT], &self.certificates_config())
+            .await?;
+
         let (static_config, dynamic) = (self.static_config(), self.dynamic_config());
-        let args = [IMAGE, static_config.trim_end(), dynamic.trim_end()];
+        let (dns_image, corefile, hosts) = match self.dns_files() {
+            Some((corefile, hosts)) => (DNS_IMAGE, corefile, hosts),
+            None => ("", String::new(), String::new()),
+        };
+        let args = [
+            IMAGE,
+            static_config.trim_end(),
+            dynamic.trim_end(),
+            dns_image,
+            corefile.trim_end(),
+            hosts.trim_end(),
+        ];
         let output = ssh.run_script_with(SCRIPT, &args, TIMEOUT).await?;
 
         Ok(format!("{ports}\n{}", output.trim()).trim().to_owned())
     }
 
-    /// Stops and removes the unit. Certificates stay on the server for a later reinstall.
+    /// Stops and removes the units. Certificates stay on the server for a later reinstall.
     pub async fn remove(ssh: &SshTarget) -> Result<String> {
         let output = ssh.run_script_with(SCRIPT, &["--remove"], TIMEOUT).await?;
         let ports = ssh
@@ -93,6 +172,9 @@ impl Proxy {
     /// Every port the proxy listens on, as `rizzy-wg ports` reads them.
     pub fn ports(&self) -> String {
         let mut ports: BTreeSet<(Protocol, u16)> = [(Protocol::Tcp, 80), (Protocol::Tcp, 443)].into();
+        if self.dns.is_some() {
+            ports.extend([(Protocol::Tcp, 53), (Protocol::Udp, 53)]);
+        }
         ports.extend(
             self.routes
                 .iter()
@@ -117,9 +199,10 @@ impl Proxy {
         );
         entry_points.insert("websecure".into(), json!({ "address": ":443" }));
         for route in self.routes.iter().filter(|r| r.protocol != Protocol::Http) {
+            let host = self.bind_address(route).map(|ip| ip.to_string()).unwrap_or_default();
             entry_points.insert(
                 entry_point(route),
-                json!({ "address": format!(":{}/{}", route.public_port, route.protocol.slug()) }),
+                json!({ "address": format!("{host}:{}/{}", route.public_port, route.protocol.slug()) }),
             );
         }
 
@@ -149,10 +232,14 @@ impl Proxy {
                 Protocol::Http => (
                     "http",
                     json!({
-                        "rule": format!("Host(`{}`)", route.hostname),
+                        "rule": http_rule(route),
                         "entryPoints": ["websecure"],
                         "service": name,
-                        "tls": { "certResolver": RESOLVER },
+                        "tls": if route.scope == Scope::Public && !route.hub_certificate {
+                            json!({ "certResolver": RESOLVER })
+                        } else {
+                            json!({})
+                        },
                     }),
                     json!({ "loadBalancer": { "servers": [{ "url": format!("http://{}:{}", route.upstream, route.port) }] } }),
                 ),
@@ -178,6 +265,56 @@ impl Proxy {
         yaml(&Value::Object(config))
     }
 
+    /// The certificates Traefik serves by SNI, inline, in a file of their own.
+    pub fn certificates_config(&self) -> String {
+        if self.certificates.is_empty() {
+            return yaml(&json!({}));
+        }
+        let certificates: Vec<Value> = self
+            .certificates
+            .iter()
+            .map(|c| json!({ "certFile": c.cert_pem, "keyFile": c.key_pem }))
+            .collect();
+
+        yaml(&json!({ "tls": { "certificates": certificates } }))
+    }
+
+    /// CoreDNS's Corefile and hosts file. It listens on the proxy's WireGuard and LAN addresses
+    /// only, so a proxy on a public server never becomes an open resolver.
+    pub fn dns_files(&self) -> Option<(String, String)> {
+        let dns = self.dns.as_ref()?;
+        let binds: Vec<String> = [self.wg_address, self.lan_address]
+            .into_iter()
+            .flatten()
+            .map(|ip| ip.to_string())
+            .collect();
+        if binds.is_empty() {
+            return None;
+        }
+        let upstreams: Vec<String> = dns.upstreams.iter().map(IpAddr::to_string).collect();
+        let upstreams = if upstreams.is_empty() {
+            "1.1.1.1 1.0.0.1".to_owned()
+        } else {
+            upstreams.join(" ")
+        };
+
+        let corefile = format!(
+            ". {{\n    bind {}\n    hosts /etc/coredns/zone/hosts {{\n        ttl 60\n        reload 5s\n        fallthrough\n    }}\n    forward . {upstreams}\n    cache 60\n    errors\n}}\n",
+            binds.join(" ")
+        );
+        let hosts = dns.hosts.iter().map(|(ip, name)| format!("{ip} {name}\n")).collect();
+
+        Some((corefile, hosts))
+    }
+
+    fn bind_address(&self, route: &Route) -> Option<Ipv4Addr> {
+        match route.scope {
+            Scope::Public => None,
+            Scope::Lan => self.lan_address,
+            Scope::Internal => self.wg_address,
+        }
+    }
+
     async fn open_ports(&self, ssh: &SshTarget) -> Result<String> {
         let output = ssh
             .run_with_input(&["sudo", "-n", wireguard::HELPER, "ports"], &self.ports())
@@ -185,6 +322,27 @@ impl Proxy {
 
         Ok(output.trim().to_owned())
     }
+}
+
+/// Writes stdin to the proxy's certificates file, readable by its owner only.
+const CERTS_SCRIPT: &str = r#"set -eu
+dir="$HOME/.local/share/rizzy-hub/proxy/dynamic"
+umask 077
+mkdir -p "$dir"
+cat > "$dir/.certs.yml.new"
+mv "$dir/.certs.yml.new" "$dir/certs.yml""#;
+
+/// Local names answer only to clients on the network they belong to, so a public request that
+/// names one in its Host header can't reach a private service through 443.
+fn http_rule(route: &Route) -> String {
+    let host = format!("Host(`{}`)", route.hostname);
+    let sources: Vec<String> = match route.scope {
+        Scope::Public => return host,
+        Scope::Lan => LAN_SOURCES.iter().map(|s| format!("ClientIP(`{s}`)")).collect(),
+        Scope::Internal => vec![format!("ClientIP(`{}/{}`)", wireguard::SUBNET, wireguard::PREFIX)],
+    };
+
+    format!("{host} && ({})", sources.join(" || "))
 }
 
 fn entry_point(route: &Route) -> String {
@@ -231,6 +389,8 @@ mod tests {
                     upstream: Ipv4Addr::new(10, 213, 7, 2),
                     port: 8080,
                     public_port: 443,
+                    scope: Scope::Public,
+                    hub_certificate: false,
                 },
                 Route {
                     id: 2,
@@ -239,9 +399,78 @@ mod tests {
                     upstream: Ipv4Addr::new(10, 213, 7, 3),
                     port: 25565,
                     public_port: 25565,
+                    scope: Scope::Public,
+                    hub_certificate: false,
                 },
             ],
+            ..Proxy::default()
         }
+    }
+
+    fn local_proxy() -> Proxy {
+        let route = |id, hostname: &str, protocol, scope| Route {
+            id,
+            hostname: hostname.into(),
+            protocol,
+            scope,
+            upstream: Ipv4Addr::new(10, 213, 7, 3),
+            port: 8080,
+            public_port: if protocol == Protocol::Http { 443 } else { 2525 },
+            hub_certificate: false,
+        };
+
+        Proxy {
+            routes: vec![
+                route(1, "home-blog.internal", Protocol::Http, Scope::Internal),
+                route(2, "mail.lan", Protocol::Http, Scope::Lan),
+                route(3, "mail.lan", Protocol::Tcp, Scope::Lan),
+                route(4, "shop.example.com", Protocol::Http, Scope::Public),
+            ],
+            certificates: vec![Certificate {
+                cert_pem: "-----BEGIN CERTIFICATE-----".into(),
+                key_pem: "-----BEGIN PRIVATE KEY-----".into(),
+            }],
+            wg_address: Some(Ipv4Addr::new(10, 213, 7, 1)),
+            lan_address: Some(Ipv4Addr::new(192, 168, 1, 5)),
+            dns: Some(Dns {
+                hosts: vec![
+                    (Ipv4Addr::new(10, 213, 7, 1), "home-blog.internal".into()),
+                    (Ipv4Addr::new(192, 168, 1, 5), "mail.lan".into()),
+                ],
+                upstreams: vec![],
+            }),
+            ..Proxy::default()
+        }
+    }
+
+    #[test]
+    fn local_names_only_answer_their_own_network() {
+        let proxy = local_proxy();
+        let dynamic = proxy.dynamic_config();
+
+        assert!(dynamic.contains("Host(`home-blog.internal`) && (ClientIP(`10.213.7.0/24`))"));
+        assert!(dynamic.contains("Host(`mail.lan`) && (ClientIP(`10.0.0.0/8`) ||"));
+        assert!(dynamic.contains("rule: Host(`shop.example.com`)\n"));
+        assert_eq!(dynamic.matches("certResolver").count(), 1);
+        assert!(proxy.static_config().contains("192.168.1.5:2525/tcp"));
+        assert!(
+            proxy
+                .certificates_config()
+                .contains("certFile: '-----BEGIN CERTIFICATE-----'")
+        );
+    }
+
+    #[test]
+    fn the_dns_server_binds_private_addresses_and_forwards_the_rest() {
+        let proxy = local_proxy();
+        let (corefile, hosts) = proxy.dns_files().unwrap();
+
+        assert!(corefile.contains("bind 10.213.7.1 192.168.1.5\n"));
+        assert!(corefile.contains("forward . 1.1.1.1 1.0.0.1\n"));
+        assert!(corefile.contains("fallthrough"));
+        assert_eq!(hosts, "10.213.7.1 home-blog.internal\n192.168.1.5 mail.lan\n");
+        assert_eq!(proxy.ports(), "tcp 53\ntcp 80\ntcp 443\ntcp 2525\nudp 53\n");
+        assert!(Proxy::default().dns_files().is_none());
     }
 
     #[test]
@@ -260,6 +489,7 @@ mod tests {
         assert!(dynamic.contains("http://10.213.7.2:8080"));
         assert!(dynamic.contains("10.213.7.3:25565"));
         assert!(!dynamic.contains("udp"));
+        assert!(!dynamic.contains("ClientIP"));
     }
 
     #[test]

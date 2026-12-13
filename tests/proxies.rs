@@ -1,4 +1,5 @@
-use app::models::{DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::support::certificates;
 use app::support::proxies;
 use laravel::http::Method;
 use laravel::http::client::{self, Request};
@@ -272,6 +273,175 @@ async fn services_on_the_hub_machine_route_to_its_wireguard_address(_app: Applic
 
     assert_eq!(proxies::upstream(&service).await?, Some("10.213.7.4".parse().unwrap()));
     assert_eq!(proxies::public_address(&hub), None);
+
+    Ok(())
+}
+
+fn domain_form(proxy: &Proxy, scope: &str, hostname: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("hostname", hostname.to_owned()),
+        ("scope", scope.to_owned()),
+        ("protocol", "http".to_owned()),
+        ("port", "8080".to_owned()),
+        ("proxy", proxy.id.to_string()),
+    ]
+}
+
+#[laravel::test]
+async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2", None).await?;
+    let Setup { mut proxy, service } = setup(Some(&home)).await?;
+    cloudflare().await?;
+    let http = fake_cloudflare();
+    let back = format!("/services/{}", service.id);
+
+    app.post(format!("/services/{}/domains", service.id))
+        .with_cookies_from(&session)
+        .from(&back)
+        .form(domain_form(&proxy, "lan", "mail.lan"))
+        .await
+        .assert_redirect_back_with_errors(&["proxy"]);
+
+    update!(proxy {
+        lan_address: Some("192.168.1.5")
+    })
+    .await?;
+    for (scope, hostname, field) in [
+        ("lan", "mail.example.com", "hostname"),
+        ("public", "mail.lan", "hostname"),
+    ] {
+        app.post(format!("/services/{}/domains", service.id))
+            .with_cookies_from(&session)
+            .from(&back)
+            .form(domain_form(&proxy, scope, hostname))
+            .await
+            .assert_redirect_back_with_errors(&[field]);
+    }
+
+    app.post(format!("/services/{}/domains", service.id))
+        .with_cookies_from(&session)
+        .form(domain_form(&proxy, "lan", "Mail.lan"))
+        .await
+        .assert_redirect();
+
+    app.assert_database_has("service_domains", json!({ "hostname": "mail.lan", "scope": "lan" }))
+        .await;
+    http.assert_not_sent(|request| *request.method() == Method::POST);
+    assert_eq!(
+        proxies::local_hosts().await?,
+        vec![("192.168.1.5".parse().unwrap(), "mail.lan".to_owned())]
+    );
+    let local = Certificate::named(&format!("local:{}", proxy.id))
+        .await?
+        .expect("signed");
+    assert_eq!(local.domains, "mail.lan");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_wireguard_name_is_chosen_once_and_survives_a_rename(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2", None).await?;
+    let Setup { proxy, mut service } = setup(Some(&home)).await?;
+
+    app.post(format!("/services/{}/domains", service.id))
+        .with_cookies_from(&session)
+        .form(domain_form(&proxy, "internal", ""))
+        .await
+        .assert_redirect();
+
+    let host = Service::find_or_fail(service.id)
+        .await?
+        .internal_host
+        .expect("assigned");
+    assert!(
+        host.starts_with("home-lab-blog-") && host.ends_with(".internal"),
+        "{host}"
+    );
+    assert_eq!(host.len(), "home-lab-blog-".len() + 6 + ".internal".len());
+    app.assert_database_has("service_domains", json!({ "hostname": host, "scope": "internal" }))
+        .await;
+    assert_eq!(
+        proxies::local_hosts().await?,
+        vec![("10.213.7.1".parse().unwrap(), host.clone())]
+    );
+
+    update!(service { name: "Journal" }).await?;
+    assert_eq!(proxies::internal_host(&service).await?, host);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_gives_the_service_its_wireguard_name(app: Application) -> laravel::Result<()> {
+    let home = server("home", "10.213.7.2", None).await?;
+    let Setup { service, .. } = setup(Some(&home)).await?;
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+
+    assert!(proxies::ensure_internal(&hub, &service).await?.is_some());
+    assert!(proxies::ensure_internal(&hub, &service).await?.is_none());
+
+    let domain = ServiceDomain::query().first().await?.expect("created");
+    assert_eq!(domain.scope, "internal");
+    assert_eq!(domain.port, 8080);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_proxy_lan_address_must_be_private(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let Setup { proxy, .. } = setup(None).await?;
+
+    app.put(format!("/proxies/{}", proxy.id))
+        .with_cookies_from(&session)
+        .from("/servers")
+        .form([("lan_address", "203.0.113.5")])
+        .await
+        .assert_redirect_back_with_errors(&["lan_address"]);
+    app.put(format!("/proxies/{}", proxy.id))
+        .with_cookies_from(&session)
+        .from("/servers")
+        .form([("lan_address", "192.168.1.5"), ("dns_upstream", "1.1.1.1; rm")])
+        .await
+        .assert_redirect_back_with_errors(&["dns_upstream"]);
+
+    app.put(format!("/proxies/{}", proxy.id))
+        .with_cookies_from(&session)
+        .form([("lan_address", "192.168.1.5"), ("dns_upstream", "9.9.9.9")])
+        .await
+        .assert_redirect();
+    let saved = Proxy::find_or_fail(proxy.id).await?;
+    assert_eq!(saved.lan_address.as_deref(), Some("192.168.1.5"));
+    assert_eq!(saved.dns_upstream, "9.9.9.9");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_authority_signs_only_local_names_and_downloads(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let authority = certificates::authority().await?;
+    assert_eq!(certificates::authority().await?.id, authority.id);
+
+    let (cert_pem, _, _) = certificates::sign_local(&authority, &["mail.lan".to_owned()]).unwrap();
+    let (_, pem) = x509_parser::pem::parse_x509_pem(cert_pem.as_bytes()).unwrap();
+    let cert = pem.parse_x509().unwrap();
+    assert_eq!(cert.issuer().to_string(), "CN=Rizzy Hub local authority, O=Rizzy Hub");
+
+    let (_, ca_pem) = x509_parser::pem::parse_x509_pem(authority.cert_pem.as_bytes()).unwrap();
+    let ca = ca_pem.parse_x509().unwrap();
+    let constraints = ca.name_constraints().unwrap().expect("constrained");
+    assert_eq!(constraints.value.permitted_subtrees.as_ref().map(Vec::len), Some(4));
+    assert!(cert.verify_signature(Some(ca.public_key())).is_ok());
+
+    app.get("/certificate-authority")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("BEGIN CERTIFICATE");
 
     Ok(())
 }

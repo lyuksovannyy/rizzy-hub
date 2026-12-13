@@ -6,7 +6,7 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::config::hub::Hub;
-use crate::support::{backups, database_backups, hub_backups};
+use crate::support::{backups, database_backups, hub_backups, proxies};
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
 /// recurring hub work belong here too.
@@ -19,6 +19,17 @@ fn schedule(schedule: &mut Schedule) {
         .name("backups")
         .every_fifteen_minutes()
         .without_overlapping_for(12.hours());
+
+    schedule
+        .call(renew_certificates)
+        .name("certificates")
+        .daily_at("04:30")
+        .without_overlapping_for(2.hours());
+}
+
+/// Renews wildcard certificates and the proxies' local ones before they expire.
+pub async fn renew_certificates(hub: Section<Hub>) -> laravel::Result<()> {
+    proxies::renew_certificates(&hub).await
 }
 
 /// Backs up the hub, then every managed database and every service whose schedule says it is

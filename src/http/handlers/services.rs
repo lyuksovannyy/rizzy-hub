@@ -127,6 +127,7 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
 
 pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Page> {
     deploys::recover().await?;
+    proxies::internal_host(&service).await?;
     service.refresh().await?;
     let project = Project::find_or_fail(service.project_id).await?;
     let server = match service.server_id {
@@ -357,7 +358,12 @@ async fn proxy_choices() -> laravel::Result<Vec<serde_json::Value>> {
     let mut choices = Vec::new();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
         let server = Server::find_or_fail(proxy.server_id).await?;
-        choices.push(json!({ "id": proxy.id, "server": server.name, "address": proxies::public_address(&server) }));
+        choices.push(json!({
+            "id": proxy.id,
+            "server": server.name,
+            "address": proxies::public_address(&server),
+            "lan_address": proxy.lan_address,
+        }));
     }
 
     Ok(choices)

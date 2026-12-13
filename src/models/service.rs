@@ -42,6 +42,8 @@ pub struct Service {
     /// The hour of the night (in the hub's timezone) scheduled backups start.
     #[default]
     pub backup_hour: i64,
+    /// `<project>-<service>-<hash>.internal`, chosen once so renames never break it.
+    pub internal_host: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
