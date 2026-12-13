@@ -85,12 +85,21 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
     let mut local_names = Vec::new();
     let mut certificates = Vec::new();
     for domain in domains {
-        let service = Service::find_or_fail(domain.service_id).await?;
-        let Some(upstream) = upstream(&service).await? else {
-            return Ok(Err(format!(
-                "{} runs on a machine without a WireGuard address",
-                service.name
-            )));
+        let (upstream, upstream_https) = match domain.service_id {
+            Some(id) => {
+                let service = Service::find_or_fail(id).await?;
+                let Some(upstream) = upstream(&service).await? else {
+                    return Ok(Err(format!(
+                        "{} runs on a machine without a WireGuard address",
+                        service.name
+                    )));
+                };
+                (upstream, false)
+            }
+            None => match domain.target_host.as_deref().and_then(|host| host.parse().ok()) {
+                Some(address) => (address, domain.target_https),
+                None => return Ok(Err(format!("{} has no address to route to", domain.hostname))),
+            },
         };
         let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
         let scope = domain.scope_kind();
@@ -116,6 +125,7 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
             port: u16::try_from(domain.port).unwrap_or_default(),
             public_port: u16::try_from(domain.public_port).unwrap_or_default(),
             hub_certificate,
+            upstream_https,
         });
     }
 
@@ -179,13 +189,25 @@ async fn covering_wildcard(hostname: &str) -> laravel::Result<Option<crate::mode
     certificates::wildcard(hostname).await
 }
 
-/// A domain to attach to a service, as the person asked for it.
+/// What a domain routes to.
+#[derive(Clone, Copy)]
+pub enum Target<'a> {
+    Service(&'a Service),
+    /// Something already running that the hub doesn't manage, as the proxy's server reaches
+    /// it: 127.0.0.1 for the same machine, or a LAN or WireGuard address.
+    Outside {
+        address: Ipv4Addr,
+        https: bool,
+    },
+}
+
+/// A domain to attach, as the person asked for it.
 pub struct Attachment<'a> {
     /// Ignored for WireGuard-only domains: those use the service's own internal name.
     pub hostname: &'a str,
     pub protocol: Protocol,
     pub scope: Scope,
-    /// The port the service publishes on its server.
+    /// The port the service publishes on its server, or the outside target's port.
     pub port: i64,
     /// Raw services only; defaults to `port`.
     pub public_port: Option<i64>,
@@ -206,17 +228,25 @@ pub fn scope_for(hostname: &str) -> Scope {
 /// proxy's routes. Returns what happened, one line each, and whether any of it failed.
 pub async fn attach(
     hub: &Hub,
-    service: &Service,
+    target: Target<'_>,
     proxy: Proxy,
     route: Attachment<'_>,
 ) -> laravel::Result<(String, bool)> {
-    if upstream(service).await?.is_none() {
-        invalid!(hostname => "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.");
-    }
     let scope = route.scope;
-    let hostname = match scope {
-        Scope::Internal => internal_host(service).await?,
-        _ => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
+    let hostname = match target {
+        Target::Service(service) => {
+            if upstream(service).await?.is_none() {
+                invalid!(hostname => "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.");
+            }
+            match scope {
+                Scope::Internal => internal_host(service).await?,
+                _ => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
+            }
+        }
+        Target::Outside { .. } if scope == Scope::Internal => {
+            invalid!(scope => "WireGuard-only names belong to hub services. Pick public or LAN.");
+        }
+        Target::Outside { .. } => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
     };
     if !proxy::is_valid_hostname(&hostname) {
         invalid!(hostname => "Use a full hostname such as web.example.com.");
@@ -250,8 +280,8 @@ pub async fn attach(
             invalid!(hostname => "This proxy already serves that hostname.");
         }
     } else {
-        if public_port < 80 || proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
-            invalid!(public_port => "Pick a port of 80 or above other than 80, 443 and 51820.");
+        if proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
+            invalid!(public_port => "Pick a port other than 22, 53, 80, 443 and 51820.");
         }
         if taken
             .filter(ServiceDomain::protocol.eq(protocol.slug()))
@@ -263,9 +293,21 @@ pub async fn attach(
         }
     }
 
+    let proxy_server = Server::find_or_fail(proxy.server_id).await?;
+    if protocol != Protocol::Http {
+        let port = u16::try_from(public_port).unwrap_or_default();
+        ensure_port_free(hub, &proxy, &proxy_server, protocol, scope, port).await?;
+    }
+
+    let (service_id, target_host, target_https) = match target {
+        Target::Service(service) => (Some(service.id), None, false),
+        Target::Outside { address, https } => (None, Some(address.to_string()), https && protocol == Protocol::Http),
+    };
     let public = scope == Scope::Public;
     let domain = create!(ServiceDomain {
-        service: service,
+        service_id: service_id,
+        target_host: target_host,
+        target_https: target_https,
         proxy: &proxy,
         hostname: &hostname,
         protocol: protocol.slug(),
@@ -279,7 +321,6 @@ pub async fn attach(
     })
     .await?;
 
-    let proxy_server = Server::find_or_fail(proxy.server_id).await?;
     let mut report = Vec::new();
     let mut failed = false;
     if public {
@@ -315,6 +356,54 @@ pub async fn attach(
     }
 
     Ok((report.join("\n"), failed))
+}
+
+/// Refuses a raw port another program on the proxy's server already holds, such as a mail
+/// server's own 25, and makes sure the root helper lets the proxy bind ports below 80. When
+/// the server can't be asked, the check is left to the next push, which refuses it too.
+async fn ensure_port_free(
+    hub: &Hub,
+    proxy: &Proxy,
+    server: &Server,
+    protocol: Protocol,
+    scope: Scope,
+    port: u16,
+) -> laravel::Result<()> {
+    let ssh = server.ssh(hub);
+    let Ok(listeners) = proxy::listening(&ssh).await else {
+        return Ok(());
+    };
+    let probe = proxy::Proxy {
+        routes: vec![Route {
+            id: 0,
+            hostname: String::new(),
+            protocol,
+            scope,
+            upstream: Ipv4Addr::LOCALHOST,
+            port,
+            public_port: port,
+            hub_certificate: false,
+            upstream_https: false,
+        }],
+        wg_address: server.wireguard_ip(),
+        lan_address: proxy.lan_ip(),
+        ..proxy::Proxy::default()
+    };
+    if let Some(held) = probe.conflicts(&listeners).into_iter().find(|c| c.port == port) {
+        invalid!(public_port => format!("{} already uses {held}. Route a domain to it instead, or pick another port.", server.name));
+    }
+
+    if port < 80 && !hub_ops::wireguard::helper_binds_low_ports(&ssh).await {
+        match hub_ops::wireguard::install(&ssh).await {
+            Ok(hub_ops::wireguard::Install::Installed(_)) => {}
+            Ok(hub_ops::wireguard::Install::NeedsRoot { command, .. }) => {
+                invalid!(public_port => format!("Ports below 80 need root once on {}. Run:\n{command}\nThen try again.", server.name));
+            }
+            Err(error) => invalid!(public_port => error.to_string()),
+        }
+    }
+
+    Ok(())
 }
 
 /// Starts issuing the wildcard that covers a hostname in a connected zone, unless a fresh one
@@ -474,7 +563,7 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
         srv_service: None,
         proxied: false,
     };
-    let (report, _) = attach(hub, service, proxy, route).await?;
+    let (report, _) = attach(hub, Target::Service(service), proxy, route).await?;
 
     Ok(Some(report))
 }

@@ -445,3 +445,55 @@ async fn the_authority_signs_only_local_names_and_downloads(app: Application) ->
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_domain_can_route_to_something_the_hub_does_not_run(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let Setup { proxy, .. } = setup(None).await?;
+    cloudflare().await?;
+    let http = fake_cloudflare();
+    let mailcow = |target_host: &str, scope: &str| {
+        vec![
+            ("hostname", "mail.example.com".to_owned()),
+            ("protocol", "http".to_owned()),
+            ("scope", scope.to_owned()),
+            ("target_host", target_host.to_owned()),
+            ("port", "8443".to_owned()),
+            ("target_https", "1".to_owned()),
+        ]
+    };
+
+    for (target_host, scope, field) in [("mailcow", "public", "target_host"), ("", "internal", "scope")] {
+        app.post(format!("/proxies/{}/routes", proxy.id))
+            .with_cookies_from(&session)
+            .from("/servers")
+            .form(mailcow(target_host, scope))
+            .await
+            .assert_redirect_back_with_errors(&[field]);
+    }
+
+    app.post(format!("/proxies/{}/routes", proxy.id))
+        .with_cookies_from(&session)
+        .form(mailcow("", "public"))
+        .await
+        .assert_redirect();
+
+    let route = ServiceDomain::query().first().await?.expect("route saved");
+    assert_eq!(route.service_id, None);
+    assert_eq!(route.target_host.as_deref(), Some("127.0.0.1"));
+    assert!(route.target_https);
+    assert_eq!(route.public_port, 443);
+    http.assert_sent(|request| {
+        request
+            .json::<serde_json::Value>()
+            .is_ok_and(|b| b["content"] == "203.0.113.10")
+    });
+
+    app.delete(format!("/service-domains/{}", route.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    app.assert_database_count("service_domains", 0).await;
+
+    Ok(())
+}

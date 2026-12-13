@@ -29,6 +29,7 @@ pub mod passkey_unlocks;
 pub mod passkeys;
 pub mod projects;
 pub mod proxies;
+pub mod proxy_routes;
 pub mod proxy_syncs;
 pub mod recovery_keys;
 pub mod recovery_sheets;
