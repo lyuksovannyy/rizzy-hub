@@ -1,0 +1,51 @@
+name: Image
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        paths:
+            - Containerfile
+            - .dockerignore
+            - Cargo.lock
+            - deploy/**
+            - install.sh
+            - .github/workflows/image.yml
+    workflow_dispatch:
+
+permissions:
+    contents: read
+    packages: write
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+env:
+    IMAGE: ghcr.io/${{ github.repository_owner }}/rizzy-hub
+
+jobs:
+    image:
+        name: Build and publish
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Check the installer
+              run: shellcheck -s sh install.sh
+
+            - name: Build
+              run: podman build --pull=newer -f Containerfile -t rizzy-hub .
+
+            - name: Smoke test
+              run: |
+                  podman run --rm rizzy-hub rizzy-hub key:generate --show | grep -q '^base64:'
+                  podman run --rm rizzy-hub ls /app/deploy/quadlet/rizzy-hub.container /app/public/build/manifest.json /usr/share/zoneinfo/UTC
+
+            - name: Publish
+              if: github.event_name != 'pull_request'
+              run: |
+                  echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+                  for tag in latest "sha-${GITHUB_SHA::12}"; do
+                      podman push rizzy-hub "$IMAGE:$tag"
+                  done

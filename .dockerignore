@@ -1,0 +1,11 @@
+.git
+target
+node_modules
+public/build
+public/hot
+storage/app
+storage/logs
+storage/framework
+.env
+.env.*
+!.env.example

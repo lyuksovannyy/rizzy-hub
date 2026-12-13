@@ -2,6 +2,14 @@
 
 A self-hosted personal hub: a browser startpage, your AI agents, and a small Podman control plane, behind one login and a second "unlock" step.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh
+```
+
+On a Linux server with systemd. As root it installs Podman if needed and creates a `rizzy` user to run the hub; as a normal user it installs for that user. It pulls the prebuilt image, writes `~/.config/rizzy-hub/hub.env` with a random `APP_KEY` and a MariaDB container with a random password, starts the hub, the database and the backup scheduler as systemd services, and prints the URL and the one-time setup code. Run it again to update; it never replaces existing settings or the key. Details in [Run it in production](#run-it-in-production-podman--quadlet).
+
 > Prototype. Built on [Laravel for Rust](https://laravel.com/rust) `0.3.0`, which is a public beta. The version is pinned exactly in `Cargo.toml` on purpose.
 
 ## What it does
@@ -79,8 +87,12 @@ It waits for MariaDB, then runs the same `npm run dev` inside the container. The
 
 ## Run it in production (Podman + Quadlet)
 
+[`install.sh`](install.sh) does all of this. It needs Podman 4.4 or newer (Debian 13, Ubuntu 24.04, Fedora; not Debian 12), systemd, and subordinate IDs for the user (it creates them when run as root). Set `RIZZY_URL` on the first install if the browser won't use `http://localhost:8000`; later, edit `APP_URL` in `hub.env`. The hub answers only that host name (anything else gets 400 Bad Request). `~/.config/rizzy-hub/` holds the key that decrypts every stored secret, so back it up. The image is `ghcr.io/lyuksovannyy/rizzy-hub:latest`, built by CI on every push to `main` (amd64 only).
+
+By hand, from a checkout:
+
 ```sh
-podman build -t rizzy-hub .
+podman build -t ghcr.io/lyuksovannyy/rizzy-hub:latest .
 mkdir -p ~/.config/containers/systemd ~/.config/rizzy-hub
 cp deploy/quadlet/* ~/.config/containers/systemd/
 # ~/.config/rizzy-hub/mariadb.env: MARIADB_DATABASE, MARIADB_USER, MARIADB_PASSWORD, MARIADB_RANDOM_ROOT_PASSWORD=1

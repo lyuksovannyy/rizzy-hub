@@ -1,11 +1,12 @@
 [Unit]
 Description=Rizzy Hub scheduler (backups and other recurring work)
 Requires=rizzy-mariadb.service
-After=rizzy-mariadb.service rizzy-hub.service
+Wants=podman.socket
+After=podman.socket rizzy-mariadb.service rizzy-hub.service
 
 [Container]
 ContainerName=rizzy-hub-scheduler
-Image=localhost/rizzy-hub:latest
+Image=ghcr.io/lyuksovannyy/rizzy-hub:latest
 Exec=rizzy-hub schedule:work
 Network=rizzy.network
 # Backup hours follow the host's timezone...
@@ -18,6 +19,8 @@ SecurityLabelDisable=true
 
 [Service]
 Restart=always
+# MariaDB takes a few seconds on first boot; a slow retry keeps systemd from giving up on the hub...
+RestartSec=5
 
 [Install]
 WantedBy=default.target
