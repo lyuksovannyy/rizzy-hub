@@ -1,0 +1,44 @@
+services:
+    server:
+        image: ghcr.io/goauthentik/server:2026.11.0
+        command: server
+        restart: unless-stopped
+        depends_on: [db]
+        ports:
+            - '${BIND_IP}:${PORT}:9000'
+        environment: &authentik
+            AUTHENTIK_POSTGRESQL__HOST: db
+            AUTHENTIK_POSTGRESQL__NAME: authentik
+            AUTHENTIK_POSTGRESQL__USER: authentik
+            AUTHENTIK_POSTGRESQL__PASSWORD: ${DB_PASSWORD}
+            AUTHENTIK_SECRET_KEY: ${SECRET_KEY}
+            AUTHENTIK_BOOTSTRAP_PASSWORD: ${ADMIN_PASSWORD}
+            AUTHENTIK_BOOTSTRAP_TOKEN: ${API_TOKEN}
+            AUTHENTIK_ERROR_REPORTING__ENABLED: 'false'
+        volumes:
+            - data:/data
+            - templates:/templates
+    worker:
+        image: ghcr.io/goauthentik/server:2026.11.0
+        command: worker
+        restart: unless-stopped
+        depends_on: [db]
+        environment: *authentik
+        volumes:
+            - data:/data
+            - certs:/certs
+            - templates:/templates
+    db:
+        image: docker.io/library/postgres:16-alpine
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: authentik
+            POSTGRES_USER: authentik
+            POSTGRES_PASSWORD: ${DB_PASSWORD}
+        volumes:
+            - db:/var/lib/postgresql/data
+volumes:
+    data:
+    certs:
+    templates:
+    db:

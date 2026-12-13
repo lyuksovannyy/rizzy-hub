@@ -68,7 +68,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewDa
             let Ok(server) = id.parse::<u64>() else {
                 invalid!(server => "Pick a server.");
             };
-            Some(Server::find_or_fail(server).await?.id)
+            Server::placement(server).await?
         }
     };
 
@@ -98,10 +98,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewDa
 pub async fn show(hub: Section<Hub>, mut database: Database) -> laravel::Result<Page> {
     databases::recover(&mut database).await?;
     let project = Project::find_or_fail(database.project_id).await?;
-    let server = match database.server_id {
-        Some(id) => Some(Server::find_or_fail(id).await?),
-        None => None,
-    };
+    let server = Server::machine(database.server_id).await?;
     let service = match database.service_id {
         Some(id) => Some(Service::find_or_fail(id).await?),
         None => None,

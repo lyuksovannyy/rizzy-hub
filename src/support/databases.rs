@@ -64,9 +64,14 @@ pub async fn links(service: &Service) -> laravel::Result<Links> {
         .get()
         .await?;
 
+    let this_machine = Server::this_machine().await?;
     let mut links = Links::default();
     for database in &databases {
-        let server = database.server.try_loaded().and_then(Option::as_ref);
+        let server = database
+            .server
+            .try_loaded()
+            .and_then(Option::as_ref)
+            .or(this_machine.as_ref());
         match database.endpoint_from(service.server_id, server) {
             Some(endpoint) => links.variables.extend(database.variables(&endpoint)),
             None => links.warnings.push(format!(
@@ -85,16 +90,11 @@ pub async fn links(service: &Service) -> laravel::Result<Links> {
 
 /// The first free port at or above the engine's own on a server, for the WireGuard listener.
 pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Result<i64> {
-    let Some(server_id) = server_id else {
-        return Ok(0);
+    let on_machine = match server_id {
+        Some(id) => Database::query().filter(Database::server_id.eq(id)),
+        None => Database::query().filter(Database::server_id.is_null()),
     };
-    let taken: Vec<i64> = Database::query()
-        .filter(Database::server_id.eq(server_id))
-        .get()
-        .await?
-        .into_iter()
-        .map(|d| d.port)
-        .collect();
+    let taken: Vec<i64> = on_machine.get().await?.into_iter().map(|d| d.port).collect();
 
     let mut port = i64::from(engine.port());
     while taken.contains(&port) {
@@ -147,6 +147,12 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     let mut database = Database::find_or_fail(id).await?;
     let mut log = String::new();
 
+    // Databases made on the hub's machine before it joined WireGuard have no port yet.
+    if action == Action::Deploy && database.port == 0 && database.is_managed() {
+        let port = free_port(database.kind(), database.server_id).await?;
+        update!(database { port }).await?;
+    }
+
     let outcome = execute(&database, action, &hub, &mut log).await;
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
@@ -172,10 +178,7 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
 }
 
 async fn execute(database: &Database, action: Action, hub: &Hub, log: &mut String) -> Result<(), String> {
-    let server = match database.server_id {
-        Some(id) => Some(Server::find_or_fail(id).await.map_err(|e| e.to_string())?),
-        None => None,
-    };
+    let server = Server::machine(database.server_id).await.map_err(|e| e.to_string())?;
     let managed = database
         .managed(server.as_ref())
         .ok_or("only databases the hub started can be deployed or removed here")?;

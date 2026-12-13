@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::models::{Backup, Database, Proxy, Server, Service};
+use crate::models::{Backup, Database, Proxy, Server, Service, ServiceDomain};
 use crate::support::{network, proxies};
 
 #[laravel::input]
@@ -22,8 +22,15 @@ pub struct ServerForm {
 
 pub async fn index() -> laravel::Result<Page> {
     let servers = Server::query().order_by(Server::name.asc()).get().await?;
+    let local_user = std::env::var("HUB_HOST_USER")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .filter(|user| user != "root");
 
-    Ok(inertia::render("Servers/Index", props! { servers }))
+    Ok(inertia::render(
+        "Servers/Index",
+        props! { servers, localUser => local_user, localAddress => hub_ops::host::ssh_address() },
+    ))
 }
 
 /// Adds a server with its own SSH key and its permanent WireGuard address and key; the person
@@ -132,6 +139,14 @@ pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redir
         return Ok(Redirect::back());
     }
 
+    if server.local && local_services_have_domains().await? {
+        inertia::flash(
+            "error",
+            "Domains route to services on this machine over WireGuard. Remove those domains first.",
+        )?;
+        return Ok(Redirect::back());
+    }
+
     let _ = hub_ops::wireguard::remove(&server.ssh(&hub)).await;
 
     let key = Server::key_path(&hub, server.id);
@@ -149,4 +164,20 @@ pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redir
     }
 
     Ok(redirect!(index))
+}
+
+async fn local_services_have_domains() -> laravel::Result<bool> {
+    let local: Vec<u64> = Service::query()
+        .filter(Service::server_id.is_null())
+        .get()
+        .await?
+        .iter()
+        .map(|service| service.id)
+        .collect();
+
+    Ok(!local.is_empty()
+        && ServiceDomain::query()
+            .filter(ServiceDomain::service_id.is_in(local))
+            .exists()
+            .await?)
 }
