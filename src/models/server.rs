@@ -31,11 +31,45 @@ pub struct Server {
     #[default]
     pub wg_gateway: bool,
     pub wg_endpoint: Option<String>,
+    /// The machine the hub itself runs on. Services and databases with no server live here;
+    /// this row gives that machine its SSH access and WireGuard address.
+    #[default]
+    pub local: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
 
 impl Server {
+    /// The row for the hub's own machine, once it has been added.
+    pub async fn this_machine() -> laravel::Result<Option<Self>> {
+        Self::query().filter(Self::local.eq(true)).first().await
+    }
+
+    /// The machine behind a `server_id`: that server, or the hub's own machine for `None`.
+    pub async fn machine(server_id: Option<u64>) -> laravel::Result<Option<Self>> {
+        match server_id {
+            Some(id) => Ok(Some(Self::find_or_fail(id).await?)),
+            None => Self::this_machine().await,
+        }
+    }
+
+    /// Servers a service or database can be placed on. The hub's own machine is offered as
+    /// "local" instead, so one machine never has two names.
+    pub async fn placeable() -> laravel::Result<Vec<Self>> {
+        Self::query()
+            .filter(Self::local.eq(false))
+            .order_by(Self::name.asc())
+            .get()
+            .await
+    }
+
+    /// The `server_id` to store for a chosen server ID: the hub's own machine counts as local.
+    pub async fn placement(id: u64) -> laravel::Result<Option<u64>> {
+        Ok(Some(Self::find_or_fail(id).await?)
+            .filter(|server| !server.local)
+            .map(|server| server.id))
+    }
+
     pub fn key_path(hub: &Hub, id: u64) -> PathBuf {
         hub.data_dir().join("ssh").join(format!("server-{id}"))
     }

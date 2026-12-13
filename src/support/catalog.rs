@@ -120,19 +120,24 @@ impl App {
     }
 }
 
-/// Picks the address and ports for an app on a server (`None` = the hub's machine). Remote
-/// apps listen only on the server's WireGuard address, which is where the proxy reaches them;
-/// on the hub's own machine they listen on every interface so the LAN can use them.
-pub async fn place(app: &App, server: Option<&Server>, hostname: Option<&str>) -> laravel::Result<Option<Placement>> {
-    let bind_ip = match server {
-        Some(server) => match server.wireguard_ip() {
-            Some(ip) => ip.to_string(),
-            None => return Ok(None),
-        },
-        None => "0.0.0.0".to_owned(),
+/// Picks the address and ports for an app on `server_id` (`None` = the hub's machine, whose
+/// row, if it was added, is `machine`). Remote apps listen only on the server's WireGuard
+/// address, which is where the proxy reaches them; on the hub's own machine they listen on
+/// every interface so the LAN can use them too.
+pub async fn place(
+    app: &App,
+    server_id: Option<u64>,
+    machine: Option<&Server>,
+    hostname: Option<&str>,
+) -> laravel::Result<Option<Placement>> {
+    let wireguard_ip = machine.and_then(Server::wireguard_ip);
+    let bind_ip = match (server_id, wireguard_ip) {
+        (Some(_), Some(ip)) => ip.to_string(),
+        (Some(_), None) => return Ok(None),
+        (None, _) => "0.0.0.0".to_owned(),
     };
 
-    let mut taken = published_ports(server.map(|s| s.id)).await?;
+    let mut taken = published_ports(server_id).await?;
     let mut claim = |wanted: u16| {
         let mut port = wanted;
         while taken.contains(&port) {
@@ -146,8 +151,10 @@ pub async fn place(app: &App, server: Option<&Server>, hostname: Option<&str>) -
 
     let url = match hostname {
         Some(host) => format!("https://{host}/"),
-        None if server.is_some() => format!("http://{bind_ip}:{web_port}/"),
-        None => format!("http://localhost:{web_port}/"),
+        None => match wireguard_ip {
+            Some(ip) => format!("http://{ip}:{web_port}/"),
+            None => format!("http://localhost:{web_port}/"),
+        },
     };
 
     Ok(Some(Placement {

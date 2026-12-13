@@ -135,3 +135,34 @@ async fn installs_are_refused_where_they_could_not_be_reached(app: Application) 
 
     Ok(())
 }
+
+#[laravel::test]
+async fn on_the_hubs_own_machine_an_app_serves_the_lan_and_its_wireguard_address(
+    app: Application,
+) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    create!(Server {
+        name: "hub",
+        host: "127.0.0.1",
+        port: 1,
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.9"),
+        local: true,
+    })
+    .await?;
+    let project = create!(Project { name: "Lab" }).await?;
+
+    app.post(format!("/projects/{}/installs", project.id))
+        .with_cookies_from(&session)
+        .form([("app", "grafana"), ("server", "local")])
+        .await
+        .assert_redirect();
+
+    let service = Service::query().first().await?.expect("installed");
+    assert_eq!(service.server_id, None);
+    assert_eq!(service.variables()["BIND_IP"], "0.0.0.0");
+    assert_eq!(service.variables()["ROOT_URL"], "http://10.213.7.9:3000/");
+
+    Ok(())
+}

@@ -45,7 +45,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .order_by(Database::name.asc())
         .get()
         .await?;
-    let servers = Server::query().order_by(Server::name.asc()).get().await?;
+    let servers = Server::placeable().await?;
     let engines: Vec<_> = Engine::ALL
         .into_iter()
         .map(|e| json!({ "key": e.key(), "label": e.label(), "version": e.default_version() }))
@@ -54,8 +54,8 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     let catalog = catalog::APPS;
     let mut proxies = Vec::new();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
-        let server = servers.iter().find(|s| s.id == proxy.server_id).map(|s| s.name.clone());
-        proxies.push(json!({ "id": proxy.id, "server": server }));
+        let server = Server::find_or_fail(proxy.server_id).await?;
+        proxies.push(json!({ "id": proxy.id, "server": server.name }));
     }
 
     Ok(inertia::render(

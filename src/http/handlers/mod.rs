@@ -14,6 +14,7 @@ pub mod dns_records;
 pub mod domains;
 pub mod first_run;
 pub mod home;
+pub mod local_servers;
 pub mod network_syncs;
 pub mod panels;
 pub mod passkey_unlocks;

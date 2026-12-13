@@ -1,7 +1,8 @@
 use app::models::{DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::support::proxies;
 use laravel::http::Method;
 use laravel::http::client::{self, Request};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -257,6 +258,20 @@ async fn an_unreachable_server_gets_no_proxy(app: Application) -> laravel::Resul
         .assert_redirect();
 
     app.assert_database_count("proxies", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn services_on_the_hub_machine_route_to_its_wireguard_address(_app: Application) -> laravel::Result<()> {
+    let Setup { service, .. } = setup(None).await?;
+    assert_eq!(proxies::upstream(&service).await?, None);
+
+    let mut hub = server("hub", "10.213.7.4", None).await?;
+    update!(hub { local: true }).await?;
+
+    assert_eq!(proxies::upstream(&service).await?, Some("10.213.7.4".parse().unwrap()));
+    assert_eq!(proxies::public_address(&hub), None);
 
     Ok(())
 }

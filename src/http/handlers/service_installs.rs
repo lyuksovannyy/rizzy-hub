@@ -31,16 +31,17 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
     let Some(app) = catalog::find(&form.app) else {
         invalid!(app => "Pick an app from the catalog.");
     };
-    let server = match form.server.as_str() {
+    let server_id = match form.server.as_str() {
         "local" => None,
         id => match id.parse::<u64>().ok() {
-            Some(id) => Some(Server::find_or_fail(id).await?),
+            Some(id) => Server::placement(id).await?,
             None => invalid!(server => "Pick a server."),
         },
     };
+    let machine = Server::machine(server_id).await?;
     let hostname = form.hostname.as_deref().map(str::trim).filter(|h| !h.is_empty());
-    if hostname.is_some() && server.is_none() {
-        invalid!(hostname => "Domains need the app on a server in the WireGuard network.");
+    if hostname.is_some() && machine.as_ref().and_then(Server::wireguard_ip).is_none() {
+        invalid!(hostname => "Domains need the app on a machine in the WireGuard network.");
     }
     if hostname.is_some_and(|h| !hub_ops::proxy::is_valid_hostname(h)) {
         invalid!(hostname => "Use a full hostname such as grafana.example.com.");
@@ -53,14 +54,14 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
             None => invalid!(proxy => "Pick a proxy."),
         },
     };
-    let Some(placement) = catalog::place(app, server.as_ref(), hostname).await? else {
+    let Some(placement) = catalog::place(app, server_id, machine.as_ref(), hostname).await? else {
         invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
     };
 
     let name = unique_name(&project, app.name).await?;
     let service = create!(Service {
         project: &project,
-        server_id: server.as_ref().map(|s| s.id),
+        server_id,
         name: &name,
         app_name: Service::app_name_for(&name),
         compose: app.compose,
