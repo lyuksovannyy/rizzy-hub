@@ -60,7 +60,7 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntr
                 </p>
             )}
             {proxies.map((entry) => (
-                <ProxyCard key={entry.proxy.uuid} entry={entry} />
+                <ProxyCard key={entry.proxy.uuid} entry={entry} single={proxies.length === 1} />
             ))}
 
             {machines.length > 0 ? (
@@ -125,7 +125,13 @@ function Install({ machines }: { machines: Machine[] }) {
     );
 }
 
-function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry: ProxyEntry }) {
+function ProxyCard({
+    entry: { proxy, server, publicAddress, routes },
+    single,
+}: {
+    entry: ProxyEntry;
+    single: boolean;
+}) {
     const [busy, setBusy] = useState(false);
 
     return (
@@ -185,7 +191,7 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
 
             <Hosts routes={routes} />
             <LanAddress proxy={proxy} />
-            <OutsideRoute proxy={proxy} />
+            <OutsideRoute proxy={proxy} open={routes.length === 0 && single} />
         </section>
     );
 }
@@ -203,29 +209,31 @@ function Hosts({ routes }: { routes: Route[] }) {
         <div className="space-y-2 border-t border-line pt-3">
             <h3 className="text-sm font-medium">Hosts</h3>
             {routes.map(({ domain, service }) => (
-                <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
-                    <span className="font-mono">
-                        {domain.protocol === 'http'
-                            ? `https://${domain.hostname}`
-                            : `${domain.hostname}:${domain.public_port}`}
-                    </span>
-                    <span className="text-fg-muted">
-                        →{' '}
-                        {service ? (
-                            <Link href={`/services/${service.uuid}`} className="text-accent-ink hover:underline">
-                                {service.name}
-                            </Link>
-                        ) : (
-                            <>
-                                {domain.target_https ? 'https://' : ''}
-                                {domain.target_host}
-                            </>
-                        )}
-                        :{domain.port}
-                    </span>
-                    <span className="text-xs text-fg-subtle">{reachLabel[domain.scope]}</span>
+                <div key={domain.uuid} className="flex items-start gap-3 text-sm">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                        <span className="min-w-0 font-mono">
+                            {domain.protocol === 'http'
+                                ? `https://${domain.hostname}`
+                                : `${domain.hostname}:${domain.public_port}`}
+                        </span>
+                        <span className="min-w-0 text-fg-muted">
+                            →{' '}
+                            {service ? (
+                                <Link href={`/services/${service.uuid}`} className="text-accent-ink hover:underline">
+                                    {service.name}
+                                </Link>
+                            ) : (
+                                <>
+                                    {domain.target_https ? 'https://' : ''}
+                                    {domain.target_host}
+                                </>
+                            )}
+                            :{domain.port}
+                        </span>
+                        <span className="text-xs text-fg-subtle">{reachLabel[domain.scope]}</span>
+                    </div>
                     <button
-                        className="tap ml-auto text-xs text-danger hover:underline"
+                        className="tap shrink-0 text-xs text-danger hover:underline"
                         onClick={() =>
                             void confirm(`Remove ${domain.hostname}?`).then(
                                 (yes) =>
@@ -270,95 +278,107 @@ function LanAddress({ proxy }: { proxy: Proxy }) {
     );
 }
 
-function OutsideRoute({ proxy }: { proxy: Proxy }) {
+/** Collapsed by default: with several proxies the full form under each one buried the hosts. */
+function OutsideRoute({ proxy, open }: { proxy: Proxy; open: boolean }) {
     const [protocol, setProtocol] = useState<'http' | 'tcp' | 'udp'>('http');
     const [hostname, setHostname] = useState('');
     const reach = reachFor(hostname);
     const raw = protocol !== 'http';
 
     return (
-        <Form
-            action={`/proxies/${proxy.uuid}/routes`}
-            method="post"
-            resetOnSuccess
-            onSuccess={() => setHostname('')}
-            options={{ preserveScroll: true }}
-            className="grid gap-2 border-t border-line pt-3 sm:grid-cols-6 sm:items-end"
-        >
-            {({ errors, processing }) => (
-                <>
-                    <h3 className="text-sm font-medium sm:col-span-6">Route to something outside the hub</h3>
-                    <label className="sm:col-span-2">
-                        <span className="label">Hostname</span>
-                        <input
-                            name="hostname"
-                            className="input"
-                            placeholder="mail.example.com or nas.lan"
-                            value={hostname}
-                            onChange={(e) => setHostname(e.target.value)}
-                            required
-                        />
-                        {errors.hostname && <p className="error">{errors.hostname}</p>}
-                    </label>
-                    <div className="pb-2 text-sm text-fg-muted">{reach ? reachLabel[reach] : ''}</div>
-                    <label>
-                        <span className="label">Type</span>
-                        <select
-                            name="protocol"
-                            className="input"
-                            value={protocol}
-                            onChange={(e) => setProtocol(e.target.value as 'http' | 'tcp' | 'udp')}
-                        >
-                            <option value="http">HTTPS</option>
-                            <option value="tcp">Raw TCP</option>
-                            <option value="udp">Raw UDP</option>
-                        </select>
-                    </label>
-                    <Field
-                        label="Target address"
-                        name="target_host"
-                        placeholder="127.0.0.1"
-                        error={errors.target_host}
-                    />
-                    <Field
-                        label="Target port"
-                        name="port"
-                        type="number"
-                        min={1}
-                        max={65535}
-                        required
-                        error={errors.port}
-                    />
-                    {raw ? (
-                        <Field
-                            label="Public port"
-                            name="public_port"
-                            type="number"
-                            min={1}
-                            max={65535}
-                            placeholder="same"
-                            error={errors.public_port}
-                        />
-                    ) : (
-                        <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                            <input type="checkbox" name="target_https" value="1" /> Target speaks HTTPS (not verified)
+        <details className="border-t border-line pt-3" open={open}>
+            <summary className="cursor-pointer text-sm font-medium">Route to something outside the hub</summary>
+            <Form
+                action={`/proxies/${proxy.uuid}/routes`}
+                method="post"
+                resetOnSuccess
+                onSuccess={() => setHostname('')}
+                options={{ preserveScroll: true }}
+                className="mt-3 grid gap-3 sm:grid-cols-6 sm:items-start"
+            >
+                {({ errors, processing }) => (
+                    <>
+                        <label className="sm:col-span-4">
+                            <span className="label">Hostname</span>
+                            <input
+                                name="hostname"
+                                className="input"
+                                placeholder="mail.example.com or nas.lan"
+                                value={hostname}
+                                onChange={(e) => setHostname(e.target.value)}
+                                maxLength={253}
+                                required
+                            />
+                            {reach && <p className="mt-1 text-xs text-fg-subtle">{reachLabel[reach]}</p>}
+                            {errors.hostname && <p className="error">{errors.hostname}</p>}
                         </label>
-                    )}
-                    <div className={raw ? 'sm:col-span-5' : 'sm:col-span-4'}>
-                        <button className="btn" disabled={processing}>
-                            {processing ? 'Adding…' : 'Add route'}
-                        </button>
-                    </div>
-                    {errors.proxy && <p className="error sm:col-span-6">{errors.proxy}</p>}
-                    <p className="text-xs text-fg-subtle sm:col-span-6">
-                        For things already running that the hub didn&apos;t deploy, such as a Docker container or a
-                        system service. 127.0.0.1 is this proxy&apos;s machine. A web interface still on port 80 or 443
-                        must move first (Mailcow: HTTP_BIND and HTTPS_BIND=127.0.0.1, HTTP_PORT=8080, HTTPS_PORT=8443).
-                        Ports another program already holds, such as a mail server&apos;s own 25 or 993, are refused:
-                        those keep working without the proxy.
-                    </p>
-                </>
-            )}
-        </Form>
+                        <label className="sm:col-span-2">
+                            <span className="label">Type</span>
+                            <select
+                                name="protocol"
+                                className="input"
+                                value={protocol}
+                                onChange={(e) => setProtocol(e.target.value as 'http' | 'tcp' | 'udp')}
+                            >
+                                <option value="http">HTTPS</option>
+                                <option value="tcp">Raw TCP</option>
+                                <option value="udp">Raw UDP</option>
+                            </select>
+                        </label>
+                        <div className="sm:col-span-3">
+                            <Field
+                                label="Target address"
+                                name="target_host"
+                                placeholder="127.0.0.1"
+                                error={errors.target_host}
+                            />
+                        </div>
+                        <div className={raw ? 'sm:col-span-1' : 'sm:col-span-3'}>
+                            <Field
+                                label="Target port"
+                                name="port"
+                                type="number"
+                                min={1}
+                                max={65535}
+                                required
+                                error={errors.port}
+                            />
+                        </div>
+                        {raw && (
+                            <div className="sm:col-span-2">
+                                <Field
+                                    label="Public port"
+                                    name="public_port"
+                                    type="number"
+                                    min={1}
+                                    max={65535}
+                                    placeholder="same"
+                                    error={errors.public_port}
+                                />
+                            </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:col-span-6">
+                            <button className="btn" disabled={processing}>
+                                {processing ? 'Adding…' : 'Add route'}
+                            </button>
+                            {!raw && (
+                                <label className="flex items-center gap-2 text-sm">
+                                    <input type="checkbox" name="target_https" value="1" /> Target speaks HTTPS (not
+                                    verified)
+                                </label>
+                            )}
+                        </div>
+                        {errors.proxy && <p className="error sm:col-span-6">{errors.proxy}</p>}
+                        <p className="text-xs text-fg-subtle sm:col-span-6">
+                            For things already running that the hub didn&apos;t deploy, such as a Docker container or a
+                            system service. 127.0.0.1 is this proxy&apos;s machine. A web interface still on port 80 or
+                            443 must move first (Mailcow: HTTP_BIND and HTTPS_BIND=127.0.0.1, HTTP_PORT=8080,
+                            HTTPS_PORT=8443). Ports another program already holds, such as a mail server&apos;s own 25
+                            or 993, are refused: those keep working without the proxy.
+                        </p>
+                    </>
+                )}
+            </Form>
+        </details>
     );
 }

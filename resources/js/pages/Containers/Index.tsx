@@ -136,13 +136,13 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                             <tbody>
                                 {containers.map((container) => (
                                     <tr key={container.id} className="border-t border-line align-top">
-                                        <td className="px-3 py-2 font-medium">
+                                        <td className="min-w-48 px-3 py-2 font-medium">
                                             <span className="flex items-start gap-2">
                                                 <StateDot state={container.state} />
                                                 {container.name}
                                             </span>
                                         </td>
-                                        <td className="max-w-xs px-3 py-2 break-all text-fg-muted">
+                                        <td className="max-w-xs min-w-40 px-3 py-2 break-all text-fg-muted">
                                             {container.image}
                                         </td>
                                         <td className="px-3 py-2 whitespace-nowrap text-fg-muted">

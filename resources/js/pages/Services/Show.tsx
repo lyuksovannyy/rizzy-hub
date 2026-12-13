@@ -308,7 +308,7 @@ export default function ServiceShow({
                             <p className="text-xs text-fg-subtle">
                                 From the project&apos;s databases:{' '}
                                 {variables.map((name) => (
-                                    <code key={name} className="mr-1">
+                                    <code key={name} className="mr-1 inline-block break-normal whitespace-nowrap">
                                         ${'{'}
                                         {name}
                                         {'}'}
@@ -638,35 +638,43 @@ function Domains({
             <h2 className="font-medium">Domains</h2>
             {domains.length === 0 && <p className="text-sm text-fg-subtle">No domains yet.</p>}
             {domains.map(({ domain, server, proxy_status, records }) => (
-                <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
-                    <StatusDot status={proxy_status} />
-                    {domain.protocol !== 'http' ? (
-                        <span className="font-mono">
-                            {domain.hostname}:{domain.public_port}
-                        </span>
-                    ) : (
-                        <a
-                            href={`https://${domain.hostname}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-mono text-accent-ink hover:underline"
-                        >
-                            https://{domain.hostname}
-                        </a>
-                    )}
-                    <span className="text-fg-subtle">
-                        {domain.protocol.toUpperCase()} → port {domain.port} via {server}, {scopeLabel[domain.scope]}
-                        {domain.proxied && ', Cloudflare proxied'}
+                <div
+                    key={domain.uuid}
+                    className="flex items-start gap-3 border-t border-line pt-2 text-sm first-of-type:border-0"
+                >
+                    <span className="mt-1.5">
+                        <StatusDot status={proxy_status} />
                     </span>
-                    <span className="text-xs text-fg-subtle">
-                        {domain.scope !== 'public'
-                            ? 'answered by the hub DNS'
-                            : records.length > 0
-                              ? `DNS: ${records.join(', ')}`
-                              : 'DNS managed by you'}
-                    </span>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                        {domain.protocol !== 'http' ? (
+                            <p className="font-mono">
+                                {domain.hostname}:{domain.public_port}
+                            </p>
+                        ) : (
+                            <p>
+                                <a
+                                    href={`https://${domain.hostname}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="font-mono text-accent-ink hover:underline"
+                                >
+                                    https://{domain.hostname}
+                                </a>
+                            </p>
+                        )}
+                        <p className="text-xs text-fg-subtle">
+                            {domain.protocol.toUpperCase()} → port {domain.port} via {server},{' '}
+                            {scopeLabel[domain.scope]}
+                            {domain.proxied && ', Cloudflare proxied'} ·{' '}
+                            {domain.scope !== 'public'
+                                ? 'answered by the hub DNS'
+                                : records.length > 0
+                                  ? `DNS: ${records.join(', ')}`
+                                  : 'DNS managed by you'}
+                        </p>
+                    </div>
                     <button
-                        className="tap ml-auto text-xs text-danger hover:underline"
+                        className="tap shrink-0 text-xs text-danger hover:underline"
                         onClick={() =>
                             void confirm(`Remove ${domain.hostname}?`).then(
                                 (yes) =>
