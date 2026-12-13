@@ -124,6 +124,28 @@ impl Engine {
         }
     }
 
+    /// Reads a dump from stdin into a freshly initialised container: the counterpart of
+    /// `dump_script`. Postgres reports the roles and databases its own start-up already made as
+    /// errors and carries on, which is what makes loading into a fresh container work...
+    pub fn load_script(self) -> &'static str {
+        match self {
+            Engine::MariaDb | Engine::MySql => MYSQL_LOAD,
+            Engine::Postgres => POSTGRES_LOAD,
+            Engine::MongoDb => MONGO_LOAD,
+        }
+    }
+
+    /// Succeeds once the real server answers. The official images run a temporary server while
+    /// they initialise, so the script also waits for the server to be the container's first
+    /// process, which only happens when initialisation is over.
+    pub fn ready_script(self) -> &'static str {
+        match self {
+            Engine::MariaDb | Engine::MySql => MYSQL_READY,
+            Engine::Postgres => POSTGRES_READY,
+            Engine::MongoDb => MONGO_READY,
+        }
+    }
+
     fn data_dir(self, version: &str) -> &'static str {
         match self {
             Engine::MariaDb | Engine::MySql => "/var/lib/mysql",
@@ -135,23 +157,80 @@ impl Engine {
     }
 }
 
-const MYSQL_DUMP: &str = r#"set -e
+macro_rules! mysql_login {
+    () => {
+        r#"set -e
 u=root
 p="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
 if [ -z "$p" ]; then
   u="${MARIADB_USER:-$MYSQL_USER}"
   p="${MARIADB_PASSWORD:-$MYSQL_PASSWORD}"
 fi
-tool=$(command -v mariadb-dump || command -v mysqldump)
-MYSQL_PWD="$p" exec "$tool" -u"$u" --single-transaction --routines --events --all-databases"#;
+db="${MARIADB_DATABASE:-$MYSQL_DATABASE}"
+"#
+    };
+}
 
-const POSTGRES_DUMP: &str = r#"exec pg_dumpall -U "${POSTGRES_USER:-postgres}""#;
-
-const MONGO_DUMP: &str = r#"set --
+macro_rules! mongo_login {
+    () => {
+        r#"set --
 if [ -n "$MONGO_INITDB_ROOT_USERNAME" ]; then
   set -- --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
 fi
-exec mongodump --archive --gzip --quiet "$@""#;
+"#
+    };
+}
+
+const MYSQL_DUMP: &str = concat!(
+    mysql_login!(),
+    r#"tool=$(command -v mariadb-dump || command -v mysqldump)
+MYSQL_PWD="$p" exec "$tool" -u"$u" --single-transaction --routines --events --all-databases"#
+);
+
+const MYSQL_LOAD: &str = concat!(
+    mysql_login!(),
+    r#"tool=$(command -v mariadb || command -v mysql)
+MYSQL_PWD="$p" exec "$tool" -u"$u""#
+);
+
+const MYSQL_READY: &str = concat!(
+    r#"case "$(cat /proc/1/comm)" in mariadbd|mysqld) ;; *) exit 1 ;; esac
+"#,
+    mysql_login!(),
+    r#"tool=$(command -v mariadb-admin || command -v mysqladmin)
+MYSQL_PWD="$p" exec "$tool" -u"$u" --protocol=tcp -h127.0.0.1 ping"#
+);
+
+/// The hub's own database: only the one database its connection uses, so loading it into a
+/// new MariaDB keeps that server's users and passwords.
+pub const HUB_MARIADB_DUMP: &str = concat!(
+    mysql_login!(),
+    r#"tool=$(command -v mariadb-dump || command -v mysqldump)
+MYSQL_PWD="$p" exec "$tool" -u"$u" --single-transaction --no-tablespaces "$db""#
+);
+
+pub const HUB_MARIADB_LOAD: &str = concat!(
+    mysql_login!(),
+    r#"tool=$(command -v mariadb || command -v mysql)
+MYSQL_PWD="$p" exec "$tool" -u"$u" "$db""#
+);
+
+const POSTGRES_DUMP: &str = r#"exec pg_dumpall -U "${POSTGRES_USER:-postgres}""#;
+
+const POSTGRES_LOAD: &str = r#"exec psql -q -U "${POSTGRES_USER:-postgres}" -d postgres -o /dev/null"#;
+
+const POSTGRES_READY: &str = r#"[ "$(cat /proc/1/comm)" = postgres ] || exit 1
+exec pg_isready -q -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}""#;
+
+const MONGO_DUMP: &str = concat!(mongo_login!(), r#"exec mongodump --archive --gzip --quiet "$@""#);
+
+const MONGO_LOAD: &str = concat!(
+    mongo_login!(),
+    r#"exec mongorestore --archive --gzip --drop --quiet "$@""#
+);
+
+const MONGO_READY: &str = r#"[ "$(cat /proc/1/comm)" = mongod ] || exit 1
+exec mongosh --quiet --eval "db.adminCommand({ ping: 1 })""#;
 
 fn major(version: &str) -> Option<u32> {
     version.split(['.', '-']).next()?.parse().ok()
@@ -416,10 +495,13 @@ mod tests {
     #[test]
     fn dump_scripts_take_credentials_from_the_container() {
         for engine in Engine::ALL {
-            let script = engine.dump_script();
-            assert!(!script.contains('\''));
-            assert!(script.contains("exec "));
+            for script in [engine.dump_script(), engine.load_script(), engine.ready_script()] {
+                assert!(!script.contains('\''));
+                assert!(script.contains("exec "));
+            }
         }
         assert!(Engine::MariaDb.dump_script().contains("--single-transaction"));
+        assert!(Engine::MariaDb.dump_script().ends_with("--all-databases"));
+        assert!(HUB_MARIADB_DUMP.ends_with("\"$db\""));
     }
 }

@@ -3,14 +3,18 @@
 //! Like deploys, the work runs in the background and its log lands on the database row.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use hub_ops::{Engine, Stack, Step};
 use laravel::model::update;
 use laravel::task;
 
 use crate::config::hub::Hub;
-use crate::models::{Database, Server, Service};
-use crate::support::deploys;
+use crate::models::{Database, DatabaseBackup, Server, Service};
+use crate::support::{backups, deploys};
+
+/// How long a freshly started engine gets to initialise before a restore gives up on it.
+const START_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -19,7 +23,14 @@ pub enum Action {
     Remove {
         volume: bool,
     },
+    /// Replaces everything in the database with a backup's dump: the data volume starts empty,
+    /// the engine initialises it with the same credentials, then the dump is loaded.
+    Restore {
+        backup_id: u64,
+    },
 }
+
+const BUSY: [&str; 3] = ["deploying", "removing", "restoring"];
 
 /// What a service gets from its project's databases at deploy time.
 #[derive(Debug, Default)]
@@ -93,14 +104,13 @@ pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Resul
 }
 
 pub fn is_busy(database: &Database) -> bool {
-    matches!(database.status.as_str(), "deploying" | "removing")
-        && database.runner.as_deref() == Some(deploys::runner())
+    BUSY.contains(&database.status.as_str()) && database.runner.as_deref() == Some(deploys::runner())
 }
 
 /// Fails an operation an earlier hub process was running when it stopped, so it no longer
 /// blocks the database.
 pub async fn recover(database: &mut Database) -> laravel::Result<()> {
-    if !matches!(database.status.as_str(), "deploying" | "removing") || is_busy(database) {
+    if !BUSY.contains(&database.status.as_str()) || is_busy(database) {
         return Ok(());
     }
 
@@ -118,10 +128,12 @@ pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel
     let status = match action {
         Action::Deploy => "deploying",
         Action::Remove { .. } => "removing",
+        Action::Restore { .. } => "restoring",
     };
     update!(database {
         status,
-        log: Some(String::new())
+        log: Some(String::new()),
+        runner: Some(deploys::runner().to_owned()),
     })
     .await?;
 
@@ -148,7 +160,7 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
 
     match (action, outcome) {
         (Action::Remove { .. }, Ok(())) => database.delete().await,
-        (Action::Deploy, Ok(())) => {
+        (Action::Deploy | Action::Restore { .. }, Ok(())) => {
             update!(database {
                 status: "running",
                 log: Some(log)
@@ -175,8 +187,62 @@ async fn execute(database: &Database, action: Action, hub: &Hub, log: &mut Strin
     let steps: Vec<Step> = match action {
         Action::Deploy => managed.deploy_steps().map_err(|e| e.to_string())?,
         Action::Remove { volume } => managed.remove_steps(volume),
+        Action::Restore { backup_id } => return restore(database, &managed, backup_id, hub, log).await,
     };
 
+    run_steps(&podman, steps, log).await
+}
+
+/// Downloads first, so a dead destination leaves the database as it was, then rebuilds it
+/// empty and loads the dump.
+async fn restore(
+    database: &Database,
+    managed: &hub_ops::ManagedDatabase,
+    backup_id: u64,
+    hub: &Hub,
+    log: &mut String,
+) -> Result<(), String> {
+    let backup = DatabaseBackup::find_or_fail(backup_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let workdir = hub.data_dir().join("restores").join(format!("database-{}", backup.id));
+    tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
+    let dump = workdir.join(format!("dump.{}", database.kind().dump_extension()));
+
+    let outcome = async {
+        backups::fetch(&[(backup.key.clone(), dump.clone())], log).await?;
+
+        let podman = database.podman(hub).await.map_err(|e| e.to_string())?;
+        let mut steps = managed.remove_steps(true);
+        steps.extend(managed.deploy_steps().map_err(|e| e.to_string())?);
+        run_steps(&podman, steps, log).await?;
+
+        log.push_str(&format!("▸ Wait for {} to initialise\n", database.kind().label()));
+        podman
+            .wait_ready(&managed.container, database.kind(), START_TIMEOUT)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        log.push_str("▸ Load the dump\n");
+        let complaints = podman
+            .load(&managed.container, database.kind().load_script(), &dump)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !complaints.is_empty() {
+            log.push_str("  The engine said (harmless when it only names what its start-up already made):\n");
+            for line in deploys::tail(&complaints).lines() {
+                log.push_str(&format!("    {line}\n"));
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    let _ = tokio::fs::remove_dir_all(&workdir).await;
+    outcome
+}
+
+async fn run_steps(podman: &hub_ops::Podman, steps: Vec<Step>, log: &mut String) -> Result<(), String> {
     for step in steps {
         log.push_str(&format!("▸ {}\n", step.title));
         match podman.step(&step).await {

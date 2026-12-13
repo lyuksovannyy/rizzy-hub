@@ -103,7 +103,37 @@ Every named volume a service's Compose file declares is backed up; host paths (b
 2. The archives go to every destination, one after another in priority order. A backup counts once one destination holds it; each copy shows its own status.
 3. After a good backup, backups older than the newest *Keep* are deleted from every destination.
 
-The schedule is per service (daily by default, weekly, or off); it's checked every 15 minutes and is due when no backup was attempted within the interval. Restore downloads everything first, then removes the service's containers, replaces its volumes and deploys again, on the same or another server. To replace a machine: change the server's real address, authorize the hub's key, check it, connect WireGuard, then use **Restore all** on the server page.
+The schedule is per service (daily by default, weekly, or off) with an hour of the night (03:00 by default) in the hub's timezone (`HUB_TIMEZONE`, else the machine's; the Quadlet units pass the host's with `Timezone=local`). The scheduler checks every 15 minutes and starts a backup within four hours after that hour; a night the hub was down is skipped, never caught up in the middle of the day. Restore downloads everything first, then removes the service's containers, replaces its volumes and deploys again, on the same or another server. To replace a machine: change the server's real address, authorize the hub's key, check it, connect WireGuard, then use **Restore all** on the server page.
+
+### Managed databases
+
+A project's own databases get the same schedule (daily at 03:00 by default) on their page. A backup is a dump taken with the engine's tool (`mariadb-dump`/`mysqldump --single-transaction`, `pg_dumpall`, `mongodump --archive --gzip`) while the database runs, so nothing stops. **Restore this backup** downloads the dump, removes the container and its data volume, starts the engine again so it initialises an empty volume with the same credentials, waits for it, and loads the dump. Everything written after the dump is gone. Databases found in a service's Compose file are dumped with that service's backups and restored with its volumes.
+
+### The hub itself
+
+Every night at `HUB_BACKUP_HOUR` (02:00) the hub backs up itself to every destination: its database (MariaDB through `HUB_DB_CONTAINER`, or SQLite), `HUB_DATA_DIR` (SSH keys, WireGuard keys, `known_hosts`) and its `APP_KEY`, which decrypts the S3 keys and service secrets stored in that database. The bundle is a gzipped tar encrypted with [age](https://age-encryption.org) to your **recovery key**. The hub keeps only the key's public half, so a stolen hub or a leaked bucket gives away nothing. Make the key on the **Backups** page. It is shown once.
+
+**What you must keep, off this machine** (password manager or paper):
+
+1. The recovery key (`AGE-SECRET-KEY-1…`). Lose it and the hub backups can't be opened by anyone, you included. Replacing it only covers backups made afterwards.
+2. The restore sheet from the Backups page: each destination's endpoint, bucket and keys, and the command to run. Download it again whenever you change destinations. A hub-installed Garage's keys exist only in the hub's database, so without the sheet you can't reach that bucket.
+
+### Restoring the hub
+
+On the new machine, follow "Run it in production" up to, but not including, starting `rizzy-hub`. MariaDB must run (an empty one is fine). Put the recovery key in `~/recovery-key.txt`, then run the command from the restore sheet inside the hub image:
+
+```sh
+systemctl --user start rizzy-mariadb
+podman run --rm -it --network rizzy \
+  -v rizzy-hub-storage:/app/storage -v "$XDG_RUNTIME_DIR/podman/podman.sock:/run/podman/podman.sock" \
+  -v ~/recovery-key.txt:/recovery-key.txt:ro -v ~/.config/rizzy-hub/hub.env:/hub.env \
+  --env-file ~/.config/rizzy-hub/hub.env --security-opt label=disable \
+  localhost/rizzy-hub rizzy-hub hub:restore --endpoint … --bucket … --region … --access-key … \
+  --recovery-key-file /recovery-key.txt --env-file /hub.env
+systemctl --user start rizzy-hub rizzy-hub-scheduler
+```
+
+It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restores `HUB_DATA_DIR`, loads the database and writes the old `APP_KEY` into `hub.env`. Then log in as before and use **Restore all** on each server whose machine was lost too. Without the hub at all, a bundle still opens by hand: `age -d -i recovery-key.txt hub-….tar.gz.age | tar xz`.
 
 ## Settings (`.env`)
 
@@ -114,6 +144,9 @@ The schedule is per service (daily by default, weekly, or off); it's checked eve
 | `HUB_DATA_DIR` | `storage/app/private` | SSH keys and `known_hosts` for remote servers |
 | `HUB_T3_IMAGE` / `HUB_T3_VERSION` | `node:22-bookworm` / `0.1.16` | T3 Code container image and pinned `t3` version |
 | `HUB_T3_PORT_BASE` / `HUB_T3_BIND` / `HUB_T3_PUBLIC_HOST` | `3780` / `127.0.0.1` / APP_URL's host | Where each account's T3 Code listens and how browsers reach it |
+| `HUB_TIMEZONE` | the machine's | Timezone of backup hours, such as `Europe/Berlin` |
+| `HUB_DB_CONTAINER` | `rizzy-mariadb` | The container running the hub's own MariaDB, for the hub backup |
+| `HUB_BACKUP_HOUR` / `HUB_BACKUP_KEEP` | `2` / `14` | When the hub backs itself up, and how many of those to keep |
 
 ## Layout
 

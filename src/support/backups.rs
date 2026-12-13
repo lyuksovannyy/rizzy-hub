@@ -13,6 +13,8 @@ use hub_ops::{Action as ContainerAction, Podman};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::task;
+use laravel::time::tz::TimeZone;
+use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, BackupCopy, Database, Deployment, S3Destination, Server, Service};
@@ -32,16 +34,18 @@ pub async fn busy(service: &Service) -> laravel::Result<bool> {
     Ok(backing_up || deploys::busy(service).await?)
 }
 
-/// The services whose schedule says a backup is due: running, owning at least one volume, and
-/// without a backup attempt inside the schedule's interval. A failed attempt counts, so a broken
-/// backup is retried on the next interval rather than every few minutes.
-pub async fn due() -> laravel::Result<Vec<Service>> {
+/// How long after its hour a scheduled backup may still start. A hub that was down all night
+/// skips that night rather than stopping services in the middle of the day.
+pub const WINDOW_HOURS: i64 = 4;
+
+/// The services whose schedule says a backup is due: running, owning at least one volume, inside
+/// their nightly window, and not yet tried in it. A failed attempt counts, so a broken backup is
+/// retried the next night rather than every few minutes.
+pub async fn due(tz: &TimeZone) -> laravel::Result<Vec<Service>> {
     let mut due = Vec::new();
+    let now = laravel::now();
 
     for service in Service::query().filter(Service::status.eq("running")).get().await? {
-        let Some(hours) = interval_hours(&service.backup_schedule) else {
-            continue;
-        };
         if service
             .stack()
             .map(|s| s.backed_up_volumes().is_empty())
@@ -50,18 +54,49 @@ pub async fn due() -> laravel::Result<Vec<Service>> {
             continue;
         }
 
-        let since = laravel::now().timestamp() - hours.hours();
-        let recent = Backup::query()
+        let last = Backup::query()
             .filter(Backup::service_id.eq(service.id))
-            .filter(Backup::created_at.gt(since))
-            .exists()
-            .await?;
-        if !recent {
+            .order_by(Backup::id.desc())
+            .first()
+            .await?
+            .map(|b| b.created_at);
+        if is_due(&service.backup_schedule, service.backup_hour, last, &now, tz) {
             due.push(service);
         }
     }
 
     Ok(due)
+}
+
+/// Whether a schedule with backups at `hour` (local to `tz`) wants one now, given the last attempt.
+pub fn is_due(schedule: &str, hour: i64, last: Option<Timestamp>, now: &ZonedDateTime, tz: &TimeZone) -> bool {
+    let Some(interval) = interval_hours(schedule) else {
+        return false;
+    };
+    let Some(start) = window_start(hour, now, tz) else {
+        return false;
+    };
+    if now.timestamp() >= start.timestamp() + WINDOW_HOURS.hours() {
+        return false;
+    }
+
+    // A weekly backup is due on the first night a week has passed since the last one...
+    let since = start.timestamp() - (interval - 24).hours();
+    last.is_none_or(|last| last < since)
+}
+
+/// The most recent start of the nightly window: today at `hour` once that has passed, otherwise
+/// yesterday at `hour`.
+fn window_start(hour: i64, now: &ZonedDateTime, tz: &TimeZone) -> Option<ZonedDateTime> {
+    let local = now.with_time_zone(tz.clone());
+    let hour = i8::try_from(hour.clamp(0, 23)).ok()?;
+    let today = local.date().at(hour, 0, 0, 0).to_zoned_datetime(tz.clone()).ok()?;
+
+    if today > local {
+        today.checked_sub(1.day()).ok()
+    } else {
+        Some(today)
+    }
 }
 
 pub fn interval_hours(schedule: &str) -> Option<i64> {
@@ -70,6 +105,82 @@ pub fn interval_hours(schedule: &str) -> Option<i64> {
         "weekly" => Some(24 * 7),
         _ => None,
     }
+}
+
+/// Uploads every file to every destination in priority order and returns the names of the
+/// destinations that took all of them. None taking them is an error.
+pub async fn store(files: &[(String, PathBuf)], log: &mut String) -> Result<Vec<String>, String> {
+    let destinations = S3Destination::by_priority().await.map_err(|e| e.to_string())?;
+    if destinations.is_empty() {
+        return Err("No S3 destination is configured.".into());
+    }
+
+    let mut stored = Vec::new();
+    for destination in destinations {
+        log.push_str(&format!("▸ Upload to {}\n", destination.name));
+        let result = async {
+            let bucket = destination.client().map_err(|e| e.to_string())?;
+            for (key, path) in files {
+                bucket.upload(key, path).await.map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>(())
+        }
+        .await;
+        match result {
+            Ok(()) => stored.push(destination.name),
+            Err(error) => log.push_str(&format!("  ! {error}\n")),
+        }
+    }
+
+    if stored.is_empty() {
+        return Err("No destination accepted the backup.".into());
+    }
+    Ok(stored)
+}
+
+/// Downloads every key into its file from the first destination, by priority, that has them all.
+pub async fn fetch(files: &[(String, PathBuf)], log: &mut String) -> Result<u64, String> {
+    for destination in S3Destination::by_priority().await.map_err(|e| e.to_string())? {
+        log.push_str(&format!("▸ Download from {}\n", destination.name));
+        let result = async {
+            let bucket = destination.client().map_err(|e| e.to_string())?;
+            let mut total = 0;
+            for (key, path) in files {
+                total += bucket.download(key, path).await.map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>(total)
+        }
+        .await;
+        match result {
+            Ok(size) => {
+                log.push_str(&format!("  {}\n", human_size(size)));
+                return Ok(size);
+            }
+            Err(error) => log.push_str(&format!("  ! {error}\n")),
+        }
+    }
+
+    Err("No destination could provide this backup.".into())
+}
+
+/// Deletes the keys from every destination. False when one couldn't be reached, so the caller
+/// keeps its record and tries again on the next prune.
+pub async fn forget(keys: &[String]) -> laravel::Result<bool> {
+    let mut all_gone = true;
+
+    for destination in S3Destination::by_priority().await? {
+        let Ok(bucket) = destination.client() else {
+            all_gone = false;
+            continue;
+        };
+        for key in keys {
+            if bucket.delete(key).await.is_err() {
+                all_gone = false;
+            }
+        }
+    }
+
+    Ok(all_gone)
 }
 
 /// Records a backup with one pending copy per destination, in priority order.

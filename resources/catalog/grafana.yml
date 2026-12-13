@@ -1,0 +1,17 @@
+services:
+    grafana:
+        image: docker.io/grafana/grafana:13.3.3
+        restart: unless-stopped
+        ports:
+            - '${BIND_IP}:${PORT}:3000'
+        environment:
+            GF_SECURITY_ADMIN_USER: admin
+            GF_SECURITY_ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+            GF_SERVER_ROOT_URL: ${ROOT_URL}
+            GF_SECURITY_ALLOW_EMBEDDING: 'true'
+            GF_ANALYTICS_REPORTING_ENABLED: 'false'
+            GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+        volumes:
+            - data:/var/lib/grafana
+volumes:
+    data:

@@ -1,9 +1,11 @@
 import { Form, Link, router, usePoll } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
+import BackupScheduleForm from '@/components/BackupScheduleForm';
+import DumpBackupList from '@/components/DumpBackupList';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
-import type { Database, Project, ProjectService, Server } from '@/types';
+import type { Database, DumpBackup, Project, ProjectService, Server } from '@/types';
 
 const dumpTool: Record<string, string> = {
     postgres: 'pg_dumpall',
@@ -25,6 +27,9 @@ export default function DatabaseShow({
     service,
     engine,
     connections,
+    backups,
+    destinations,
+    timezone,
 }: {
     database: Database;
     project: Project;
@@ -32,18 +37,23 @@ export default function DatabaseShow({
     service: ProjectService | null;
     engine: { key: string; label: string; image: string };
     connections: Connection[];
+    backups: DumpBackup[];
+    destinations: number;
+    timezone: string;
 }) {
-    const busy = database.status === 'deploying' || database.status === 'removing';
-    const { start, stop } = usePoll(1500, { only: ['database'] }, { autoStart: false });
-    const wasBusy = useRef(busy);
+    const busy = ['deploying', 'removing', 'restoring'].includes(database.status);
+    const backingUp = backups.some((b) => b.status === 'queued' || b.status === 'running');
+    const active = busy || backingUp;
+    const { start, stop } = usePoll(1500, { only: ['database', 'backups'] }, { autoStart: false });
+    const wasBusy = useRef(active);
     const [reveal, setReveal] = useState(false);
 
     useEffect(() => {
-        if (busy) start();
+        if (active) start();
         else stop();
-        if (wasBusy.current && !busy) router.reload();
-        wasBusy.current = busy;
-    }, [busy, start, stop]);
+        if (wasBusy.current && !active) router.reload();
+        wasBusy.current = active;
+    }, [active, start, stop]);
 
     const shown = (key: string, value: string) => (reveal || !/(PASSWORD|URL)$/.test(key) ? value : '••••••••');
 
@@ -143,16 +153,79 @@ export default function DatabaseShow({
                 </section>
             )}
 
-            <section className="card space-y-1 text-sm">
-                <h2 className="font-medium">Backups</h2>
-                <p className="text-zinc-400">
+            <section className="card space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-medium">Backups</h2>
+                    {!service && (
+                        <button
+                            className="btn ml-auto"
+                            disabled={busy || backingUp || destinations === 0 || database.status !== 'running'}
+                            onClick={() =>
+                                router.post(`/databases/${database.id}/backups`, {}, { preserveScroll: true })
+                            }
+                        >
+                            Back up now
+                        </button>
+                    )}
+                </div>
+                <p className="text-sm text-zinc-400">
                     Backups take a dump with the engine&apos;s own tool ({dumpTool[engine.key] ?? 'mariadb-dump'}),
-                    which is consistent while the database runs. Download one above to check it.
+                    which is consistent while the database runs, so nothing stops.
                 </p>
-                {!service && (
-                    <p className="text-xs text-zinc-500">
-                        Data volume: <span className="font-mono">{database.container}-data</span>
+                {service ? (
+                    <p className="text-sm text-zinc-400">
+                        This one is dumped with every backup of{' '}
+                        <Link href={`/services/${service.id}`} className="text-emerald-400 hover:underline">
+                            {service.name}
+                        </Link>
+                        , next to its volume, and restored with that service.
                     </p>
+                ) : (
+                    <>
+                        {destinations === 0 && (
+                            <p className="text-sm text-amber-300">
+                                Backups need an S3 destination.{' '}
+                                <Link href="/s3" className="underline">
+                                    Configure one
+                                </Link>{' '}
+                                to turn them on.
+                            </p>
+                        )}
+                        <BackupScheduleForm
+                            action={`/databases/${database.id}/backup-schedule`}
+                            schedule={database.backup_schedule}
+                            keep={database.backup_keep}
+                            hour={database.backup_hour}
+                            timezone={timezone}
+                        />
+                        <p className="text-xs text-zinc-500">
+                            Data volume: <span className="font-mono">{database.container}-data</span>. Restoring empties
+                            it, lets the engine set it up again with the same credentials, then loads the dump.
+                        </p>
+                        <DumpBackupList
+                            backups={backups}
+                            action={(backup) => (
+                                <button
+                                    className="btn-danger"
+                                    disabled={busy || backingUp}
+                                    onClick={() => {
+                                        if (
+                                            window.confirm(
+                                                `Replace everything in ${database.name} with the backup from ${backup.created_at}? Changes since then are lost.`,
+                                            )
+                                        )
+                                            router.post(
+                                                `/database-backups/${backup.id}/restores`,
+                                                {},
+                                                { preserveScroll: true },
+                                            );
+                                    }}
+                                >
+                                    Restore this backup
+                                </button>
+                            )}
+                        />
+                    </>
                 )}
             </section>
 

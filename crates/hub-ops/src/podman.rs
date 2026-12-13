@@ -206,9 +206,14 @@ impl Podman {
     /// file is removed again when the dump fails, so a half-written dump is never mistaken
     /// for a backup.
     pub async fn dump(&self, container: &str, engine: Engine, path: &Path) -> Result<u64> {
+        self.dump_with(container, engine.dump_script(), path).await
+    }
+
+    /// Like `dump`, with one of this crate's fixed scripts, such as `HUB_MARIADB_DUMP`.
+    pub async fn dump_with(&self, container: &str, script: &'static str, path: &Path) -> Result<u64> {
         check_name(container)?;
         let file = std::fs::File::create(path)?;
-        let mut command = self.command(&["exec", container, "sh", "-c", engine.dump_script()])?;
+        let mut command = self.command(&["exec", container, "sh", "-c", script])?;
         command.stdout(file).stderr(Stdio::piped());
 
         let result = match self.spawned_output(command, DUMP_TIMEOUT).await {
@@ -225,6 +230,48 @@ impl Podman {
         }
 
         Ok(tokio::fs::metadata(path).await?.len())
+    }
+
+    /// Feeds the file at `path` to one of this crate's fixed load scripts inside the container
+    /// and returns what the tool complained about while still succeeding.
+    pub async fn load(&self, container: &str, script: &'static str, path: &Path) -> Result<String> {
+        check_name(container)?;
+        let file = std::fs::File::open(path)?;
+        let mut command = self.command(&["exec", "--interactive", container, "sh", "-c", script])?;
+        command.stdin(file).stdout(Stdio::null()).stderr(Stdio::piped());
+
+        let output = self.spawned_output(command, DUMP_TIMEOUT).await?;
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if !output.status.success() {
+            return Err(OpsError::Failed {
+                program: "podman exec".into(),
+                stderr,
+            });
+        }
+
+        Ok(stderr)
+    }
+
+    /// Waits until the engine's ready script succeeds in the container, or `timeout` passes.
+    pub async fn wait_ready(&self, container: &str, engine: Engine, timeout: Duration) -> Result<()> {
+        check_name(container)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+
+        loop {
+            let ready = self
+                .exec(&["exec", container, "sh", "-c", engine.ready_script()])
+                .await
+                .is_ok_and(|output| output.status.success());
+            if ready {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(OpsError::TimedOut {
+                    program: format!("{} start-up", engine.label()),
+                });
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
 
     pub(crate) async fn run(&self, args: &[&str]) -> Result<String> {

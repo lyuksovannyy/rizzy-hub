@@ -18,6 +18,18 @@ volumes:
   site:
 `;
 
+interface CatalogApp {
+    key: string;
+    name: string;
+    summary: string;
+    first_login: string;
+}
+
+interface ProxyOption {
+    id: number;
+    server: string | null;
+}
+
 interface EngineOption {
     key: string;
     label: string;
@@ -31,6 +43,8 @@ export default function ProjectShow({
     servers,
     engines,
     git_providers,
+    catalog,
+    proxies,
 }: {
     project: Project;
     services: ProjectService[];
@@ -38,9 +52,13 @@ export default function ProjectShow({
     servers: Server[];
     engines: EngineOption[];
     git_providers: Pick<GitProvider, 'id' | 'name'>[];
+    catalog: CatalogApp[];
+    proxies: ProxyOption[];
 }) {
     const [fromGit, setFromGit] = useState(false);
     const [engine, setEngine] = useState(engines[0]?.key ?? 'mariadb');
+    const [appKey, setAppKey] = useState(catalog[0]?.key ?? '');
+    const chosen = catalog.find((app) => app.key === appKey);
     const defaultVersion = engines.find((e) => e.key === engine)?.version ?? '';
 
     return (
@@ -101,6 +119,78 @@ export default function ProjectShow({
                 </div>
 
                 <div className="space-y-6">
+                    <Form action={`/projects/${project.id}/installs`} method="post" className="card space-y-3">
+                        {({ errors, processing }) => (
+                            <>
+                                <h2 className="font-medium">Install an app</h2>
+                                <div className="grid grid-cols-3 gap-2">
+                                    {catalog.map((app) => (
+                                        <label
+                                            key={app.key}
+                                            className={`cursor-pointer rounded border px-2 py-1.5 text-center text-sm ${
+                                                app.key === appKey
+                                                    ? 'border-emerald-600 text-white'
+                                                    : 'border-zinc-800 text-zinc-400 hover:border-zinc-600'
+                                            }`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="app"
+                                                value={app.key}
+                                                checked={app.key === appKey}
+                                                onChange={() => setAppKey(app.key)}
+                                                className="sr-only"
+                                            />
+                                            {app.name}
+                                        </label>
+                                    ))}
+                                </div>
+                                {errors.app && <p className="error">{errors.app}</p>}
+                                {chosen && <p className="text-xs text-zinc-500">{chosen.summary}</p>}
+                                <label className="block">
+                                    <span className="label">Server</span>
+                                    <select name="server" className="input" defaultValue="local">
+                                        <option value="local">This machine</option>
+                                        {servers.map((server) => (
+                                            <option key={server.id} value={server.id}>
+                                                {server.name} ({server.status})
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {errors.server && <p className="error">{errors.server}</p>}
+                                </label>
+                                {proxies.length > 0 && (
+                                    <div className="grid grid-cols-[3fr_2fr] gap-3">
+                                        <Field
+                                            label="Domain (optional)"
+                                            name="hostname"
+                                            placeholder={`${appKey}.example.com`}
+                                            error={errors.hostname}
+                                        />
+                                        <label className="block">
+                                            <span className="label">Proxy</span>
+                                            <select name="proxy" className="input">
+                                                {proxies.map((proxy) => (
+                                                    <option key={proxy.id} value={proxy.id}>
+                                                        {proxy.server ?? `#${proxy.id}`}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            {errors.proxy && <p className="error">{errors.proxy}</p>}
+                                        </label>
+                                    </div>
+                                )}
+                                <p className="text-xs text-zinc-500">
+                                    Pinned images and fresh secrets. On a server the app listens only on its WireGuard
+                                    address; its database is dumped with the daily backups. {chosen?.first_login}
+                                </p>
+                                <button className="btn w-full" disabled={processing || !chosen}>
+                                    Install {chosen?.name}
+                                </button>
+                            </>
+                        )}
+                    </Form>
+
                     <Form
                         action={`/projects/${project.id}/services`}
                         method="post"

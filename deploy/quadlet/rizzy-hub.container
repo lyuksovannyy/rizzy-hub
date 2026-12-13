@@ -7,6 +7,8 @@ After=rizzy-mariadb.service
 ContainerName=rizzy-hub
 Image=localhost/rizzy-hub:latest
 Network=rizzy.network
+# Backup hours follow the host's timezone...
+Timezone=local
 # Bound to localhost: reach it through Tailscale, WireGuard or a reverse proxy, never the open internet...
 PublishPort=127.0.0.1:8000:8000
 Volume=rizzy-hub-storage:/app/storage

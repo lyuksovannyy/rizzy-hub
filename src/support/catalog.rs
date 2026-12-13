@@ -1,0 +1,259 @@
+//! One-click installs of supporting services. An entry is a vetted Compose file plus the
+//! variables it needs, installed as an ordinary service so deploys, domains, databases and
+//! backups treat it like any other.
+
+use std::collections::BTreeSet;
+
+use laravel::str::random;
+use serde::Serialize;
+
+use crate::models::{Server, Service};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct App {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub summary: &'static str,
+    /// Shown after the install: how to sign in the first time.
+    pub first_login: &'static str,
+    #[serde(skip)]
+    pub compose: &'static str,
+    /// The Compose service whose port the web UI and its domain use.
+    #[serde(skip)]
+    pub web: Port,
+    /// More published ports, such as Git over SSH, each with the variable that holds it.
+    #[serde(skip)]
+    pub extra_ports: &'static [Port],
+    /// Variables filled with a fresh random value at install.
+    #[serde(skip)]
+    pub secrets: &'static [&'static str],
+    /// The Compose service running its database, adopted so backups dump it.
+    #[serde(skip)]
+    pub database: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port {
+    pub variable: &'static str,
+    pub default: u16,
+}
+
+pub const APPS: [App; 3] = [
+    App {
+        key: "grafana",
+        name: "Grafana",
+        summary: "Dashboards and alerting. Embedding is on, so shared panels can go on the startpage.",
+        first_login: "Sign in as admin with ADMIN_PASSWORD from the service's environment.",
+        compose: include_str!("../../resources/catalog/grafana.yml"),
+        web: Port {
+            variable: "PORT",
+            default: 3000,
+        },
+        extra_ports: &[],
+        secrets: &["ADMIN_PASSWORD"],
+        database: None,
+    },
+    App {
+        key: "forgejo",
+        name: "Forgejo",
+        summary: "Git server with issues, pull requests and packages, on PostgreSQL.",
+        first_login: "Register right away: the first account becomes the admin. Then set DISABLE_REGISTRATION=true and redeploy.",
+        compose: include_str!("../../resources/catalog/forgejo.yml"),
+        web: Port {
+            variable: "PORT",
+            default: 3000,
+        },
+        extra_ports: &[Port {
+            variable: "SSH_PORT",
+            default: 2222,
+        }],
+        secrets: &["DB_PASSWORD", "SECRET_KEY"],
+        database: Some("db"),
+    },
+    App {
+        key: "authentik",
+        name: "Authentik",
+        summary: "Single sign-on and identity provider, on PostgreSQL.",
+        first_login: "Sign in as akadmin with ADMIN_PASSWORD from the service's environment.",
+        compose: include_str!("../../resources/catalog/authentik.yml"),
+        web: Port {
+            variable: "PORT",
+            default: 9000,
+        },
+        extra_ports: &[],
+        secrets: &["DB_PASSWORD", "SECRET_KEY", "ADMIN_PASSWORD", "API_TOKEN"],
+        database: Some("db"),
+    },
+];
+
+pub fn find(key: &str) -> Option<&'static App> {
+    APPS.iter().find(|app| app.key == key)
+}
+
+/// Where an installed app is reached: the address its ports bind to, the ports it got, and
+/// the URL it should call itself by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub bind_ip: String,
+    pub web_port: u16,
+    pub extra_ports: Vec<u16>,
+    pub url: String,
+}
+
+impl App {
+    /// The `.env` text of a fresh install. Secrets are new each time.
+    pub fn env(&self, placement: &Placement) -> String {
+        let mut lines = vec![
+            format!("BIND_IP={}", placement.bind_ip),
+            format!("{}={}", self.web.variable, placement.web_port),
+        ];
+        lines.extend(
+            self.extra_ports
+                .iter()
+                .zip(&placement.extra_ports)
+                .map(|(port, value)| format!("{}={value}", port.variable)),
+        );
+        lines.push(format!("ROOT_URL={}", placement.url));
+        lines.extend(self.secrets.iter().map(|name| format!("{name}={}", random(40))));
+
+        lines.join("\n") + "\n"
+    }
+}
+
+/// Picks the address and ports for an app on `server_id` (`None` = the hub's machine, whose
+/// row, if it was added, is `machine`). Remote apps listen only on the server's WireGuard
+/// address, which is where the proxy reaches them; on the hub's own machine they listen on
+/// every interface so the LAN can use them too.
+pub async fn place(
+    app: &App,
+    server_id: Option<u64>,
+    machine: Option<&Server>,
+    hostname: Option<&str>,
+) -> laravel::Result<Option<Placement>> {
+    let wireguard_ip = machine.and_then(Server::wireguard_ip);
+    let bind_ip = match (server_id, wireguard_ip) {
+        (Some(_), Some(ip)) => ip.to_string(),
+        (Some(_), None) => return Ok(None),
+        (None, _) => "0.0.0.0".to_owned(),
+    };
+
+    let mut taken = published_ports(server_id).await?;
+    let mut claim = |wanted: u16| {
+        let mut port = wanted;
+        while taken.contains(&port) {
+            port += 1;
+        }
+        taken.insert(port);
+        port
+    };
+    let web_port = claim(app.web.default);
+    let extra_ports = app.extra_ports.iter().map(|port| claim(port.default)).collect();
+
+    let url = match hostname {
+        Some(host) => format!("https://{host}/"),
+        None => match wireguard_ip {
+            Some(ip) => format!("http://{ip}:{web_port}/"),
+            None => format!("http://localhost:{web_port}/"),
+        },
+    };
+
+    Ok(Some(Placement {
+        bind_ip,
+        web_port,
+        extra_ports,
+        url,
+    }))
+}
+
+/// Host ports the services already on a machine publish, read from their Compose files.
+async fn published_ports(server_id: Option<u64>) -> laravel::Result<BTreeSet<u16>> {
+    let query = Service::query();
+    let services = match server_id {
+        Some(id) => query.filter(Service::server_id.eq(id)).get().await?,
+        None => query.filter(Service::server_id.is_null()).get().await?,
+    };
+
+    Ok(services
+        .iter()
+        .filter_map(|service| service.stack().ok())
+        .flat_map(|stack| stack.services)
+        .flat_map(|service| service.ports)
+        .filter_map(|spec| host_port(&spec))
+        .collect())
+}
+
+/// `8080` from `8080:80`, `10.0.0.1:8080:80` or `8080:80/udp`; `None` when only the
+/// container port is given.
+fn host_port(spec: &str) -> Option<u16> {
+    let spec = spec.split('/').next()?;
+    let parts: Vec<&str> = spec.rsplitn(3, ':').collect();
+    match parts.as_slice() {
+        [_, host] | [_, host, _] => host.split('-').next()?.parse().ok(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_ops::{Engine, Stack};
+
+    use super::*;
+    use crate::models::parse_env;
+
+    fn placement(extra: usize) -> Placement {
+        Placement {
+            bind_ip: "10.213.7.3".into(),
+            web_port: 3001,
+            extra_ports: vec![2222; extra],
+            url: "https://git.example.com/".into(),
+        }
+    }
+
+    #[test]
+    fn every_entry_parses_cleanly_with_its_generated_env() {
+        for app in &APPS {
+            let env = parse_env(&app.env(&placement(app.extra_ports.len())));
+            let stack = Stack::parse("check", app.compose, &env).unwrap_or_else(|e| panic!("{}: {e}", app.key));
+
+            assert!(stack.warnings.is_empty(), "{}: {:?}", app.key, stack.warnings);
+            assert!(!stack.backed_up_volumes().is_empty(), "{} keeps no data", app.key);
+            for service in &stack.services {
+                assert!(
+                    !service.image.ends_with(":latest") && service.image.contains(':'),
+                    "{} is not pinned",
+                    service.image
+                );
+                for port in &service.ports {
+                    assert!(port.starts_with("10.213.7.3:"), "{port} isn't bound to WireGuard");
+                }
+            }
+            if let Some(database) = app.database {
+                let db = stack
+                    .services
+                    .iter()
+                    .find(|s| s.name == database)
+                    .expect("database service");
+                assert_eq!(Engine::detect(&db.image), Some(Engine::Postgres));
+            }
+        }
+    }
+
+    #[test]
+    fn secrets_are_fresh_per_install() {
+        let app = find("authentik").unwrap();
+        let first = parse_env(&app.env(&placement(0)));
+        let second = parse_env(&app.env(&placement(0)));
+
+        assert_eq!(first["SECRET_KEY"].len(), 40);
+        assert_ne!(first["SECRET_KEY"], second["SECRET_KEY"]);
+        assert_eq!(first["ROOT_URL"], "https://git.example.com/");
+    }
+
+    #[test]
+    fn host_ports_are_read_from_every_spec_form() {
+        assert_eq!(host_port("8080:80"), Some(8080));
+        assert_eq!(host_port("10.0.0.1:8080:80/udp"), Some(8080));
+        assert_eq!(host_port("9000-9001:9000-9001"), Some(9000));
+        assert_eq!(host_port("80"), None);
+    }
+}

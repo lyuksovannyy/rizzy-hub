@@ -39,6 +39,9 @@ pub struct Service {
     /// Signs push webhooks. Shown on the service page so it can be pasted into the provider.
     #[serde(skip)]
     pub webhook_secret: Option<Encrypted<String>>,
+    /// The hour of the night (in the hub's timezone) scheduled backups start.
+    #[default]
+    pub backup_hour: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

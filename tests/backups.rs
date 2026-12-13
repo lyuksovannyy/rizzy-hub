@@ -6,6 +6,8 @@ use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::tz::TimeZone;
 
 const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql', '/srv/certs:/certs']\nvolumes:\n  data:\n";
 const NO_VOLUMES: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.27\n";
@@ -105,22 +107,87 @@ async fn a_backup_gets_one_copy_per_destination_in_priority_order(_app: Applicat
     Ok(())
 }
 
+fn at(time: &str) -> Timestamp {
+    time.parse().unwrap()
+}
+
 #[laravel::test]
-async fn only_running_services_with_volumes_and_no_recent_backup_are_due(app: Application) -> laravel::Result<()> {
+async fn only_running_services_with_volumes_and_no_backup_this_night_are_due(app: Application) -> laravel::Result<()> {
+    let utc = TimeZone::UTC;
+    app.travel_to(at("2026-12-13T03:30:00Z"));
     let due = service(COMPOSE, "running").await?;
     let mut off = service(COMPOSE, "running").await?;
     update!(off { backup_schedule: "off" }).await?;
     service(NO_VOLUMES, "running").await?;
     service(COMPOSE, "stopped").await?;
 
-    let ids: Vec<u64> = backups::due().await?.iter().map(|s| s.id).collect();
+    let ids: Vec<u64> = backups::due(&utc).await?.iter().map(|s| s.id).collect();
     assert_eq!(ids, vec![due.id]);
 
     finished_backup(&due, "failed").await?;
-    assert!(backups::due().await?.is_empty());
+    assert!(backups::due(&utc).await?.is_empty());
 
-    app.travel(25.hours());
-    assert_eq!(backups::due().await?.len(), 1);
+    app.travel_to(at("2026-12-14T12:00:00Z"));
+    assert!(backups::due(&utc).await?.is_empty(), "never in the middle of the day");
+
+    app.travel_to(at("2026-12-15T03:05:00Z"));
+    assert_eq!(backups::due(&utc).await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_nightly_window_follows_the_hour_and_the_timezone(_app: Application) -> laravel::Result<()> {
+    let berlin = TimeZone::get("Europe/Berlin").unwrap();
+    let now = |time: &str| at(time).to_zoned_datetime(TimeZone::UTC);
+
+    // 03:00 in Berlin is 02:00 UTC in winter...
+    assert!(backups::is_due("daily", 3, None, &now("2026-12-13T02:10:00Z"), &berlin));
+    assert!(!backups::is_due(
+        "daily",
+        3,
+        None,
+        &now("2026-12-13T01:50:00Z"),
+        &berlin
+    ));
+    assert!(!backups::is_due(
+        "daily",
+        3,
+        None,
+        &now("2026-12-13T06:00:00Z"),
+        &berlin
+    ));
+    assert!(backups::is_due(
+        "daily",
+        23,
+        None,
+        &now("2026-12-13T00:30:00Z"),
+        &berlin
+    ));
+
+    let last_night = Some(at("2026-12-12T02:15:00Z"));
+    assert!(backups::is_due(
+        "daily",
+        3,
+        last_night,
+        &now("2026-12-13T02:10:00Z"),
+        &berlin
+    ));
+    assert!(!backups::is_due(
+        "weekly",
+        3,
+        last_night,
+        &now("2026-12-13T02:10:00Z"),
+        &berlin
+    ));
+    assert!(backups::is_due(
+        "weekly",
+        3,
+        last_night,
+        &now("2026-12-19T02:10:00Z"),
+        &berlin
+    ));
+    assert!(!backups::is_due("off", 3, None, &now("2026-12-13T02:10:00Z"), &berlin));
 
     Ok(())
 }
@@ -222,20 +289,21 @@ async fn the_schedule_can_be_changed_or_turned_off(app: Application) -> laravel:
     app.put(format!("{path}/backup-schedule"))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("schedule", "weekly"), ("keep", "14")])
+        .form([("schedule", "weekly"), ("keep", "14"), ("hour", "1")])
         .await
         .assert_redirect_to(&path);
 
     let saved = Service::find_or_fail(service.id).await?;
     assert_eq!(saved.backup_schedule, "weekly");
     assert_eq!(saved.backup_keep, 14);
+    assert_eq!(saved.backup_hour, 1);
 
     app.put(format!("{path}/backup-schedule"))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("schedule", "hourly"), ("keep", "0")])
+        .form([("schedule", "hourly"), ("keep", "0"), ("hour", "24")])
         .await
-        .assert_redirect_back_with_errors(&["schedule", "keep"]);
+        .assert_redirect_back_with_errors(&["schedule", "keep", "hour"]);
 
     Ok(())
 }
