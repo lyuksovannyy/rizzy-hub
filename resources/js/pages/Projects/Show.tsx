@@ -4,7 +4,10 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import GitSourceFields from '@/components/GitSourceFields';
 import StatusDot from '@/components/StatusDot';
+import { TagBadge } from '@/components/ui/Badge';
+import Button from '@/components/ui/Button';
 import CodeEditor from '@/components/ui/CodeEditor';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, GitProvider, Project, ProjectService, Server } from '@/types';
 
@@ -64,21 +67,34 @@ export default function ProjectShow({
 
     return (
         <AppLayout title={project.name}>
-            <div className="flex items-center gap-3">
-                <Link href="/projects" className="text-sm text-fg-muted hover:text-fg">
-                    ← Projects
-                </Link>
-                <h1 className="text-xl font-semibold">{project.name}</h1>
-                <button
-                    className="btn-ghost ml-auto"
-                    onClick={() =>
-                        window.confirm(`Delete the project ${project.name}?`) &&
-                        router.delete(`/projects/${project.uuid}`)
-                    }
-                >
-                    Delete project
-                </button>
-            </div>
+            <Link href="/projects" className="-mb-3 inline-block text-sm whitespace-nowrap text-fg-muted hover:text-fg">
+                ← Projects
+            </Link>
+            <PageHeader
+                icon="projects"
+                title={project.name}
+                description={
+                    project.tags.length > 0 && (
+                        <span className="flex flex-wrap gap-1.5 pt-1">
+                            {project.tags.map((tag) => (
+                                <TagBadge key={tag} name={tag} />
+                            ))}
+                        </span>
+                    )
+                }
+                actions={
+                    <Button
+                        variant="ghost"
+                        icon="delete"
+                        onClick={() =>
+                            window.confirm(`Delete the project ${project.name}?`) &&
+                            router.delete(`/projects/${project.uuid}`)
+                        }
+                    >
+                        Delete project
+                    </Button>
+                }
+            />
 
             <div className="grid gap-6 md:grid-cols-[3fr_2fr]">
                 <div className="space-y-2">

@@ -2,6 +2,8 @@ import { Form, Link } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import SettingsTabs from '@/components/SettingsTabs';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { passkeysSupported, registerPasskey } from '@/lib/passkeys';
 import { router } from '@inertiajs/react';
@@ -35,6 +37,8 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
 
     return (
         <AppLayout title="Settings">
+            <PageHeader icon="settings" title="Settings" />
+            <SettingsTabs />
             <div className="grid gap-6 md:grid-cols-2">
                 <section className="card space-y-3">
                     <h2 className="font-medium">Passkeys</h2>

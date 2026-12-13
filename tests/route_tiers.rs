@@ -14,6 +14,7 @@ const UNLOCKED: &[&str] = &[
     "/domains",
     "/ai",
     "/settings",
+    "/appearance",
     "/containers/local/anything/logs",
     "/projects/1",
     "/services/1",

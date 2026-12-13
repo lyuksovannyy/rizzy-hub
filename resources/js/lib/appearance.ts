@@ -1,28 +1,26 @@
-export type ThemeMode = 'dark' | 'light' | 'system';
+import type { SharedAppearance } from '@/types';
+
+export type ThemeMode = SharedAppearance['theme'];
 
 export const accentPresets = ['emerald', 'sky', 'violet', 'rose', 'amber', 'zinc'] as const;
-export type AccentPreset = (typeof accentPresets)[number];
+export const radii = ['none', 'small', 'medium', 'large'] as const;
+export const iconStyles = ['normal', 'duotone', 'fill', 'pixelated'] as const;
 
-/** Everything the panel's look depends on. Each field maps to one token in app.css. */
-export interface Appearance {
-    theme: ThemeMode;
-    /** A preset name or a #rrggbb colour. */
-    accent: AccentPreset | `#${string}`;
-}
+// Mirrors RADII and FONTS in src/models/appearance.rs, which renders the first paint.
+const radiusValues: Record<SharedAppearance['radius'], string> = {
+    none: '0rem',
+    small: '0.375rem',
+    medium: '0.625rem',
+    large: '1rem',
+};
+export const fontStacks: Record<string, string> = {
+    system: 'ui-sans-serif, system-ui, sans-serif',
+    rounded: "ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, sans-serif",
+    serif: "ui-serif, Georgia, 'Times New Roman', serif",
+    mono: "ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, monospace",
+};
 
-export const defaultAppearance: Appearance = { theme: 'dark', accent: 'emerald' };
-
-const storageKey = 'rizzy.appearance';
 export const appearanceEvent = 'rizzy:appearance';
-
-export function readAppearance(): Appearance {
-    try {
-        const stored = JSON.parse(localStorage.getItem(storageKey) ?? '{}') as Partial<Appearance>;
-        return { ...defaultAppearance, ...stored };
-    } catch {
-        return defaultAppearance;
-    }
-}
 
 export function resolvedTheme(theme: ThemeMode): 'dark' | 'light' {
     if (theme !== 'system') {
@@ -37,12 +35,14 @@ function contrastFor(hex: string): string {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? '#18181b' : '#ffffff';
 }
 
-export function applyAppearance(appearance: Appearance): void {
+/** Puts an appearance on <html>. Pages call it with the saved one; the editor with a preview. */
+export function applyAppearance(appearance: SharedAppearance): void {
     const root = document.documentElement;
     root.dataset.theme = resolvedTheme(appearance.theme);
+    root.dataset.icons = appearance.iconStyle;
 
     if (appearance.accent.startsWith('#')) {
-        delete root.dataset.accent;
+        root.dataset.accent = 'custom';
         root.style.setProperty('--accent', appearance.accent);
         root.style.setProperty('--accent-contrast', contrastFor(appearance.accent));
     } else {
@@ -50,23 +50,17 @@ export function applyAppearance(appearance: Appearance): void {
         root.style.removeProperty('--accent');
         root.style.removeProperty('--accent-contrast');
     }
+    root.style.setProperty('--radius', radiusValues[appearance.radius] ?? radiusValues.medium);
+    root.style.setProperty(
+        '--font-body',
+        fontStacks[appearance.font] ?? `'${appearance.font}', ui-sans-serif, system-ui, sans-serif`,
+    );
 
     window.dispatchEvent(new CustomEvent(appearanceEvent));
 }
 
-export function saveAppearance(appearance: Appearance): void {
-    localStorage.setItem(storageKey, JSON.stringify(appearance));
-    applyAppearance(appearance);
-}
-
-export function watchSystemTheme(): () => void {
+export function onSystemThemeChange(callback: () => void): () => void {
     const query = matchMedia('(prefers-color-scheme: light)');
-    const onChange = () => {
-        const current = readAppearance();
-        if (current.theme === 'system') {
-            applyAppearance(current);
-        }
-    };
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
+    query.addEventListener('change', callback);
+    return () => query.removeEventListener('change', callback);
 }
