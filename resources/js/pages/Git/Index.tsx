@@ -21,7 +21,7 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
 
     return (
         <AppLayout title="Git">
-            <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
+            <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-3">
                     {providers.length === 0 && (
                         <p className="text-sm text-fg-subtle">

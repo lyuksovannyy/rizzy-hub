@@ -27,7 +27,7 @@ export default function S3Index({
 
     return (
         <AppLayout title="S3">
-            <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
+            <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-3">
                     <div>
                         <h1 className="text-xl font-semibold">S3 destinations</h1>
@@ -47,14 +47,20 @@ export default function S3Index({
                     )}
                     {destinations.map((d, index) => (
                         <div key={d.uuid} className="card space-y-2">
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <span className="w-5 text-center text-xs text-fg-subtle">{index + 1}</span>
-                                <span className={`h-2 w-2 rounded-full ${dot[d.status] ?? 'bg-warning'}`} />
-                                <span className="font-medium">{d.name}</span>
-                                <span className="truncate text-sm text-fg-subtle">
+                                <span
+                                    title={d.status}
+                                    className={`h-2 w-2 shrink-0 rounded-full ${dot[d.status] ?? 'bg-warning'}`}
+                                />
+                                <span className="min-w-0 font-medium break-words">{d.name}</span>
+                                <span
+                                    title={`${d.endpoint}/${d.bucket}`}
+                                    className="min-w-0 flex-1 basis-48 truncate text-sm text-fg-subtle"
+                                >
                                     {d.endpoint}/{d.bucket}
                                 </span>
-                                <div className="ml-auto flex gap-1">
+                                <div className="ml-auto flex flex-wrap gap-1">
                                     <button
                                         className="btn-ghost px-2"
                                         disabled={index === 0}

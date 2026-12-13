@@ -1,5 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import Flash from '@/components/Flash';
@@ -43,16 +43,39 @@ export default function AppLayout({
     const path = usePage().url.split('?')[0];
     const [navOpen, setNavOpen] = useState(false);
 
+    useEffect(() => setNavOpen(false), [path]);
+
+    useEffect(() => {
+        if (!navOpen) {
+            return;
+        }
+
+        const close = (event: KeyboardEvent) => event.key === 'Escape' && setNavOpen(false);
+        window.addEventListener('keydown', close);
+
+        return () => window.removeEventListener('keydown', close);
+    }, [navOpen]);
+
     return (
-        <div className={`min-h-screen md:flex ${unlockedUntil ? 'border-t-2 border-warning' : ''}`}>
+        <div className={`min-h-screen lg:flex ${unlockedUntil ? 'border-t-2 border-warning' : ''}`}>
             <PanelChrome title={title} />
 
             <aside
-                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-base)] ease-[var(--ease-out-soft)] md:sticky md:top-0 md:h-screen md:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
+                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-base)] ease-[var(--ease-out-soft)] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
             >
-                <Link href="/" className="px-5 py-4 text-lg font-semibold tracking-tight">
-                    <PanelName />
-                </Link>
+                <div className="flex items-center gap-1 pr-2">
+                    <Link href="/" className="min-w-0 flex-1 px-5 py-4 text-lg font-semibold tracking-tight">
+                        <PanelName />
+                    </Link>
+                    <button
+                        type="button"
+                        aria-label="Close navigation"
+                        onClick={() => setNavOpen(false)}
+                        className="rounded-md p-2.5 text-fg-muted hover:bg-surface-2 hover:text-fg lg:hidden"
+                    >
+                        <Icon name="close" />
+                    </button>
+                </div>
                 <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 text-sm">
                     {nav.map((item) => (
                         <Link
@@ -86,18 +109,18 @@ export default function AppLayout({
 
             {navOpen && (
                 <div
-                    className="fixed inset-0 z-20 animate-fade bg-black/40 md:hidden"
+                    className="fixed inset-0 z-20 animate-fade bg-black/40 lg:hidden"
                     onClick={() => setNavOpen(false)}
                 />
             )}
 
             <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-3 px-4 pt-4 md:px-8">
+                <div className="flex items-center gap-3 px-4 pt-4 sm:px-6 lg:px-8">
                     <button
                         type="button"
                         aria-label="Open navigation"
                         onClick={() => setNavOpen(true)}
-                        className="rounded-md p-2 text-fg-muted hover:bg-surface-2 md:hidden"
+                        className="rounded-md p-2.5 text-fg-muted hover:bg-surface-2 lg:hidden"
                     >
                         <Icon name="menu" />
                     </button>
@@ -106,7 +129,7 @@ export default function AppLayout({
                     </div>
                 </div>
                 <main
-                    className={`mx-auto animate-enter space-y-6 px-4 py-6 md:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
+                    className={`mx-auto animate-enter space-y-6 px-4 py-6 sm:px-6 lg:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
                 >
                     <Flash />
                     {children}

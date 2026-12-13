@@ -149,6 +149,11 @@
         overflow-wrap: anywhere;
     }
 
+    /* Grid tracks default to min-width:auto, so one long word widens the whole column past the screen. */
+    :where(.grid) > * {
+        min-width: 0;
+    }
+
     a,
     button,
     input,

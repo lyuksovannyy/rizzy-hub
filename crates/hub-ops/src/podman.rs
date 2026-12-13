@@ -430,8 +430,35 @@ struct RawPort {
     host_port: u16,
     #[serde(default)]
     container_port: u16,
+    #[serde(default = "one")]
+    range: u16,
     #[serde(default)]
     protocol: String,
+}
+
+fn one() -> u16 {
+    1
+}
+
+impl RawPort {
+    fn describe(&self) -> String {
+        let ip = if self.host_ip.is_empty() {
+            "0.0.0.0"
+        } else {
+            &self.host_ip
+        };
+        let span = |start: u16| match self.range {
+            0 | 1 => start.to_string(),
+            n => format!("{start}-{}", start.saturating_add(n - 1)),
+        };
+
+        format!(
+            "{ip}:{}->{}/{}",
+            span(self.host_port),
+            span(self.container_port),
+            self.protocol
+        )
+    }
 }
 
 fn parse_containers(json: &str) -> Result<Vec<Container>> {
@@ -457,15 +484,7 @@ fn parse_containers(json: &str) -> Result<Vec<Container>> {
             state: c.state,
             status: c.status,
             labels: c.labels.unwrap_or_default(),
-            ports: c
-                .ports
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| {
-                    let ip = if p.host_ip.is_empty() { "0.0.0.0" } else { &p.host_ip };
-                    format!("{ip}:{}->{}/{}", p.host_port, p.container_port, p.protocol)
-                })
-                .collect(),
+            ports: c.ports.unwrap_or_default().into_iter().map(|p| p.describe()).collect(),
         })
         .collect())
 }
@@ -477,7 +496,8 @@ mod tests {
     const PS: &str = r#"[
       {"Id":"abc123","Names":["grafana"],"Image":"docker.io/grafana/grafana:latest","State":"running",
        "Status":"Up 2 hours","Labels":{"rizzy.url":"http://grafana.lan","rizzy.name":"Grafana"},
-       "Ports":[{"host_ip":"","container_port":3000,"host_port":3000,"range":1,"protocol":"tcp"}]},
+       "Ports":[{"host_ip":"","container_port":3000,"host_port":3000,"range":1,"protocol":"tcp"},
+                {"host_ip":"10.213.7.1","container_port":25565,"host_port":25565,"range":3,"protocol":"udp"}]},
       {"Id":"def456","Names":["db"],"Image":"postgres","State":"exited","Status":"Exited (0)","Labels":null,"Ports":null}
     ]"#;
 
@@ -488,7 +508,10 @@ mod tests {
         assert_eq!(containers.len(), 2);
         assert_eq!(containers[0].name, "grafana");
         assert!(containers[0].is_running());
-        assert_eq!(containers[0].ports, vec!["0.0.0.0:3000->3000/tcp"]);
+        assert_eq!(
+            containers[0].ports,
+            vec!["0.0.0.0:3000->3000/tcp", "10.213.7.1:25565-25567->25565-25567/udp"]
+        );
         assert!(containers[1].labels.is_empty());
     }
 

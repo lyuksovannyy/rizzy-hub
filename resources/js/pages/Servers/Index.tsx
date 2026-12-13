@@ -21,7 +21,7 @@ export default function ServersIndex({
 
     return (
         <AppLayout title="Servers">
-            <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
+            <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-2">
                     <div className="card flex flex-wrap items-center gap-3 text-sm">
                         <span className="font-medium">WireGuard network</span>

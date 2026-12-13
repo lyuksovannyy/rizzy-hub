@@ -131,7 +131,9 @@ export default function ServiceShow({
                 <StatusDot status={service.status} />
                 <h1 className="text-xl font-semibold">{service.name}</h1>
                 <span className="font-mono text-xs text-fg-subtle">{service.app_name}</span>
-                <span className="text-sm text-fg-subtle">on {server?.name ?? 'this machine'}</span>
+                <span className="text-sm text-fg-subtle">
+                    {service.status} on {server?.name ?? 'this machine'}
+                </span>
                 <div className="ml-auto flex gap-2">
                     <button
                         className="btn"
@@ -159,8 +161,8 @@ export default function ServiceShow({
                 {containers.list.map((container) => (
                     <div key={container.id} className="flex flex-wrap items-center gap-3 text-sm">
                         <StatusDot status={container.state === 'running' ? 'running' : 'stopped'} />
-                        <span className="font-mono">{container.name}</span>
-                        <span className="text-fg-subtle">{container.image}</span>
+                        <span className="min-w-0 font-mono break-all">{container.name}</span>
+                        <span className="min-w-0 break-all text-fg-subtle">{container.image}</span>
                         <span className="text-fg-subtle">{container.ports.join(', ')}</span>
                         <span className="text-xs text-fg-subtle">{container.status}</span>
                         <Link
