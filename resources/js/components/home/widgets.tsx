@@ -99,7 +99,7 @@ export function ClockWidget() {
             <div className="text-sm text-fg-muted">
                 {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
             </div>
-            <div className="truncate text-sm text-fg-subtle">
+            <div className="truncate text-sm text-fg-subtle" title={auth?.name}>
                 {greeting}
                 {auth ? `, ${auth.name}` : ''}
             </div>
@@ -128,8 +128,8 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
                             <a
                                 key={service.url}
                                 href={service.url}
-                                title={service.url}
-                                className="flex min-w-0 items-center gap-2 rounded-lg border border-line bg-bg/40 px-3 py-2 text-sm hover:border-accent-ink/50 hover:bg-surface-2"
+                                title={`${service.name}\n${service.url}`}
+                                className="tap flex min-w-0 items-center gap-2 rounded-lg border border-line bg-bg/40 px-3 py-2 text-sm hover:border-accent-ink/50 hover:bg-surface-2"
                             >
                                 <span
                                     className={`h-2 w-2 shrink-0 rounded-full ${service.running ? 'bg-success' : 'bg-fg-subtle'}`}
@@ -155,13 +155,15 @@ export function BookmarksWidget({ bookmarks, editing }: { bookmarks: Bookmark[];
             <div className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-4">
                 {groups.map(([category, items]) => (
                     <div key={category} className="min-w-0 space-y-1">
-                        <h3 className="truncate text-xs text-fg-subtle">{category}</h3>
+                        <h3 className="truncate text-xs text-fg-subtle" title={category}>
+                            {category}
+                        </h3>
                         {items.map((bookmark) => (
                             <div key={bookmark.uuid} className="group flex min-w-0 items-center gap-2">
                                 <a
                                     href={bookmark.url}
-                                    title={bookmark.url}
-                                    className="truncate text-sm text-fg hover:text-accent-ink"
+                                    title={`${bookmark.title}\n${bookmark.url}`}
+                                    className="tap-line block truncate text-sm text-fg hover:text-accent-ink"
                                 >
                                     {bookmark.title}
                                 </a>
@@ -172,7 +174,7 @@ export function BookmarksWidget({ bookmarks, editing }: { bookmarks: Bookmark[];
                                         as="button"
                                         aria-label={`Remove ${bookmark.title}`}
                                         preserveScroll
-                                        className="ml-auto shrink-0 rounded p-0.5 text-fg-subtle hover:text-danger"
+                                        className="tap ml-auto shrink-0 rounded p-0.5 text-fg-subtle hover:text-danger"
                                     >
                                         <Icon name="close" size={14} />
                                     </Link>
@@ -208,7 +210,7 @@ export function BookmarksWidget({ bookmarks, editing }: { bookmarks: Bookmark[];
                 <button
                     type="button"
                     onClick={() => setAdding(true)}
-                    className="inline-flex items-center gap-1 text-xs text-fg-subtle hover:text-fg"
+                    className="tap inline-flex items-center gap-1 text-xs text-fg-subtle hover:text-fg"
                 >
                     <Icon name="add" size={14} /> Add bookmark
                 </button>
@@ -339,7 +341,19 @@ export function PanelsWidget({ panels, editing }: { panels: Panel[]; editing: bo
             {panels.map((panel) => (
                 <div key={panel.uuid} className="space-y-1">
                     <div className="flex items-center gap-2">
-                        <h3 className="truncate text-xs text-fg-subtle">{panel.title}</h3>
+                        <h3 className="truncate text-xs text-fg-subtle" title={panel.title}>
+                            {panel.title}
+                        </h3>
+                        <a
+                            href={panel.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={`Open ${panel.url} in a new tab`}
+                            className="tap gap-1 text-xs text-fg-subtle hover:text-fg"
+                        >
+                            <Icon name="link" size={12} />
+                            <span className="sr-only">Open {panel.title} in a new tab</span>
+                        </a>
                         {editing && (
                             <Link
                                 href={`/panels/${panel.uuid}`}
@@ -347,19 +361,24 @@ export function PanelsWidget({ panels, editing }: { panels: Panel[]; editing: bo
                                 as="button"
                                 preserveScroll
                                 aria-label={`Remove ${panel.title}`}
-                                className="ml-auto text-fg-subtle hover:text-danger"
+                                className="tap ml-auto text-fg-subtle hover:text-danger"
                             >
                                 <Icon name="close" size={14} />
                             </Link>
                         )}
                     </div>
-                    <iframe
-                        src={panel.url}
-                        title={panel.title}
-                        className="w-full rounded-lg border-0 bg-bg"
-                        style={{ height: panel.height }}
-                        sandbox="allow-scripts allow-same-origin"
-                    />
+                    {/* A site that refuses embedding leaves the frame transparent, so this note shows through. */}
+                    <div className="relative" style={{ height: panel.height }}>
+                        <p className="absolute inset-0 flex items-center justify-center rounded-lg border border-dashed border-line p-4 text-center text-xs text-fg-subtle">
+                            Still empty? This site may not allow embedding. Use the link above to open it.
+                        </p>
+                        <iframe
+                            src={panel.url}
+                            title={panel.title}
+                            className="relative h-full w-full rounded-lg border-0"
+                            sandbox="allow-scripts allow-same-origin"
+                        />
+                    </div>
                 </div>
             ))}
             {editing && (

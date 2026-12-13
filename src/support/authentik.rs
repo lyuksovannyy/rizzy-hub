@@ -1,0 +1,656 @@
+//! Single sign-on through a one-click Authentik. Catalog apps that speak OpenID Connect
+//! (Grafana, Forgejo) sign in through it, and any HTTP domain can sit behind its embedded
+//! outpost, which Traefik asks before every request.
+//!
+//! The hub never calls Authentik's API: it applies blueprints inside the Authentik container
+//! with `ak shell`, the way T3 Code is driven, so it needs no token and no route to the port.
+//! Everything converges after deploys: linking only records the choice and redeploys, and the
+//! deploy hook pushes the provider to Authentik (and the login source to Forgejo).
+
+use std::net::SocketAddrV4;
+use std::time::Duration;
+
+use hub_ops::Podman;
+use laravel::model::update;
+use laravel::str::random;
+
+use crate::config::hub::Hub;
+use crate::models::{Service, ServiceDomain};
+use crate::support::{deploys, proxies};
+
+/// How long a freshly started Authentik or Forgejo may take to answer.
+const READY_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+const READY_POLL: Duration = Duration::from_secs(10);
+
+/// Marks failures the hub's own script reports, which retrying won't fix.
+const REFUSED: &str = "rizzy-hub:";
+
+/// The Authentik group whose members become admins in the apps.
+const ADMINS: &str = "authentik Admins";
+
+/// The name of Forgejo's login source; it is part of the callback URL.
+const FORGEJO_SOURCE: &str = "authentik";
+
+/// A catalog app that signs in through Authentik.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Client {
+    Grafana,
+    Forgejo,
+}
+
+impl Client {
+    pub fn of(service: &Service) -> Option<Self> {
+        let images = images(service);
+        if images.iter().any(|image| image.contains("grafana/grafana")) {
+            Some(Self::Grafana)
+        } else if images.iter().any(|image| image.contains("forgejo/forgejo")) {
+            Some(Self::Forgejo)
+        } else {
+            None
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Grafana => "Grafana",
+            Self::Forgejo => "Forgejo",
+        }
+    }
+
+    /// Where Authentik sends the browser back to, under the app's own URL.
+    fn callback(self, root_url: &str) -> String {
+        match self {
+            Self::Grafana => format!("{root_url}login/generic_oauth"),
+            Self::Forgejo => format!("{root_url}user/oauth2/{FORGEJO_SOURCE}/callback"),
+        }
+    }
+}
+
+pub fn is_authentik(service: &Service) -> bool {
+    images(service).iter().any(|image| image.contains("goauthentik/server"))
+}
+
+fn images(service: &Service) -> Vec<String> {
+    service
+        .stack()
+        .map(|stack| stack.services.into_iter().map(|s| s.image).collect())
+        .unwrap_or_default()
+}
+
+/// Every Authentik install, oldest first.
+pub async fn installs() -> laravel::Result<Vec<Service>> {
+    Ok(Service::query()
+        .order_by(Service::id.asc())
+        .get()
+        .await?
+        .into_iter()
+        .filter(is_authentik)
+        .collect())
+}
+
+/// The Authentik a new app in `project_id` signs in through without being asked: the
+/// project's own, else the only one there is.
+pub async fn default_for(project_id: u64) -> laravel::Result<Option<Service>> {
+    let mut all = installs().await?;
+    if let Some(index) = all.iter().position(|s| s.project_id == project_id) {
+        return Ok(Some(all.swap_remove(index)));
+    }
+
+    Ok(if all.len() == 1 { all.pop() } else { None })
+}
+
+/// The URL an app calls itself by, always ending in `/`.
+fn root_url(service: &Service) -> Option<String> {
+    let url = service.variables().remove("ROOT_URL")?;
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+
+    Some(if url.ends_with('/') {
+        url.to_owned()
+    } else {
+        format!("{url}/")
+    })
+}
+
+/// Authentik's names for one app: the application slug and the provider name.
+fn slug_for(name: &str) -> String {
+    let slug: String = format!("rizzy-{name}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+
+    slug.chars()
+        .take(50)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned()
+}
+
+/// Points `client` at `authentik`: fresh client credentials in its environment, refreshed
+/// Grafana Compose file when an older install lacks the sign-in variables. Deploy it next.
+pub async fn link(client: &mut Service, authentik: &Service) -> Result<Client, String> {
+    let Some(kind) = Client::of(client) else {
+        return Err("Only Grafana and Forgejo from the catalog sign in through Authentik.".into());
+    };
+    if !is_authentik(authentik) {
+        return Err("Pick an Authentik install.".into());
+    }
+    if root_url(client).is_none() {
+        return Err(format!("{} has no ROOT_URL in its environment.", client.name));
+    }
+    let Some(authentik_url) = root_url(authentik) else {
+        return Err(format!("{} has no ROOT_URL in its environment.", authentik.name));
+    };
+
+    let slug = slug_for(&client.app_name);
+    let variables = [
+        ("SSO_ENABLED", "true".to_owned()),
+        ("SSO_CLIENT_ID", random(40)),
+        ("SSO_CLIENT_SECRET", random(64)),
+        ("SSO_URL", authentik_url.clone()),
+        ("SSO_SLUG", slug.clone()),
+        (
+            "SSO_SIGNOUT_URL",
+            format!("{authentik_url}application/o/{slug}/end-session/"),
+        ),
+    ];
+    let env = with_sign_in(
+        client.env.as_deref().map(String::as_str).unwrap_or_default(),
+        &variables,
+    );
+    let compose = match kind {
+        Client::Grafana if !client.compose.contains("SSO_CLIENT_ID") => {
+            crate::support::catalog::find("grafana").map_or(client.compose.clone(), |app| app.compose.to_owned())
+        }
+        _ => client.compose.clone(),
+    };
+
+    update!(client {
+        compose: compose,
+        env: Some(env),
+        authentik_id: Some(authentik.id),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(kind)
+}
+
+/// Takes the sign-in variables out again; Grafana falls back to its own login on the next
+/// deploy.
+pub async fn unlink(client: &mut Service) -> laravel::Result<()> {
+    let env = with_sign_in(client.env.as_deref().map(String::as_str).unwrap_or_default(), &[]);
+    update!(client {
+        env: Some(env),
+        authentik_id: None,
+    })
+    .await
+}
+
+/// `env` without any `SSO_` line, then `variables` appended.
+fn with_sign_in(env: &str, variables: &[(&str, String)]) -> String {
+    let mut lines: Vec<String> = env
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("SSO_"))
+        .map(str::to_owned)
+        .collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    lines.extend(variables.iter().map(|(key, value)| format!("{key}={value}")));
+
+    lines.join("\n") + "\n"
+}
+
+/// Runs after a successful deploy. An app pushes its own provider; Authentik itself pushes
+/// everything that signs in through it, so the order things were installed in never matters.
+pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
+    let mut report = Vec::new();
+
+    if is_authentik(service) {
+        let clients = Service::query()
+            .filter(Service::authentik_id.eq(service.id))
+            .get()
+            .await?;
+        for client in &clients {
+            report.push(outcome(client.name.as_str(), sync_client(hub, client, service).await));
+        }
+        let guarded = ServiceDomain::query()
+            .filter(ServiceDomain::authentik_id.eq(service.id))
+            .get()
+            .await?;
+        for domain in &guarded {
+            report.push(outcome(
+                domain.hostname.as_str(),
+                sync_guard(hub, domain, service).await,
+            ));
+        }
+    } else if let Some(id) = service.authentik_id
+        && let Some(authentik) = Service::find(id).await?
+    {
+        report.push(outcome(
+            "Authentik sign-in",
+            sync_client(hub, service, &authentik).await,
+        ));
+    }
+
+    Ok((!report.is_empty()).then(|| report.join("\n")))
+}
+
+fn outcome(what: &str, result: Result<String, String>) -> String {
+    match result {
+        Ok(done) => format!("✓ {what}: {done}"),
+        Err(error) => format!("! {what}: {error}"),
+    }
+}
+
+/// Makes Authentik know the app as an OpenID Connect client, and Forgejo know Authentik as a
+/// login source.
+pub async fn sync_client(hub: &Hub, client: &Service, authentik: &Service) -> Result<String, String> {
+    let kind = Client::of(client).ok_or("not an app that signs in through Authentik")?;
+    let vars = client.variables();
+    let (Some(id), Some(secret), Some(slug), Some(url)) = (
+        vars.get("SSO_CLIENT_ID"),
+        vars.get("SSO_CLIENT_SECRET"),
+        vars.get("SSO_SLUG"),
+        vars.get("SSO_URL"),
+    ) else {
+        return Err("its SSO_ variables are missing. Link it to Authentik again.".into());
+    };
+    let root = root_url(client).ok_or("it has no ROOT_URL")?;
+
+    let blueprint = oidc_blueprint(&OidcApp {
+        slug,
+        name: &client.name,
+        client_id: id,
+        client_secret: secret,
+        callback: &kind.callback(&root),
+        launch_url: &root,
+    });
+    run_in_authentik(hub, authentik, &apply_script(&blueprint, None)).await?;
+
+    if kind == Client::Forgejo {
+        let discovery = format!("{url}application/o/{slug}/.well-known/openid-configuration");
+        forgejo_source(hub, client, Some((id, secret, &discovery))).await?;
+    }
+
+    Ok(format!("signs in through {}.", authentik.name))
+}
+
+/// Takes the app out of Authentik and, for Forgejo, its login source out of Forgejo.
+pub async fn forget_client(hub: &Hub, client: &Service, authentik: &Service, slug: &str) -> Result<(), String> {
+    run_in_authentik(
+        hub,
+        authentik,
+        &apply_script(&removal_blueprint(slug, Kind::Oidc), None),
+    )
+    .await?;
+    if Client::of(client) == Some(Client::Forgejo) {
+        forgejo_source(hub, client, None).await?;
+    }
+
+    Ok(())
+}
+
+/// Makes Authentik's embedded outpost answer for the domain: a forward-auth proxy provider for
+/// it, added to the outpost, whose own address is set to Authentik's URL so sign-in redirects
+/// land there.
+pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &Service) -> Result<String, String> {
+    let url = root_url(authentik).ok_or("Authentik has no ROOT_URL")?;
+    let slug = slug_for(&domain.hostname);
+    let blueprint = guard_blueprint(&slug, &domain.hostname);
+    run_in_authentik(hub, authentik, &apply_script(&blueprint, Some((&slug, &url)))).await?;
+
+    Ok(format!("{} asks everyone to sign in first.", authentik.name))
+}
+
+pub async fn forget_guard(hub: &Hub, hostname: &str, authentik: &Service) -> Result<(), String> {
+    let blueprint = removal_blueprint(&slug_for(hostname), Kind::Proxy);
+    run_in_authentik(hub, authentik, &apply_script(&blueprint, None)).await
+}
+
+/// Where Traefik reaches Authentik's embedded outpost: the install's web port on its machine.
+pub async fn outpost_address(authentik: &Service) -> laravel::Result<Option<SocketAddrV4>> {
+    let Some(ip) = proxies::upstream(authentik).await? else {
+        return Ok(None);
+    };
+    let port = authentik.variables().get("PORT").and_then(|port| port.parse().ok());
+
+    Ok(port.map(|port| SocketAddrV4::new(ip, port)))
+}
+
+/// Runs a Python script in Authentik's server container, retrying while Authentik is still
+/// starting.
+async fn run_in_authentik(hub: &Hub, authentik: &Service, script: &str) -> Result<(), String> {
+    let podman = deploys::podman(authentik, hub).await.map_err(|e| e.to_string())?;
+    let container = authentik.stack().map_err(|e| e.to_string())?.container_name("server");
+
+    let (podman, container) = (&podman, container.as_str());
+    retry(|| async move {
+        podman
+            .exec_in(container, &["ak", "shell", "-c", script])
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Adds, updates (`Some`) or deletes (`None`) Forgejo's Authentik login source. Authentik's
+/// admins become Forgejo admins.
+async fn forgejo_source(hub: &Hub, forgejo: &Service, credentials: Option<(&str, &str, &str)>) -> Result<(), String> {
+    let podman = deploys::podman(forgejo, hub).await.map_err(|e| e.to_string())?;
+    let container = forgejo.stack().map_err(|e| e.to_string())?.container_name("forgejo");
+    let cli = |args: Vec<String>| {
+        let podman: &Podman = &podman;
+        let container = container.clone();
+        async move {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            podman
+                .exec_in_as(&container, Some("git"), &refs)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    };
+
+    let listed = retry(|| cli(words(&["forgejo", "admin", "auth", "list"]))).await?;
+    let existing = source_id(&listed);
+
+    let args = match (credentials, existing) {
+        (None, None) => return Ok(()),
+        (None, Some(id)) => words(&["forgejo", "admin", "auth", "delete", "--id", &id]),
+        (Some((key, secret, discovery)), existing) => {
+            let mut args = match existing {
+                Some(id) => words(&["forgejo", "admin", "auth", "update-oauth", "--id", &id]),
+                None => words(&["forgejo", "admin", "auth", "add-oauth"]),
+            };
+            args.extend(words(&[
+                "--name",
+                FORGEJO_SOURCE,
+                "--provider",
+                "openidConnect",
+                "--key",
+                key,
+                "--secret",
+                secret,
+                "--auto-discover-url",
+                discovery,
+                "--scopes",
+                "email",
+                "--scopes",
+                "profile",
+                "--group-claim-name",
+                "groups",
+                "--admin-group",
+                ADMINS,
+            ]));
+            args
+        }
+    };
+
+    cli(args).await.map(drop)
+}
+
+fn words(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+/// The id of the `authentik` source in `forgejo admin auth list` output.
+fn source_id(listed: &str) -> Option<String> {
+    listed.lines().skip(1).find_map(|line| {
+        let mut columns = line.split_whitespace();
+        let id = columns.next()?;
+        (columns.next()? == FORGEJO_SOURCE).then(|| id.to_owned())
+    })
+}
+
+async fn retry<F, Fut, T>(mut attempt: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, String>>,
+{
+    let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+    loop {
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(error) if error.contains(REFUSED) || tokio::time::Instant::now() >= deadline => {
+                return Err(error.lines().last().unwrap_or(&error).trim().to_owned());
+            }
+            Err(_) => tokio::time::sleep(READY_POLL).await,
+        }
+    }
+}
+
+/// YAML and Python both read a JSON string as the same string, quotes and all.
+fn quoted(value: &str) -> String {
+    serde_json::to_string(value).expect("strings always serialize")
+}
+
+struct OidcApp<'a> {
+    slug: &'a str,
+    name: &'a str,
+    client_id: &'a str,
+    client_secret: &'a str,
+    callback: &'a str,
+    launch_url: &'a str,
+}
+
+const FLOWS: &str =
+    "      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+";
+
+fn oidc_blueprint(app: &OidcApp) -> String {
+    let scope = |name: &str| {
+        format!(
+            "        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-{name}]]\n"
+        )
+    };
+    format!(
+        "version: 1
+metadata:
+  name: {name}
+entries:
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider
+    identifiers:
+      name: {slug}
+    attrs:
+{FLOWS}      client_type: confidential
+      client_id: {client_id}
+      client_secret: {client_secret}
+      redirect_uris:
+        - matching_mode: strict
+          url: {callback}
+          redirect_uri_type: authorization
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      property_mappings:
+{openid}{email}{profile}  - model: authentik_core.application
+    identifiers:
+      slug: {slug}
+    attrs:
+      name: {app_name}
+      provider: !KeyOf provider
+      meta_launch_url: {launch_url}
+",
+        name = quoted(&format!("Rizzy Hub {}", app.slug)),
+        slug = quoted(app.slug),
+        client_id = quoted(app.client_id),
+        client_secret = quoted(app.client_secret),
+        callback = quoted(app.callback),
+        app_name = quoted(app.name),
+        launch_url = quoted(app.launch_url),
+        openid = scope("openid"),
+        email = scope("email"),
+        profile = scope("profile"),
+    )
+}
+
+fn guard_blueprint(slug: &str, hostname: &str) -> String {
+    format!(
+        "version: 1
+metadata:
+  name: {name}
+entries:
+  - model: authentik_providers_proxy.proxyprovider
+    id: provider
+    identifiers:
+      name: {slug}
+    attrs:
+{FLOWS}      mode: forward_single
+      external_host: {external}
+  - model: authentik_core.application
+    identifiers:
+      slug: {slug}
+    attrs:
+      name: {hostname}
+      provider: !KeyOf provider
+",
+        name = quoted(&format!("Rizzy Hub {slug}")),
+        slug = quoted(slug),
+        external = quoted(&format!("https://{hostname}")),
+        hostname = quoted(hostname),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Oidc,
+    Proxy,
+}
+
+fn removal_blueprint(slug: &str, kind: Kind) -> String {
+    let model = match kind {
+        Kind::Oidc => "authentik_providers_oauth2.oauth2provider",
+        Kind::Proxy => "authentik_providers_proxy.proxyprovider",
+    };
+    format!(
+        "version: 1
+metadata:
+  name: {name}
+entries:
+  - model: authentik_core.application
+    state: absent
+    identifiers:
+      slug: {slug}
+  - model: {model}
+    state: absent
+    identifiers:
+      name: {slug}
+",
+        name = quoted(&format!("Rizzy Hub {slug} removal")),
+        slug = quoted(slug),
+    )
+}
+
+/// The `ak shell` script that applies a blueprint and, for a guard, hands the provider to the
+/// embedded outpost.
+fn apply_script(blueprint: &str, outpost: Option<(&str, &str)>) -> String {
+    let mut script = format!(
+        "from authentik.blueprints.v1.importer import Importer
+importer = Importer.from_string({blueprint})
+valid, logs = importer.validate()
+if not valid:
+    raise SystemExit({refused} + ' '.join(str(log.event) + ' ' + str(log.attributes) for log in logs))
+if not importer.apply():
+    raise SystemExit({refused} + ' Authentik did not apply the blueprint')
+",
+        blueprint = quoted(blueprint),
+        refused = quoted(REFUSED),
+    );
+    if let Some((provider, url)) = outpost {
+        script.push_str(&format!(
+            "from authentik.outposts.models import Outpost
+from authentik.providers.proxy.models import ProxyProvider
+outpost = Outpost.objects.get(managed='goauthentik.io/outposts/embedded')
+outpost.providers.add(ProxyProvider.objects.get(name={provider}))
+config = outpost.config
+config.authentik_host = {url}
+outpost.config = config
+outpost.save()
+",
+            provider = quoted(provider),
+            url = quoted(url),
+        ));
+    }
+
+    script
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::parse_env;
+
+    #[test]
+    fn values_cannot_break_out_of_the_blueprint() {
+        let blueprint = oidc_blueprint(&OidcApp {
+            slug: "rizzy-home-grafana",
+            name: "Grafana\"\n  - model: authentik_core.user",
+            client_id: "id",
+            client_secret: "secret",
+            callback: "https://grafana.example.com/login/generic_oauth",
+            launch_url: "https://grafana.example.com/",
+        });
+
+        let entries = blueprint.lines().filter(|line| line.starts_with("  - model:")).count();
+        assert_eq!(entries, 2);
+        assert!(blueprint.contains("name: \"Grafana\\\"\\n  - model: authentik_core.user\""));
+        assert!(blueprint.contains("url: \"https://grafana.example.com/login/generic_oauth\""));
+        assert!(blueprint.contains("scope-openid]]\n        - !Find"));
+    }
+
+    #[test]
+    fn the_script_carries_the_blueprint_as_one_string() {
+        let script = apply_script("a: 'b'\nc: \"d\"", Some(("rizzy-x", "https://auth.example.com/")));
+
+        assert!(script.contains("Importer.from_string(\"a: 'b'\\nc: \\\"d\\\"\")"));
+        assert!(script.contains("config.authentik_host = \"https://auth.example.com/\""));
+    }
+
+    #[test]
+    fn slugs_are_short_lowercase_and_dashed() {
+        assert_eq!(slug_for("home-Grafana"), "rizzy-home-grafana");
+        assert_eq!(slug_for("app.example.com"), "rizzy-app-example-com");
+        assert!(slug_for(&"x".repeat(80)).len() <= 50);
+    }
+
+    #[test]
+    fn linking_replaces_only_the_sign_in_variables() {
+        let env = with_sign_in(
+            "PORT=3000\nSSO_CLIENT_ID=old\nROOT_URL=https://g/\n\n",
+            &[("SSO_CLIENT_ID", "new".into())],
+        );
+
+        assert_eq!(env, "PORT=3000\nROOT_URL=https://g/\nSSO_CLIENT_ID=new\n");
+        assert_eq!(parse_env(&with_sign_in(&env, &[])).len(), 2);
+    }
+
+    #[test]
+    fn forgejo_source_ids_are_read_from_the_listing() {
+        let listed = "ID   Name        Type    Enabled\n1    github      OAuth2  true\n4    authentik   OAuth2  true\n";
+
+        assert_eq!(source_id(listed), Some("4".into()));
+        assert_eq!(source_id("ID Name Type Enabled\n"), None);
+    }
+
+    #[test]
+    fn callbacks_follow_each_apps_own_path() {
+        assert_eq!(
+            Client::Forgejo.callback("https://git.example.com/"),
+            "https://git.example.com/user/oauth2/authentik/callback"
+        );
+        assert_eq!(
+            Client::Grafana.callback("http://10.213.7.3:3000/"),
+            "http://10.213.7.3:3000/login/generic_oauth"
+        );
+    }
+}

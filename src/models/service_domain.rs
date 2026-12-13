@@ -28,6 +28,9 @@ pub struct ServiceDomain {
     /// The outside target speaks HTTPS, usually self-signed.
     #[default]
     pub target_https: bool,
+    /// The Authentik install whose outpost must let every request through first.
+    #[serde(skip)]
+    pub authentik_id: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

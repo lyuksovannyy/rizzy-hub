@@ -178,8 +178,18 @@ impl Podman {
 
     /// Runs a command inside a running container and returns what it printed to stdout.
     pub async fn exec_in(&self, container: &str, command: &[&str]) -> Result<String> {
+        self.exec_in_as(container, None, command).await
+    }
+
+    /// `exec_in` as another user of the container, such as `git` in Forgejo's image.
+    pub async fn exec_in_as(&self, container: &str, user: Option<&str>, command: &[&str]) -> Result<String> {
         check_name(container)?;
-        let mut args = vec!["exec", container];
+        let mut args = vec!["exec"];
+        if let Some(user) = user {
+            check_name(user)?;
+            args.extend(["--user", user]);
+        }
+        args.push(container);
         args.extend_from_slice(command);
         let output = self.exec_for(&args, EXEC_TIMEOUT).await?;
 

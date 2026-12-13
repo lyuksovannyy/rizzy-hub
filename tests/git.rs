@@ -1,4 +1,5 @@
 use app::models::{Deployment, GitProvider, Project, Service, User};
+use app::support::git::Source;
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
@@ -9,6 +10,7 @@ use sha2::Sha256;
 const FIRST: &str = "1111111111111111111111111111111111111111";
 const SECOND: &str = "2222222222222222222222222222222222222222";
 const COMPOSE: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.27\n";
+const BUILT: &str = "services:\n  web:\n    build: .\n";
 const NEWER: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.28\n";
 
 async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
@@ -277,7 +279,7 @@ async fn a_repository_compose_file_the_deploy_would_refuse_is_refused(app: Appli
     let provider = forgejo().await?;
     let project = create!(Project { name: "Lab" }).await?;
     let path = format!("/projects/{}", project.uuid);
-    let _fake = fake_forgejo(FIRST, "services:\n  app:\n    build: .\n");
+    let _fake = fake_forgejo(FIRST, "services:\n  app:\n    build: /srv/app\n");
 
     app.post(format!("{path}/services"))
         .with_cookies_from(&session)
@@ -292,6 +294,65 @@ async fn a_repository_compose_file_the_deploy_would_refuse_is_refused(app: Appli
         ])
         .await
         .assert_redirect_back_with_errors(&["compose_path"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_repository_compose_file_may_build_its_images(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let provider = forgejo().await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let path = format!("/projects/{}", project.uuid);
+    let _fake = fake_forgejo(FIRST, BUILT);
+
+    app.post(format!("{path}/services"))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([
+            ("name", "Blog"),
+            ("server", "local"),
+            ("git_provider", &provider.uuid.to_string()),
+            ("repository", "egor/blog"),
+            ("branch", "main"),
+            ("compose_path", "compose.yaml"),
+        ])
+        .await
+        .assert_redirect();
+
+    let service = Service::query().first().await?.expect("service created");
+    assert_eq!(service.compose, BUILT);
+
+    app.put(format!("/services/{}", service.uuid))
+        .with_cookies_from(&session)
+        .from(&format!("/services/{}", service.uuid))
+        .form([("env", "A=1")])
+        .await
+        .assert_redirect();
+
+    let service = Service::find_or_fail(service.id).await?;
+    assert_eq!(service.env.as_deref().map(String::as_str), Some("A=1"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_repository_is_downloaded_at_the_deployed_commit(_app: Application) -> laravel::Result<()> {
+    let provider = forgejo().await?;
+    let fake = client::fake().prevent_stray_requests().with(
+        format!("git.home.test/api/v1/repos/egor/blog/archive/{FIRST}.tar.gz").as_str(),
+        "tarball bytes",
+    );
+    let source = Source::new("egor/blog", "main", "compose.yaml").unwrap();
+    let path = std::env::temp_dir().join(format!("rizzy-archive-{}", hub_ops::hex(6)));
+
+    let size = provider.api().archive(&source, FIRST, &path).await.unwrap();
+
+    assert_eq!(size, 13);
+    assert_eq!(std::fs::read(&path)?, b"tarball bytes");
+    fake.assert_sent(|request: &Request| request.header("authorization").is_some());
+    assert!(provider.api().archive(&source, "main; rm -rf /", &path).await.is_err());
+    std::fs::remove_file(path)?;
 
     Ok(())
 }

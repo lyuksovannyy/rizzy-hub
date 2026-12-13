@@ -9,7 +9,7 @@
 //! forwards everything else, so a router or a device can use it as its only resolver.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -108,6 +108,9 @@ pub struct Route {
     /// HTTP routes only: the upstream speaks HTTPS, usually with a self-signed certificate,
     /// so it isn't verified.
     pub upstream_https: bool,
+    /// HTTP routes only: Authentik's embedded outpost, which must let every request through
+    /// first; its own paths on the hostname go straight to it.
+    pub sign_in: Option<SocketAddrV4>,
 }
 
 /// A socket some program on the server listens on, as `ss` reports it.
@@ -363,6 +366,10 @@ impl Proxy {
                 .or_insert_with(|| json!({ "routers": {}, "services": {} }));
             section["routers"][&name] = router;
             section["services"][&name] = service;
+
+            if let (Protocol::Http, Some(outpost)) = (route.protocol, route.sign_in) {
+                add_sign_in(section, &name, route, outpost);
+            }
         }
 
         if self
@@ -505,6 +512,47 @@ fn tcp_rule(route: &Route) -> String {
     }
 }
 
+/// Authentik's forward auth in front of a route, as its Traefik guide sets it up: a middleware
+/// asking the outpost about every request, and a higher-priority router sending the outpost's
+/// own paths (sign-in callback, sign-out) to it.
+fn add_sign_in(section: &mut Value, name: &str, route: &Route, outpost: SocketAddrV4) {
+    let middleware = format!("{name}-sign-in");
+    let outpost_name = format!("{name}-outpost");
+
+    section["middlewares"][&middleware] = json!({
+        "forwardAuth": {
+            "address": format!("http://{outpost}/outpost.goauthentik.io/auth/traefik"),
+            "trustForwardHeader": true,
+            "authResponseHeaders": SIGN_IN_HEADERS,
+        }
+    });
+    section["routers"][name]["middlewares"] = json!([middleware]);
+    let mut router = section["routers"][name].clone();
+    router["rule"] = json!(format!(
+        "{} && PathPrefix(`/outpost.goauthentik.io/`)",
+        http_rule(route)
+    ));
+    router["service"] = json!(outpost_name);
+    router["priority"] = json!(OUTPOST_PRIORITY);
+    router.as_object_mut().map(|r| r.remove("middlewares"));
+    section["routers"][&outpost_name] = router;
+    section["services"][&outpost_name] =
+        json!({ "loadBalancer": { "servers": [{ "url": format!("http://{outpost}") }] } });
+}
+
+/// Above any rule Traefik derives from a plain Host rule's length.
+const OUTPOST_PRIORITY: u32 = 100_000;
+
+/// What the outpost tells the app about the signed-in person.
+const SIGN_IN_HEADERS: [&str; 6] = [
+    "X-authentik-username",
+    "X-authentik-groups",
+    "X-authentik-email",
+    "X-authentik-name",
+    "X-authentik-uid",
+    "X-authentik-jwt",
+];
+
 /// For HTTPS upstreams: the transport that skips verifying their usually self-signed certificate.
 const UNVERIFIED: &str = "unverified-upstream";
 
@@ -608,6 +656,7 @@ mod tests {
                     scope: Scope::Public,
                     hub_certificate: false,
                     upstream_https: false,
+                    sign_in: None,
                 },
                 Route {
                     id: 2,
@@ -619,6 +668,7 @@ mod tests {
                     scope: Scope::Public,
                     hub_certificate: false,
                     upstream_https: false,
+                    sign_in: None,
                 },
             ],
             ..Proxy::default()
@@ -636,6 +686,7 @@ mod tests {
             public_port: if protocol == Protocol::Http { 443 } else { 2525 },
             hub_certificate: false,
             upstream_https: false,
+            sign_in: None,
         };
 
         Proxy {
@@ -693,6 +744,32 @@ mod tests {
         assert!(proxy.static_config().contains("10.213.7.1:3000/tcp"));
         assert!(dynamic.contains("HostSNI(`*`) && ClientIP(`10.213.7.0/24`)"));
         assert_eq!(dynamic.matches("ClientIP(`10.213.7.0/24`)").count(), 2);
+    }
+
+    #[test]
+    fn authentik_answers_for_a_guarded_route_before_the_app_does() {
+        let mut proxy = proxy();
+        proxy.routes[0].sign_in = Some(SocketAddrV4::new(Ipv4Addr::new(10, 213, 7, 4), 9000));
+        let config: Value = serde_norway::from_str(&proxy.dynamic_config()).unwrap();
+        let http = &config["http"];
+
+        assert_eq!(
+            http["middlewares"]["domain-1-sign-in"]["forwardAuth"]["address"],
+            "http://10.213.7.4:9000/outpost.goauthentik.io/auth/traefik"
+        );
+        assert_eq!(http["routers"]["domain-1"]["middlewares"][0], "domain-1-sign-in");
+        let outpost = &http["routers"]["domain-1-outpost"];
+        assert_eq!(
+            outpost["rule"],
+            "Host(`web.example.com`) && PathPrefix(`/outpost.goauthentik.io/`)"
+        );
+        assert!(outpost.get("middlewares").is_none());
+        assert_eq!(outpost["tls"]["certResolver"], RESOLVER);
+        assert_eq!(
+            http["services"]["domain-1-outpost"]["loadBalancer"]["servers"][0]["url"],
+            "http://10.213.7.4:9000"
+        );
+        assert!(config["tcp"]["middlewares"].is_null());
     }
 
     #[test]

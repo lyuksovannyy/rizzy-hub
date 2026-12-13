@@ -15,9 +15,8 @@ pub struct ContainerFilters {
 pub async fn index(hub: Section<Hub>, Query(filters): Query<ContainerFilters>) -> laravel::Result<Page> {
     let server = filters.server.unwrap_or_else(|| "local".to_owned());
     let (podman, _) = targets::podman(&server, &hub).await?;
-    let servers: Vec<_> = Server::query()
-        .order_by(Server::name.asc())
-        .get()
+    // The hub's own machine is the "local" tab, so its server row isn't listed a second time.
+    let servers: Vec<_> = Server::placeable()
         .await?
         .into_iter()
         .map(|s| json!({ "id": s.uuid, "name": s.name }))

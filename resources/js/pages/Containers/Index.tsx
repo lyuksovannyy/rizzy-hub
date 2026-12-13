@@ -1,5 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Container } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -73,18 +74,24 @@ export default function ContainersIndex({ server, servers, containers, error }: 
 
     return (
         <AppLayout title="Containers">
-            <div className="flex flex-wrap items-center gap-2">
+            <PageHeader
+                icon="containers"
+                title="Containers"
+                description="Everything Podman runs on a machine, including containers the hub didn't start."
+            />
+            <nav aria-label="Machine" className="flex flex-wrap items-center gap-2">
                 {targets.map((target) => (
                     <Link
                         key={target.id}
                         href={`/containers?server=${target.id}`}
                         title={target.name}
+                        aria-current={target.id === server ? 'page' : undefined}
                         className={`max-w-full ${target.id === server ? 'btn' : 'btn-ghost'}`}
                     >
                         <span className="truncate">{target.name}</span>
                     </Link>
                 ))}
-            </div>
+            </nav>
 
             {error && <div className="card border-danger/40 text-sm text-danger">{error}</div>}
 

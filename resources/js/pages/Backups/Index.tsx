@@ -5,7 +5,10 @@ import DumpBackupList from '@/components/DumpBackupList';
 import AppLayout from '@/layouts/AppLayout';
 import type { DumpBackup } from '@/types';
 import { confirm } from '@/lib/confirm';
+import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
+import PageHeader from '@/components/ui/PageHeader';
+import Reason from '@/components/ui/Reason';
 
 interface RecoveryKey {
     id: number;
@@ -49,6 +52,7 @@ export default function BackupsIndex({
         : destinations === 0
           ? 'Add an S3 destination first.'
           : null;
+    const reason = active ? 'A backup is running. You can start another when it finishes.' : blocked;
 
     const newKey = () => {
         const warning = recovery_key
@@ -73,17 +77,16 @@ export default function BackupsIndex({
 
     return (
         <AppLayout title="Backups">
-            <div className="flex flex-wrap items-center gap-3">
-                <h1 className="text-xl font-semibold">Hub backup</h1>
-                <button
-                    className="btn ml-auto"
-                    disabled={active || blocked !== null}
-                    title={blocked ?? undefined}
-                    onClick={() => router.post('/backups', {}, { preserveScroll: true })}
-                >
-                    Back up now
-                </button>
-            </div>
+            <PageHeader
+                icon="backups"
+                title="Hub backup"
+                actions={
+                    <Button reason={reason} onClick={() => router.post('/backups', {}, { preserveScroll: true })}>
+                        Back up now
+                    </Button>
+                }
+            />
+            <Reason>{reason}</Reason>
 
             <section className="card space-y-2 text-sm text-fg-muted">
                 <p>

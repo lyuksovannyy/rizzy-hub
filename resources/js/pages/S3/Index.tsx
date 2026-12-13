@@ -2,6 +2,7 @@ import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -28,14 +29,13 @@ export default function S3Index({
 
     return (
         <AppLayout title="S3">
+            <PageHeader
+                icon="s3"
+                title="S3 destinations"
+                description="Backups go to every destination, top of the list first. Without one, backups stay off."
+            />
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-3">
-                    <div>
-                        <h1 className="text-xl font-semibold">S3 destinations</h1>
-                        <p className="text-sm text-fg-subtle">
-                            Backups go to every destination, top of the list first. Without one, backups stay off.
-                        </p>
-                    </div>
                     {destinations.length === 0 && (
                         <p className="card text-sm text-fg-subtle">
                             No destinations yet. Add an S3-compatible bucket, or install one on a server.
@@ -116,7 +116,13 @@ export default function S3Index({
                                     Any S3-compatible service: AWS, Backblaze B2, Cloudflare R2, Garage, MinIO. The keys
                                     need write and delete access to the bucket. The secret is stored encrypted.
                                 </p>
-                                <Field label="Name" name="name" placeholder="b2-offsite" error={errors.name} />
+                                <Field
+                                    label="Name"
+                                    name="name"
+                                    placeholder="b2-offsite"
+                                    maxLength={100}
+                                    error={errors.name}
+                                />
                                 <Field
                                     label="Endpoint"
                                     name="endpoint"

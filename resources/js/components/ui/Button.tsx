@@ -13,10 +13,12 @@ type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
     icon?: IconName;
     /** Renders an Inertia link styled as a button. */
     href?: string;
+    /** Disables the button and says why on hover; pair it with a visible <Reason> for touch. */
+    reason?: string | null;
     children?: ReactNode;
 };
 
-export default function Button({ variant = 'primary', icon, href, className, children, ...button }: Props) {
+export default function Button({ variant = 'primary', icon, href, reason, className, children, ...button }: Props) {
     const classes = `${variants[variant]} ${className ?? ''}`;
     const content = (
         <>
@@ -34,7 +36,7 @@ export default function Button({ variant = 'primary', icon, href, className, chi
     }
 
     return (
-        <button className={classes} {...button}>
+        <button className={classes} {...button} disabled={button.disabled || !!reason} title={reason ?? button.title}>
             {content}
         </button>
     );

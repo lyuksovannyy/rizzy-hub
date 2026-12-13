@@ -1,10 +1,11 @@
 import '@xterm/xterm/css/xterm.css';
 
-import { Link } from '@inertiajs/react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 
+import PageHeader from '@/components/ui/PageHeader';
+import { statusLabel } from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { Server } from '@/types';
 
@@ -61,23 +62,26 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
 
     return (
         <AppLayout title={`${server.name} terminal`} wide>
-            <div className="flex items-center gap-3">
-                <Link href={`/servers/${server.uuid}`} className="text-sm text-fg-muted hover:text-fg">
-                    ← {server.name}
-                </Link>
-                <h1 className="font-semibold">Terminal</h1>
-                <span className="text-sm text-fg-subtle">
-                    {server.username}@{server.host}
-                </span>
-                <span className="ml-auto text-xs text-fg-subtle">
-                    {status === 'open' ? 'connected · tmux session "rizzy"' : status}
-                </span>
-                {status === 'closed' && (
-                    <button className="btn-ghost" onClick={() => setAttempt((n) => n + 1)}>
-                        Reconnect
-                    </button>
-                )}
-            </div>
+            <PageHeader
+                back={{ href: `/servers/${server.uuid}`, label: server.name }}
+                icon="code"
+                title="Terminal"
+                description={
+                    <>
+                        {server.username}@{server.host} ·{' '}
+                        <span role="status">
+                            {status === 'open' ? 'Connected, tmux session "rizzy"' : statusLabel(status)}
+                        </span>
+                    </>
+                }
+                actions={
+                    status === 'closed' && (
+                        <button className="btn-ghost" onClick={() => setAttempt((n) => n + 1)}>
+                            Reconnect
+                        </button>
+                    )
+                }
+            />
             {tmuxMissing && (
                 <div className="card text-sm text-warning">
                     tmux isn&apos;t installed on this server, so the shell ends when you close this tab. Check server on

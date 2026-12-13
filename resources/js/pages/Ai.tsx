@@ -1,6 +1,10 @@
 import { Link, router } from '@inertiajs/react';
 
+import { statusLabel } from '@/components/StatusDot';
 import Badge from '@/components/ui/Badge';
+import Button from '@/components/ui/Button';
+import PageHeader from '@/components/ui/PageHeader';
+import Reason from '@/components/ui/Reason';
 import AppLayout from '@/layouts/AppLayout';
 import type { ProjectService, Server } from '@/types';
 
@@ -27,25 +31,38 @@ const STATE: Record<string, string> = {
     failed: 'text-danger',
 };
 
+const notInNetwork = 'Connect this server to WireGuard on its server page first.';
+
+function openBlocked(instance: Instance): string | null {
+    if (instance.service.status !== 'running') {
+        return instance.service.status === 'deploying'
+            ? 'Opens once the deployment finishes.'
+            : 'Not running. Deploy it from its service page.';
+    }
+
+    return instance.address ? null : 'No web address yet. Add a domain on its service page.';
+}
+
 export default function Ai({ servers }: Props) {
     const installed = servers.filter((row) => row.instance).length;
 
     return (
-        <AppLayout title="AI" wide>
-            <div className="flex flex-wrap items-center gap-3">
-                <h1 className="font-semibold">T3 Code</h1>
-                <span className="text-xs text-fg-subtle">
-                    on {installed} of {servers.length} servers
-                </span>
-                {installed > 1 && (
-                    <button
-                        className="btn-ghost ml-auto"
-                        onClick={() => router.post('/ai/pairings', {}, { preserveScroll: true })}
-                    >
-                        Link instances now
-                    </button>
-                )}
-            </div>
+        <AppLayout title="AI">
+            <PageHeader
+                icon="ai"
+                title="T3 Code"
+                description={`On ${installed} of ${servers.length} servers`}
+                actions={
+                    installed > 1 && (
+                        <Button
+                            variant="ghost"
+                            onClick={() => router.post('/ai/pairings', {}, { preserveScroll: true })}
+                        >
+                            Link instances now
+                        </Button>
+                    )
+                }
+            />
 
             {servers.length === 0 && (
                 <div className="card text-sm text-fg-muted">
@@ -76,7 +93,7 @@ export default function Ai({ servers }: Props) {
                             <>
                                 <div className="min-w-0 flex-1">
                                     <div className={STATE[instance.service.status] ?? 'text-fg-muted'}>
-                                        {instance.service.status}
+                                        {statusLabel(instance.service.status)}
                                         {instance.address && (
                                             <span className="ml-2 text-xs text-fg-subtle">{instance.address}</span>
                                         )}
@@ -105,27 +122,33 @@ export default function Ai({ servers }: Props) {
                                             Make main
                                         </button>
                                     )}
-                                    <button
-                                        className="btn"
-                                        disabled={instance.service.status !== 'running' || !instance.address}
+                                    <Button
+                                        reason={openBlocked(instance)}
                                         onClick={() => router.post(`/ai/servers/${server.uuid}/sign-in`)}
                                     >
                                         Open
-                                    </button>
+                                    </Button>
+                                </div>
+                                <div className="basis-full">
+                                    <Reason>{openBlocked(instance)}</Reason>
                                 </div>
                             </>
                         ) : (
                             <>
-                                <div className="flex-1 text-fg-subtle">not installed</div>
-                                <button
-                                    className="btn"
-                                    disabled={!server.wg_address}
+                                <div className="flex-1 text-fg-subtle">Not installed</div>
+                                <Button
+                                    reason={server.wg_address ? null : notInNetwork}
                                     onClick={() =>
                                         router.post(`/ai/servers/${server.uuid}/instance`, {}, { preserveScroll: true })
                                     }
                                 >
                                     Install
-                                </button>
+                                </Button>
+                                {!server.wg_address && (
+                                    <div className="basis-full">
+                                        <Reason>{notInNetwork}</Reason>
+                                    </div>
+                                )}
                             </>
                         )}
                     </div>

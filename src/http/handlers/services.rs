@@ -14,7 +14,7 @@ use crate::models::{
 };
 use crate::support::deploys::{self, Action};
 use crate::support::proxies;
-use crate::support::{backups, databases};
+use crate::support::{authentik, backups, databases};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -62,11 +62,22 @@ pub struct Removal {
 }
 
 /// Refuses a Compose file the deploy would refuse, so the mistake shows on the form.
-fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
+fn check_repository_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
     if let Err(error) = Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
         invalid!(compose => error.to_string());
     }
     Ok(())
+}
+
+/// A pasted file has no repository around it, so it can't build images.
+fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
+    match Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
+        Err(error) => invalid!(compose => error.to_string()),
+        Ok(stack) if stack.builds() => {
+            invalid!(compose => "`build:` needs a repository to build from. Deploy from Git, or point the service at an image.")
+        }
+        Ok(_) => Ok(()),
+    }
 }
 
 pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
@@ -163,6 +174,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
     };
     let variables: Vec<&String> = links.variables.keys().collect();
     let domains = domain_rows(&service).await?;
+    let sign_in = sign_in_props(&service).await?;
     let proxies = proxy_choices().await?;
     let git = git_props(&service).await?;
     let git_providers = GitProvider::query().order_by(GitProvider::name.asc()).get().await?;
@@ -190,6 +202,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             timezone,
             servers,
             domains,
+            sign_in,
             proxies,
             git,
             git_providers,
@@ -299,7 +312,10 @@ pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) ->
         (None, Some(compose)) => compose,
         (None, None) => invalid!(compose => "The Compose file can't be empty."),
     };
-    check_compose(&compose, form.env.as_deref())?;
+    match service.source() {
+        Some(_) => check_repository_compose(&compose, form.env.as_deref())?,
+        None => check_compose(&compose, form.env.as_deref())?,
+    }
 
     update!(service {
         compose: compose,
@@ -350,10 +366,40 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
             .into_iter()
             .map(|record| format!("{} {}", record.record_type, record.name))
             .collect();
-        rows.push(json!({ "domain": domain, "server": server.name, "proxy_status": proxy.status, "records": records }));
+        let authentik = match domain.authentik_id {
+            Some(id) => Service::find(id).await?.map(|s| s.uuid),
+            None => None,
+        };
+        rows.push(json!({
+            "domain": domain,
+            "server": server.name,
+            "proxy_status": proxy.status,
+            "records": records,
+            "authentik": authentik,
+        }));
     }
 
     Ok(rows)
+}
+
+/// What the page needs to put Authentik's sign-in in front of this service: the installs to
+/// pick from, and for Grafana or Forgejo which one it signs in through.
+async fn sign_in_props(service: &Service) -> laravel::Result<serde_json::Value> {
+    let mut installs = Vec::new();
+    for install in authentik::installs().await? {
+        let project = Project::find_or_fail(install.project_id).await?;
+        installs.push(json!({ "uuid": install.uuid, "name": install.name, "project": project.name }));
+    }
+    let linked = match service.authentik_id {
+        Some(id) => Service::find(id).await?.map(|s| s.uuid),
+        None => None,
+    };
+
+    Ok(json!({
+        "client": authentik::Client::of(service).map(authentik::Client::label),
+        "linked": linked,
+        "installs": installs,
+    }))
 }
 
 async fn proxy_choices() -> laravel::Result<Vec<serde_json::Value>> {

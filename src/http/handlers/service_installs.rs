@@ -8,9 +8,9 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Database, Project, Proxy, Server, Service};
-use crate::support::catalog;
 use crate::support::deploys::{self, Action};
 use crate::support::proxies::{self, Attachment};
+use crate::support::{authentik, catalog};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -59,7 +59,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
     };
 
     let name = unique_name(&project, app.name).await?;
-    let service = create!(Service {
+    let mut service = create!(Service {
         project: &project,
         server_id,
         name: &name,
@@ -74,6 +74,14 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
     }
 
     let mut report = vec![format!("Installing {}. {}", app.name, app.first_login)];
+    if authentik::Client::of(&service).is_some()
+        && let Some(sign_in) = authentik::default_for(project.id).await?
+    {
+        report.push(match authentik::link(&mut service, &sign_in).await {
+            Ok(_) => format!("It signs in through {} once both are up.", sign_in.name),
+            Err(error) => format!("Not linked to Authentik: {error}"),
+        });
+    }
     if let (Some(hostname), Some(proxy)) = (hostname, proxy) {
         let route = Attachment {
             hostname,

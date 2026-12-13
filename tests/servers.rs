@@ -246,3 +246,23 @@ async fn every_server_has_a_terminal_page(app: Application) -> laravel::Result<(
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn the_containers_page_lists_the_hub_machine_once(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    app.post("/servers/local")
+        .with_cookies_from(&session)
+        .form([("username", "egor")])
+        .await;
+    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+
+    app.get("/containers")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Containers/Index")
+        .has_count("servers", 1)
+        .equals("servers.0.id", nas.uuid.to_string());
+
+    Ok(())
+}

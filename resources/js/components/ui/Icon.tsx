@@ -74,6 +74,10 @@ import {
     GripVerticalDuotone,
     GripVerticalPixelated,
     House,
+    Info,
+    InfoDuotone,
+    InfoFill,
+    InfoPixelated,
     HouseDuotone,
     HouseFill,
     HousePixelated,
@@ -184,6 +188,7 @@ const icons = {
     grid: { normal: LayoutGrid, duotone: LayoutGridDuotone, fill: LayoutGridFill, pixelated: LayoutGridPixelated },
     grip: { normal: GripVertical, duotone: GripVerticalDuotone, pixelated: GripVerticalPixelated },
     home: { normal: House, duotone: HouseDuotone, fill: HouseFill, pixelated: HousePixelated },
+    info: { normal: Info, duotone: InfoDuotone, fill: InfoFill, pixelated: InfoPixelated },
     light: { normal: Sun, duotone: SunDuotone, fill: SunFill, pixelated: SunPixelated },
     link: {
         normal: SquareArrowOutUpRight,

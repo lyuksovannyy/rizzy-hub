@@ -68,10 +68,8 @@ export default function ProjectShow({
 
     return (
         <AppLayout title={project.name}>
-            <Link href="/projects" className="-mb-3 inline-block text-sm whitespace-nowrap text-fg-muted hover:text-fg">
-                ← Projects
-            </Link>
             <PageHeader
+                back={{ href: '/projects', label: 'Projects' }}
                 icon="projects"
                 title={project.name}
                 description={
@@ -230,7 +228,7 @@ export default function ProjectShow({
                         {({ errors, processing }) => (
                             <>
                                 <h2 className="font-medium">Add a service</h2>
-                                <Field label="Name" name="name" placeholder="Blog" error={errors.name} />
+                                <Field label="Name" name="name" placeholder="Blog" maxLength={60} error={errors.name} />
                                 <label className="block">
                                     <span className="label">Server</span>
                                     <select name="server" className="input" defaultValue="local">
@@ -305,7 +303,7 @@ export default function ProjectShow({
                         {({ errors, processing }) => (
                             <>
                                 <h2 className="font-medium">Add a database</h2>
-                                <Field label="Name" name="name" placeholder="main" error={errors.name} />
+                                <Field label="Name" name="name" placeholder="main" maxLength={30} error={errors.name} />
                                 <div className="grid grid-cols-2 gap-3">
                                     <label className="block">
                                         <span className="label">Engine</span>
