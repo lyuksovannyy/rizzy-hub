@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination, Server } from '@/types';
+import { confirm } from '@/lib/confirm';
 
 const dot: Record<string, string> = { ok: 'bg-success', failed: 'bg-danger' };
 
@@ -86,9 +87,12 @@ export default function S3Index({
                                     <button
                                         className="btn-danger"
                                         onClick={() =>
-                                            window.confirm(
+                                            void confirm(
                                                 `Remove ${d.name} from the hub? The bucket and its data stay where they are.`,
-                                            ) && router.delete(`/s3/${d.uuid}`, { preserveScroll: true })
+                                            ).then(
+                                                (yes) =>
+                                                    yes && router.delete(`/s3/${d.uuid}`, { preserveScroll: true }),
+                                            )
                                         }
                                     >
                                         Remove

@@ -5,6 +5,8 @@ import Field from '@/components/Field';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import { reachFor, reachLabel, type Reach } from '@/lib/reach';
+import { confirm } from '@/lib/confirm';
+import Time from '@/components/ui/Time';
 
 interface Proxy {
     uuid: string;
@@ -137,7 +139,11 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
                     </Link>
                 </h2>
                 <span className="text-sm text-fg-muted">Traefik {proxy.status}</span>
-                {proxy.synced_at && <span className="text-xs text-fg-subtle">last pushed {proxy.synced_at}</span>}
+                {proxy.synced_at && (
+                    <span className="text-xs text-fg-subtle">
+                        last pushed <Time value={proxy.synced_at} />
+                    </span>
+                )}
                 <div className="ml-auto flex gap-2">
                     <button
                         className="btn-ghost"
@@ -159,8 +165,9 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
                     <button
                         className="btn-danger"
                         onClick={() =>
-                            window.confirm('Stop and remove the proxy? Certificates stay on the server.') &&
-                            router.delete(`/proxies/${proxy.uuid}`, { preserveScroll: true })
+                            void confirm('Stop and remove the proxy? Certificates stay on the server.').then(
+                                (yes) => yes && router.delete(`/proxies/${proxy.uuid}`, { preserveScroll: true }),
+                            )
                         }
                     >
                         Remove
@@ -221,10 +228,13 @@ function Hosts({ routes }: { routes: Route[] }) {
                     <button
                         className="ml-auto text-xs text-danger hover:underline"
                         onClick={() =>
-                            window.confirm(`Remove ${domain.hostname}?`) &&
-                            router.delete(`/service-domains/${domain.uuid}`, {
-                                preserveScroll: true,
-                            })
+                            void confirm(`Remove ${domain.hostname}?`).then(
+                                (yes) =>
+                                    yes &&
+                                    router.delete(`/service-domains/${domain.uuid}`, {
+                                        preserveScroll: true,
+                                    }),
+                            )
                         }
                     >
                         Remove

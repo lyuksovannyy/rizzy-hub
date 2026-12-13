@@ -13,6 +13,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { timeAgo } from '@/lib/time';
 import type { Project } from '@/types';
+import { confirm } from '@/lib/confirm';
 
 type Sort = 'newest' | 'oldest' | 'name' | 'services';
 
@@ -185,9 +186,9 @@ function ProjectCard({ project, delay, onEdit }: { project: Project; delay: numb
                                     danger
                                     onSelect={() => {
                                         close();
-                                        if (window.confirm(`Delete the project ${project.name}?`)) {
-                                            router.delete(`/projects/${project.uuid}`);
-                                        }
+                                        void confirm(`Delete the project ${project.name}?`, { action: 'Delete' }).then(
+                                            (yes) => yes && router.delete(`/projects/${project.uuid}`),
+                                        );
                                     }}
                                 >
                                     Delete

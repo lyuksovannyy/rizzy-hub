@@ -2,6 +2,7 @@ import { Link, router } from '@inertiajs/react';
 
 import AppLayout from '@/layouts/AppLayout';
 import type { Container } from '@/types';
+import { confirm } from '@/lib/confirm';
 
 interface Props {
     server: string;
@@ -10,11 +11,15 @@ interface Props {
     error: string | null;
 }
 
-function act(server: string, name: string, action: string) {
-    if (action === 'remove' && !window.confirm(`Remove ${name}? Its data in anonymous volumes is lost.`)) {
-        return;
-    }
-    if ((action === 'stop' || action === 'restart') && !window.confirm(`${action} ${name}?`)) {
+const questions: Record<string, (name: string) => string> = {
+    remove: (name) => `Remove ${name}? Its data in anonymous volumes is lost.`,
+    stop: (name) => `Stop ${name}?`,
+    restart: (name) => `Restart ${name}?`,
+};
+
+async function act(server: string, name: string, action: string) {
+    const question = questions[action];
+    if (question && !(await confirm(question(name), { action: action[0].toUpperCase() + action.slice(1) }))) {
         return;
     }
     router.post(`/containers/${server}/${encodeURIComponent(name)}/actions`, { action }, { preserveScroll: true });

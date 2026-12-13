@@ -2,6 +2,7 @@ import { Link, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import ConfirmHost from '@/components/ConfirmHost';
 import Flash from '@/components/Flash';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
@@ -59,6 +60,7 @@ export default function AppLayout({
     return (
         <div className={`min-h-screen lg:flex ${unlockedUntil ? 'border-t-2 border-warning' : ''}`}>
             <PanelChrome title={title} />
+            <ConfirmHost />
 
             <aside
                 className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-base)] ease-[var(--ease-out-soft)] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}

@@ -19,3 +19,12 @@ export function timeAgo(iso: string): string {
     }
     return format.format(0, 'second');
 }
+
+const absolute = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+/** "13 Dec 2026, 19:40" in the reader's locale and time zone. */
+export function formatTime(iso: string): string {
+    const date = new Date(iso);
+
+    return Number.isNaN(date.getTime()) ? iso : absolute.format(date);
+}

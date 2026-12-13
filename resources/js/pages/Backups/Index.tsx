@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import DumpBackupList from '@/components/DumpBackupList';
 import AppLayout from '@/layouts/AppLayout';
 import type { DumpBackup } from '@/types';
+import { confirm } from '@/lib/confirm';
+import CopyBlock from '@/components/ui/CopyBlock';
 
 interface RecoveryKey {
     id: number;
@@ -52,7 +54,9 @@ export default function BackupsIndex({
         const warning = recovery_key
             ? 'Make a new recovery key? Backups made so far still need the old one, so keep it until they are pruned.'
             : 'Make the recovery key? It is shown once.';
-        if (window.confirm(warning)) router.post('/backups/recovery-key', {}, { preserveScroll: true });
+        void confirm(warning, { action: 'Make the key', danger: false }).then(
+            (yes) => yes && router.post('/backups/recovery-key', {}, { preserveScroll: true }),
+        );
     };
 
     const download = () => {
@@ -124,9 +128,7 @@ export default function BackupsIndex({
             {secret && (
                 <section className="card space-y-3 border-warning/40">
                     <h2 className="font-medium text-warning">Your recovery key, shown this once</h2>
-                    <pre className="rounded-lg border border-line bg-code p-3 font-mono text-xs break-all whitespace-pre-wrap text-fg">
-                        {secret}
-                    </pre>
+                    <CopyBlock text={secret} />
                     <div className="flex gap-2">
                         <button className="btn" onClick={download}>
                             Download recovery-key.txt

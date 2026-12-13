@@ -3,6 +3,8 @@ import { Form, Link, router } from '@inertiajs/react';
 import Field from '@/components/Field';
 import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsZone } from '@/types';
+import { confirm } from '@/lib/confirm';
+import Time from '@/components/ui/Time';
 
 interface ProviderZones {
     provider: DnsProvider;
@@ -46,9 +48,9 @@ export default function DomainsIndex({
                                 <button
                                     className="ml-auto text-xs text-fg-subtle hover:text-danger"
                                     onClick={() =>
-                                        window.confirm(
+                                        void confirm(
                                             `Disconnect ${provider.name}? Records stay at ${label}; the hub just forgets the token.`,
-                                        ) && router.delete(`/domains/providers/${provider.uuid}`)
+                                        ).then((yes) => yes && router.delete(`/domains/providers/${provider.uuid}`))
                                     }
                                 >
                                     Disconnect
@@ -90,7 +92,13 @@ export default function DomainsIndex({
                             <div key={certificate.id} className="flex flex-wrap items-center gap-3 text-sm">
                                 <span className="font-mono">{certificate.name}</span>
                                 <span className="text-xs text-fg-subtle">
-                                    {certificate.expires_at ? `until ${certificate.expires_at}` : 'not issued yet'}
+                                    {certificate.expires_at ? (
+                                        <>
+                                            expires <Time value={certificate.expires_at} />
+                                        </>
+                                    ) : (
+                                        'not issued yet'
+                                    )}
                                 </span>
                                 {certificate.error && <span className="error">{certificate.error}</span>}
                             </div>

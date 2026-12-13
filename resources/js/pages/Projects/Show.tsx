@@ -10,6 +10,7 @@ import CodeEditor from '@/components/ui/CodeEditor';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, GitProvider, Project, ProjectService, Server } from '@/types';
+import { confirm } from '@/lib/confirm';
 
 const example = `services:
   web:
@@ -87,8 +88,9 @@ export default function ProjectShow({
                         variant="ghost"
                         icon="delete"
                         onClick={() =>
-                            window.confirm(`Delete the project ${project.name}?`) &&
-                            router.delete(`/projects/${project.uuid}`)
+                            void confirm(`Delete the project ${project.name}?`).then(
+                                (yes) => yes && router.delete(`/projects/${project.uuid}`),
+                            )
                         }
                     >
                         Delete project

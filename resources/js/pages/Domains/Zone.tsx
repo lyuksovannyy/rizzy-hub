@@ -3,6 +3,7 @@ import { type FormEvent, useState } from 'react';
 
 import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsRecord, DnsZone, ManagedDnsRecord } from '@/types';
+import { confirm } from '@/lib/confirm';
 
 interface Props {
     provider: DnsProvider;
@@ -118,8 +119,9 @@ export default function DomainsZone(props: Props) {
         });
 
     const remove = (record: DnsRecord) =>
-        window.confirm(`Delete ${record.type} ${record.name}?`) &&
-        router.delete(`${base}/${record.id}`, { preserveScroll: true });
+        void confirm(`Delete ${record.type} ${record.name}?`).then(
+            (yes) => yes && router.delete(`${base}/${record.id}`, { preserveScroll: true }),
+        );
 
     return (
         <AppLayout title={zoneName} wide>
