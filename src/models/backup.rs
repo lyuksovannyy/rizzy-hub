@@ -16,6 +16,8 @@ pub struct Backup {
     pub prefix: String,
     /// The archived Podman volumes, one per line.
     pub volumes: Option<String>,
+    /// Database dumps taken alongside, as file names, one per line.
+    pub dumps: Option<String>,
     #[default]
     pub size_bytes: i64,
     pub log: Option<String>,
@@ -39,8 +41,21 @@ impl Backup {
             .collect()
     }
 
+    pub fn dump_names(&self) -> Vec<&str> {
+        self.dumps
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
     pub fn key(&self, volume: &str) -> String {
         format!("{}/{volume}.tar.gz", self.prefix)
+    }
+
+    pub fn dump_key(&self, file: &str) -> String {
+        format!("{}/dumps/{file}", self.prefix)
     }
 
     pub fn is_active(&self) -> bool {

@@ -27,8 +27,8 @@ There is one connection method: SSH, as a non-root user that runs rootless Podma
 
 1. **Servers → Add**. The hub creates an ed25519 key just for that server.
 2. Run the one-line command it shows on the server, to add the key to `authorized_keys`.
-3. **Check server** runs a read-only preflight over SSH (`crates/hub-ops/scripts/preflight.sh`). It checks the OS, the user, Podman, subuid/subgid, linger, the Podman socket and the Quadlet folder.
-4. **Set up** runs `crates/hub-ops/scripts/setup.sh`. It's idempotent and unprivileged: it enables linger, `podman.socket` and the Quadlet folder for that user. It never installs packages, uses sudo, or touches sshd or firewalls. Anything that needs root comes back as the exact command for you to run.
+3. **Check server** runs a read-only preflight over SSH (`crates/hub-ops/scripts/preflight.sh`). It checks the OS, the user, Podman, subuid/subgid, linger, the Podman socket, restart on boot and the Quadlet folder.
+4. **Set up** runs `crates/hub-ops/scripts/setup.sh`. It's idempotent and unprivileged: it enables linger, `podman.socket`, `podman-restart.service` and the Quadlet folder for that user. It never installs packages, uses sudo, or touches sshd or firewalls. Anything that needs root comes back as the exact command for you to run.
 
 The host key is pinned on first connect (`StrictHostKeyChecking=accept-new`), and a changed key is refused.
 
@@ -42,7 +42,11 @@ Supported Compose keys: `image`, `command`, `entrypoint`, `environment`, `ports`
 
 Volumes are listed per service: named volumes are the service's data (what backups will cover), host paths are flagged as never backed up. Removing a service keeps its named volumes unless you tick the box.
 
-Known gaps: no health checks or `depends_on: condition`, no image builds, and rootless Podman restarts containers after a reboot only when `podman-restart.service` is enabled for that user.
+**Reboots.** Podman has no daemon, so after a reboot `podman-restart.service` (enabled by Set up, with linger) starts every container whose policy is `always`. That's why `restart: unless-stopped`, the default, runs as `--restart always`; Stop sets the policy to `no` so a stopped service stays stopped (Podman 5.1+; on older Podman it comes back after a reboot). `on-failure` and `no` don't come back after a reboot. For services on this machine, enable it yourself: `systemctl --user enable podman-restart.service`.
+
+A deploy cut off by a hub restart is marked failed the next time its project or service is opened, so it doesn't block Deploy, Stop or Remove.
+
+Known gaps: no health checks or `depends_on: condition`, no image builds.
 
 ### AI
 
@@ -82,6 +86,7 @@ cp deploy/quadlet/* ~/.config/containers/systemd/
 # ~/.config/rizzy-hub/mariadb.env: MARIADB_DATABASE, MARIADB_USER, MARIADB_PASSWORD, MARIADB_RANDOM_ROOT_PASSWORD=1
 # ~/.config/rizzy-hub/hub.env: APP_KEY, APP_URL, DB_CONNECTION=mariadb, DATABASE_URL=mariadb://user:pass@rizzy-mariadb:3306/db
 systemctl --user enable --now podman.socket
+systemctl --user enable podman-restart.service   # deployed services come back after a reboot
 systemctl --user daemon-reload && systemctl --user start rizzy-hub rizzy-hub-scheduler
 loginctl enable-linger "$USER"
 ```

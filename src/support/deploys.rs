@@ -1,8 +1,10 @@
 //! Deploys, stops and removals of a service. Each one is a `Deployment` row whose log grows
 //! step by step while the work runs in the background, so the page can follow it.
 //!
-//! Background work, not a queued job: the hub runs no queue worker, and a deploy cut short by
-//! a restart is simply deployed again.
+//! Background work, not a queued job: the hub runs no queue worker. A deploy cut short by a hub
+//! restart is marked failed the next time anyone looks, and is simply deployed again.
+
+use std::sync::OnceLock;
 
 use hub_ops::compose::{self, Step};
 use hub_ops::{Podman, Target, VolumeKind};
@@ -11,8 +13,11 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, Server, Service};
+use crate::support::databases;
 
 const MAX_LOG: usize = 256 * 1024;
+
+static RUNNER: OnceLock<String> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -41,7 +46,14 @@ pub async fn podman(service: &Service, hub: &Hub) -> laravel::Result<Podman> {
     })
 }
 
+/// This hub process. Every deploy runs inside the process that started it.
+pub fn runner() -> &'static str {
+    RUNNER.get_or_init(|| laravel::str::random(16))
+}
+
 pub async fn busy(service: &Service) -> laravel::Result<bool> {
+    recover().await?;
+
     Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
         .filter(Deployment::status.is_in(["queued", "running"]))
@@ -55,6 +67,7 @@ pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Resu
         service: service,
         action: action.name(),
         status: "queued",
+        runner: runner(),
     })
     .await?;
 
@@ -62,6 +75,33 @@ pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Resu
     task::background(async move { run(id, action, hub).await })?;
 
     Ok(deployment)
+}
+
+/// Fails the deploys an earlier hub process was running when it stopped, so they no longer
+/// block the service.
+pub async fn recover() -> laravel::Result<()> {
+    let orphans = Deployment::query()
+        .filter(Deployment::status.is_in(["queued", "running"]))
+        .filter(Deployment::runner.is_distinct_from(Some(runner().to_owned())))
+        .get()
+        .await?;
+
+    for mut deployment in orphans {
+        let mut log = deployment.log.take().unwrap_or_default();
+        log.push_str("\n✗ The hub restarted before this finished. Run it again.\n");
+        update!(deployment {
+            status: "failed",
+            log: Some(tail(&log)),
+            finished_at: laravel::now(),
+        })
+        .await?;
+
+        if let Some(mut service) = Service::find(deployment.service_id).await? {
+            update!(service { status: "failed" }).await?;
+        }
+    }
+
+    Ok(())
 }
 
 async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
@@ -120,7 +160,8 @@ async fn execute(
 
     let steps = match action {
         Action::Deploy => {
-            let stack = service.stack().map_err(|e| e.to_string())?;
+            let links = databases::links(service).await.map_err(|e| e.to_string())?;
+            let stack = links.stack(service).map_err(|e| e.to_string())?;
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
             }

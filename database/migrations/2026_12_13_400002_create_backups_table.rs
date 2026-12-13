@@ -9,6 +9,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.string("status").default("queued");
             table.string("prefix");
             table.text("volumes").nullable();
+            table.text("dumps").nullable();
             table.big_integer("size_bytes").default(0);
             table.long_text("log").nullable();
             table.timestamp("finished_at").nullable();

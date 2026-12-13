@@ -184,6 +184,14 @@ pub async fn is_installed(ssh: &SshTarget) -> bool {
     ssh.run_with_input(&["sudo", "-n", HELPER, "status"], "").await.is_ok()
 }
 
+/// Whether the installed helper knows the proxy's `ports` commands; older ones need the
+/// bootstrap run again.
+pub async fn helper_opens_ports(ssh: &SshTarget) -> bool {
+    ssh.run_with_input(&["sudo", "-n", HELPER, "ports-check"], "")
+        .await
+        .is_ok()
+}
+
 /// Copies the bootstrap script to the server, then runs it if the user has passwordless sudo.
 pub async fn install(ssh: &SshTarget) -> Result<Install> {
     let upload = format!("mkdir -p \"$(dirname \"$HOME/{BOOTSTRAP_PATH}\")\" && cat > \"$HOME/{BOOTSTRAP_PATH}\"");
@@ -326,7 +334,7 @@ mod tests {
         let script = bootstrap_script();
 
         assert!(!script.contains("@HELPER@"));
-        assert!(script.contains("rizzy-wg check|apply|status|down"));
+        assert!(script.contains("rizzy-wg check|apply|status|down|ports|ports-restore"));
         assert!(!HELPER_SCRIPT.contains("RIZZY_WG_HELPER"));
     }
 

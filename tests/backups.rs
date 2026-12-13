@@ -62,6 +62,7 @@ async fn finished_backup(service: &Service, status: &str) -> laravel::Result<Bac
     update!(backup {
         status,
         volumes: Some("wiki-abc123_data".to_owned()),
+        dumps: Some("main.sql".to_owned()),
     })
     .await?;
 
@@ -144,10 +145,11 @@ async fn old_backups_are_deleted_from_every_destination(_app: Application) -> la
     let left: Vec<u64> = Backup::query().get().await?.iter().map(|b| b.id).collect();
     assert_eq!(left, vec![kept[0].id, kept[1].id]);
     for host in ["10.213.7.2:3900", "s3.example.com"] {
-        let key = oldest.key("wiki-abc123_data");
-        http.assert_sent(|request| {
-            request.method() == Method::DELETE && request.url().contains(host) && request.url().contains(&key)
-        });
+        for key in [oldest.key("wiki-abc123_data"), oldest.dump_key("main.sql")] {
+            http.assert_sent(|request| {
+                request.method() == Method::DELETE && request.url().contains(host) && request.url().contains(&key)
+            });
+        }
     }
     assert!(failed.id < kept[0].id);
 
@@ -387,7 +389,11 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
         checksum.split_whitespace().next()
     );
 
-    for step in hub_ops::compose::remove_steps(&service.app_name, &[container.clone()], &stack.backed_up_volumes()) {
+    for step in hub_ops::compose::remove_steps(
+        &service.app_name,
+        std::slice::from_ref(&container),
+        &stack.backed_up_volumes(),
+    ) {
         let _ = podman.step(&step).await;
     }
 

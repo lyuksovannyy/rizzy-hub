@@ -16,7 +16,7 @@ use crate::{OpsError, Result, is_valid_name};
 pub const STACK_LABEL: &str = "rizzy.stack";
 pub const SERVICE_LABEL: &str = "rizzy.service";
 
-const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 /// Keys that are understood, or deliberately and harmlessly dropped.
@@ -42,6 +42,9 @@ pub struct Stack {
     pub services: Vec<StackService>,
     pub volumes: Vec<Volume>,
     pub warnings: Vec<String>,
+    /// Networks every container joins besides the stack's own, such as the project network
+    /// its databases are on. Created if missing and never removed with the stack.
+    pub shared_networks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,7 +95,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(title: impl Into<String>, args: Vec<String>) -> Self {
+    pub(crate) fn new(title: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             title: title.into(),
             args,
@@ -101,7 +104,7 @@ impl Step {
         }
     }
 
-    fn tolerant(mut self) -> Self {
+    pub(crate) fn tolerant(mut self) -> Self {
         self.may_fail = true;
         self
     }
@@ -137,6 +140,7 @@ impl Stack {
             services: Vec::new(),
             volumes: Vec::new(),
             warnings,
+            shared_networks: Vec::new(),
         };
 
         for (key, body) in services {
@@ -222,6 +226,11 @@ impl Stack {
                 .is_some_and(|rest| rest.is_empty() || rest[1..].parse::<u32>().is_ok() && rest.starts_with(':'));
         if !restart_ok {
             return Err(invalid("restart policy", &restart));
+        }
+        if restart.starts_with("on-failure") {
+            self.warnings.push(format!(
+                "{name}: restart: {restart} doesn't come back after a reboot; use unless-stopped for that"
+            ));
         }
 
         Ok(StackService {
@@ -331,6 +340,12 @@ impl Stack {
             ]
             .concat(),
         )];
+        for network in &self.shared_networks {
+            steps.push(Step::new(
+                format!("Network {network}"),
+                args(["network", "create", "--ignore", network]),
+            ));
+        }
 
         let owned: BTreeSet<&str> = self
             .volumes
@@ -380,8 +395,11 @@ impl Stack {
         let mut run = args(["run", "--detach", "--replace", "--name"]);
         run.push(self.container_name(&service.name));
         run.extend(["--network".into(), self.name.clone()]);
+        for network in &self.shared_networks {
+            run.extend(["--network".into(), network.clone()]);
+        }
         run.extend(["--network-alias".into(), service.name.clone()]);
-        run.extend(["--restart".into(), service.restart.clone()]);
+        run.extend(["--restart".into(), boot_policy(&service.restart).to_owned()]);
         run.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
         run.extend(["--label".into(), format!("{SERVICE_LABEL}={}", service.name)]);
         for (key, value) in &service.labels {
@@ -414,12 +432,32 @@ impl Stack {
     }
 }
 
-/// Stops every container of a stack.
+/// Stops every container of a stack and keeps it stopped through a reboot. Podman older than
+/// 5.1 has no `update --restart`, so there a stopped service comes back after a reboot.
 pub fn stop_steps(containers: &[String]) -> Vec<Step> {
     containers
         .iter()
-        .map(|name| Step::new(format!("Stop {name}"), vec!["stop".into(), name.clone()]))
+        .flat_map(|name| {
+            [
+                Step::new(format!("Stop {name}"), vec!["stop".into(), name.clone()]),
+                Step::new(
+                    format!("Keep {name} stopped after a reboot"),
+                    args(["update", "--restart", "no", name]),
+                )
+                .tolerant(),
+            ]
+        })
         .collect()
+}
+
+/// Podman has no daemon, so after a reboot only podman-restart.service starts containers, and
+/// it starts only `always` ones. `unless-stopped` would leave the service down; a Stop from the
+/// hub sets the policy to `no` instead.
+fn boot_policy(restart: &str) -> &str {
+    match restart {
+        "unless-stopped" => "always",
+        other => other,
+    }
 }
 
 /// Removes a stack's containers and network. Its volumes go only when `volumes` names them.
@@ -797,6 +835,46 @@ volumes:
         assert!(web.windows(2).any(|w| w == ["--network-alias", "web"]));
         assert!(web.windows(2).any(|w| w == ["--publish", "8443:443/tcp"]));
         assert_eq!(web[web.len() - 1], "docker.io/library/nginx:1.27");
+    }
+
+    #[test]
+    fn containers_also_join_shared_networks() {
+        let mut stack = stack();
+        stack.shared_networks = vec!["rizzy-project-1".into()];
+        let steps = stack.deploy_steps(&[]);
+
+        assert_eq!(steps[1].args, ["network", "create", "--ignore", "rizzy-project-1"]);
+        let web = &steps.last().unwrap().args;
+        assert!(web.windows(2).any(|w| w == ["--network", "blog-x1y2z3"]));
+        assert!(web.windows(2).any(|w| w == ["--network", "rizzy-project-1"]));
+    }
+
+    #[test]
+    fn services_are_started_so_they_come_back_after_a_reboot() {
+        let stack = Stack::parse(
+            "s",
+            "services: {a: {image: x}, b: {image: x, restart: 'no'}, c: {image: x, restart: on-failure}}",
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let steps = stack.deploy_steps(&[]);
+        let policy = |title: &str| {
+            let run = &steps.iter().find(|s| s.title == title).unwrap().args;
+            run.windows(2).find(|w| w[0] == "--restart").unwrap()[1].clone()
+        };
+
+        assert_eq!(policy("Start a"), "always");
+        assert_eq!(policy("Start b"), "no");
+        assert_eq!(policy("Start c"), "on-failure");
+        assert!(stack.warnings.iter().any(|w| w.starts_with("c: restart")));
+    }
+
+    #[test]
+    fn stopping_keeps_containers_down_through_a_reboot() {
+        let steps = stop_steps(&["s-a".to_owned()]);
+
+        assert_eq!(steps[1].args, ["update", "--restart", "no", "s-a"]);
+        assert!(steps[1].may_fail);
     }
 
     #[test]

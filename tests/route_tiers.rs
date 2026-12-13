@@ -16,6 +16,8 @@ const UNLOCKED: &[&str] = &[
     "/projects/1",
     "/services/1",
     "/s3",
+    "/databases/1",
+    "/databases/1/dump",
 ];
 const UNLOCKED_POSTS: &[&str] = &[
     "/projects",
@@ -25,6 +27,9 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/services/1/backups",
     "/backups/1/restores",
     "/servers/1/restores",
+    "/services/1/databases",
+    "/projects/1/databases",
+    "/databases/1/deployments",
     "/servers",
     "/domains/providers",
     "/accounts",
@@ -34,6 +39,9 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/s3",
     "/s3/1/checks",
     "/servers/1/s3",
+    "/servers/1/proxy",
+    "/proxies/1/syncs",
+    "/services/1/domains",
     "/servers/1/wireguard",
     "/network/syncs",
 ];

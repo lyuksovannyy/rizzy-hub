@@ -3,7 +3,8 @@
 //! A backup stops the service's running containers, exports each volume it owns into a gzipped
 //! archive on the hub's disk, starts the containers again, and only then uploads the archives
 //! to every S3 destination in priority order. The service is down for the copy, never for a
-//! slow upload. Background work like deploys: a backup cut short by a restart is simply retried
+//! slow upload. Databases adopted from the service's Compose file are also dumped first, while
+//! they still run, so a backup holds an engine-level copy next to the raw volume. Background work like deploys: a backup cut short by a restart is simply retried
 //! by the next scheduled run.
 
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use laravel::prelude::*;
 use laravel::task;
 
 use crate::config::hub::Hub;
-use crate::models::{Backup, BackupCopy, Deployment, S3Destination, Server, Service};
+use crate::models::{Backup, BackupCopy, Database, Deployment, S3Destination, Server, Service};
 use crate::support::deploys::{self, tail};
 
 pub async fn has_destinations() -> laravel::Result<bool> {
@@ -151,19 +152,53 @@ async fn archive_and_upload(
         return Err("The Compose file declares no named volumes, so there is nothing to back up.".into());
     }
 
-    tokio::fs::create_dir_all(workdir).await.map_err(|e| e.to_string())?;
+    tokio::fs::create_dir_all(workdir.join("dumps"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let (dumps, dumped) = dump_databases(service, hub, workdir, log).await?;
     let podman = deploys::podman(service, hub).await.map_err(|e| e.to_string())?;
     let size = archive(&podman, service, &volumes, workdir, log).await?;
 
     update!(backup {
         volumes: Some(volumes.join("\n")),
-        size_bytes: size as i64,
+        dumps: Some(dumps.join("\n")).filter(|d| !d.is_empty()),
+        size_bytes: (size + dumped) as i64,
         log: Some(tail(log)),
     })
     .await
     .map_err(|e| e.to_string())?;
 
-    upload(backup, &volumes, workdir, log).await
+    upload(backup, workdir, log).await
+}
+
+/// Dumps every database the hub adopted from this service's Compose file, while it still runs.
+/// Its volume is archived as well: a stopped container's files are consistent and restore as is,
+/// while the dump survives an engine upgrade and can be loaded anywhere.
+async fn dump_databases(
+    service: &Service,
+    hub: &Hub,
+    workdir: &Path,
+    log: &mut String,
+) -> Result<(Vec<String>, u64), String> {
+    let databases = Database::query()
+        .filter(Database::service_id.eq(service.id))
+        .get()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    let mut total = 0;
+
+    for database in databases {
+        let file = format!("{}.{}", database.name, database.kind().dump_extension());
+        log.push_str(&format!("▸ Dump {} ({})\n", database.name, database.kind().label()));
+        total += database
+            .dump(hub, &workdir.join("dumps").join(&file))
+            .await
+            .map_err(|e| e.to_string())?;
+        files.push(file);
+    }
+
+    Ok((files, total))
 }
 
 /// Stops what runs, exports every volume, and starts the same containers again whatever happened.
@@ -174,8 +209,6 @@ async fn archive(
     workdir: &Path,
     log: &mut String,
 ) -> Result<u64, String> {
-    prepare(podman, service, log).await?;
-
     let running: Vec<String> = podman
         .stack_containers(&service.app_name)
         .await
@@ -218,15 +251,9 @@ async fn archive(
     exported
 }
 
-/// Runs while the service is still up, right before its volumes are archived. Managed databases
-/// write a consistent dump into one of the service's volumes here; nothing needs it yet...
-async fn prepare(_podman: &Podman, _service: &Service, _log: &mut String) -> Result<(), String> {
-    Ok(())
-}
-
 /// Every destination gets its copy, one after the other, fastest-priority first. The backup
 /// stands when at least one destination holds every archive.
-async fn upload(backup: &Backup, volumes: &[String], workdir: &Path, log: &mut String) -> Result<(), String> {
+async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<(), String> {
     let copies = copies_in_order(backup.id).await.map_err(|e| e.to_string())?;
     if copies.is_empty() {
         return Err("No S3 destination is configured.".into());
@@ -237,7 +264,7 @@ async fn upload(backup: &Backup, volumes: &[String], workdir: &Path, log: &mut S
         log.push_str(&format!("▸ Upload to {}\n", destination.name));
         update!(copy { status: "running" }).await.map_err(|e| e.to_string())?;
 
-        let result = upload_to(&destination, backup, volumes, workdir).await;
+        let result = upload_to(&destination, backup, workdir).await;
         let (status, detail) = match &result {
             Ok(()) => {
                 stored += 1;
@@ -264,17 +291,18 @@ async fn upload(backup: &Backup, volumes: &[String], workdir: &Path, log: &mut S
     Ok(())
 }
 
-async fn upload_to(
-    destination: &S3Destination,
-    backup: &Backup,
-    volumes: &[String],
-    workdir: &Path,
-) -> Result<(), String> {
+async fn upload_to(destination: &S3Destination, backup: &Backup, workdir: &Path) -> Result<(), String> {
     let bucket = destination.client().map_err(|e| e.to_string())?;
 
-    for volume in volumes {
+    for volume in backup.volume_names() {
         bucket
             .upload(&backup.key(volume), &archive_path(workdir, volume))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    for file in backup.dump_names() {
+        bucket
+            .upload(&backup.dump_key(file), &workdir.join("dumps").join(file))
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -342,8 +370,13 @@ async fn delete_objects(backup: &Backup) -> bool {
             all_gone = false;
             continue;
         };
-        for volume in backup.volume_names() {
-            if bucket.delete(&backup.key(volume)).await.is_err() {
+        let keys = backup
+            .volume_names()
+            .into_iter()
+            .map(|v| backup.key(v))
+            .chain(backup.dump_names().into_iter().map(|f| backup.dump_key(f)));
+        for key in keys {
+            if bucket.delete(&key).await.is_err() {
                 all_gone = false;
             }
         }

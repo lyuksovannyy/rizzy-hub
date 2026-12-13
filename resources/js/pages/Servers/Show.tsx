@@ -2,8 +2,17 @@ import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { CheckStatus, Preflight, Server } from '@/types';
+
+interface ServerProxy {
+    id: number;
+    acme_email: string | null;
+    status: string;
+    status_detail: string | null;
+    synced_at: string | null;
+}
 
 const badge: Record<CheckStatus, string> = {
     ok: 'bg-emerald-950 text-emerald-300 border-emerald-800',
@@ -17,6 +26,8 @@ export default function ServerShow({
     gateway,
     bootstrap,
     bootstrapScript,
+    proxy,
+    publicAddress,
     restorable,
 }: {
     server: Server;
@@ -24,6 +35,8 @@ export default function ServerShow({
     gateway: Server | null;
     bootstrap: string;
     bootstrapScript: string;
+    proxy: ServerProxy | null;
+    publicAddress: string | null;
     restorable: string[];
 }) {
     const [busy, setBusy] = useState(false);
@@ -31,7 +44,7 @@ export default function ServerShow({
     const run = (path: string) =>
         router.post(path, {}, { onStart: () => setBusy(true), onFinish: () => setBusy(false), preserveScroll: true });
     const needsSetup = preflight?.checks.some(
-        (c) => c.status !== 'ok' && ['linger', 'socket', 'quadlet'].includes(c.key),
+        (c) => c.status !== 'ok' && ['linger', 'socket', 'restart', 'quadlet'].includes(c.key),
     );
 
     return (
@@ -78,9 +91,9 @@ export default function ServerShow({
                     </div>
                 </div>
                 <p className="text-sm text-zinc-400">
-                    The check is read-only. Set up only enables the Podman socket, lingering and the Quadlet folder for
-                    this user. It never installs packages, touches sshd or firewalls, or uses sudo; anything that needs
-                    root shows the exact command for you to run.
+                    The check is read-only. Set up only enables the Podman socket, restart on boot, lingering and the
+                    Quadlet folder for this user. It never installs packages, touches sshd or firewalls, or uses sudo;
+                    anything that needs root shows the exact command for you to run.
                 </p>
                 {preflight ? (
                     <div className="space-y-2">
@@ -177,6 +190,84 @@ export default function ServerShow({
                     forwarded port. For a VPS, also allow UDP 51820 in the provider&apos;s firewall (Oracle: the
                     subnet&apos;s security list). After changing the gateway, use Sync network on the Servers page.
                 </p>
+            </section>
+
+            <section className="card space-y-3">
+                <h2 className="font-medium">Reverse proxy</h2>
+                {proxy ? (
+                    <>
+                        <div className="flex flex-wrap items-center gap-3 text-sm">
+                            <StatusDot status={proxy.status} />
+                            <span>Traefik {proxy.status}</span>
+                            {proxy.synced_at && (
+                                <span className="text-xs text-zinc-500">last pushed {proxy.synced_at}</span>
+                            )}
+                            <div className="ml-auto flex gap-2">
+                                <button
+                                    className="btn-ghost"
+                                    disabled={busy}
+                                    onClick={() => run(`/proxies/${proxy.id}/syncs`)}
+                                >
+                                    Push config
+                                </button>
+                                <button
+                                    className="btn-danger"
+                                    onClick={() =>
+                                        window.confirm('Stop and remove the proxy? Certificates stay on the server.') &&
+                                        router.delete(`/proxies/${proxy.id}`, { preserveScroll: true })
+                                    }
+                                >
+                                    Remove
+                                </button>
+                            </div>
+                        </div>
+                        {proxy.status_detail && (
+                            <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-zinc-300">
+                                {proxy.status_detail}
+                            </pre>
+                        )}
+                        <p className="text-xs text-zinc-500">
+                            Attach domains from a service&apos;s page. DNS records point at{' '}
+                            {publicAddress ?? 'nothing yet: set a public endpoint above'}.
+                        </p>
+                    </>
+                ) : (
+                    <Form
+                        action={`/servers/${server.id}/proxy`}
+                        method="post"
+                        options={{ preserveScroll: true }}
+                        className="space-y-3"
+                    >
+                        {({ errors, processing }) => (
+                            <>
+                                <p className="text-sm text-zinc-400">
+                                    Installs Traefik here as a rootless Quadlet. It serves your services&apos; domains
+                                    on ports 80 and 443, reaches them over WireGuard, and gets and renews Let&apos;s
+                                    Encrypt certificates itself. Pick a machine with open ports, such as your VPS;
+                                    services on machines without open ports are reached through it.
+                                </p>
+                                <div className="flex flex-wrap items-end gap-2">
+                                    <div className="min-w-64 flex-1">
+                                        <Field
+                                            label="Email for Let's Encrypt (optional)"
+                                            name="acme_email"
+                                            type="email"
+                                            error={errors.acme_email}
+                                        />
+                                    </div>
+                                    <button className="btn" disabled={processing}>
+                                        {processing ? 'Installing…' : 'Install proxy'}
+                                    </button>
+                                </div>
+                                <p className="text-xs text-zinc-500">
+                                    Needs WireGuard connected. The rizzy-wg helper lets the hub&apos;s user bind ports
+                                    80 and up and opens the proxy&apos;s ports in iptables; on a VPS, also allow TCP 80
+                                    and 443 in the provider&apos;s firewall (Oracle: the subnet&apos;s security list).
+                                </p>
+                            </>
+                        )}
+                    </Form>
+                )}
             </section>
 
             <Form
