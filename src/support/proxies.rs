@@ -12,8 +12,8 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::certificates;
 use crate::support::dns::{self, RecordInput, Srv, Zone};
+use crate::support::{authentik, certificates};
 
 /// Pushes every route of the proxy to its server and records how that went.
 pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String, String>> {
@@ -102,6 +102,21 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
             },
         };
         let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
+        let sign_in = match domain.authentik_id {
+            Some(id) if protocol == Protocol::Http => {
+                let authentik = Service::find_or_fail(id).await?;
+                match authentik::outpost_address(&authentik).await? {
+                    Some(address) => Some(address),
+                    None => {
+                        return Ok(Err(format!(
+                            "{} guards {} but its machine has no WireGuard address",
+                            authentik.name, domain.hostname
+                        )));
+                    }
+                }
+            }
+            _ => None,
+        };
         let scope = domain.scope_kind();
         let mut hub_certificate = false;
         if protocol == Protocol::Http {
@@ -126,6 +141,7 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
             public_port: u16::try_from(domain.public_port).unwrap_or_default(),
             hub_certificate,
             upstream_https,
+            sign_in,
         });
     }
 
@@ -411,6 +427,7 @@ async fn ensure_port_free(
             public_port: port,
             hub_certificate: false,
             upstream_https: false,
+            sign_in: None,
         }],
         wg_address: server.wireguard_ip(),
         lan_address: proxy.lan_ip(),

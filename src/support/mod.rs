@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod authentik;
 pub mod backups;
 pub mod catalog;
 pub mod certificates;

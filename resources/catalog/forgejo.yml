@@ -19,6 +19,8 @@ services:
             FORGEJO__security__INSTALL_LOCK: 'true'
             FORGEJO__security__SECRET_KEY: ${SECRET_KEY}
             FORGEJO__service__DISABLE_REGISTRATION: ${DISABLE_REGISTRATION:-false}
+            # People signing in through Authentik get an account without registering.
+            FORGEJO__oauth2_client__ENABLE_AUTO_REGISTRATION: 'true'
         volumes:
             - data:/data
     db:

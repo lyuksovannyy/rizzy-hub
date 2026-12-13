@@ -59,6 +59,7 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/proxies/1/routes",
     "/proxies/1/syncs",
     "/services/1/domains",
+    "/services/1/sign-in",
     "/servers/1/wireguard",
     "/servers/local",
     "/network/syncs",

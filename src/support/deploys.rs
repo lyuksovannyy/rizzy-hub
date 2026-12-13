@@ -13,7 +13,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, GitProvider, Server, Service};
-use crate::support::{agents, databases, proxies};
+use crate::support::{agents, authentik, databases, proxies};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -151,6 +151,11 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
             Ok(Some(report)) => append_log(&mut deployment, &report).await?,
             Ok(None) => {}
             Err(error) => append_log(&mut deployment, &format!("! T3 Code: {error}")).await?,
+        }
+        match authentik::deployed(&hub, &service).await {
+            Ok(Some(report)) => append_log(&mut deployment, &report).await?,
+            Ok(None) => {}
+            Err(error) => append_log(&mut deployment, &format!("! Authentik: {error}")).await?,
         }
     }
 

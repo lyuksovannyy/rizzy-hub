@@ -1,0 +1,80 @@
+use laravel::config::Section;
+use laravel::inertia;
+use laravel::model::update;
+use laravel::prelude::*;
+use laravel::task;
+use laravel::validation::invalid;
+
+use crate::config::hub::Hub;
+use crate::models::{Service, ServiceDomain};
+use crate::support::authentik;
+use crate::support::proxies;
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Guard {
+    /// An Authentik install's service UUID, or empty for no sign-in in front.
+    #[validate(max_length(36))]
+    pub authentik: Option<String>,
+}
+
+/// Puts Authentik's sign-in in front of an HTTPS domain, or takes it away: the proxy asks the
+/// install's embedded outpost about every request, and Authentik learns the domain in the
+/// background.
+pub async fn update(
+    hub: Section<Hub>,
+    mut service_domain: ServiceDomain,
+    Valid(form): Valid<Guard>,
+) -> laravel::Result<Redirect> {
+    if service_domain.protocol != "http" {
+        invalid!(authentik => "Only HTTPS domains can ask for a sign-in.");
+    }
+    let authentik = match form.authentik.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None => None,
+        Some(uuid) => match Service::by_uuid(uuid).await? {
+            Some(service) if authentik::is_authentik(&service) => Some(service),
+            _ => invalid!(authentik => "Pick an Authentik install."),
+        },
+    };
+    if let Some(authentik) = &authentik
+        && authentik::outpost_address(authentik).await?.is_none()
+    {
+        invalid!(authentik => format!("{} runs on a machine without a WireGuard address, so the proxy can't ask it.", authentik.name));
+    }
+    let previous = service_domain.authentik_id;
+    let next = authentik.as_ref().map(|a| a.id);
+    if previous == next {
+        return Ok(Redirect::back());
+    }
+
+    update!(service_domain { authentik_id: next }).await?;
+    let synced = proxies::sync_affected(&hub, service_domain.proxy_id).await?;
+
+    let (hub, domain) = (Hub::clone(&hub), service_domain.clone());
+    task::background(async move {
+        if let Some(old) = previous.filter(|id| Some(*id) != next)
+            && let Some(old) = Service::find(old).await?
+            && let Err(error) = authentik::forget_guard(&hub, &domain.hostname, &old).await
+        {
+            tracing::warn!(%error, domain = %domain.hostname, "couldn't remove the domain from Authentik");
+        }
+        if let Some(authentik) = authentik
+            && let Err(error) = authentik::sync_guard(&hub, &domain, &authentik).await
+        {
+            tracing::warn!(%error, domain = %domain.hostname, "couldn't add the domain to Authentik");
+        }
+        Ok(())
+    })?;
+
+    let message = match (&synced, next) {
+        (Err(error), _) => format!("Saved, but the proxy didn't take it: {error}"),
+        (Ok(_), Some(_)) => format!(
+            "{} now asks for an Authentik sign-in. Authentik learns it in the background; redeploy Authentik if it was down.",
+            service_domain.hostname
+        ),
+        (Ok(_), None) => format!("{} no longer asks for a sign-in.", service_domain.hostname),
+    };
+    inertia::flash(if synced.is_ok() { "toast" } else { "error" }, message)?;
+
+    Ok(Redirect::back())
+}

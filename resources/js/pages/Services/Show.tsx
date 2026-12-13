@@ -52,6 +52,19 @@ interface DomainRow {
     server: string;
     proxy_status: string;
     records: string[];
+    authentik: string | null;
+}
+
+interface AuthentikInstall {
+    uuid: string;
+    name: string;
+    project: string;
+}
+
+interface SignIn {
+    client: string | null;
+    linked: string | null;
+    installs: AuthentikInstall[];
 }
 
 interface ProxyChoice {
@@ -90,6 +103,7 @@ export default function ServiceShow({
     timezone,
     servers,
     domains,
+    sign_in,
     proxies,
     git,
     git_providers,
@@ -109,6 +123,7 @@ export default function ServiceShow({
     timezone: string;
     servers: Server[];
     domains: DomainRow[];
+    sign_in: SignIn;
     proxies: ProxyChoice[];
     git: GitSource | null;
     git_providers: GitProvider[];
@@ -187,7 +202,9 @@ export default function ServiceShow({
                 ))}
             </section>
 
-            <Domains service={service} domains={domains} proxies={proxies} />
+            <Domains service={service} domains={domains} proxies={proxies} installs={sign_in.installs} />
+
+            {sign_in.client && <SignInPanel service={service} signIn={sign_in} />}
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Deployments</h2>
@@ -617,14 +634,83 @@ function Backups({
     );
 }
 
+function SignInPanel({ service, signIn }: { service: ProjectService; signIn: SignIn }) {
+    const linked = signIn.installs.find((install) => install.uuid === signIn.linked);
+
+    return (
+        <section className="card space-y-3">
+            <h2 className="font-medium">Single sign-on</h2>
+            {signIn.installs.length === 0 ? (
+                <p className="text-sm text-fg-subtle">
+                    Install Authentik from the catalog on any project page, and {signIn.client} can sign in through it.
+                </p>
+            ) : (
+                <>
+                    <p className="text-sm text-fg-muted">
+                        {linked
+                            ? `${signIn.client} signs in through ${linked.name}. Authentik's admins are admins here too.`
+                            : `${signIn.client} uses its own login. Link it and people sign in with their Authentik account; Authentik's admins become admins here.`}
+                    </p>
+                    <Form
+                        action={`/services/${service.uuid}/sign-in`}
+                        method="post"
+                        options={{ preserveScroll: true }}
+                        className="flex flex-wrap items-end gap-3"
+                    >
+                        {({ errors, processing }) => (
+                            <>
+                                <label className="min-w-56">
+                                    <span className="label">Authentik</span>
+                                    <select
+                                        name="authentik"
+                                        className="input"
+                                        defaultValue={signIn.linked ?? undefined}
+                                    >
+                                        {signIn.installs.map((install) => (
+                                            <option key={install.uuid} value={install.uuid}>
+                                                {install.name} ({install.project})
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {errors.authentik && <p className="error">{errors.authentik}</p>}
+                                </label>
+                                <button className="btn" disabled={processing}>
+                                    {linked ? 'Link again' : 'Sign in through Authentik'}
+                                </button>
+                                {linked && (
+                                    <button
+                                        type="button"
+                                        className="btn-ghost"
+                                        onClick={() =>
+                                            router.delete(`/services/${service.uuid}/sign-in`, { preserveScroll: true })
+                                        }
+                                    >
+                                        Use its own login
+                                    </button>
+                                )}
+                            </>
+                        )}
+                    </Form>
+                    <p className="text-xs text-fg-subtle">
+                        Authentik's address (its ROOT_URL) must open in your browser and from {signIn.client}'s server,
+                        so give Authentik a domain first.
+                    </p>
+                </>
+            )}
+        </section>
+    );
+}
+
 function Domains({
     service,
     domains,
     proxies,
+    installs,
 }: {
     service: ProjectService;
     domains: DomainRow[];
     proxies: ProxyChoice[];
+    installs: AuthentikInstall[];
 }) {
     const [protocol, setProtocol] = useState<'http' | 'tcp' | 'udp'>('http');
     const [wireguardOnly, setWireguardOnly] = useState(false);
@@ -637,7 +723,7 @@ function Domains({
         <section className="card space-y-3">
             <h2 className="font-medium">Domains</h2>
             {domains.length === 0 && <p className="text-sm text-fg-subtle">No domains yet.</p>}
-            {domains.map(({ domain, server, proxy_status, records }) => (
+            {domains.map(({ domain, server, proxy_status, records, authentik }) => (
                 <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
                     <StatusDot status={proxy_status} />
                     {domain.protocol !== 'http' ? (
@@ -665,6 +751,27 @@ function Domains({
                               ? `DNS: ${records.join(', ')}`
                               : 'DNS managed by you'}
                     </span>
+                    {domain.protocol === 'http' && installs.length > 0 && (
+                        <select
+                            aria-label={`Sign-in in front of ${domain.hostname}`}
+                            className="input w-auto py-1 text-xs"
+                            value={authentik ?? ''}
+                            onChange={(e) =>
+                                router.put(
+                                    `/service-domains/${domain.uuid}/guard`,
+                                    { authentik: e.target.value },
+                                    { preserveScroll: true },
+                                )
+                            }
+                        >
+                            <option value="">Open to everyone</option>
+                            {installs.map((install) => (
+                                <option key={install.uuid} value={install.uuid}>
+                                    Sign in with {install.name}
+                                </option>
+                            ))}
+                        </select>
+                    )}
                     <button
                         className="tap ml-auto text-xs text-danger hover:underline"
                         onClick={() =>
