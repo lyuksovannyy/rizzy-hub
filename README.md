@@ -8,6 +8,8 @@ A self-hosted personal hub: a browser startpage, your AI agents, and a small Pod
 curl -fsSL https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh
 ```
 
+No curl yet (minimal Debian images)? `wget -qO- https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh` works too, and as root the installer adds curl itself. In an LXC container (Proxmox), pass `/dev/net/tun` through first (`dev0: /dev/net/tun` in `/etc/pve/lxc/<id>.conf`): rootless Podman needs it for container networking.
+
 On a Linux server with systemd. As root it installs Podman if needed and creates a `rizzy` user to run the hub; as a normal user it installs for that user. It pulls the prebuilt image, writes `~/.config/rizzy-hub/hub.env` with a random `APP_KEY` and a MariaDB container with a random password, starts the hub, the database and the backup scheduler as systemd services, and prints the URL and the one-time setup code. Run it again to update; it never replaces existing settings or the key. Details in [Run it in production](#run-it-in-production-podman--quadlet).
 
 > Prototype. Built on [Laravel for Rust](https://laravel.com/rust) `0.3.0`, which is a public beta. The version is pinned exactly in `Cargo.toml` on purpose.

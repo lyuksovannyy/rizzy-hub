@@ -34,40 +34,88 @@ fail() {
     exit 1
 }
 
-install_podman() {
-    command -v podman >/dev/null 2>&1 && return
-    step "Installing Podman"
+# Minimal images (Debian's LXC templates, cloud images) often ship without curl.
+install_packages() {
+    packages=
+    command -v podman >/dev/null 2>&1 || packages=" podman"
+    command -v curl >/dev/null 2>&1 || packages="$packages curl"
+    [ -n "$packages" ] || return 0
+    step "Installing$packages"
     if command -v apt-get >/dev/null 2>&1; then
-        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q podman
+        # shellcheck disable=SC2086
+        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q $packages
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y podman
+        # shellcheck disable=SC2086
+        dnf install -y $packages
     elif command -v pacman >/dev/null 2>&1; then
-        pacman -S --noconfirm --needed podman
+        # shellcheck disable=SC2086
+        pacman -S --noconfirm --needed $packages
     elif command -v zypper >/dev/null 2>&1; then
-        zypper --non-interactive install podman
+        # shellcheck disable=SC2086
+        zypper --non-interactive install $packages
     else
-        fail "no known package manager here. Install Podman 4.4 or newer yourself, then run this again."
+        fail "no known package manager here. Install$packages yourself (Podman 4.4 or newer), then run this again."
     fi
 }
 
-# The first free range after every existing one, so two users never share IDs.
-next_subid_start() {
-    awk -F: 'BEGIN { end = 100000 } { if ($2 + $3 > end) end = $2 + $3 } END { print end }' "$1" 2>/dev/null || echo 100000
+# Rootless Podman gives containers a network through pasta or slirp4netns, and both need a TUN device.
+check_tun() {
+    [ -c /dev/net/tun ] && return
+    if [ "$(systemd-detect-virt -c 2>/dev/null)" = lxc ]; then
+        fail "this LXC container has no /dev/net/tun, which rootless Podman needs for container networking.
+On the Proxmox host, add this line to /etc/pve/lxc/<id>.conf and restart the container:
+    dev0: /dev/net/tun
+(In the web UI: Resources, Add, Device Passthrough, /dev/net/tun.) Other LXC hosts:
+    lxc.cgroup2.devices.allow: c 10:200 rwm
+    lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"
+    fi
+    fail "there's no /dev/net/tun, which rootless Podman needs for container networking. Load it with: modprobe tun"
+}
+
+# The highest user ID this machine can map. Inside an unprivileged container that's often only 65535.
+max_mapped_id() {
+    awk 'BEGIN { max = 0 } { if ($1 + $3 - 1 > max) max = $1 + $3 - 1 } END { print max }' "$1"
+}
+
+# A free range after every existing one, so two users never share IDs. When the machine can't map
+# 65536 IDs past 100000 (an unprivileged LXC container), take what fits above the normal users.
+subid_range() {
+    start=$(awk -F: 'BEGIN { end = 100000 } { if ($2 + $3 > end) end = $2 + $3 } END { print end }' "$1" 2>/dev/null || echo 100000)
+    max=$(max_mapped_id "$2")
+    if [ $((start + 65535)) -le "$max" ]; then
+        echo "$start-$((start + 65535))"
+        return
+    fi
+    start=10000
+    while IFS=: read -r _ from count; do
+        [ $((from + count)) -le "$start" ] || start=$((from + count))
+    done <"$1"
+    [ $((max - start)) -ge 1000 ] || fail "this machine can only map user IDs up to $max, which leaves no room for $user's containers."
+    warn "this machine can only map user IDs up to $max (an unprivileged container?), so $user gets $start-$max.
+Images that run as a user ID above $((max - start + 1)) won't start."
+    echo "$start-$max"
 }
 
 # Root only prepares the machine; the hub itself always runs rootless as $RIZZY_USER.
 bootstrap_as_root() {
     user="${RIZZY_USER:-rizzy}"
-    install_podman
-    command -v curl >/dev/null 2>&1 || fail "curl is needed to fetch the installer for $user."
+    install_packages
+    check_tun
 
     step "Preparing the user $user"
     if ! id "$user" >/dev/null 2>&1; then
         useradd -m -s /bin/bash "$user"
         note "Created $user. It has no password: log in with your SSH key, or set one with: passwd $user"
     fi
-    grep -q "^$user:" /etc/subuid 2>/dev/null || usermod --add-subuids "$(next_subid_start /etc/subuid)-$(($(next_subid_start /etc/subuid) + 65535))" "$user"
-    grep -q "^$user:" /etc/subgid 2>/dev/null || usermod --add-subgids "$(next_subid_start /etc/subgid)-$(($(next_subid_start /etc/subgid) + 65535))" "$user"
+    touch /etc/subuid /etc/subgid
+    if ! grep -q "^$user:" /etc/subuid; then
+        range=$(subid_range /etc/subuid /proc/self/uid_map)
+        usermod --add-subuids "$range" "$user"
+    fi
+    if ! grep -q "^$user:" /etc/subgid; then
+        range=$(subid_range /etc/subgid /proc/self/gid_map)
+        usermod --add-subgids "$range" "$user"
+    fi
     loginctl enable-linger "$user"
 
     uid=$(id -u "$user")
@@ -120,6 +168,7 @@ check_host() {
     fi
 
     command -v curl >/dev/null 2>&1 || fail "curl is needed to check that the hub started."
+    check_tun
 }
 
 pull_image() {
