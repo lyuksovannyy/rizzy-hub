@@ -195,8 +195,31 @@ impl Proxy {
             hosts.trim_end(),
         ];
         let output = ssh.run_script_with(SCRIPT, &args, TIMEOUT).await?;
+        let pruned = self.prune_certificates(ssh).await?;
 
-        Ok(format!("{ports}\n{}", output.trim()).trim().to_owned())
+        Ok(format!("{ports}\n{}\n{pruned}", output.trim()).trim().to_owned())
+    }
+
+    /// Traefik serves a name's own Let's Encrypt certificate over a wildcard that covers it,
+    /// keeps loading it from acme.json after its route moved to a hub certificate, and stops
+    /// renewing it, so it would expire in place. Drops those and restarts Traefik to forget them.
+    async fn prune_certificates(&self, ssh: &SshTarget) -> Result<String> {
+        let stored = ssh.run_with_input(&["sh", "-c", ACME_READ_SCRIPT], "").await?;
+        let Some(kept) = prune_acme(&stored, &self.resolver_hosts()) else {
+            return Ok(String::new());
+        };
+        ssh.run_with_input(&["sh", "-c", ACME_WRITE_SCRIPT], &kept).await?;
+
+        Ok("proxy: dropped Let's Encrypt certificates no route asks for".to_owned())
+    }
+
+    /// Hostnames whose certificate Traefik asks Let's Encrypt for itself.
+    fn resolver_hosts(&self) -> BTreeSet<&str> {
+        self.routes
+            .iter()
+            .filter(|r| r.protocol == Protocol::Http && r.scope == Scope::Public && !r.hub_certificate)
+            .map(|r| r.hostname.as_str())
+            .collect()
     }
 
     /// Stops and removes the units. Certificates stay on the server for a later reinstall.
@@ -416,6 +439,33 @@ impl Proxy {
 }
 
 /// Writes stdin to the proxy's certificates file, readable by its owner only.
+const ACME_READ_SCRIPT: &str = r#"cat "$HOME/.local/share/rizzy-hub/proxy/acme/acme.json" 2>/dev/null || true"#;
+
+const ACME_WRITE_SCRIPT: &str = r#"set -eu
+file="$HOME/.local/share/rizzy-hub/proxy/acme/acme.json"
+umask 077
+cat > "$file.new"
+mv "$file.new" "$file"
+systemctl --user restart rizzy-proxy.service"#;
+
+/// Traefik's acme.json without the certificates for names outside `keep`, or `None` when
+/// nothing changes (or it isn't JSON, which is left to Traefik).
+fn prune_acme(stored: &str, keep: &BTreeSet<&str>) -> Option<String> {
+    let mut acme: Value = serde_json::from_str(stored).ok()?;
+    let mut changed = false;
+
+    for resolver in acme.as_object_mut()?.values_mut() {
+        let Some(certificates) = resolver.get_mut("Certificates").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let before = certificates.len();
+        certificates.retain(|c| c["domain"]["main"].as_str().is_some_and(|main| keep.contains(main)));
+        changed |= certificates.len() != before;
+    }
+
+    changed.then(|| acme.to_string())
+}
+
 const CERTS_SCRIPT: &str = r#"set -eu
 dir="$HOME/.local/share/rizzy-hub/proxy/dynamic"
 umask 077
@@ -738,5 +788,20 @@ tcp   LISTEN 0 4096 [::1]:25565 [::]:*
         assert!(!helper_ports_check("tcp 70000\n").await);
         assert!(!helper_ports_check("tcp 0\n").await);
         assert!(!helper_ports_check("tcp 80 -j DROP\n").await);
+    }
+
+    #[test]
+    fn certificates_for_names_now_on_a_wildcard_are_dropped_from_acme_json() {
+        let stored = r#"{"letsencrypt":{"Account":{"Email":""},"Certificates":[
+            {"domain":{"main":"mail.example.com"},"certificate":"a","key":"b","Store":"default"},
+            {"domain":{"main":"blog.example.org"},"certificate":"c","key":"d","Store":"default"}]}}"#;
+
+        let kept = prune_acme(stored, &BTreeSet::from(["blog.example.org"])).expect("changed");
+        assert!(!kept.contains("mail.example.com"));
+        assert!(kept.contains("blog.example.org"));
+        assert!(kept.contains("Account"));
+
+        assert_eq!(prune_acme(&kept, &BTreeSet::from(["blog.example.org"])), None);
+        assert_eq!(prune_acme("", &BTreeSet::new()), None);
     }
 }
