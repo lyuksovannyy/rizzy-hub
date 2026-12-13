@@ -228,3 +228,27 @@ async fn forgetting_a_service_leaves_its_machine_alone(app: Application) -> lara
 
     Ok(())
 }
+
+#[laravel::test]
+async fn projects_keep_their_tags_trimmed_and_deduplicated(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+
+    app.post("/projects")
+        .with_cookies_from(&session)
+        .form([("name", "Home lab"), ("tags", " Infra, storage,,infra ")])
+        .await
+        .assert_redirect();
+    let project = Project::query().first().await?.expect("project created");
+    assert_eq!(project.tags.0, ["Infra", "storage"]);
+
+    app.put(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .form([("name", "Lab"), ("tags", "")])
+        .await
+        .assert_redirect();
+    let project = Project::find_or_fail(project.id).await?;
+    assert_eq!(project.name, "Lab");
+    assert!(project.tags.0.is_empty());
+
+    Ok(())
+}

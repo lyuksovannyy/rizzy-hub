@@ -62,6 +62,7 @@ fn full_access(route: &mut Router) {
     route.get("/projects", projects::index);
     route.post("/projects", projects::store);
     route.get("/projects/{project}", projects::show);
+    route.put("/projects/{project}", projects::update);
     route.delete("/projects/{project}", projects::destroy);
     route.post("/projects/{project}/services", services::store);
     route.post("/projects/{project}/installs", service_installs::store);
