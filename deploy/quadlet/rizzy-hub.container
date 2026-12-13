@@ -8,6 +8,8 @@ After=podman.socket rizzy-mariadb.service
 ContainerName=rizzy-hub
 Image=ghcr.io/lyuksovannyy/rizzy-hub:latest
 Network=rizzy.network
+# The host's own name, so "This machine" isn't labelled with a container ID that changes on every restart.
+HostName=%H
 # Backup hours follow the host's timezone...
 Timezone=local
 # Bound to localhost: reach it through Tailscale, WireGuard or a reverse proxy, never the open internet...

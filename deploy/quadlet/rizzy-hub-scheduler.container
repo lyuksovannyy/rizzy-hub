@@ -9,6 +9,8 @@ ContainerName=rizzy-hub-scheduler
 Image=ghcr.io/lyuksovannyy/rizzy-hub:latest
 Exec=rizzy-hub schedule:work
 Network=rizzy.network
+# The host's own name, so "This machine" isn't labelled with a container ID that changes on every restart.
+HostName=%H
 # Backup hours follow the host's timezone...
 Timezone=local
 # Same storage and Podman socket as the hub: backups read volumes and stage archives under storage...

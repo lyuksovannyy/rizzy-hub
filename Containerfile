@@ -36,7 +36,8 @@ COPY resources/views ./resources/views
 # The installer copies the Quadlet units out of the image, so units and binary always match...
 COPY deploy ./deploy
 RUN mkdir -p storage/app/private storage/logs
-ENV APP_ENV=production \
+ENV APP_NAME="Rizzy Hub" \
+    APP_ENV=production \
     APP_DEBUG=false \
     SERVER_HOST=0.0.0.0 \
     CONTAINER_HOST=unix:///run/podman/podman.sock
