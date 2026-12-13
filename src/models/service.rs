@@ -47,6 +47,9 @@ pub struct Service {
     pub backup_hour: i64,
     /// `<project>-<service>-<hash>.internal`, chosen once so renames never break it.
     pub internal_host: Option<String>,
+    /// The Authentik install this app signs in through.
+    #[serde(skip)]
+    pub authentik_id: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
