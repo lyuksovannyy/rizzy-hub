@@ -35,7 +35,7 @@ export default function DomainsIndex({
 }) {
     return (
         <AppLayout title="Domains">
-            <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
+            <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-4">
                     {providers.length === 0 && <p className="text-sm text-fg-subtle">No DNS provider connected yet.</p>}
                     {providers.map(({ provider, label, zones, error }) => (

@@ -96,20 +96,27 @@ export default function ProjectShow({
                 }
             />
 
-            <div className="grid gap-6 md:grid-cols-[3fr_2fr]">
+            <div className="grid gap-6 xl:grid-cols-[3fr_2fr]">
                 <div className="space-y-2">
                     {services.length === 0 && <p className="text-sm text-fg-subtle">No services yet.</p>}
                     {services.map((service) => (
                         <Link
                             key={service.uuid}
                             href={`/services/${service.uuid}`}
-                            className="card flex items-center gap-3 hover:border-accent-ink/50"
+                            className="card flex items-start gap-3 hover:border-accent-ink/50"
                         >
-                            <StatusDot status={service.status} />
-                            <span className="font-medium">{service.name}</span>
-                            <span className="font-mono text-xs text-fg-subtle">{service.app_name}</span>
-                            <span className="ml-auto text-xs text-fg-subtle">
-                                {service.server?.name ?? 'this machine'} · {service.status}
+                            <span className="pt-2">
+                                <StatusDot status={service.status} />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                                <span className="block font-medium break-words">{service.name}</span>
+                                <span className="block font-mono text-xs break-all text-fg-subtle">
+                                    {service.app_name}
+                                </span>
+                            </span>
+                            <span className="max-w-[40%] shrink-0 text-right text-xs break-words text-fg-subtle">
+                                <span className="block text-fg-muted">{service.status}</span>
+                                {service.server?.name ?? 'this machine'}
                             </span>
                         </Link>
                     ))}
@@ -120,16 +127,20 @@ export default function ProjectShow({
                         <Link
                             key={database.uuid}
                             href={`/databases/${database.uuid}`}
-                            className="card flex items-center gap-3 hover:border-accent-ink/50"
+                            className="card flex items-start gap-3 hover:border-accent-ink/50"
                         >
-                            <StatusDot status={database.status} />
-                            <span className="font-medium">{database.name}</span>
-                            <span className="text-xs text-fg-subtle">
-                                {database.engine} {database.version}
+                            <span className="pt-2">
+                                <StatusDot status={database.status} />
                             </span>
-                            <span className="ml-auto text-xs text-fg-subtle">
-                                {database.service_id ? 'in a service' : (database.server?.name ?? 'this machine')} ·{' '}
-                                {database.status}
+                            <span className="min-w-0 flex-1">
+                                <span className="block font-medium break-words">{database.name}</span>
+                                <span className="block text-xs text-fg-subtle">
+                                    {database.engine} {database.version}
+                                </span>
+                            </span>
+                            <span className="max-w-[40%] shrink-0 text-right text-xs break-words text-fg-subtle">
+                                <span className="block text-fg-muted">{database.status}</span>
+                                {database.service_id ? 'in a service' : (database.server?.name ?? 'this machine')}
                             </span>
                         </Link>
                     ))}
