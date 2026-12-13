@@ -6,6 +6,7 @@
 //! on a network named after the stack, reachable from its siblings by its Compose name.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -131,6 +132,16 @@ fn args<const N: usize>(items: [&str; N]) -> Vec<String> {
 }
 
 impl Stack {
+    /// Publishes every port that names no host address on `address` only, so a service is
+    /// reached through WireGuard and the proxy rather than on every interface of its machine.
+    pub fn bind_ports_to(&mut self, address: Ipv4Addr) {
+        for service in &mut self.services {
+            for port in &mut service.ports {
+                *port = bound_port(port, address);
+            }
+        }
+    }
+
     /// Parses a Compose file. `${VAR}` references are filled from `env`.
     pub fn parse(name: &str, yaml: &str, env: &BTreeMap<String, String>) -> Result<Self> {
         if !is_valid_name(name) {
@@ -778,6 +789,20 @@ fn port(value: &Value) -> Result<String> {
     if ok { Ok(spec) } else { Err(invalid("port", &spec)) }
 }
 
+/// `8080:80` → `<address>:8080:80`, `80` → `<address>::80`; a mapping that already names an
+/// address is left as written.
+fn bound_port(spec: &str, address: Ipv4Addr) -> String {
+    let mapping = spec.split('/').next().unwrap_or_default();
+    if mapping.starts_with('[') {
+        return spec.to_owned();
+    }
+    match mapping.matches(':').count() {
+        0 => format!("{address}::{spec}"),
+        1 => format!("{address}:{spec}"),
+        _ => spec.to_owned(),
+    }
+}
+
 /// Top-level `volumes:`. External ones map to the Podman name they already have.
 fn declared_volumes(value: Option<&Value>) -> BTreeMap<String, Option<String>> {
     let Some(Value::Mapping(map)) = value else {
@@ -958,6 +983,22 @@ volumes:
 
     fn stack() -> Stack {
         Stack::parse("blog-x1y2z3", APP, &env()).unwrap()
+    }
+
+    #[test]
+    fn ports_without_an_address_are_bound_to_the_one_given() {
+        let address = Ipv4Addr::new(10, 213, 7, 2);
+
+        assert_eq!(bound_port("8080:80", address), "10.213.7.2:8080:80");
+        assert_eq!(bound_port("8443:443/tcp", address), "10.213.7.2:8443:443/tcp");
+        assert_eq!(bound_port("80", address), "10.213.7.2::80");
+        assert_eq!(
+            bound_port("8000-8010:8000-8010/udp", address),
+            "10.213.7.2:8000-8010:8000-8010/udp"
+        );
+        assert_eq!(bound_port("127.0.0.1:8080:80", address), "127.0.0.1:8080:80");
+        assert_eq!(bound_port("0.0.0.0:25:25", address), "0.0.0.0:25:25");
+        assert_eq!(bound_port("[::1]:8080:80", address), "[::1]:8080:80");
     }
 
     #[test]

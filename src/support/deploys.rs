@@ -110,6 +110,10 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     update!(deployment { status: "running" }).await?;
     update!(service { status: "deploying" }).await?;
 
+    if matches!(action, Action::Deploy) {
+        agents::keep_on_wireguard(&mut service).await?;
+    }
+
     let mut log = String::new();
     let outcome = match pull(&mut service, action, &mut log).await {
         Ok(()) => execute(&service, action, &hub, &mut deployment, &mut log).await,
@@ -266,6 +270,13 @@ async fn execute(
                 .into_iter()
                 .map(|(address, name)| (name, address.to_string()))
                 .collect();
+            match proxies::upstream(service).await.map_err(|e| e.to_string())? {
+                Some(address) => stack.bind_ports_to(address),
+                None if stack.services.iter().any(|s| !s.ports.is_empty()) => log.push_str(
+                    "! This machine isn't in the WireGuard network, so its ports listen on every interface.\n",
+                ),
+                None => {}
+            }
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
             }

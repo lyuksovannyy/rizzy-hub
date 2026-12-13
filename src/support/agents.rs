@@ -93,6 +93,42 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     Ok(Ok(instance))
 }
 
+/// T3 Code runs agents with a shell, so it listens only on its machine's WireGuard address,
+/// on the hub's own machine too, where other catalog apps take every interface. Instances
+/// installed before that move there on their next deploy.
+pub async fn keep_on_wireguard(service: &mut Service) -> laravel::Result<()> {
+    if !AgentInstance::query()
+        .filter(AgentInstance::service_id.eq(service.id))
+        .exists()
+        .await?
+    {
+        return Ok(());
+    }
+    let Some(ip) = Server::machine(service.server_id)
+        .await?
+        .as_ref()
+        .and_then(Server::wireguard_ip)
+    else {
+        return Ok(());
+    };
+    let env = service.env.as_deref().cloned().unwrap_or_default();
+    let pinned = bound_to(&env, &ip.to_string());
+    if pinned != env {
+        update!(service { env: Some(pinned) }).await?;
+    }
+
+    Ok(())
+}
+
+fn bound_to(env: &str, ip: &str) -> String {
+    env.lines()
+        .map(|line| match line.split_once('=') {
+            Some(("BIND_IP", _)) => format!("BIND_IP={ip}\n"),
+            _ => format!("{line}\n"),
+        })
+        .collect()
+}
+
 fn is_version(version: &str) -> bool {
     !version.is_empty()
         && version
@@ -426,6 +462,14 @@ mod tests {
         let linked: Vec<Linked> =
             parse("[{\"urls\":[\"https://a.internal\"],\"status\":\"reachable\",\"lastError\":null}]").unwrap();
         assert_eq!(linked[0].status, "reachable");
+    }
+
+    #[test]
+    fn an_old_install_is_moved_onto_wireguard() {
+        assert_eq!(
+            super::bound_to("BIND_IP=0.0.0.0\nPORT=3773\n", "10.213.7.1"),
+            "BIND_IP=10.213.7.1\nPORT=3773\n"
+        );
     }
 
     #[test]

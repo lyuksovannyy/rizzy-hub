@@ -122,8 +122,8 @@ impl App {
 
 /// Picks the address and ports for an app on `server_id` (`None` = the hub's machine, whose
 /// row, if it was added, is `machine`). Remote apps listen only on the server's WireGuard
-/// address, which is where the proxy reaches them; on the hub's own machine they listen on
-/// every interface so the LAN can use them too.
+/// address, which is where the proxy reaches them. So do apps on the hub's own machine once it
+/// joined the network; until then they listen on every interface.
 pub async fn place(
     app: &App,
     server_id: Option<u64>,
@@ -134,7 +134,8 @@ pub async fn place(
     let (bind_ip, address) = match (server_id, wireguard_ip) {
         (Some(_), Some(ip)) => (ip.to_string(), ip.to_string()),
         (Some(_), None) => return Ok(None),
-        (None, _) => ("0.0.0.0".to_owned(), hub_host()),
+        (None, Some(ip)) => (ip.to_string(), ip.to_string()),
+        (None, None) => ("0.0.0.0".to_owned(), hub_host()),
     };
 
     let mut taken = published_ports(server_id).await?;

@@ -97,24 +97,45 @@ pub fn sign_local(authority: &Certificate, names: &[String]) -> Result<(String, 
     Ok((cert.pem(), key.serialize_pem(), timestamp(params.not_after)))
 }
 
-/// The certificate a proxy serves for its local names, signed again when the names change or
-/// it gets close to expiring. `None` when the proxy has no local names.
-pub async fn local(proxy_id: u64, names: &[String]) -> laravel::Result<Option<Certificate>> {
-    let name = format!("local:{proxy_id}");
-    let existing = Certificate::named(&name).await?;
-    if names.is_empty() {
-        if let Some(existing) = existing {
-            existing.delete().await?;
-        }
-        return Ok(None);
+/// The certificates a proxy serves for its local names, each signed again when its names change
+/// or it gets close to expiring. LAN names share one; every `.internal` name gets its own,
+/// because Traefik picks a certificate before any router checks the client, and a shared one
+/// would list every WireGuard-only name to whoever asks the LAN address for one of them.
+pub async fn local(proxy_id: u64, names: &[String]) -> laravel::Result<Vec<Certificate>> {
+    let (internal, lan): (Vec<String>, Vec<String>) =
+        names.iter().cloned().partition(|name| name.ends_with(".internal"));
+    let mut wanted = Vec::new();
+    if !lan.is_empty() {
+        wanted.push((format!("local:{proxy_id}"), lan));
+    }
+    for name in internal {
+        wanted.push((format!("local:{proxy_id}:{name}"), vec![name]));
     }
 
+    let prefix = format!("local:{proxy_id}:");
+    for stale in Certificate::query().filter(Certificate::kind.eq("local")).get().await? {
+        let ours = stale.name == format!("local:{proxy_id}") || stale.name.starts_with(&prefix);
+        if ours && !wanted.iter().any(|(name, _)| *name == stale.name) {
+            stale.delete().await?;
+        }
+    }
+
+    let mut signed = Vec::new();
+    for (name, names) in wanted {
+        signed.push(sign_named(&name, &names).await?);
+    }
+
+    Ok(signed)
+}
+
+async fn sign_named(name: &str, names: &[String]) -> laravel::Result<Certificate> {
+    let existing = Certificate::named(name).await?;
     let domains = names.join(",");
     if let Some(existing) = &existing
         && existing.domains == domains
         && existing.is_fresh()
     {
-        return Ok(existing.clone().into());
+        return Ok(existing.clone());
     }
 
     let authority = authority().await?;
@@ -129,19 +150,17 @@ pub async fn local(proxy_id: u64, names: &[String]) -> laravel::Result<Option<Ce
                 expires_at: Some(expires_at),
             })
             .await?;
-            Ok(Some(existing))
+            Ok(existing)
         }
-        None => Ok(Some(
-            create!(Certificate {
-                name: &name,
-                kind: "local",
-                domains: domains,
-                cert_pem: cert_pem,
-                key_pem: key_pem,
-                expires_at: Some(expires_at),
-            })
-            .await?,
-        )),
+        None => Ok(create!(Certificate {
+            name: name,
+            kind: "local",
+            domains: domains,
+            cert_pem: cert_pem,
+            key_pem: key_pem,
+            expires_at: Some(expires_at),
+        })
+        .await?),
     }
 }
 

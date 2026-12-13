@@ -1,5 +1,5 @@
 use app::models::{AgentInstance, Project, Server, Service, User};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -144,6 +144,35 @@ async fn opening_an_instance_without_an_https_address_explains_why(app: Applicat
         .from("/ai")
         .await
         .assert_redirect_to("/ai");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn t3_code_on_the_hub_machine_stays_off_the_lan(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut hub = server("hub", Some("10.213.7.1")).await?;
+    update!(hub { local: true }).await?;
+
+    install(&app, &session, &hub).await;
+
+    let instance = AgentInstance::for_server(&hub).await?.expect("installed");
+    let mut service = Service::find_or_fail(instance.service_id).await?;
+    assert_eq!(service.server_id, None);
+    let env = service.variables();
+    assert_eq!(env["BIND_IP"], "10.213.7.1");
+    assert_eq!(env["ROOT_URL"], "http://10.213.7.1:3773/");
+
+    let moved = service
+        .env
+        .as_deref()
+        .cloned()
+        .unwrap_or_default()
+        .replace("10.213.7.1", "0.0.0.0");
+    update!(service { env: Some(moved) }).await?;
+    app::support::agents::keep_on_wireguard(&mut service).await?;
+    let service = Service::find_or_fail(instance.service_id).await?;
+    assert_eq!(service.variables()["BIND_IP"], "10.213.7.1");
 
     Ok(())
 }
