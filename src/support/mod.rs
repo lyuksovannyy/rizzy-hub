@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod backups;
+pub mod catalog;
 pub mod databases;
 pub mod deploys;
 pub mod dns;

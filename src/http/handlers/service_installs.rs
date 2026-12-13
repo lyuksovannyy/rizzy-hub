@@ -1,0 +1,137 @@
+use hub_ops::Engine;
+use hub_ops::proxy::Protocol;
+use laravel::config::Section;
+use laravel::inertia;
+use laravel::model::create;
+use laravel::prelude::*;
+use laravel::validation::invalid;
+
+use crate::config::hub::Hub;
+use crate::models::{Database, Project, Proxy, Server, Service};
+use crate::support::catalog;
+use crate::support::deploys::{self, Action};
+use crate::support::proxies::{self, Attachment};
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct NewInstall {
+    #[validate(required, max_length(40))]
+    pub app: String,
+    /// `local`, or a server's ID.
+    #[validate(required, max_length(20))]
+    pub server: String,
+    #[validate(max_length(253))]
+    pub hostname: Option<String>,
+    pub proxy: Option<u64>,
+}
+
+/// Installs a catalog app into the project as an ordinary service: its Compose file with fresh
+/// secrets, its database adopted for backups, an optional domain, then the first deploy.
+pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewInstall>) -> laravel::Result<Redirect> {
+    let Some(app) = catalog::find(&form.app) else {
+        invalid!(app => "Pick an app from the catalog.");
+    };
+    let server = match form.server.as_str() {
+        "local" => None,
+        id => match id.parse::<u64>().ok() {
+            Some(id) => Some(Server::find_or_fail(id).await?),
+            None => invalid!(server => "Pick a server."),
+        },
+    };
+    let hostname = form.hostname.as_deref().map(str::trim).filter(|h| !h.is_empty());
+    if hostname.is_some() && server.is_none() {
+        invalid!(hostname => "Domains need the app on a server in the WireGuard network.");
+    }
+    if hostname.is_some_and(|h| !hub_ops::proxy::is_valid_hostname(h)) {
+        invalid!(hostname => "Use a full hostname such as grafana.example.com.");
+    }
+    let proxy = match (hostname, form.proxy) {
+        (None, _) => None,
+        (Some(_), None) => invalid!(proxy => "Pick the proxy that serves the domain."),
+        (Some(_), Some(id)) => match Proxy::find(id).await? {
+            Some(proxy) => Some(proxy),
+            None => invalid!(proxy => "Pick a proxy."),
+        },
+    };
+    let Some(placement) = catalog::place(app, server.as_ref(), hostname).await? else {
+        invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
+    };
+
+    let name = unique_name(&project, app.name).await?;
+    let service = create!(Service {
+        project: &project,
+        server_id: server.as_ref().map(|s| s.id),
+        name: &name,
+        app_name: Service::app_name_for(&name),
+        compose: app.compose,
+        env: Some(app.env(&placement)),
+    })
+    .await?;
+
+    if let Some(database) = app.database {
+        adopt(&service, database).await?;
+    }
+
+    let mut report = vec![format!("Installing {}. {}", app.name, app.first_login)];
+    if let (Some(hostname), Some(proxy)) = (hostname, proxy) {
+        let route = Attachment {
+            hostname,
+            protocol: Protocol::Http,
+            port: i64::from(placement.web_port),
+            public_port: None,
+            srv_service: None,
+            proxied: false,
+        };
+        report.push(proxies::attach(&hub, &service, proxy, route).await?.0);
+    }
+
+    deploys::start(&service, Action::Deploy, Hub::clone(&hub)).await?;
+    inertia::flash("toast", report.join("\n"))?;
+
+    Ok(redirect!(super::services::show, &service))
+}
+
+/// The app's name, numbered when the project already has a service called that.
+async fn unique_name(project: &Project, base: &str) -> laravel::Result<String> {
+    let names: Vec<String> = Service::query()
+        .filter(Service::project_id.eq(project.id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+
+    Ok((1..)
+        .map(|n| if n == 1 { base.to_owned() } else { format!("{base} {n}") })
+        .find(|candidate| !names.contains(candidate))
+        .unwrap_or_else(|| base.to_owned()))
+}
+
+async fn adopt(service: &Service, compose_name: &str) -> laravel::Result<()> {
+    let stack = service.stack().map_err(|e| laravel::Error::msg(e.to_string()))?;
+    let Some(compose) = stack.services.iter().find(|s| s.name == compose_name) else {
+        return Ok(());
+    };
+    let Some(engine) = Engine::detect(&compose.image) else {
+        return Ok(());
+    };
+
+    create!(Database {
+        project_id: service.project_id,
+        server_id: service.server_id,
+        service_id: Some(service.id),
+        name: format!("{}-{compose_name}", service.app_name),
+        engine: engine.key(),
+        version: compose.image.rsplit_once(':').map(|(_, tag)| tag.to_owned()),
+        container: stack.container_name(compose_name),
+        database_name: None,
+        username: None,
+        password: None,
+        root_password: None,
+        log: None,
+        runner: None,
+    })
+    .await?;
+
+    Ok(())
+}

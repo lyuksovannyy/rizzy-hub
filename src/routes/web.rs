@@ -8,7 +8,8 @@ use crate::http::handlers::{
     network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_syncs, s3_destination_checks,
     s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_restores,
     server_setups, server_wireguards, servers, service_backup_schedules, service_backups, service_databases,
-    service_deployments, service_domains, service_stops, services, sessions, settings, totp, unlocks, zones,
+    service_deployments, service_domains, service_installs, service_stops, services, sessions, settings, totp, unlocks,
+    zones,
 };
 use crate::http::middleware::require_unlock;
 
@@ -60,6 +61,7 @@ fn full_access(route: &mut Router) {
     route.get("/projects/{project}", projects::show);
     route.delete("/projects/{project}", projects::destroy);
     route.post("/projects/{project}/services", services::store);
+    route.post("/projects/{project}/installs", service_installs::store);
     route.get("/services/{service}", services::show);
     route.put("/services/{service}", services::update);
     route.delete("/services/{service}", services::destroy);

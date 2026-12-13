@@ -36,6 +36,7 @@ pub mod service_backups;
 pub mod service_databases;
 pub mod service_deployments;
 pub mod service_domains;
+pub mod service_installs;
 pub mod service_stops;
 pub mod services;
 pub mod sessions;
