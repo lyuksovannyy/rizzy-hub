@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import AppLayout from '@/layouts/AppLayout';
 import type { GitProvider } from '@/types';
+import { confirm } from '@/lib/confirm';
 
 interface ProviderRow {
     provider: GitProvider;
@@ -40,8 +41,10 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
                             <button
                                 className="text-xs text-fg-subtle hover:text-danger"
                                 onClick={() =>
-                                    window.confirm(`Disconnect ${provider.name}? The hub forgets the token.`) &&
-                                    router.delete(`/git/${provider.uuid}`, { preserveScroll: true })
+                                    void confirm(`Disconnect ${provider.name}? The hub forgets the token.`).then(
+                                        (yes) =>
+                                            yes && router.delete(`/git/${provider.uuid}`, { preserveScroll: true }),
+                                    )
                                 }
                             >
                                 Disconnect

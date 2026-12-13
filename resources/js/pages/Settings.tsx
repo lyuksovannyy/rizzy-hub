@@ -7,6 +7,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { passkeysSupported, registerPasskey } from '@/lib/passkeys';
 import { router } from '@inertiajs/react';
+import Time from '@/components/ui/Time';
 
 interface Props {
     accounts: { id: number; name: string; email: string }[];
@@ -49,7 +50,13 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                         <div key={passkey.uuid} className="flex items-center gap-2 text-sm">
                             <span>{passkey.name}</span>
                             <span className="text-xs text-fg-subtle">
-                                {passkey.last_used_at ? `used ${passkey.last_used_at}` : 'never used'}
+                                {passkey.last_used_at ? (
+                                    <>
+                                        used <Time value={passkey.last_used_at} />
+                                    </>
+                                ) : (
+                                    'never used'
+                                )}
                             </span>
                             <Link
                                 href={`/passkeys/${passkey.uuid}`}

@@ -1,4 +1,4 @@
-import { Form, Link, router, usePoll } from '@inertiajs/react';
+import { Link, router, usePoll } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
 import BackupScheduleForm from '@/components/BackupScheduleForm';
@@ -6,6 +6,9 @@ import DumpBackupList from '@/components/DumpBackupList';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, DumpBackup, Project, ProjectService, Server } from '@/types';
+import { confirm } from '@/lib/confirm';
+import ConfirmForm from '@/components/ConfirmForm';
+import { formatTime } from '@/lib/time';
 
 const dumpTool: Record<string, string> = {
     postgres: 'pg_dumpall',
@@ -208,18 +211,20 @@ export default function DatabaseShow({
                                 <button
                                     className="btn-danger"
                                     disabled={busy || backingUp}
-                                    onClick={() => {
-                                        if (
-                                            window.confirm(
-                                                `Replace everything in ${database.name} with the backup from ${backup.created_at}? Changes since then are lost.`,
-                                            )
+                                    onClick={() =>
+                                        void confirm(
+                                            `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`,
+                                            { action: 'Restore' },
+                                        ).then(
+                                            (yes) =>
+                                                yes &&
+                                                router.post(
+                                                    `/database-backups/${backup.uuid}/restores`,
+                                                    {},
+                                                    { preserveScroll: true },
+                                                ),
                                         )
-                                            router.post(
-                                                `/database-backups/${backup.uuid}/restores`,
-                                                {},
-                                                { preserveScroll: true },
-                                            );
-                                    }}
+                                    }
                                 >
                                     Restore this backup
                                 </button>
@@ -229,11 +234,12 @@ export default function DatabaseShow({
                 )}
             </section>
 
-            <Form
+            <ConfirmForm
                 action={`/databases/${database.uuid}`}
                 method="delete"
                 className="card space-y-3 border-danger/40"
-                onBefore={() => window.confirm(`Remove ${database.name}?`)}
+                question={`Remove ${database.name}?`}
+                confirmLabel="Remove"
             >
                 {({ processing }) => (
                     <>
@@ -261,7 +267,7 @@ export default function DatabaseShow({
                         </button>
                     </>
                 )}
-            </Form>
+            </ConfirmForm>
         </AppLayout>
     );
 }

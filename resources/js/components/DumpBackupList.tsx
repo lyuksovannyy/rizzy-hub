@@ -1,5 +1,6 @@
 import StatusDot from '@/components/StatusDot';
 import type { DumpBackup } from '@/types';
+import Time from '@/components/ui/Time';
 
 export function humanSize(bytes: number): string {
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -27,7 +28,7 @@ export default function DumpBackupList({
                 <details key={backup.key} className="border-t border-line pt-2 text-sm">
                     <summary className="flex cursor-pointer flex-wrap items-center gap-3">
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
-                        <span className="text-fg">{backup.created_at}</span>
+                        <Time value={backup.created_at} className="text-fg" />
                         <span className="text-fg-subtle">{backup.trigger}</span>
                         {backup.size_bytes > 0 && (
                             <span className="text-fg-subtle">{humanSize(backup.size_bytes)}</span>

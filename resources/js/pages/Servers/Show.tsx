@@ -5,6 +5,9 @@ import Field from '@/components/Field';
 import StatusDot from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { CheckStatus, Preflight, Server } from '@/types';
+import { confirm } from '@/lib/confirm';
+import Time from '@/components/ui/Time';
+import CopyBlock from '@/components/ui/CopyBlock';
 
 interface ServerProxy {
     uuid: string;
@@ -70,9 +73,7 @@ export default function ServerShow({
                     Run this once on the server, logged in as <code>{server.username}</code>. It authorizes this
                     hub&apos;s own key for that user only.
                 </p>
-                <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 font-mono text-xs text-fg select-all">
-                    {authorizedKeys}
-                </pre>
+                <CopyBlock text={authorizedKeys} />
                 {server.local && (
                     <>
                         <p className="text-sm text-fg-muted">
@@ -81,9 +82,7 @@ export default function ServerShow({
                             host&apos;s systemd or root any other way. If no SSH server runs here yet, start one once
                             (root; on Debian and Ubuntu the unit is <code>ssh</code>):
                         </p>
-                        <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 font-mono text-xs text-fg select-all">
-                            sudo systemctl enable --now sshd
-                        </pre>
+                        <CopyBlock text="sudo systemctl enable --now sshd" />
                         <p className="text-xs text-fg-subtle">
                             That opens port 22 on your network too. Key-only login (PasswordAuthentication no) is enough
                             for most home setups. If Check server can&apos;t connect, set the real address below to this
@@ -124,7 +123,7 @@ export default function ServerShow({
                     <div className="space-y-2">
                         <div className="text-xs text-fg-subtle">
                             {preflight.hostname} · {preflight.os_id} · {preflight.user} (uid {preflight.uid}) · checked{' '}
-                            {server.checked_at}
+                            <Time value={server.checked_at} />
                         </div>
                         {preflight.checks.map((check) => (
                             <div key={check.key} className="flex flex-wrap items-start gap-3 text-sm">
@@ -171,9 +170,7 @@ export default function ServerShow({
                     WireGuard needs root once. Connect installs it itself if <code>{server.username}</code> has
                     passwordless sudo; otherwise run this once on the server, then click Connect again:
                 </p>
-                <pre className="overflow-x-auto rounded-lg border border-line bg-code p-3 font-mono text-xs text-fg select-all">
-                    {bootstrap}
-                </pre>
+                <CopyBlock text={bootstrap} />
                 <details className="text-sm text-fg-muted">
                     <summary className="cursor-pointer">What that script does as root</summary>
                     <p className="mt-2">
@@ -263,9 +260,9 @@ export default function ServerShow({
                             className="btn-ghost ml-auto"
                             disabled={busy}
                             onClick={() =>
-                                window.confirm(
+                                void confirm(
                                     `Restore the newest backup of ${restorable.join(', ')} onto ${server.name}? Their current volumes there are overwritten.`,
-                                ) && run(`/servers/${server.uuid}/restores`)
+                                ).then((yes) => yes && run(`/servers/${server.uuid}/restores`))
                             }
                         >
                             Restore all
@@ -288,8 +285,9 @@ export default function ServerShow({
                 <button
                     className="btn-danger ml-auto"
                     onClick={() =>
-                        window.confirm(`Remove ${server.name}, its keys and its WireGuard interface?`) &&
-                        router.delete(`/servers/${server.uuid}`)
+                        void confirm(`Remove ${server.name}, its keys and its WireGuard interface?`).then(
+                            (yes) => yes && router.delete(`/servers/${server.uuid}`),
+                        )
                     }
                 >
                     Remove server

@@ -19,6 +19,9 @@ import type {
     Volume,
     VolumeKind,
 } from '@/types';
+import { confirm } from '@/lib/confirm';
+import ConfirmForm from '@/components/ConfirmForm';
+import Time from '@/components/ui/Time';
 
 interface DetectedDatabase {
     service: string;
@@ -186,7 +189,7 @@ export default function ServiceShow({
                             <StatusDot status={deployment.status === 'running' ? 'deploying' : deployment.status} />
                             <span className="font-medium">{deployment.action}</span>
                             <span className="text-fg-muted">{deployment.status}</span>
-                            <span className="ml-auto text-xs text-fg-subtle">{deployment.created_at}</span>
+                            <Time value={deployment.created_at} className="ml-auto text-xs text-fg-subtle" />
                         </summary>
                         <pre className="mt-2 max-h-96 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                             {deployment.log ?? 'Waiting…'}
@@ -316,11 +319,12 @@ export default function ServiceShow({
                 )}
             </Form>
 
-            <Form
+            <ConfirmForm
                 action={`/services/${service.uuid}`}
                 method="delete"
                 className="card space-y-3 border-danger/40"
-                onBefore={() => window.confirm(`Remove ${service.name}?`)}
+                question={`Remove ${service.name}?`}
+                confirmLabel="Remove"
             >
                 {({ processing }) => (
                     <>
@@ -340,7 +344,7 @@ export default function ServiceShow({
                         </button>
                     </>
                 )}
-            </Form>
+            </ConfirmForm>
         </AppLayout>
     );
 }
@@ -382,10 +386,13 @@ function Source({
                         <button
                             className="btn-ghost"
                             onClick={() =>
-                                window.confirm('Stop deploying from Git? The current Compose file stays.') &&
-                                router.delete(`/services/${service.uuid}/git-source`, {
-                                    preserveScroll: true,
-                                })
+                                void confirm('Stop deploying from Git? The current Compose file stays.').then(
+                                    (yes) =>
+                                        yes &&
+                                        router.delete(`/services/${service.uuid}/git-source`, {
+                                            preserveScroll: true,
+                                        }),
+                                )
                             }
                         >
                             Detach
@@ -527,7 +534,7 @@ function Backups({
                 <details key={backup.uuid} className="border-t border-line pt-2 text-sm">
                     <summary className="flex cursor-pointer flex-wrap items-center gap-3">
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
-                        <span className="text-fg">{backup.created_at}</span>
+                        <Time value={backup.created_at} className="text-fg" />
                         <span className="text-fg-subtle">{backup.trigger}</span>
                         <span className="text-fg-subtle">{backup.size}</span>
                         <span className="ml-auto flex gap-2 text-xs">
@@ -547,16 +554,13 @@ function Backups({
                             {[...backup.volumes, ...backup.dumps.map((d) => `dump: ${d}`)].join(', ')}
                         </p>
                         {backup.status === 'succeeded' && (
-                            <Form
+                            <ConfirmForm
                                 action={`/backups/${backup.uuid}/restores`}
                                 method="post"
                                 className="flex flex-wrap items-end gap-2"
                                 options={{ preserveScroll: true }}
-                                onBefore={() =>
-                                    window.confirm(
-                                        `Replace ${service.name}'s volumes with this backup? Its current data is overwritten.`,
-                                    )
-                                }
+                                question={`Replace ${service.name}'s volumes with this backup? Its current data is overwritten.`}
+                                confirmLabel="Restore"
                             >
                                 {({ processing }) => (
                                     <>
@@ -577,7 +581,7 @@ function Backups({
                                         </button>
                                     </>
                                 )}
-                            </Form>
+                            </ConfirmForm>
                         )}
                         <pre className="max-h-64 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                             {backup.log ?? 'Waiting…'}
@@ -640,10 +644,13 @@ function Domains({
                     <button
                         className="ml-auto text-xs text-danger hover:underline"
                         onClick={() =>
-                            window.confirm(`Remove ${domain.hostname}?`) &&
-                            router.delete(`/service-domains/${domain.uuid}`, {
-                                preserveScroll: true,
-                            })
+                            void confirm(`Remove ${domain.hostname}?`).then(
+                                (yes) =>
+                                    yes &&
+                                    router.delete(`/service-domains/${domain.uuid}`, {
+                                        preserveScroll: true,
+                                    }),
+                            )
                         }
                     >
                         Remove
