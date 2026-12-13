@@ -1,11 +1,12 @@
 #!/bin/sh
-# Rizzy Hub installer for a Linux server with rootless Podman.
+# Rizzy Hub installer for a Linux server with Podman.
 #
 #   curl -fsSL https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh
 #
-# As root (a fresh server): installs Podman if it's missing, creates the user `rizzy` with what
-# rootless Podman needs, and installs the hub as that user. As a normal user: installs the hub
+# As root (a fresh server or VM): installs Podman if it's missing, creates the user `rizzy` with
+# what rootless Podman needs, and installs the hub as that user. As a normal user: installs the hub
 # for that user and never uses sudo; anything that needs root comes back as the exact command.
+# Containers (Proxmox LXC and the like) aren't supported yet: use a VM.
 # Safe to run again: it pulls the newest image, refreshes the units and restarts the hub, and
 # never touches existing settings or keys.
 #
@@ -25,6 +26,7 @@ QUADLET_DIR="$HOME/.config/containers/systemd"
 HUB_ENV="$CONFIG_DIR/hub.env"
 DB_ENV="$CONFIG_DIR/mariadb.env"
 PORT=8000
+MIN_MEMORY_MB=1800
 
 step() { printf '\033[1;34m==>\033[0m %s\n' "$1"; }
 note() { printf '    %s\n' "$1"; }
@@ -34,20 +36,43 @@ fail() {
     exit 1
 }
 
-install_podman() {
-    command -v podman >/dev/null 2>&1 && return
-    step "Installing Podman"
+# Minimal images (Debian's LXC templates, cloud images) often ship without curl.
+install_packages() {
+    packages=
+    command -v podman >/dev/null 2>&1 || packages=" podman"
+    command -v curl >/dev/null 2>&1 || packages="$packages curl"
+    [ -n "$packages" ] || return 0
+    step "Installing$packages"
     if command -v apt-get >/dev/null 2>&1; then
-        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q podman
+        # shellcheck disable=SC2086
+        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q $packages
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y podman
+        # shellcheck disable=SC2086
+        dnf install -y $packages
     elif command -v pacman >/dev/null 2>&1; then
-        pacman -S --noconfirm --needed podman
+        # shellcheck disable=SC2086
+        pacman -S --noconfirm --needed $packages
     elif command -v zypper >/dev/null 2>&1; then
-        zypper --non-interactive install podman
+        # shellcheck disable=SC2086
+        zypper --non-interactive install $packages
     else
-        fail "no known package manager here. Install Podman 4.4 or newer yourself, then run this again."
+        fail "no known package manager here. Install$packages yourself (Podman 4.4 or newer), then run this again."
     fi
+}
+
+# Running the hub's containers inside an LXC container froze a Proxmox host's kernel in testing.
+refuse_containers() {
+    virt=$(systemd-detect-virt -c 2>/dev/null || true)
+    [ -z "$virt" ] || [ "$virt" = none ] || fail "this is a container ($virt). Installing inside a container isn't supported yet:
+use a virtual machine (on Proxmox: a VM, not a CT)."
+}
+
+# Pulling and unpacking the images on less than this swaps a small machine to a standstill.
+check_memory() {
+    total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+    [ "$total" -ge "$MIN_MEMORY_MB" ] || [ -n "${RIZZY_SKIP_MEMORY_CHECK:-}" ] \
+        || fail "this machine has ${total} MB of memory; the hub and its database need at least 2 GB.
+Give it more memory, or set RIZZY_SKIP_MEMORY_CHECK=1 to try anyway."
 }
 
 # The first free range after every existing one, so two users never share IDs.
@@ -58,8 +83,7 @@ next_subid_start() {
 # Root only prepares the machine; the hub itself always runs rootless as $RIZZY_USER.
 bootstrap_as_root() {
     user="${RIZZY_USER:-rizzy}"
-    install_podman
-    command -v curl >/dev/null 2>&1 || fail "curl is needed to fetch the installer for $user."
+    install_packages
 
     step "Preparing the user $user"
     if ! id "$user" >/dev/null 2>&1; then
@@ -108,6 +132,8 @@ check_host() {
     [ "$major" -ge 5 ] || warn "Podman $version works, but stopping deployed services cleanly needs 5.1 or newer."
 
     command -v systemctl >/dev/null 2>&1 || fail "systemd is needed to run the hub's units."
+    check_memory
+    command -v curl >/dev/null 2>&1 || fail "curl is needed to check that the hub started."
     if ! systemctl --user show-environment >/dev/null 2>&1; then
         fail "there's no systemd user session for $(id -un). Log in as this user directly over SSH
 (su and sudo -u don't start one). If that still fails, run once:
@@ -118,8 +144,6 @@ check_host() {
         fail "$(id -un) has no subordinate user IDs, which rootless Podman needs. Run once:
     sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un)"
     fi
-
-    command -v curl >/dev/null 2>&1 || fail "curl is needed to check that the hub started."
 }
 
 pull_image() {
@@ -266,6 +290,8 @@ wait_for_hub() {
 
 main() {
     [ "$(uname -s)" = Linux ] || fail "Rizzy Hub runs on Linux only."
+    refuse_containers
+    check_memory
     if [ "$(id -u)" -eq 0 ]; then
         bootstrap_as_root
         return
