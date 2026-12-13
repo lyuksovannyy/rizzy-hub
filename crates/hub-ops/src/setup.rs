@@ -163,7 +163,10 @@ check\tlinger\twarn\tlinger is off\ncheck\tquadlet\tok\t/home/podman/.config/con
 
         assert!(preflight.is_ready());
         assert!(!preflight.needs_setup());
-        assert_eq!(tmux.hint.as_deref(), Some("Run once on the server: sudo apt-get install -y tmux"));
+        assert_eq!(
+            tmux.hint.as_deref(),
+            Some("Run once on the server: sudo apt-get install -y tmux")
+        );
     }
 
     #[test]

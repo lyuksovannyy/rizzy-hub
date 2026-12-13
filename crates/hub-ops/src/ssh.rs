@@ -280,7 +280,11 @@ mod tests {
     #[test]
     fn interactive_sessions_ask_for_a_pty_before_the_destination() {
         let command = target("server.lan", "podman").interactive("exec tmux").unwrap();
-        let args: Vec<_> = command.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         let tt = args.iter().position(|a| a == "-tt").unwrap();
         let destination = args.iter().position(|a| a == "podman@server.lan").unwrap();
 

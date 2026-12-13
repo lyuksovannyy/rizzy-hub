@@ -137,9 +137,15 @@ mod tests {
     #[test]
     fn only_the_hubs_own_pages_may_open_a_terminal() {
         assert!(is_same_origin(&headers(Some("https://hub.lan"), "hub.lan")));
-        assert!(is_same_origin(&headers(Some("http://10.213.7.1:8000"), "10.213.7.1:8000")));
+        assert!(is_same_origin(&headers(
+            Some("http://10.213.7.1:8000"),
+            "10.213.7.1:8000"
+        )));
         assert!(is_same_origin(&headers(None, "hub.lan")));
         assert!(!is_same_origin(&headers(Some("https://evil.example"), "hub.lan")));
-        assert!(!is_same_origin(&headers(Some("https://hub.lan.evil.example"), "hub.lan")));
+        assert!(!is_same_origin(&headers(
+            Some("https://hub.lan.evil.example"),
+            "hub.lan"
+        )));
     }
 }
