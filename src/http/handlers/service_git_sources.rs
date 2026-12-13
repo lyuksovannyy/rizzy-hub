@@ -11,7 +11,7 @@ use crate::support::git::{Snapshot, Source};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct GitSource {
-    #[validate(required, max_length(20))]
+    #[validate(required, max_length(36))]
     pub git_provider: String,
     #[validate(required, max_length(201))]
     pub repository: String,
@@ -64,10 +64,7 @@ pub async fn destroy(mut service: Service) -> laravel::Result<Redirect> {
 
 /// The provider, the checked source and its Compose file, or the form error that explains why not.
 pub async fn fetch(form: &GitSource, env: Option<&str>) -> laravel::Result<(GitProvider, Source, Snapshot)> {
-    let Some(provider) = form.git_provider.parse::<u64>().ok() else {
-        invalid!(git_provider => "Pick a connected Git account.");
-    };
-    let Some(provider) = GitProvider::find(provider).await? else {
+    let Some(provider) = GitProvider::by_uuid(&form.git_provider).await? else {
         invalid!(git_provider => "Pick a connected Git account.");
     };
     let source = match Source::new(&form.repository, &form.branch, &form.compose_path) {

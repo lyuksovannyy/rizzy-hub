@@ -99,7 +99,7 @@ async fn editing_without_a_secret_keeps_the_stored_one(app: Application) -> lara
     let mut form = new_destination("b2-renamed");
     form.retain(|(field, _)| *field != "secret_key");
 
-    app.put(format!("/s3/{}", stored.id))
+    app.put(format!("/s3/{}", stored.uuid))
         .with_cookies_from(&session)
         .form(form)
         .await
@@ -118,7 +118,7 @@ async fn a_passing_test_writes_and_deletes_a_check_object(app: Application) -> l
     let session = unlocked(&app).await?;
     let stored = destination("garage", "http://10.0.0.5:3900", 0).await?;
 
-    app.post(format!("/s3/{}/checks", stored.id))
+    app.post(format!("/s3/{}/checks", stored.uuid))
         .with_cookies_from(&session)
         .from("/s3")
         .await
@@ -147,7 +147,7 @@ async fn a_refused_test_keeps_the_reason(app: Application) -> laravel::Result<()
     let session = unlocked(&app).await?;
     let stored = destination("aws", "https://s3.example.com", 0).await?;
 
-    app.post(format!("/s3/{}/checks", stored.id))
+    app.post(format!("/s3/{}/checks", stored.uuid))
         .with_cookies_from(&session)
         .from("/s3")
         .await;
@@ -165,7 +165,7 @@ async fn priority_moves_one_place_at_a_time(app: Application) -> laravel::Result
     destination("local", "http://10.0.0.5:3900", 0).await?;
     let remote = destination("remote", "https://s3.example.com", 1).await?;
 
-    app.put(format!("/s3/{}/priority", remote.id))
+    app.put(format!("/s3/{}/priority", remote.uuid))
         .with_cookies_from(&session)
         .from("/s3")
         .form([("direction", "up")])
@@ -204,7 +204,7 @@ async fn a_destination_on_a_managed_server_is_flagged(app: Application) -> larav
         .await
         .assert_inertia()
         .component("S3/Index")
-        .satisfies(&format!("warnings.{}", stored.id), |warning: String| {
+        .satisfies(&format!("warnings.{}", stored.uuid), |warning: String| {
             warning.starts_with("Runs on nas.")
         })
         .missing("destinations.0.secret_key");
@@ -223,7 +223,7 @@ async fn an_install_refuses_names_that_could_escape_the_script(app: Application)
     })
     .await?;
 
-    app.post(format!("/servers/{}/s3", server.id))
+    app.post(format!("/servers/{}/s3", server.uuid))
         .with_cookies_from(&session)
         .from("/s3")
         .form([("name", "../x"), ("port", "80"), ("bucket", "b'; rm")])

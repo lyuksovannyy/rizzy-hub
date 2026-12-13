@@ -10,8 +10,8 @@ use crate::support::backups;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct Restore {
-    /// `local`, or a server's ID.
-    #[validate(required, max_length(20))]
+    /// `local`, or a server's UUID.
+    #[validate(required, max_length(36))]
     pub server: String,
 }
 
@@ -20,11 +20,11 @@ pub async fn store(hub: Section<Hub>, backup: Backup, Valid(form): Valid<Restore
     let service = Service::find_or_fail(backup.service_id).await?;
     let server = match form.server.as_str() {
         "local" => None,
-        id => {
-            let Ok(id) = id.parse::<u64>() else {
+        value => {
+            let Some(server) = Server::by_uuid(value).await? else {
                 invalid!(server => "Pick a server.");
             };
-            Some(Server::find_or_fail(id).await?).filter(|server| !server.local)
+            Some(server).filter(|server| !server.local)
         }
     };
 

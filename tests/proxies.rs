@@ -102,14 +102,14 @@ async fn a_domain_needs_the_service_on_a_wireguard_server(app: Application) -> l
     let session = unlocked(&app).await?;
     let Setup { proxy, service } = setup(None).await?;
 
-    app.post(format!("/services/{}/domains", service.id))
+    app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .form([
             ("hostname", "web.example.com".to_owned()),
             ("protocol", "http".to_owned()),
             ("port", "8080".to_owned()),
-            ("proxy", proxy.id.to_string()),
+            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect_back_with_errors(&["hostname"]);
@@ -126,13 +126,13 @@ async fn an_http_domain_points_dns_at_the_proxy(app: Application) -> laravel::Re
     cloudflare().await?;
     let http = fake_cloudflare();
 
-    app.post(format!("/services/{}/domains", service.id))
+    app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .form([
             ("hostname", "Web.Example.com".to_owned()),
             ("protocol", "http".to_owned()),
             ("port", "8080".to_owned()),
-            ("proxy", proxy.id.to_string()),
+            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect();
@@ -172,11 +172,11 @@ async fn a_raw_port_gets_an_srv_record_and_must_be_free(app: Application) -> lar
             ("port", "25565".to_owned()),
             ("public_port", public_port.to_owned()),
             ("srv_service", "minecraft".to_owned()),
-            ("proxy", proxy.id.to_string()),
+            ("proxy", proxy.uuid.to_string()),
         ]
     };
 
-    app.post(format!("/services/{}/domains", service.id))
+    app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .form(minecraft("25565"))
         .await
@@ -188,9 +188,9 @@ async fn a_raw_port_gets_an_srv_record_and_must_be_free(app: Application) -> lar
     .await;
 
     for taken in ["25565", "443", "51820"] {
-        app.post(format!("/services/{}/domains", service.id))
+        app.post(format!("/services/{}/domains", service.uuid))
             .with_cookies_from(&session)
-            .from(&format!("/services/{}", service.id))
+            .from(&format!("/services/{}", service.uuid))
             .form(minecraft(taken))
             .await
             .assert_redirect_back_with_errors(&["public_port"]);
@@ -208,19 +208,19 @@ async fn removing_a_domain_releases_its_records(app: Application) -> laravel::Re
     cloudflare().await?;
     let http = fake_cloudflare();
 
-    app.post(format!("/services/{}/domains", service.id))
+    app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .form([
             ("hostname", "web.example.com".to_owned()),
             ("protocol", "http".to_owned()),
             ("port", "8080".to_owned()),
-            ("proxy", proxy.id.to_string()),
+            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect();
     let domain = ServiceDomain::query().first().await?.expect("domain saved");
 
-    app.delete(format!("/service-domains/{}", domain.id))
+    app.delete(format!("/service-domains/{}", domain.uuid))
         .with_cookies_from(&session)
         .await
         .assert_redirect();
@@ -237,7 +237,9 @@ async fn a_server_running_a_proxy_stays(app: Application) -> laravel::Result<()>
     let session = unlocked(&app).await?;
     let Setup { proxy, .. } = setup(None).await?;
 
-    app.delete(format!("/servers/{}", proxy.server_id))
+    let server = Server::find_or_fail(proxy.server_id).await?;
+
+    app.delete(format!("/servers/{}", server.uuid))
         .with_cookies_from(&session)
         .await
         .assert_redirect();
@@ -252,7 +254,7 @@ async fn an_unreachable_server_gets_no_proxy(app: Application) -> laravel::Resul
     let session = unlocked(&app).await?;
     let vps = server("vps", "10.213.7.1", None).await?;
 
-    app.post(format!("/servers/{}/proxy", vps.id))
+    app.post(format!("/servers/{}/proxy", vps.uuid))
         .with_cookies_from(&session)
         .form([("acme_email", "me@example.com")])
         .await
@@ -283,7 +285,7 @@ fn domain_form(proxy: &Proxy, scope: &str, hostname: &str) -> Vec<(&'static str,
         ("scope", scope.to_owned()),
         ("protocol", "http".to_owned()),
         ("port", "8080".to_owned()),
-        ("proxy", proxy.id.to_string()),
+        ("proxy", proxy.uuid.to_string()),
     ]
 }
 
@@ -294,9 +296,9 @@ async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Ap
     let Setup { mut proxy, service } = setup(Some(&home)).await?;
     cloudflare().await?;
     let http = fake_cloudflare();
-    let back = format!("/services/{}", service.id);
+    let back = format!("/services/{}", service.uuid);
 
-    app.post(format!("/services/{}/domains", service.id))
+    app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .from(&back)
         .form(domain_form(&proxy, "lan", "mail.lan"))
@@ -311,7 +313,7 @@ async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Ap
         ("lan", "mail.example.com", "hostname"),
         ("public", "mail.lan", "hostname"),
     ] {
-        app.post(format!("/services/{}/domains", service.id))
+        app.post(format!("/services/{}/domains", service.uuid))
             .with_cookies_from(&session)
             .from(&back)
             .form(domain_form(&proxy, scope, hostname))
@@ -319,7 +321,7 @@ async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Ap
             .assert_redirect_back_with_errors(&[field]);
     }
 
-    app.post(format!("/services/{}/domains", service.id))
+    app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .form(domain_form(&proxy, "lan", "Mail.lan"))
         .await
@@ -346,7 +348,7 @@ async fn the_wireguard_name_is_chosen_once_and_survives_a_rename(app: Applicatio
     let home = server("home", "10.213.7.2", None).await?;
     let Setup { proxy, mut service } = setup(Some(&home)).await?;
 
-    app.post(format!("/services/{}/domains", service.id))
+    app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .form(domain_form(&proxy, "internal", ""))
         .await
@@ -395,20 +397,20 @@ async fn a_proxy_lan_address_must_be_private(app: Application) -> laravel::Resul
     let session = unlocked(&app).await?;
     let Setup { proxy, .. } = setup(None).await?;
 
-    app.put(format!("/proxies/{}", proxy.id))
+    app.put(format!("/proxies/{}", proxy.uuid))
         .with_cookies_from(&session)
         .from("/servers")
         .form([("lan_address", "203.0.113.5")])
         .await
         .assert_redirect_back_with_errors(&["lan_address"]);
-    app.put(format!("/proxies/{}", proxy.id))
+    app.put(format!("/proxies/{}", proxy.uuid))
         .with_cookies_from(&session)
         .from("/servers")
         .form([("lan_address", "192.168.1.5"), ("dns_upstream", "1.1.1.1; rm")])
         .await
         .assert_redirect_back_with_errors(&["dns_upstream"]);
 
-    app.put(format!("/proxies/{}", proxy.id))
+    app.put(format!("/proxies/{}", proxy.uuid))
         .with_cookies_from(&session)
         .form([("lan_address", "192.168.1.5"), ("dns_upstream", "9.9.9.9")])
         .await
@@ -464,7 +466,7 @@ async fn a_domain_can_route_to_something_the_hub_does_not_run(app: Application) 
     };
 
     for (target_host, scope, field) in [("mailcow", "public", "target_host"), ("", "internal", "scope")] {
-        app.post(format!("/proxies/{}/routes", proxy.id))
+        app.post(format!("/proxies/{}/routes", proxy.uuid))
             .with_cookies_from(&session)
             .from("/servers")
             .form(mailcow(target_host, scope))
@@ -472,7 +474,7 @@ async fn a_domain_can_route_to_something_the_hub_does_not_run(app: Application) 
             .assert_redirect_back_with_errors(&[field]);
     }
 
-    app.post(format!("/proxies/{}/routes", proxy.id))
+    app.post(format!("/proxies/{}/routes", proxy.uuid))
         .with_cookies_from(&session)
         .form(mailcow("", "public"))
         .await
@@ -489,7 +491,7 @@ async fn a_domain_can_route_to_something_the_hub_does_not_run(app: Application) 
             .is_ok_and(|b| b["content"] == "203.0.113.10")
     });
 
-    app.delete(format!("/service-domains/{}", route.id))
+    app.delete(format!("/service-domains/{}", route.uuid))
         .with_cookies_from(&session)
         .await
         .assert_redirect();

@@ -3,15 +3,18 @@ use std::collections::BTreeMap;
 use hub_ops::Stack;
 use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, HasMany, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::{Backup, Deployment, GitProvider, Project, Server};
 use crate::support::git::Source;
 
 /// One Compose file deployed as a unit on one machine.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct Service {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub project_id: u64,
     pub server_id: Option<u64>,
     pub name: String,
@@ -77,11 +80,6 @@ impl Service {
         )
     }
 
-    /// The `{server}` route segment the container pages use.
-    pub fn target(&self) -> String {
-        self.server_id.map_or_else(|| "local".to_owned(), |id| id.to_string())
-    }
-
     /// Where the Compose file comes from, when it comes from a repository.
     pub fn source(&self) -> Option<Source> {
         Some(Source {
@@ -117,3 +115,5 @@ pub fn parse_env(text: &str) -> BTreeMap<String, String> {
         })
         .collect()
 }
+
+crate::models::public_id!(Service);

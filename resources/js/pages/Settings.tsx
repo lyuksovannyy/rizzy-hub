@@ -8,7 +8,7 @@ import { router } from '@inertiajs/react';
 
 interface Props {
     accounts: { id: number; name: string; email: string }[];
-    passkeys: { id: number; name: string; last_used_at: string | null; created_at: string }[];
+    passkeys: { uuid: string; name: string; last_used_at: string | null; created_at: string }[];
     hasTotp: boolean;
     pendingTotp: { secret: string; url: string; qr: string } | null;
     searchUrl: string;
@@ -42,13 +42,13 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                         The fastest way to unlock. Needs HTTPS or localhost, and APP_URL set to the address you use.
                     </p>
                     {passkeys.map((passkey) => (
-                        <div key={passkey.id} className="flex items-center gap-2 text-sm">
+                        <div key={passkey.uuid} className="flex items-center gap-2 text-sm">
                             <span>{passkey.name}</span>
                             <span className="text-xs text-zinc-500">
                                 {passkey.last_used_at ? `used ${passkey.last_used_at}` : 'never used'}
                             </span>
                             <Link
-                                href={`/passkeys/${passkey.id}`}
+                                href={`/passkeys/${passkey.uuid}`}
                                 method="delete"
                                 as="button"
                                 className="ml-auto text-xs text-red-400"

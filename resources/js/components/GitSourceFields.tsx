@@ -11,11 +11,11 @@ export default function GitSourceFields({
     errors,
     initial,
 }: {
-    providers: Pick<GitProvider, 'id' | 'name'>[];
+    providers: Pick<GitProvider, 'uuid' | 'name'>[];
     errors: Errors;
-    initial?: { provider?: number; repository?: string; branch?: string; compose_path?: string };
+    initial?: { provider?: string; repository?: string; branch?: string; compose_path?: string };
 }) {
-    const [provider, setProvider] = useState(String(initial?.provider ?? providers[0]?.id ?? ''));
+    const [provider, setProvider] = useState(initial?.provider ?? providers[0]?.uuid ?? '');
     const [repositories, setRepositories] = useState<GitRepository[]>([]);
     const [listError, setListError] = useState<string | null>(null);
     const [branch, setBranch] = useState(initial?.branch ?? 'main');
@@ -51,7 +51,7 @@ export default function GitSourceFields({
                     onChange={(e) => setProvider(e.target.value)}
                 >
                     {providers.map((p) => (
-                        <option key={p.id} value={p.id}>
+                        <option key={p.uuid} value={p.uuid}>
                             {p.name}
                         </option>
                     ))}

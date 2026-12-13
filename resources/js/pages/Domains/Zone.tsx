@@ -80,7 +80,7 @@ function payload(draft: Draft) {
 export default function DomainsZone(props: Props) {
     const { provider, zone, records, managed, error, editable_types, proxiable_types } = props;
     const zoneName = zone?.name ?? props.zone_id;
-    const base = `/domains/${provider.id}/zones/${props.zone_id}/records`;
+    const base = `/domains/${provider.uuid}/zones/${props.zone_id}/records`;
     const owners = new Map(managed.map((m) => [m.record_id, m.owner]));
 
     const [draft, setDraft] = useState<Draft>(blank);

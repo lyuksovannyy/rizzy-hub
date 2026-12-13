@@ -39,7 +39,7 @@ export default function DomainsIndex({
                 <div className="space-y-4">
                     {providers.length === 0 && <p className="text-sm text-zinc-500">No DNS provider connected yet.</p>}
                     {providers.map(({ provider, label, zones, error }) => (
-                        <section key={provider.id} className="card space-y-3">
+                        <section key={provider.uuid} className="card space-y-3">
                             <div className="flex items-center gap-2">
                                 <h2 className="font-medium">{provider.name}</h2>
                                 <span className="text-xs text-zinc-500">{label}</span>
@@ -48,7 +48,7 @@ export default function DomainsIndex({
                                     onClick={() =>
                                         window.confirm(
                                             `Disconnect ${provider.name}? Records stay at ${label}; the hub just forgets the token.`,
-                                        ) && router.delete(`/domains/providers/${provider.id}`)
+                                        ) && router.delete(`/domains/providers/${provider.uuid}`)
                                     }
                                 >
                                     Disconnect
@@ -62,7 +62,7 @@ export default function DomainsIndex({
                                 {zones.map((zone) => (
                                     <Link
                                         key={zone.id}
-                                        href={`/domains/${provider.id}/zones/${zone.id}`}
+                                        href={`/domains/${provider.uuid}/zones/${zone.id}`}
                                         className="flex items-center gap-3 py-2 hover:text-emerald-300"
                                     >
                                         <span

@@ -73,13 +73,13 @@ async fn there_is_only_ever_one_gateway(app: Application) -> laravel::Result<()>
     let vps = add(&app, &session, "oracle", "203.0.113.9").await?;
     let home = add(&app, &session, "home", "192.168.1.10").await?;
 
-    app.put(format!("/servers/{}/gateway", vps.id))
+    app.put(format!("/servers/{}/gateway", vps.uuid))
         .with_cookies_from(&session)
         .from("/servers")
         .form([("endpoint", "")])
         .await
         .assert_redirect_to("/servers");
-    app.put(format!("/servers/{}/gateway", home.id))
+    app.put(format!("/servers/{}/gateway", home.uuid))
         .with_cookies_from(&session)
         .from("/servers")
         .form([("endpoint", "home.example.net:51900")])
@@ -100,7 +100,7 @@ async fn a_bad_gateway_endpoint_is_refused(app: Application) -> laravel::Result<
     let session = unlocked(&app).await?;
     let vps = add(&app, &session, "oracle", "203.0.113.9").await?;
 
-    app.put(format!("/servers/{}/gateway", vps.id))
+    app.put(format!("/servers/{}/gateway", vps.uuid))
         .with_cookies_from(&session)
         .from("/servers")
         .form([("endpoint", "-oProxyCommand=x")])
@@ -117,12 +117,12 @@ async fn repointing_a_server_keeps_its_wireguard_address(app: Application) -> la
     let session = unlocked(&app).await?;
     let nas = add(&app, &session, "nas", "192.168.1.20").await?;
 
-    app.put(format!("/servers/{}", nas.id))
+    app.put(format!("/servers/{}", nas.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/servers/{}", nas.id))
+        .from(&format!("/servers/{}", nas.uuid))
         .form([("name", "nas"), ("host", "192.168.1.42"), ("username", "podman")])
         .await
-        .assert_redirect_to(format!("/servers/{}", nas.id));
+        .assert_redirect_to(format!("/servers/{}", nas.uuid));
 
     let moved = Server::find_or_fail(nas.id).await?;
     assert_eq!(moved.host, "192.168.1.42");
@@ -138,11 +138,11 @@ async fn connecting_without_a_gateway_explains_what_to_do(app: Application) -> l
     let session = unlocked(&app).await?;
     let nas = add(&app, &session, "nas", "192.168.1.20").await?;
 
-    app.post(format!("/servers/{}/wireguard", nas.id))
+    app.post(format!("/servers/{}/wireguard", nas.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/servers/{}", nas.id))
+        .from(&format!("/servers/{}", nas.uuid))
         .await
-        .assert_redirect_to(format!("/servers/{}", nas.id));
+        .assert_redirect_to(format!("/servers/{}", nas.uuid));
 
     Ok(())
 }
@@ -183,30 +183,50 @@ async fn the_hub_machine_is_placed_as_local_and_needs_an_endpoint_to_be_the_gate
     let local = Server::this_machine().await?.unwrap();
     let nas = add(&app, &session, "nas", "192.168.1.20").await?;
 
-    assert_eq!(Server::placement(local.id).await?, None);
-    assert_eq!(Server::placement(nas.id).await?, Some(nas.id));
+    assert_eq!(local.placement(), None);
+    assert_eq!(nas.placement(), Some(nas.id));
     assert_eq!(
         Server::placeable().await?.iter().map(|s| s.id).collect::<Vec<_>>(),
         [nas.id]
     );
 
-    app.put(format!("/servers/{}/gateway", local.id))
+    app.put(format!("/servers/{}/gateway", local.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/servers/{}", local.id))
+        .from(&format!("/servers/{}", local.uuid))
         .form([("endpoint", "")])
         .await
         .assert_redirect();
     assert!(!Server::find_or_fail(local.id).await?.wg_gateway);
 
-    app.put(format!("/servers/{}/gateway", local.id))
+    app.put(format!("/servers/{}/gateway", local.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/servers/{}", local.id))
+        .from(&format!("/servers/{}", local.uuid))
         .form([("endpoint", "home.example.com")])
         .await
         .assert_redirect();
     let local = Server::find_or_fail(local.id).await?;
     assert!(local.wg_gateway);
     assert_eq!(local.gateway_endpoint().unwrap(), "home.example.com:51820");
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn pages_address_a_server_by_its_uuid_and_never_show_its_id(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+
+    app.get(format!("/servers/{}", nas.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_not_found();
+    app.get(format!("/servers/{}", nas.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Servers/Show")
+        .has("server.uuid")
+        .missing("server.id");
 
     Ok(())
 }

@@ -1,11 +1,14 @@
 use laravel::model::{BelongsTo, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::User;
 
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct Passkey {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub user_id: u64,
     pub name: String,
     #[serde(skip)]
@@ -23,3 +26,5 @@ impl Passkey {
         serde_json::from_str(&self.credential).ok()
     }
 }
+
+crate::models::public_id!(Passkey);

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::validation::invalid;
 
 use crate::models::{S3Destination, Server, endpoint_host};
@@ -114,7 +115,7 @@ async fn server_at(endpoint: &str) -> laravel::Result<Option<u64>> {
     Ok(server.map(|s| s.id))
 }
 
-fn same_machine_warnings(destinations: &[S3Destination], servers: &[Server]) -> BTreeMap<u64, String> {
+fn same_machine_warnings(destinations: &[S3Destination], servers: &[Server]) -> BTreeMap<Uuid, String> {
     destinations
         .iter()
         .filter_map(|destination| {
@@ -129,7 +130,7 @@ fn same_machine_warnings(destinations: &[S3Destination], servers: &[Server]) -> 
                 return None;
             };
 
-            Some((destination.id, warning))
+            Some((destination.uuid, warning))
         })
         .collect()
 }

@@ -1,13 +1,16 @@
 use laravel::crypt::Encrypted;
 use laravel::model::model;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::support::dns::ProviderKind;
 
 /// An account at a DNS host, connected with an API token. Hub-wide, like servers.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct DnsProvider {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub name: String,
     pub kind: String,
     #[serde(skip)]
@@ -21,3 +24,5 @@ impl DnsProvider {
         ProviderKind::parse(&self.kind).unwrap_or(ProviderKind::Cloudflare)
     }
 }
+
+crate::models::public_id!(DnsProvider);

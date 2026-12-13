@@ -47,7 +47,7 @@ async fn a_compose_file_becomes_a_service_on_the_chosen_machine(app: Application
         .assert_redirect();
     let project = Project::query().first().await?.expect("project created");
 
-    app.post(format!("/projects/{}/services", project.id))
+    app.post(format!("/projects/{}/services", project.uuid))
         .with_cookies_from(&session)
         .form([
             ("name", "My Blog"),
@@ -64,7 +64,7 @@ async fn a_compose_file_becomes_a_service_on_the_chosen_machine(app: Application
     assert!(service.app_name.starts_with("my-blog-"));
     assert_eq!(service.variables().get("TAG").map(String::as_str), Some("1.27"));
 
-    app.get(format!("/services/{}", service.id))
+    app.get(format!("/services/{}", service.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok();
@@ -76,7 +76,7 @@ async fn a_compose_file_becomes_a_service_on_the_chosen_machine(app: Application
 async fn a_compose_file_the_deploy_would_refuse_is_refused_on_the_form(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.id);
+    let path = format!("/projects/{}", project.uuid);
 
     app.post(format!("{path}/services"))
         .with_cookies_from(&session)
@@ -100,9 +100,9 @@ async fn deploying_records_a_deployment(app: Application) -> laravel::Result<()>
     let project = create!(Project { name: "Lab" }).await?;
     let service = service(&project).await?;
 
-    app.post(format!("/services/{}/deployments", service.id))
+    app.post(format!("/services/{}/deployments", service.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .await
         .assert_redirect();
 
@@ -124,9 +124,9 @@ async fn a_second_deploy_waits_for_the_first(app: Application) -> laravel::Resul
     })
     .await?;
 
-    app.post(format!("/services/{}/deployments", service.id))
+    app.post(format!("/services/{}/deployments", service.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .await
         .assert_redirect();
 
@@ -151,9 +151,9 @@ async fn a_deploy_cut_off_by_a_hub_restart_stops_blocking(app: Application) -> l
     })
     .await?;
 
-    app.post(format!("/services/{}/deployments", service.id))
+    app.post(format!("/services/{}/deployments", service.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .await
         .assert_redirect();
 
@@ -190,12 +190,12 @@ async fn projects_and_servers_in_use_are_kept(app: Application) -> laravel::Resu
     })
     .await?;
 
-    app.delete(format!("/projects/{}", project.id))
+    app.delete(format!("/projects/{}", project.uuid))
         .with_cookies_from(&session)
         .from("/projects")
         .await
         .assert_redirect_to("/projects");
-    app.delete(format!("/servers/{}", server.id))
+    app.delete(format!("/servers/{}", server.uuid))
         .with_cookies_from(&session)
         .from("/servers")
         .await
@@ -213,11 +213,11 @@ async fn forgetting_a_service_leaves_its_machine_alone(app: Application) -> lara
     let project = create!(Project { name: "Lab" }).await?;
     let service = service(&project).await?;
 
-    app.delete(format!("/services/{}", service.id))
+    app.delete(format!("/services/{}", service.uuid))
         .with_cookies_from(&session)
         .form([("forget", "1")])
         .await
-        .assert_redirect_to(format!("/projects/{}", project.id));
+        .assert_redirect_to(format!("/projects/{}", project.uuid));
 
     app.assert_model_missing(&service).await;
     assert_eq!(

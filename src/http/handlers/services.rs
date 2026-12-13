@@ -21,16 +21,16 @@ use crate::support::{backups, databases};
 pub struct NewService {
     #[validate(required, max_length(60))]
     pub name: String,
-    /// `local`, or a server's ID.
-    #[validate(required, max_length(20))]
+    /// `local`, or a server's UUID.
+    #[validate(required, max_length(36))]
     pub server: String,
     /// Left out when the Compose file comes from a repository.
     #[validate(max_length(200000))]
     pub compose: Option<String>,
     #[validate(max_length(65535))]
     pub env: Option<String>,
-    /// A connected Git account's ID; the next three fields then say where the Compose file is.
-    #[validate(max_length(20))]
+    /// A connected Git account's UUID; the next three fields then say where the Compose file is.
+    #[validate(max_length(36))]
     pub git_provider: Option<String>,
     #[validate(max_length(201))]
     pub repository: Option<String>,
@@ -91,11 +91,11 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
 
     let server_id = match form.server.as_str() {
         "local" => None,
-        id => {
-            let Ok(server) = id.parse::<u64>() else {
+        value => {
+            let Some(server) = Server::by_uuid(value).await? else {
                 invalid!(server => "Pick a server.");
             };
-            Server::placement(server).await?
+            server.placement()
         }
     };
 
@@ -166,7 +166,9 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
     let proxies = proxy_choices().await?;
     let git = git_props(&service).await?;
     let git_providers = GitProvider::query().order_by(GitProvider::name.asc()).get().await?;
-    let target = service.target();
+    let target = server
+        .as_ref()
+        .map_or_else(|| "local".to_owned(), |server| server.uuid.to_string());
     let app_name = service.app_name.clone();
     let hub = Hub::clone(&hub);
     let lookup = service.clone();
@@ -216,12 +218,12 @@ async fn git_props(service: &Service) -> laravel::Result<serde_json::Value> {
     };
 
     Ok(json!({
-        "provider": provider.as_ref().map(|p| json!({ "id": p.id, "name": p.name, "kind": p.kind, "base_url": p.base_url })),
+        "provider": provider.as_ref().map(|p| json!({ "uuid": p.uuid, "name": p.name, "kind": p.kind, "base_url": p.base_url })),
         "repository": source.repository,
         "branch": source.branch,
         "compose_path": source.path,
         "commit": service.commit,
-        "webhook_url": laravel::url::to(&format!("/api/git/webhooks/{}", service.id)),
+        "webhook_url": laravel::url::to(&format!("/api/git/webhooks/{}", service.uuid)),
         "webhook_secret": service.webhook_secret.as_deref(),
     }))
 }
@@ -259,7 +261,7 @@ async fn backup_list(service: &Service) -> laravel::Result<Vec<serde_json::Value
             let volumes = backup.volume_names();
             let dumps = backup.dump_names();
             json!({
-                "id": backup.id,
+                "uuid": backup.uuid,
                 "trigger": backup.trigger,
                 "status": backup.status,
                 "size": backups::human_size(backup.size_bytes.max(0) as u64),
@@ -285,7 +287,7 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
             Some(json!({
                 "service": service.name,
                 "engine": engine.label(),
-                "database_id": database.map(|d| d.id),
+                "database": database.map(|d| d.uuid),
             }))
         })
         .collect()
@@ -359,7 +361,7 @@ async fn proxy_choices() -> laravel::Result<Vec<serde_json::Value>> {
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
         let server = Server::find_or_fail(proxy.server_id).await?;
         choices.push(json!({
-            "id": proxy.id,
+            "uuid": proxy.uuid,
             "server": server.name,
             "address": proxies::public_address(&server),
             "lan_address": proxy.lan_address,

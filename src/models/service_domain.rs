@@ -1,4 +1,5 @@
 use laravel::model::{BelongsTo, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::{Proxy, Service};
@@ -6,9 +7,11 @@ use crate::models::{Proxy, Service};
 /// A hostname a service is reachable on, served by one proxy: HTTPS for `http`, a raw port
 /// for `tcp` and `udp`. Without a service it routes to `target_host` instead: something
 /// already running outside the hub, such as Mailcow's web interface on 127.0.0.1.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct ServiceDomain {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub service_id: Option<u64>,
     pub proxy_id: u64,
     pub hostname: String,
@@ -44,3 +47,5 @@ impl ServiceDomain {
         hub_ops::proxy::Scope::parse(&self.scope).unwrap_or(hub_ops::proxy::Scope::Public)
     }
 }
+
+crate::models::public_id!(ServiceDomain);

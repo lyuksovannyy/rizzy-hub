@@ -1,13 +1,16 @@
 use laravel::model::{BelongsTo, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::Server;
 
 /// The reverse proxy (Traefik) on one server. It serves every domain attached to it and keeps
 /// their certificates renewed on its own.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct Proxy {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub server_id: u64,
     pub acme_email: Option<String>,
     /// Its address on the home network: LAN names and its DNS server answer there.
@@ -41,3 +44,5 @@ impl Proxy {
             .collect()
     }
 }
+
+crate::models::public_id!(Proxy);

@@ -124,7 +124,7 @@ async fn a_forgejo_account_is_saved_only_once_its_token_answers(app: Application
         .await;
 
     app.get("/git").with_cookies_from(&session).await.assert_ok();
-    app.get(format!("/git/{}/repositories", provider.id))
+    app.get(format!("/git/{}/repositories", provider.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok()
@@ -157,12 +157,12 @@ async fn a_github_repository_is_read_at_the_branch_head(app: Application) -> lar
     let provider = GitProvider::query().first().await?.expect("provider saved");
     assert_eq!(provider.base_url, "https://github.com");
 
-    app.post(format!("/projects/{}/services", project.id))
+    app.post(format!("/projects/{}/services", project.uuid))
         .with_cookies_from(&session)
         .form([
             ("name", "Blog"),
             ("server", "local"),
-            ("git_provider", &provider.id.to_string()),
+            ("git_provider", &provider.uuid.to_string()),
             ("repository", "https://github.com/egor/blog"),
             ("branch", "main"),
             ("compose_path", "deploy/compose.yaml"),
@@ -211,12 +211,12 @@ async fn a_service_can_take_its_compose_file_from_a_repository(app: Application)
     let project = create!(Project { name: "Lab" }).await?;
     let _fake = fake_forgejo(FIRST, COMPOSE);
 
-    app.post(format!("/projects/{}/services", project.id))
+    app.post(format!("/projects/{}/services", project.uuid))
         .with_cookies_from(&session)
         .form([
             ("name", "Blog"),
             ("server", "local"),
-            ("git_provider", &provider.id.to_string()),
+            ("git_provider", &provider.uuid.to_string()),
             ("repository", "egor/blog"),
             ("branch", "main"),
             ("compose_path", "compose.yaml"),
@@ -230,7 +230,7 @@ async fn a_service_can_take_its_compose_file_from_a_repository(app: Application)
     assert_eq!(service.git_provider_id, Some(provider.id));
     assert_eq!(service.webhook_secret.as_deref().map(String::len), Some(48));
 
-    app.get(format!("/services/{}", service.id))
+    app.get(format!("/services/{}", service.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok();
@@ -243,7 +243,7 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
     let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.id);
+    let path = format!("/projects/{}", project.uuid);
     let _fake = fake_forgejo(FIRST, COMPOSE);
 
     for (branch, file) in [
@@ -257,7 +257,7 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
             .form([
                 ("name", "Blog"),
                 ("server", "local"),
-                ("git_provider", &provider.id.to_string()),
+                ("git_provider", &provider.uuid.to_string()),
                 ("repository", "egor/blog"),
                 ("branch", branch),
                 ("compose_path", file),
@@ -276,7 +276,7 @@ async fn a_repository_compose_file_the_deploy_would_refuse_is_refused(app: Appli
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
     let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.id);
+    let path = format!("/projects/{}", project.uuid);
     let _fake = fake_forgejo(FIRST, "services:\n  app:\n    build: .\n");
 
     app.post(format!("{path}/services"))
@@ -285,7 +285,7 @@ async fn a_repository_compose_file_the_deploy_would_refuse_is_refused(app: Appli
         .form([
             ("name", "Blog"),
             ("server", "local"),
-            ("git_provider", &provider.id.to_string()),
+            ("git_provider", &provider.uuid.to_string()),
             ("repository", "egor/blog"),
             ("branch", "main"),
             ("compose_path", "compose.yaml"),
@@ -302,9 +302,9 @@ async fn the_compose_file_of_a_repository_service_is_not_edited_by_hand(app: App
     let provider = forgejo().await?;
     let service = git_service(&provider).await?;
 
-    app.put(format!("/services/{}", service.id))
+    app.put(format!("/services/{}", service.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .form([("compose", NEWER), ("env", "A=1")])
         .await
         .assert_redirect();
@@ -313,9 +313,9 @@ async fn the_compose_file_of_a_repository_service_is_not_edited_by_hand(app: App
     assert_eq!(service.compose, COMPOSE);
     assert_eq!(service.variables().get("A").map(String::as_str), Some("1"));
 
-    app.delete(format!("/services/{}/git-source", service.id))
+    app.delete(format!("/services/{}/git-source", service.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .await
         .assert_redirect();
 
@@ -333,7 +333,7 @@ async fn a_provider_in_use_cannot_be_disconnected(app: Application) -> laravel::
     let provider = forgejo().await?;
     git_service(&provider).await?;
 
-    app.delete(format!("/git/{}", provider.id))
+    app.delete(format!("/git/{}", provider.uuid))
         .with_cookies_from(&session)
         .from("/git")
         .await
@@ -351,7 +351,7 @@ async fn a_signed_push_to_the_branch_redeploys_from_the_new_commit(app: Applicat
     let _fake = fake_forgejo(SECOND, NEWER);
     let body = push("main");
 
-    app.post(format!("/api/git/webhooks/{}", service.id))
+    app.post(format!("/api/git/webhooks/{}", service.uuid))
         .header("content-type", "application/json")
         .header("x-forgejo-event", "push")
         .header(
@@ -378,7 +378,7 @@ async fn a_signed_push_to_the_branch_redeploys_from_the_new_commit(app: Applicat
 async fn unsigned_or_unrelated_pushes_deploy_nothing(app: Application) -> laravel::Result<()> {
     let provider = forgejo().await?;
     let service = git_service(&provider).await?;
-    let url = format!("/api/git/webhooks/{}", service.id);
+    let url = format!("/api/git/webhooks/{}", service.uuid);
     let body = push("main");
 
     app.post(&url)

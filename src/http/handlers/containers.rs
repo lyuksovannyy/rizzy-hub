@@ -20,7 +20,7 @@ pub async fn index(hub: Section<Hub>, Query(filters): Query<ContainerFilters>) -
         .get()
         .await?
         .into_iter()
-        .map(|s| json!({ "id": s.id.to_string(), "name": s.name }))
+        .map(|s| json!({ "id": s.uuid, "name": s.name }))
         .collect();
 
     let (containers, error) = match podman.containers().await {

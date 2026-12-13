@@ -24,7 +24,7 @@ export default function DumpBackupList({
     return (
         <>
             {backups.map((backup) => (
-                <details key={backup.id} className="border-t border-zinc-800 pt-2 text-sm">
+                <details key={backup.key} className="border-t border-zinc-800 pt-2 text-sm">
                     <summary className="flex cursor-pointer flex-wrap items-center gap-3">
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
                         <span className="text-zinc-300">{backup.created_at}</span>

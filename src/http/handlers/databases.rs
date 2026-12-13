@@ -20,8 +20,8 @@ pub struct NewDatabase {
     pub engine: String,
     #[validate(max_length(64))]
     pub version: Option<String>,
-    /// `local`, or a server's ID.
-    #[validate(required, max_length(20))]
+    /// `local`, or a server's UUID.
+    #[validate(required, max_length(36))]
     pub server: String,
 }
 
@@ -64,11 +64,11 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewDa
     }
     let server_id = match form.server.as_str() {
         "local" => None,
-        id => {
-            let Ok(server) = id.parse::<u64>() else {
+        value => {
+            let Some(server) = Server::by_uuid(value).await? else {
                 invalid!(server => "Pick a server.");
             };
-            Server::placement(server).await?
+            server.placement()
         }
     };
 

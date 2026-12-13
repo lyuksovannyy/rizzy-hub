@@ -5,14 +5,14 @@ import AppLayout from '@/layouts/AppLayout';
 import type { Service } from '@/types';
 
 interface Bookmark {
-    id: number;
+    uuid: string;
     title: string;
     url: string;
     category: string;
 }
 
 interface Panel {
-    id: number;
+    uuid: string;
     title: string;
     url: string;
     height: number;
@@ -30,7 +30,7 @@ interface HostStats {
 }
 
 interface ServerRow {
-    id: number;
+    uuid: string;
     name: string;
     host: string;
     status: string;
@@ -148,7 +148,7 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                         <div key={category} className="card space-y-1">
                             <div className="text-sm font-medium text-zinc-300">{category}</div>
                             {items.map((bookmark) => (
-                                <div key={bookmark.id} className="flex items-center gap-2">
+                                <div key={bookmark.uuid} className="flex items-center gap-2">
                                     <a
                                         href={bookmark.url}
                                         className="truncate text-sm text-emerald-300 hover:underline"
@@ -157,7 +157,7 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                                     </a>
                                     {editing && (
                                         <Link
-                                            href={`/bookmarks/${bookmark.id}`}
+                                            href={`/bookmarks/${bookmark.uuid}`}
                                             method="delete"
                                             as="button"
                                             className="ml-auto text-xs text-red-400"
@@ -229,7 +229,7 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
                         <p className="text-sm text-zinc-500">No remote servers yet. Add them under Servers.</p>
                     )}
                     {servers.map((server) => (
-                        <div key={server.id} className="flex items-center gap-3 text-sm">
+                        <div key={server.uuid} className="flex items-center gap-3 text-sm">
                             <span
                                 className={`h-2 w-2 rounded-full ${
                                     server.status === 'ready'
@@ -250,12 +250,12 @@ export default function Home({ bookmarks, panels, servers, services, servicesErr
 
             <section className="space-y-3">
                 {panels.map((panel) => (
-                    <div key={panel.id} className="card space-y-2">
+                    <div key={panel.uuid} className="card space-y-2">
                         <div className="flex items-center justify-between">
                             <h2 className="label">{panel.title}</h2>
                             {editing && (
                                 <Link
-                                    href={`/panels/${panel.id}`}
+                                    href={`/panels/${panel.uuid}`}
                                     method="delete"
                                     as="button"
                                     className="text-xs text-red-400"

@@ -148,7 +148,7 @@ async fn the_panel_lists_zones_and_records(app: Application) -> laravel::Result<
         .equals("providers.0.zones.0.name", "example.com")
         .missing("providers.0.provider.token");
 
-    app.get(format!("/domains/{}/zones/{ZONE}", provider.id))
+    app.get(format!("/domains/{}/zones/{ZONE}", provider.uuid))
         .with_cookies_from(&unlock)
         .await
         .assert_inertia()
@@ -165,7 +165,7 @@ async fn relative_names_are_qualified_and_txt_is_never_proxied(app: Application)
     let provider = cloudflare().await?;
     let http = fake_cloudflare();
 
-    app.post(format!("/domains/{}/zones/{ZONE}/records", provider.id))
+    app.post(format!("/domains/{}/zones/{ZONE}/records", provider.uuid))
         .with_cookies_from(&unlock)
         .json(json!({ "type": "TXT", "name": "_acme", "content": "token", "proxied": true }))
         .await
@@ -188,7 +188,7 @@ async fn srv_records_send_their_parts(app: Application) -> laravel::Result<()> {
     let provider = cloudflare().await?;
     let http = fake_cloudflare();
 
-    app.post(format!("/domains/{}/zones/{ZONE}/records", provider.id))
+    app.post(format!("/domains/{}/zones/{ZONE}/records", provider.uuid))
         .with_cookies_from(&unlock)
         .json(json!({
             "type": "SRV", "name": "_minecraft._tcp.play", "content": "mc.example.com",
@@ -222,7 +222,7 @@ async fn hub_owned_records_cannot_be_edited_by_hand(app: Application) -> laravel
     .await?;
     let http = fake_cloudflare();
 
-    app.delete(format!("/domains/{}/zones/{ZONE}/records/{RECORD}", provider.id))
+    app.delete(format!("/domains/{}/zones/{ZONE}/records/{RECORD}", provider.uuid))
         .with_cookies_from(&unlock)
         .await
         .assert_redirect();

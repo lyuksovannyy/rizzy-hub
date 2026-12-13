@@ -1,13 +1,16 @@
 use laravel::crypt::Encrypted;
 use laravel::model::model;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::support::git::{Api, ProviderKind};
 
 /// A GitHub or Forgejo account, connected with an access token. Hub-wide, like servers.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct GitProvider {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub name: String,
     pub kind: String,
     /// Where the provider's web UI lives, such as `https://github.com` or `https://git.home.lan`.
@@ -29,3 +32,5 @@ impl GitProvider {
         Api::new(self.provider_kind(), &self.base_url, &self.token)
     }
 }
+
+crate::models::public_id!(GitProvider);

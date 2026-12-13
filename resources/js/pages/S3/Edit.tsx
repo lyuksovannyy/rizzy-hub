@@ -13,7 +13,7 @@ export default function S3Edit({ destination: d }: { destination: S3Destination 
                 </Link>
                 <h1 className="text-xl font-semibold">{d.name}</h1>
             </div>
-            <Form action={`/s3/${d.id}`} method="put" className="card max-w-xl space-y-3">
+            <Form action={`/s3/${d.uuid}`} method="put" className="card max-w-xl space-y-3">
                 {({ errors, processing }) => (
                     <>
                         <Field label="Name" name="name" defaultValue={d.name} error={errors.name} />

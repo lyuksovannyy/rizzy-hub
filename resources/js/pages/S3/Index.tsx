@@ -14,16 +14,16 @@ export default function S3Index({
 }: {
     destinations: S3Destination[];
     servers: Server[];
-    warnings: Record<number, string>;
+    warnings: Record<string, string>;
 }) {
-    const [busy, setBusy] = useState<number | null>(null);
+    const [busy, setBusy] = useState<string | null>(null);
     const options = { preserveScroll: true, onFinish: () => setBusy(null) };
     const check = (d: S3Destination) => {
-        setBusy(d.id);
-        router.post(`/s3/${d.id}/checks`, {}, options);
+        setBusy(d.uuid);
+        router.post(`/s3/${d.uuid}/checks`, {}, options);
     };
     const move = (d: S3Destination, direction: 'up' | 'down') =>
-        router.put(`/s3/${d.id}/priority`, { direction }, { preserveScroll: true });
+        router.put(`/s3/${d.uuid}/priority`, { direction }, { preserveScroll: true });
 
     return (
         <AppLayout title="S3">
@@ -46,7 +46,7 @@ export default function S3Index({
                         </p>
                     )}
                     {destinations.map((d, index) => (
-                        <div key={d.id} className="card space-y-2">
+                        <div key={d.uuid} className="card space-y-2">
                             <div className="flex items-center gap-3">
                                 <span className="w-5 text-center text-xs text-zinc-500">{index + 1}</span>
                                 <span className={`h-2 w-2 rounded-full ${dot[d.status] ?? 'bg-amber-500'}`} />
@@ -72,9 +72,9 @@ export default function S3Index({
                                         ↓
                                     </button>
                                     <button className="btn-ghost" disabled={busy !== null} onClick={() => check(d)}>
-                                        {busy === d.id ? 'Testing…' : 'Test'}
+                                        {busy === d.uuid ? 'Testing…' : 'Test'}
                                     </button>
-                                    <Link href={`/s3/${d.id}/edit`} className="btn-ghost">
+                                    <Link href={`/s3/${d.uuid}/edit`} className="btn-ghost">
                                         Edit
                                     </Link>
                                     <button
@@ -82,7 +82,7 @@ export default function S3Index({
                                         onClick={() =>
                                             window.confirm(
                                                 `Remove ${d.name} from the hub? The bucket and its data stay where they are.`,
-                                            ) && router.delete(`/s3/${d.id}`, { preserveScroll: true })
+                                            ) && router.delete(`/s3/${d.uuid}`, { preserveScroll: true })
                                         }
                                     >
                                         Remove
@@ -92,7 +92,7 @@ export default function S3Index({
                             {d.status === 'failed' && d.status_detail && (
                                 <p className="pl-8 text-xs text-red-300">{d.status_detail}</p>
                             )}
-                            {warnings[d.id] && <p className="pl-8 text-xs text-amber-300">⚠ {warnings[d.id]}</p>}
+                            {warnings[d.uuid] && <p className="pl-8 text-xs text-amber-300">⚠ {warnings[d.uuid]}</p>}
                         </div>
                     ))}
                 </div>
@@ -144,7 +144,7 @@ export default function S3Index({
 }
 
 function InstallForm({ servers }: { servers: Server[] }) {
-    const [server, setServer] = useState<number | ''>(servers[0]?.id ?? '');
+    const [server, setServer] = useState<string>(servers[0]?.uuid ?? '');
 
     if (servers.length === 0) {
         return (
@@ -173,9 +173,9 @@ function InstallForm({ servers }: { servers: Server[] }) {
                     </p>
                     <label className="block">
                         <span className="label">Server</span>
-                        <select className="input" value={server} onChange={(e) => setServer(Number(e.target.value))}>
+                        <select className="input" value={server} onChange={(e) => setServer(e.target.value)}>
                             {servers.map((s) => (
-                                <option key={s.id} value={s.id}>
+                                <option key={s.uuid} value={s.uuid}>
                                     {s.name} ({s.host})
                                 </option>
                             ))}

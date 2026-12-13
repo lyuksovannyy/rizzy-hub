@@ -76,9 +76,9 @@ async fn backing_up_needs_an_s3_destination(app: Application) -> laravel::Result
     let session = unlocked(&app).await?;
     let service = service(COMPOSE, "running").await?;
 
-    app.post(format!("/services/{}/backups", service.id))
+    app.post(format!("/services/{}/backups", service.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .await
         .assert_redirect();
 
@@ -284,7 +284,7 @@ async fn large_archives_are_uploaded_in_parts(_app: Application) -> laravel::Res
 async fn the_schedule_can_be_changed_or_turned_off(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let service = service(COMPOSE, "running").await?;
-    let path = format!("/services/{}", service.id);
+    let path = format!("/services/{}", service.uuid);
 
     app.put(format!("{path}/backup-schedule"))
         .with_cookies_from(&session)
@@ -314,9 +314,9 @@ async fn an_unfinished_backup_is_not_restored(app: Application) -> laravel::Resu
     let service = service(COMPOSE, "running").await?;
     let backup = finished_backup(&service, "failed").await?;
 
-    app.post(format!("/backups/{}/restores", backup.id))
+    app.post(format!("/backups/{}/restores", backup.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/services/{}", service.id))
+        .from(&format!("/services/{}", service.uuid))
         .form([("server", "local")])
         .await
         .assert_redirect();
@@ -344,7 +344,7 @@ async fn the_service_page_lists_backups_and_the_server_page_offers_a_restore(app
     destination("local", "http://10.213.7.2:3900", 0).await?;
     finished_backup(&service, "succeeded").await?;
 
-    app.get(format!("/services/{}", service.id))
+    app.get(format!("/services/{}", service.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok()
@@ -354,7 +354,7 @@ async fn the_service_page_lists_backups_and_the_server_page_offers_a_restore(app
         .equals("destinations", 1)
         .equals("backups.0.copies.0.destination", "local");
 
-    app.get(format!("/servers/{}", server.id))
+    app.get(format!("/servers/{}", server.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok()

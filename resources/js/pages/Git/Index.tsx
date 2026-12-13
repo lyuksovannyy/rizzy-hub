@@ -29,7 +29,7 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
                         </p>
                     )}
                     {providers.map(({ provider, label, services }) => (
-                        <section key={provider.id} className="card flex flex-wrap items-center gap-3">
+                        <section key={provider.uuid} className="card flex flex-wrap items-center gap-3">
                             <h2 className="font-medium">{provider.name}</h2>
                             <span className="text-xs text-zinc-500">
                                 {label} · {provider.account} · {provider.base_url}
@@ -41,7 +41,7 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
                                 className="text-xs text-zinc-500 hover:text-red-400"
                                 onClick={() =>
                                     window.confirm(`Disconnect ${provider.name}? The hub forgets the token.`) &&
-                                    router.delete(`/git/${provider.id}`, { preserveScroll: true })
+                                    router.delete(`/git/${provider.uuid}`, { preserveScroll: true })
                                 }
                             >
                                 Disconnect

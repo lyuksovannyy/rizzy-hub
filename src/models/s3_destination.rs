@@ -1,14 +1,17 @@
 use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::Server;
 use crate::support::s3::{Bucket, S3Error};
 
 /// Where backups go. Lower `priority` is written first; every destination gets a copy.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct S3Destination {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub name: String,
     pub endpoint: String,
     pub region: String,
@@ -82,3 +85,5 @@ pub fn endpoint_host(endpoint: &str) -> Option<&str> {
         None => authority.split(':').next(),
     }
 }
+
+crate::models::public_id!(S3Destination);
