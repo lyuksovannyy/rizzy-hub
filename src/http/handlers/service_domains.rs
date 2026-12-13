@@ -41,7 +41,11 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     let Some(proxy) = Proxy::by_uuid(&form.proxy).await? else {
         invalid!(proxy => "Pick a proxy.");
     };
-    let hostname = form.hostname.as_deref().unwrap_or_default();
+    let hostname = if form.wireguard_only {
+        ""
+    } else {
+        form.hostname.as_deref().unwrap_or_default()
+    };
     let scope = if form.wireguard_only {
         Scope::Internal
     } else if hostname.trim().is_empty() {
@@ -57,6 +61,7 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
         public_port: form.public_port,
         srv_service: form.srv_service.as_deref(),
         proxied: form.proxied,
+        managed: false,
     };
     let (report, failed) = proxies::attach(&hub, Target::Service(&service), proxy, route).await?;
     inertia::flash(if failed { "error" } else { "toast" }, report)?;
@@ -65,6 +70,16 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
 }
 
 pub async fn destroy(hub: Section<Hub>, service_domain: ServiceDomain) -> laravel::Result<Redirect> {
+    if service_domain.managed {
+        inertia::flash(
+            "error",
+            format!(
+                "{} is the service's own WireGuard name and goes only with the service.",
+                service_domain.hostname
+            ),
+        )?;
+        return Ok(Redirect::back());
+    }
     if let Err(error) = dns::release_all(&service_domain.dns_owner()).await {
         inertia::flash(
             "error",

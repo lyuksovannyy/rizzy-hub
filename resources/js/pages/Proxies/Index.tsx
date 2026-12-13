@@ -28,6 +28,7 @@ interface Route {
         target_https: boolean;
         port: number;
         public_port: number;
+        managed: boolean;
     };
     service: { uuid: string; name: string } | null;
 }
@@ -218,26 +219,35 @@ function Hosts({ routes }: { routes: Route[] }) {
                         ) : (
                             <>
                                 {domain.target_https ? 'https://' : ''}
-                                {domain.target_host}
+                                {domain.target_host?.includes(':') ? `[${domain.target_host}]` : domain.target_host}
                             </>
                         )}
                         :{domain.port}
                     </span>
                     <span className="text-xs text-fg-subtle">{reachLabel[domain.scope]}</span>
-                    <button
-                        className="tap ml-auto text-xs text-danger hover:underline"
-                        onClick={() =>
-                            void confirm(`Remove ${domain.hostname}?`).then(
-                                (yes) =>
-                                    yes &&
-                                    router.delete(`/service-domains/${domain.uuid}`, {
-                                        preserveScroll: true,
-                                    }),
-                            )
-                        }
-                    >
-                        Remove
-                    </button>
+                    {domain.managed ? (
+                        <span
+                            className="ml-auto text-xs text-fg-subtle"
+                            title="The hub gave the service this name. It goes when the service is removed."
+                        >
+                            Kept by the hub
+                        </span>
+                    ) : (
+                        <button
+                            className="tap ml-auto text-xs text-danger hover:underline"
+                            onClick={() =>
+                                void confirm(`Remove ${domain.hostname}?`).then(
+                                    (yes) =>
+                                        yes &&
+                                        router.delete(`/service-domains/${domain.uuid}`, {
+                                            preserveScroll: true,
+                                        }),
+                                )
+                            }
+                        >
+                            Remove
+                        </button>
+                    )}
                 </div>
             ))}
         </div>
@@ -293,7 +303,7 @@ function OutsideRoute({ proxy }: { proxy: Proxy }) {
                         <input
                             name="hostname"
                             className="input"
-                            placeholder="mail.example.com or nas.lan"
+                            placeholder="mail.example.com, nas.lan or nas.internal"
                             value={hostname}
                             onChange={(e) => setHostname(e.target.value)}
                             required
@@ -314,21 +324,15 @@ function OutsideRoute({ proxy }: { proxy: Proxy }) {
                             <option value="udp">Raw UDP</option>
                         </select>
                     </label>
-                    <Field
-                        label="Target address"
-                        name="target_host"
-                        placeholder="127.0.0.1"
-                        error={errors.target_host}
-                    />
-                    <Field
-                        label="Target port"
-                        name="port"
-                        type="number"
-                        min={1}
-                        max={65535}
-                        required
-                        error={errors.port}
-                    />
+                    <div className="sm:col-span-2">
+                        <Field
+                            label="Target"
+                            name="target"
+                            placeholder={raw ? '127.0.0.1:25565' : '127.0.0.1:8443 or nas.lan'}
+                            required
+                            error={errors.target ?? errors.port}
+                        />
+                    </div>
                     {raw ? (
                         <Field
                             label="Public port"
@@ -352,10 +356,12 @@ function OutsideRoute({ proxy }: { proxy: Proxy }) {
                     {errors.proxy && <p className="error sm:col-span-6">{errors.proxy}</p>}
                     <p className="text-xs text-fg-subtle sm:col-span-6">
                         For things already running that the hub didn&apos;t deploy, such as a Docker container or a
-                        system service. 127.0.0.1 is this proxy&apos;s machine. A web interface still on port 80 or 443
-                        must move first (Mailcow: HTTP_BIND and HTTPS_BIND=127.0.0.1, HTTP_PORT=8080, HTTPS_PORT=8443).
-                        Ports another program already holds, such as a mail server&apos;s own 25 or 993, are refused:
-                        those keep working without the proxy.
+                        system service. 127.0.0.1 is this proxy&apos;s machine. An address needs its port
+                        (127.0.0.1:8443, [fd00::5]:8443); a name without one gets 443 when the target speaks HTTPS,
+                        otherwise 80. .internal names are reachable only over WireGuard. A web interface still on port
+                        80 or 443 must move first (Mailcow: HTTP_BIND and HTTPS_BIND=127.0.0.1, HTTP_PORT=8080,
+                        HTTPS_PORT=8443). Ports another program already holds, such as a mail server&apos;s own 25 or
+                        993, are refused: those keep working without the proxy.
                     </p>
                 </>
             )}

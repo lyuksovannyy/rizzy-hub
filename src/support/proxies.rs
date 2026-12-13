@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use hub_ops::proxy::{self, Dns, Protocol, Route, Scope};
+use hub_ops::proxy::{self, Dns, Protocol, Route, Scope, Upstream};
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -94,9 +94,9 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
                         service.name
                     )));
                 };
-                (upstream, false)
+                (upstream.into(), false)
             }
-            None => match domain.target_host.as_deref().and_then(|host| host.parse().ok()) {
+            None => match domain.target_host.as_deref().and_then(Upstream::parse) {
                 Some(address) => (address, domain.target_https),
                 None => return Ok(Err(format!("{} has no address to route to", domain.hostname))),
             },
@@ -220,9 +220,9 @@ async fn covering_wildcard(hostname: &str) -> laravel::Result<Option<crate::mode
 pub enum Target<'a> {
     Service(&'a Service),
     /// Something already running that the hub doesn't manage, as the proxy's server reaches
-    /// it: 127.0.0.1 for the same machine, or a LAN or WireGuard address.
+    /// it: 127.0.0.1 for the same machine, a LAN or WireGuard address, or a name it resolves.
     Outside {
-        address: Ipv4Addr,
+        address: &'a Upstream,
         https: bool,
     },
 }
@@ -239,19 +239,22 @@ pub struct Attachment<'a> {
     pub public_port: Option<i64>,
     pub srv_service: Option<&'a str>,
     pub proxied: bool,
+    /// Attached by the hub itself, so the person can't remove it.
+    pub managed: bool,
 }
 
 /// The only suffixes that make a name LAN-only. Fixed on purpose: everything else is an
-/// internet name, and `.internal` stays the WireGuard-only tier the hub names itself.
+/// internet name except `.internal`, which is WireGuard-only.
 pub const LAN_SUFFIXES: [&str; 2] = ["lan", "home"];
 
-/// LAN for `.lan` and `.home` names such as `grafana.lan`, public for everything else. The
-/// person never picks the reach: the name says it.
+/// LAN for `.lan` and `.home` names such as `grafana.lan`, WireGuard-only for `.internal`,
+/// public for everything else. The person never picks the reach: the name says it.
 pub fn scope_for(hostname: &str) -> Scope {
     let hostname = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
-    if LAN_SUFFIXES
+    if hostname.ends_with(".internal") {
+        Scope::Internal
+    } else if LAN_SUFFIXES
         .iter()
-        .chain(&["internal"])
         .any(|suffix| hostname.ends_with(&format!(".{suffix}")))
     {
         Scope::Lan
@@ -275,14 +278,20 @@ pub async fn attach(
                 invalid!(hostname => "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.");
             }
             match scope {
+                Scope::Internal if !route.hostname.trim().is_empty() => {
+                    invalid!(hostname => "The hub picks .internal names for its services. Tick WireGuard only, or use .lan or .home.");
+                }
                 Scope::Internal => internal_host(service).await?,
                 _ => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
             }
         }
-        Target::Outside { .. } if scope == Scope::Internal => {
-            invalid!(hostname => "WireGuard-only names belong to hub services.");
+        Target::Outside { .. } => {
+            let hostname = route.hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+            if scope == Scope::Internal && internal_name_taken(&hostname, Some(proxy.id)).await? {
+                invalid!(hostname => "A hub service or another proxy already uses that .internal name.");
+            }
+            hostname
         }
-        Target::Outside { .. } => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
     };
     if scope == Scope::Internal && route.protocol == Protocol::Udp {
         invalid!(protocol => "WireGuard-only names can't carry UDP: the proxy can't filter UDP by sender, so the LAN could reach it too. Use TCP or HTTP.");
@@ -293,9 +302,6 @@ pub async fn attach(
     match scope {
         Scope::Public if certificates::is_local_name(&hostname) => {
             invalid!(hostname => "Use .lan or .home for names on the home network, or a real domain for the internet.");
-        }
-        Scope::Lan if hostname.ends_with(".internal") => {
-            invalid!(hostname => "The hub picks .internal names itself. Tick WireGuard only, or use .lan or .home.");
         }
         Scope::Lan
             if !LAN_SUFFIXES
@@ -347,7 +353,7 @@ pub async fn attach(
 
     let (service_id, target_host, target_https) = match target {
         Target::Service(service) => (Some(service.id), None, false),
-        Target::Outside { address, https } => (None, Some(address.to_string()), https && protocol == Protocol::Http),
+        Target::Outside { address, https } => (None, Some(address.host()), https && protocol == Protocol::Http),
     };
     let public = scope == Scope::Public;
     let domain = create!(ServiceDomain {
@@ -364,6 +370,7 @@ pub async fn attach(
             .srv_service
             .filter(|s| public && !s.is_empty() && protocol != Protocol::Http),
         proxied: public && route.proxied && protocol == Protocol::Http,
+        managed: route.managed && scope == Scope::Internal,
     })
     .await?;
 
@@ -425,7 +432,7 @@ async fn ensure_port_free(
             hostname: String::new(),
             protocol,
             scope,
-            upstream: Ipv4Addr::LOCALHOST,
+            upstream: Ipv4Addr::LOCALHOST.into(),
             port,
             public_port: port,
             hub_certificate: false,
@@ -541,11 +548,7 @@ pub async fn internal_host(service: &Service) -> laravel::Result<String> {
     let project = Project::find_or_fail(service.project_id).await?;
     let host = loop {
         let candidate = internal_name(&project.name, &service.name, &hub_ops::hex(3));
-        if !Service::query()
-            .filter(Service::internal_host.eq(candidate.as_str()))
-            .exists()
-            .await?
-        {
+        if !internal_name_taken(&candidate, None).await? {
             break candidate;
         }
     };
@@ -555,6 +558,21 @@ pub async fn internal_host(service: &Service) -> laravel::Result<String> {
     .await?;
 
     Ok(host)
+}
+
+/// Every DNS proxy answers every `.internal` name, so one name may only point one way: at a
+/// service, or at routes on a single proxy (`except`, which may hold it for several ports).
+async fn internal_name_taken(hostname: &str, except: Option<u64>) -> laravel::Result<bool> {
+    let mut routes = ServiceDomain::query().filter(ServiceDomain::hostname.eq(hostname));
+    if let Some(proxy_id) = except {
+        routes = routes.filter(ServiceDomain::proxy_id.ne(proxy_id));
+    }
+
+    Ok(Service::query()
+        .filter(Service::internal_host.eq(hostname))
+        .exists()
+        .await?
+        || routes.exists().await?)
 }
 
 pub fn internal_name(project: &str, service: &str, hash: &str) -> String {
@@ -609,6 +627,7 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
         public_port: None,
         srv_service: None,
         proxied: false,
+        managed: true,
     };
     let (report, _) = attach(hub, Target::Service(service), proxy, route).await?;
 

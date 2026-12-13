@@ -1,4 +1,4 @@
-use hub_ops::proxy::Protocol;
+use hub_ops::proxy::{self as proxy_ops, Protocol, Upstream};
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
@@ -15,12 +15,11 @@ pub struct NewRoute {
     pub hostname: String,
     #[validate(required, one_of("http", "tcp", "udp"))]
     pub protocol: String,
-    /// Where the proxy's server reaches it; 127.0.0.1 when left empty.
-    #[validate(max_length(15))]
-    pub target_host: Option<String>,
-    #[validate(required, min_value(1), max_value(65535))]
-    pub port: i64,
-    /// Raw routes only; defaults to `port`.
+    /// Where the proxy's server reaches it: `127.0.0.1:8443`, `[fd00::5]:8443`, or a name such
+    /// as `nas.lan`, whose port may be left out on HTTPS routes.
+    #[validate(required, max_length(261))]
+    pub target: String,
+    /// Raw routes only; defaults to the target's port.
     #[validate(min_value(1), max_value(65535))]
     pub public_port: Option<i64>,
     #[serde(default)]
@@ -32,21 +31,29 @@ pub struct NewRoute {
 /// Routes a domain to something already running that the hub doesn't manage, such as a
 /// Docker container or a system service on the proxy's server.
 pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>) -> laravel::Result<Redirect> {
-    let target_host = form.target_host.as_deref().map(str::trim).filter(|h| !h.is_empty());
-    let Ok(address) = target_host.unwrap_or("127.0.0.1").parse() else {
-        invalid!(target_host => "Use an IPv4 address the proxy's server reaches, such as 127.0.0.1.");
+    let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
+    let Some((address, port)) = proxy_ops::parse_target(&form.target) else {
+        invalid!(target => "Use an address with its port, such as 127.0.0.1:8443 or [fd00::5]:8443, or a name such as nas.lan.");
+    };
+    let port = match (port, &address, protocol) {
+        (Some(port), ..) => port,
+        (None, Upstream::Name(_), Protocol::Http) if form.target_https => 443,
+        (None, Upstream::Name(_), Protocol::Http) => 80,
+        (None, Upstream::Ip(_), _) => invalid!(target => "Add the port to the address, such as 127.0.0.1:8443."),
+        (None, Upstream::Name(_), _) => invalid!(target => "Raw routes need the port, such as nas.lan:25565."),
     };
     let route = Attachment {
         hostname: &form.hostname,
-        protocol: Protocol::parse(&form.protocol).unwrap_or(Protocol::Http),
+        protocol,
         scope: proxies::scope_for(&form.hostname),
-        port: form.port,
+        port: i64::from(port),
         public_port: form.public_port,
         srv_service: None,
         proxied: form.proxied,
+        managed: false,
     };
     let target = Target::Outside {
-        address,
+        address: &address,
         https: form.target_https,
     };
     let (report, failed) = proxies::attach(&hub, target, proxy, route).await?;

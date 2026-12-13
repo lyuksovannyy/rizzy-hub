@@ -91,6 +91,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
             public_port: None,
             srv_service: None,
             proxied: false,
+            managed: false,
         };
         report.push(
             proxies::attach(&hub, proxies::Target::Service(&service), proxy, route)
