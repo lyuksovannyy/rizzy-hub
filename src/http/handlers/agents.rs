@@ -1,27 +1,41 @@
-use hub_ops::Podman;
-use laravel::auth::Authenticated;
-use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
+use serde::Serialize;
 
-use crate::config::hub::Hub;
-use crate::models::User;
+use crate::models::{AgentInstance, Server, Service};
 use crate::support::agents;
 
-/// The AI workspace: this account's T3 Code, embedded.
-pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let (container, error) = match agents::find(&Podman::local(), &user).await {
-        Ok(container) => (container, None),
-        Err(error) => (None, Some(error.to_string())),
-    };
+#[derive(Serialize)]
+struct Row {
+    server: Server,
+    instance: Option<Instance>,
+}
 
-    Ok(inertia::render(
-        "Ai",
-        props! {
-            container,
-            error,
-            url => agents::browser_url(&user, &hub),
-            image => hub.t3_image.clone(),
-            version => hub.t3_version.clone(),
-        },
-    ))
+#[derive(Serialize)]
+struct Instance {
+    #[serde(flatten)]
+    instance: AgentInstance,
+    service: Service,
+    address: Option<String>,
+}
+
+/// Every server with its T3 Code: installed ones first, then the rest.
+pub async fn index() -> laravel::Result<Page> {
+    let mut rows = Vec::new();
+    for server in Server::query().order_by(Server::name.asc()).get().await? {
+        let instance = match AgentInstance::for_server(&server).await? {
+            Some(instance) => {
+                let service = Service::find_or_fail(instance.service_id).await?;
+                Some(Instance {
+                    address: agents::browser_address(&service).await?,
+                    instance,
+                    service,
+                })
+            }
+            None => None,
+        };
+        rows.push(Row { server, instance });
+    }
+    rows.sort_by_key(|row| row.instance.is_none());
+
+    Ok(inertia::render("Ai", props! { servers => rows }))
 }

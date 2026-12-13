@@ -45,6 +45,9 @@ pub struct Stack {
     /// Networks every container joins besides the stack's own, such as the project network
     /// its databases are on. Created if missing and never removed with the stack.
     pub shared_networks: Vec<String>,
+    /// Names every container resolves without DNS, as `(name, address)`: the hub's
+    /// WireGuard-only domains, which no server's own resolver knows.
+    pub extra_hosts: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,6 +144,7 @@ impl Stack {
             volumes: Vec::new(),
             warnings,
             shared_networks: Vec::new(),
+            extra_hosts: Vec::new(),
         };
 
         for (key, body) in services {
@@ -399,6 +403,9 @@ impl Stack {
             run.extend(["--network".into(), network.clone()]);
         }
         run.extend(["--network-alias".into(), service.name.clone()]);
+        for (name, address) in &self.extra_hosts {
+            run.extend(["--add-host".into(), format!("{name}:{address}")]);
+        }
         run.extend(["--restart".into(), boot_policy(&service.restart).to_owned()]);
         run.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
         run.extend(["--label".into(), format!("{SERVICE_LABEL}={}", service.name)]);
@@ -847,6 +854,19 @@ volumes:
         let web = &steps.last().unwrap().args;
         assert!(web.windows(2).any(|w| w == ["--network", "blog-x1y2z3"]));
         assert!(web.windows(2).any(|w| w == ["--network", "rizzy-project-1"]));
+    }
+
+    #[test]
+    fn containers_resolve_the_extra_hosts() {
+        let mut stack = stack();
+        stack.extra_hosts = vec![("grafana-abc123.internal".into(), "10.213.7.1".into())];
+        let steps = stack.deploy_steps(&[]);
+        let web = &steps.last().unwrap().args;
+
+        assert!(
+            web.windows(2)
+                .any(|w| w == ["--add-host", "grafana-abc123.internal:10.213.7.1"])
+        );
     }
 
     #[test]
