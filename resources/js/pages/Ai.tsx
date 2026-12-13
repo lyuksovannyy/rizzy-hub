@@ -1,5 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 
+import Badge from '@/components/ui/Badge';
 import AppLayout from '@/layouts/AppLayout';
 import type { ProjectService, Server } from '@/types';
 
@@ -21,9 +22,9 @@ interface Props {
 }
 
 const STATE: Record<string, string> = {
-    running: 'text-emerald-400',
-    deploying: 'text-amber-300',
-    failed: 'text-red-400',
+    running: 'text-success',
+    deploying: 'text-warning',
+    failed: 'text-danger',
 };
 
 export default function Ai({ servers }: Props) {
@@ -33,7 +34,7 @@ export default function Ai({ servers }: Props) {
         <AppLayout title="AI" wide>
             <div className="flex flex-wrap items-center gap-3">
                 <h1 className="font-semibold">T3 Code</h1>
-                <span className="text-xs text-zinc-500">
+                <span className="text-xs text-fg-subtle">
                     on {installed} of {servers.length} servers
                 </span>
                 {installed > 1 && (
@@ -47,7 +48,7 @@ export default function Ai({ servers }: Props) {
             </div>
 
             {servers.length === 0 && (
-                <div className="card text-sm text-zinc-400">
+                <div className="card text-sm text-fg-muted">
                     No servers yet. Add one on the{' '}
                     <Link href="/servers" className="underline">
                         Servers page
@@ -63,25 +64,25 @@ export default function Ai({ servers }: Props) {
                             <div className="font-medium">
                                 {server.name}
                                 {instance?.main && (
-                                    <span className="ml-2 rounded bg-indigo-500/20 px-1.5 py-0.5 text-xs text-indigo-300">
-                                        main
+                                    <span className="ml-2">
+                                        <Badge tone="accent">main</Badge>
                                     </span>
                                 )}
                             </div>
-                            <div className="text-xs text-zinc-500">{server.wg_address ?? 'not in WireGuard'}</div>
+                            <div className="text-xs text-fg-subtle">{server.wg_address ?? 'not in WireGuard'}</div>
                         </div>
 
                         {instance ? (
                             <>
                                 <div className="min-w-0 flex-1">
-                                    <div className={STATE[instance.service.status] ?? 'text-zinc-400'}>
+                                    <div className={STATE[instance.service.status] ?? 'text-fg-muted'}>
                                         {instance.service.status}
                                         {instance.address && (
-                                            <span className="ml-2 text-xs text-zinc-500">{instance.address}</span>
+                                            <span className="ml-2 text-xs text-fg-subtle">{instance.address}</span>
                                         )}
                                     </div>
                                     {instance.pairing && (
-                                        <div className="truncate text-xs text-zinc-500" title={instance.pairing}>
+                                        <div className="truncate text-xs text-fg-subtle" title={instance.pairing}>
                                             {instance.pairing}
                                         </div>
                                     )}
@@ -115,7 +116,7 @@ export default function Ai({ servers }: Props) {
                             </>
                         ) : (
                             <>
-                                <div className="flex-1 text-zinc-500">not installed</div>
+                                <div className="flex-1 text-fg-subtle">not installed</div>
                                 <button
                                     className="btn"
                                     disabled={!server.wg_address}
@@ -131,7 +132,7 @@ export default function Ai({ servers }: Props) {
                 ))}
             </div>
 
-            <div className="card max-w-3xl space-y-2 text-sm text-zinc-400">
+            <div className="card max-w-3xl space-y-2 text-sm text-fg-muted">
                 <p>
                     Each server runs T3 Code in its own Podman container, with Claude Code and Codex inside. You sign in
                     to Claude or ChatGPT there with your own account; the hub never sees those tokens.

@@ -24,21 +24,21 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
             <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
                 <div className="space-y-3">
                     {providers.length === 0 && (
-                        <p className="text-sm text-zinc-500">
+                        <p className="text-sm text-fg-subtle">
                             No Git account connected yet. Connect one, then pick a repository when adding a service.
                         </p>
                     )}
                     {providers.map(({ provider, label, services }) => (
                         <section key={provider.uuid} className="card flex flex-wrap items-center gap-3">
                             <h2 className="font-medium">{provider.name}</h2>
-                            <span className="text-xs text-zinc-500">
+                            <span className="text-xs text-fg-subtle">
                                 {label} · {provider.account} · {provider.base_url}
                             </span>
-                            <span className="ml-auto text-xs text-zinc-500">
+                            <span className="ml-auto text-xs text-fg-subtle">
                                 {services} service{services === 1 ? '' : 's'}
                             </span>
                             <button
-                                className="text-xs text-zinc-500 hover:text-red-400"
+                                className="text-xs text-fg-subtle hover:text-danger"
                                 onClick={() =>
                                     window.confirm(`Disconnect ${provider.name}? The hub forgets the token.`) &&
                                     router.delete(`/git/${provider.uuid}`, { preserveScroll: true })
@@ -89,7 +89,7 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
                                 autoComplete="off"
                                 error={errors.token}
                             />
-                            <p className="text-xs text-zinc-500">
+                            <p className="text-xs text-fg-subtle">
                                 {kind === 'github' ? (
                                     <>
                                         Use a fine-grained token limited to the repositories you deploy, with{' '}

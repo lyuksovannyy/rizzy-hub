@@ -37,11 +37,11 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                 ))}
             </div>
 
-            {error && <div className="card border-red-900 text-sm text-red-300">{error}</div>}
+            {error && <div className="card border-danger/40 text-sm text-danger">{error}</div>}
 
-            <div className="overflow-x-auto rounded-xl border border-zinc-800">
+            <div className="overflow-x-auto rounded-xl border border-line">
                 <table className="w-full text-sm">
-                    <thead className="bg-zinc-900 text-left text-xs text-zinc-400 uppercase">
+                    <thead className="bg-surface text-left text-xs text-fg-muted uppercase">
                         <tr>
                             <th className="px-3 py-2">Name</th>
                             <th className="px-3 py-2">Image</th>
@@ -53,22 +53,22 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                     <tbody>
                         {containers.length === 0 && !error && (
                             <tr>
-                                <td colSpan={5} className="px-3 py-6 text-center text-zinc-500">
+                                <td colSpan={5} className="px-3 py-6 text-center text-fg-subtle">
                                     No containers on this machine.
                                 </td>
                             </tr>
                         )}
                         {containers.map((container) => (
-                            <tr key={container.id} className="border-t border-zinc-800">
+                            <tr key={container.id} className="border-t border-line">
                                 <td className="px-3 py-2 font-medium">
                                     <span
-                                        className={`mr-2 inline-block h-2 w-2 rounded-full ${container.state === 'running' ? 'bg-emerald-500' : 'bg-zinc-600'}`}
+                                        className={`mr-2 inline-block h-2 w-2 rounded-full ${container.state === 'running' ? 'bg-success' : 'bg-fg-subtle'}`}
                                     />
                                     {container.name}
                                 </td>
-                                <td className="max-w-xs truncate px-3 py-2 text-zinc-400">{container.image}</td>
-                                <td className="px-3 py-2 text-zinc-400">{container.status}</td>
-                                <td className="px-3 py-2 font-mono text-xs text-zinc-400">
+                                <td className="max-w-xs truncate px-3 py-2 text-fg-muted">{container.image}</td>
+                                <td className="px-3 py-2 text-fg-muted">{container.status}</td>
+                                <td className="px-3 py-2 font-mono text-xs text-fg-muted">
                                     {container.ports.join(', ')}
                                 </td>
                                 <td className="px-3 py-2">
@@ -117,7 +117,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                     </tbody>
                 </table>
             </div>
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-fg-subtle">
                 Containers with a <code>rizzy.url</code> (or Homepage&apos;s <code>homepage.href</code>) label show up
                 on the startpage automatically.
             </p>

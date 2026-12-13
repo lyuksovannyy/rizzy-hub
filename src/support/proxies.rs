@@ -225,9 +225,19 @@ pub struct Attachment<'a> {
     pub proxied: bool,
 }
 
-/// LAN for local names such as `grafana.lan`, public for everything else.
+/// The only suffixes that make a name LAN-only. Fixed on purpose: everything else is an
+/// internet name, and `.internal` stays the WireGuard-only tier the hub names itself.
+pub const LAN_SUFFIXES: [&str; 2] = ["lan", "home"];
+
+/// LAN for `.lan` and `.home` names such as `grafana.lan`, public for everything else. The
+/// person never picks the reach: the name says it.
 pub fn scope_for(hostname: &str) -> Scope {
-    if certificates::is_local_name(hostname) {
+    let hostname = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+    if LAN_SUFFIXES
+        .iter()
+        .chain(&["internal"])
+        .any(|suffix| hostname.ends_with(&format!(".{suffix}")))
+    {
         Scope::Lan
     } else {
         Scope::Public
@@ -254,7 +264,7 @@ pub async fn attach(
             }
         }
         Target::Outside { .. } if scope == Scope::Internal => {
-            invalid!(scope => "WireGuard-only names belong to hub services. Pick public or LAN.");
+            invalid!(hostname => "WireGuard-only names belong to hub services.");
         }
         Target::Outside { .. } => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
     };
@@ -263,13 +273,20 @@ pub async fn attach(
     }
     match scope {
         Scope::Public if certificates::is_local_name(&hostname) => {
-            invalid!(hostname => "That's a local name. Pick LAN to serve it on the home network.");
+            invalid!(hostname => "Use .lan or .home for names on the home network, or a real domain for the internet.");
         }
-        Scope::Lan if !certificates::is_local_name(&hostname) || hostname.ends_with(".internal") => {
-            invalid!(hostname => "LAN names end in .lan, .home.arpa or .home, such as mail.lan.");
+        Scope::Lan if hostname.ends_with(".internal") => {
+            invalid!(hostname => "The hub picks .internal names itself. Tick WireGuard only, or use .lan or .home.");
+        }
+        Scope::Lan
+            if !LAN_SUFFIXES
+                .iter()
+                .any(|suffix| hostname.ends_with(&format!(".{suffix}"))) =>
+        {
+            invalid!(hostname => "LAN names end in .lan or .home, such as mail.lan.");
         }
         Scope::Lan if proxy.lan_ip().is_none() => {
-            invalid!(proxy => "Give this proxy its LAN address on the Servers page first.");
+            invalid!(proxy => "Give this proxy its LAN address on the Proxy page first.");
         }
         _ => {}
     }
