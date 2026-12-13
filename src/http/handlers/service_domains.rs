@@ -7,7 +7,7 @@ use laravel::validation::invalid;
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Service, ServiceDomain};
 use crate::support::dns;
-use crate::support::proxies::{self, Attachment};
+use crate::support::proxies::{self, Attachment, Target};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -53,7 +53,7 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
         srv_service: form.srv_service.as_deref(),
         proxied: form.proxied,
     };
-    let (report, failed) = proxies::attach(&hub, &service, proxy, route).await?;
+    let (report, failed) = proxies::attach(&hub, Target::Service(&service), proxy, route).await?;
     inertia::flash(if failed { "error" } else { "toast" }, report)?;
 
     Ok(Redirect::back())

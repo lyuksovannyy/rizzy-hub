@@ -61,11 +61,22 @@ pub async fn show(server: Server) -> laravel::Result<Page> {
     let bootstrap_script = hub_ops::wireguard::bootstrap_script();
     let restorable = restorable(&server).await?;
     let proxy = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await?;
+    let outside_routes = match &proxy {
+        Some(proxy) => {
+            ServiceDomain::query()
+                .filter(ServiceDomain::proxy_id.eq(proxy.id))
+                .filter(ServiceDomain::service_id.is_null())
+                .order_by(ServiceDomain::hostname.asc())
+                .get()
+                .await?
+        }
+        None => Vec::new(),
+    };
     let public_address = proxies::public_address(&server);
 
     Ok(inertia::render(
         "Servers/Show",
-        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, publicAddress => public_address, restorable },
+        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, outsideRoutes => outside_routes, publicAddress => public_address, restorable },
     ))
 }
 

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::{Result, SshTarget, wireguard};
+use crate::{OpsError, Result, SshTarget, wireguard};
 
 pub const SCRIPT: &str = include_str!("../scripts/proxy.sh");
 pub const IMAGE: &str = "docker.io/library/traefik:v3.7";
@@ -90,8 +90,9 @@ impl Scope {
     }
 }
 
-/// One domain: `hostname` served on `public_port` (443 for HTTP), forwarded to `port` on the
-/// WireGuard address of the server the service runs on.
+/// One domain: `hostname` served on `public_port` (443 for HTTP), forwarded to `port` on
+/// `upstream`: the WireGuard address of the server a service runs on, or any address the
+/// proxy's server reaches for something the hub doesn't run, such as 127.0.0.1.
 #[derive(Debug, Clone)]
 pub struct Route {
     pub id: u64,
@@ -104,6 +105,39 @@ pub struct Route {
     /// Public HTTP routes only: serve the hub-issued certificate that covers the hostname
     /// instead of asking Let's Encrypt for one over HTTP.
     pub hub_certificate: bool,
+    /// HTTP routes only: the upstream speaks HTTPS, usually with a self-signed certificate,
+    /// so it isn't verified.
+    pub upstream_https: bool,
+}
+
+/// A socket some program on the server listens on, as `ss` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listener {
+    pub protocol: Protocol,
+    pub address: String,
+    pub port: u16,
+    /// Whether it's the proxy's own Traefik or CoreDNS, which may hold its ports already.
+    pub ours: bool,
+}
+
+/// A port the proxy needs that another program already holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub protocol: Protocol,
+    pub port: u16,
+    pub address: String,
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} (held on {})",
+            self.protocol.slug().to_uppercase(),
+            self.port,
+            self.address
+        )
+    }
 }
 
 /// A certificate and its key, PEM encoded, that Traefik serves to whichever hostname it covers.
@@ -136,6 +170,13 @@ impl Proxy {
     /// Writes the config, creates the units on first use, opens the ports and (re)starts
     /// Traefik only when its entry points changed. Keys travel on stdin, never as arguments.
     pub async fn apply(&self, ssh: &SshTarget) -> Result<String> {
+        let conflicts = self.conflicts(&listening(ssh).await?);
+        if !conflicts.is_empty() {
+            return Err(OpsError::Failed {
+                program: "traefik".into(),
+                stderr: conflicts_message(&conflicts),
+            });
+        }
         let ports = self.open_ports(ssh).await?;
         ssh.run_with_input(&["sh", "-c", CERTS_SCRIPT], &self.certificates_config())
             .await?;
@@ -171,21 +212,60 @@ impl Proxy {
 
     /// Every port the proxy listens on, as `rizzy-wg ports` reads them.
     pub fn ports(&self) -> String {
-        let mut ports: BTreeSet<(Protocol, u16)> = [(Protocol::Tcp, 80), (Protocol::Tcp, 443)].into();
-        if self.dns.is_some() {
-            ports.extend([(Protocol::Tcp, 53), (Protocol::Udp, 53)]);
-        }
-        ports.extend(
-            self.routes
-                .iter()
-                .filter(|route| route.protocol != Protocol::Http)
-                .map(|route| (route.protocol, route.public_port)),
-        );
+        let ports: BTreeSet<(Protocol, u16)> = self.binds().into_iter().map(|(p, port, _)| (p, port)).collect();
 
         ports
             .iter()
             .map(|(protocol, port)| format!("{} {port}\n", protocol.slug()))
             .collect()
+    }
+
+    /// Every socket Traefik and CoreDNS open: `None` is every address.
+    pub fn binds(&self) -> Vec<(Protocol, u16, Option<Ipv4Addr>)> {
+        let mut binds = vec![(Protocol::Tcp, 80, None), (Protocol::Tcp, 443, None)];
+        if self.dns.is_some() {
+            for ip in [self.wg_address, self.lan_address].into_iter().flatten() {
+                binds.extend([(Protocol::Tcp, 53, Some(ip)), (Protocol::Udp, 53, Some(ip))]);
+            }
+        }
+        binds.extend(
+            self.routes
+                .iter()
+                .filter(|route| route.protocol != Protocol::Http)
+                .map(|route| (route.protocol, route.public_port, self.bind_address(route))),
+        );
+
+        binds
+    }
+
+    /// The ports this config needs that some other program on the server already holds, such
+    /// as a mail server's 25 or a web server still on 443. Binding them would fail, so the
+    /// proxy leaves them alone and the person moves that program or picks another port.
+    pub fn conflicts(&self, listeners: &[Listener]) -> Vec<Conflict> {
+        let mut conflicts = Vec::new();
+        for (protocol, port, bind) in self.binds() {
+            for listener in listeners {
+                if listener.ours || listener.protocol != protocol || listener.port != port {
+                    continue;
+                }
+                let overlaps = match (bind, listener.address.parse::<IpAddr>()) {
+                    (Some(ip), Ok(IpAddr::V4(held))) => held.is_unspecified() || held == ip,
+                    (Some(_), Ok(IpAddr::V6(held))) => held.is_unspecified(),
+                    (Some(_), Err(_)) => listener.address == "*",
+                    (None, _) => true,
+                };
+                let conflict = Conflict {
+                    protocol,
+                    port,
+                    address: listener.address.clone(),
+                };
+                if overlaps && !conflicts.contains(&conflict) {
+                    conflicts.push(conflict);
+                }
+            }
+        }
+
+        conflicts
     }
 
     pub fn static_config(&self) -> String {
@@ -241,7 +321,7 @@ impl Proxy {
                             json!({})
                         },
                     }),
-                    json!({ "loadBalancer": { "servers": [{ "url": format!("http://{}:{}", route.upstream, route.port) }] } }),
+                    http_service(route),
                 ),
                 Protocol::Tcp => (
                     "tcp",
@@ -260,6 +340,17 @@ impl Proxy {
                 .or_insert_with(|| json!({ "routers": {}, "services": {} }));
             section["routers"][&name] = router;
             section["services"][&name] = service;
+        }
+
+        if self
+            .routes
+            .iter()
+            .any(|r| r.protocol == Protocol::Http && r.upstream_https)
+        {
+            let http = config
+                .entry("http")
+                .or_insert_with(|| json!({ "routers": {}, "services": {} }));
+            http["serversTransports"] = json!({ UNVERIFIED: { "insecureSkipVerify": true } });
         }
 
         yaml(&Value::Object(config))
@@ -345,6 +436,62 @@ fn http_rule(route: &Route) -> String {
     format!("{host} && ({})", sources.join(" || "))
 }
 
+/// For HTTPS upstreams: the transport that skips verifying their usually self-signed certificate.
+const UNVERIFIED: &str = "unverified-upstream";
+
+fn http_service(route: &Route) -> Value {
+    let scheme = if route.upstream_https { "https" } else { "http" };
+    let mut balancer = json!({ "servers": [{ "url": format!("{scheme}://{}:{}", route.upstream, route.port) }] });
+    if route.upstream_https {
+        balancer["serversTransport"] = json!(UNVERIFIED);
+    }
+
+    json!({ "loadBalancer": balancer })
+}
+
+/// The sockets listening on the server. Without `ss` nothing can be checked, so the result is
+/// empty and a port clash shows up as Traefik failing to bind instead.
+pub async fn listening(ssh: &SshTarget) -> Result<Vec<Listener>> {
+    let output = ssh
+        .run_script("command -v ss >/dev/null 2>&1 || exit 0\nss -Hlntup 2>/dev/null || ss -Hlntu")
+        .await?;
+
+    Ok(parse_listeners(&output))
+}
+
+/// Parses `ss -Hlntup` lines: `tcp LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("traefik",..))`.
+/// Sockets of other users show no process, so they're never taken for the proxy's own.
+pub fn parse_listeners(output: &str) -> Vec<Listener> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let protocol = Protocol::parse(fields.first()?)?;
+            let local = fields.get(4)?;
+            let (address, port) = local.rsplit_once(':')?;
+            let address = address.trim_start_matches('[').trim_end_matches(']');
+            let address = address.split('%').next().unwrap_or(address);
+            let process = fields.get(6..).map(|rest| rest.join(" ")).unwrap_or_default();
+
+            Some(Listener {
+                protocol,
+                address: address.to_owned(),
+                port: port.parse().ok()?,
+                ours: process.contains("\"traefik\"") || process.contains("\"coredns\""),
+            })
+        })
+        .collect()
+}
+
+pub fn conflicts_message(conflicts: &[Conflict]) -> String {
+    let list: Vec<String> = conflicts.iter().map(ToString::to_string).collect();
+
+    format!(
+        "another program on this server already uses {}. Move it to another port, or bind it to 127.0.0.1 and route a domain to it, then push again.",
+        list.join(", ")
+    )
+}
+
 fn entry_point(route: &Route) -> String {
     format!("{}-{}", route.protocol.slug(), route.public_port)
 }
@@ -391,6 +538,7 @@ mod tests {
                     public_port: 443,
                     scope: Scope::Public,
                     hub_certificate: false,
+                    upstream_https: false,
                 },
                 Route {
                     id: 2,
@@ -401,6 +549,7 @@ mod tests {
                     public_port: 25565,
                     scope: Scope::Public,
                     hub_certificate: false,
+                    upstream_https: false,
                 },
             ],
             ..Proxy::default()
@@ -417,6 +566,7 @@ mod tests {
             port: 8080,
             public_port: if protocol == Protocol::Http { 443 } else { 2525 },
             hub_certificate: false,
+            upstream_https: false,
         };
 
         Proxy {
@@ -502,6 +652,54 @@ mod tests {
     }
 
     #[test]
+    fn https_upstreams_are_reached_without_verifying_their_certificate() {
+        let mut proxy = proxy();
+        proxy.routes[0].upstream = Ipv4Addr::LOCALHOST;
+        proxy.routes[0].upstream_https = true;
+        let dynamic = proxy.dynamic_config();
+
+        assert!(dynamic.contains("https://127.0.0.1:8080"));
+        assert!(dynamic.contains("serversTransport: unverified-upstream"));
+        assert!(dynamic.contains("insecureSkipVerify: true"));
+        assert!(!self::proxy().dynamic_config().contains("insecureSkipVerify"));
+    }
+
+    #[test]
+    fn ports_other_programs_hold_are_reported_not_taken() {
+        let ss = "\
+tcp   LISTEN 0 4096 0.0.0.0:25 0.0.0.0:*
+tcp   LISTEN 0 4096 [::]:25 [::]:*
+tcp   LISTEN 0 4096 *:443 *:* users:((\"traefik\",pid=812,fd=8))
+tcp   LISTEN 0 4096 127.0.0.1:8080 0.0.0.0:*
+udp   UNCONN 0 0 10.213.7.1%wg0:53 0.0.0.0:*
+tcp   LISTEN 0 4096 [::1]:25565 [::]:*
+";
+        let listeners = parse_listeners(ss);
+        assert_eq!(listeners.len(), 6);
+        assert!(listeners[2].ours);
+        assert_eq!(listeners[4].address, "10.213.7.1");
+
+        assert_eq!(
+            proxy().conflicts(&listeners),
+            vec![Conflict {
+                protocol: Protocol::Tcp,
+                port: 25565,
+                address: "::1".into()
+            }]
+        );
+
+        let mut mail = proxy();
+        mail.routes[1].public_port = 25;
+        let conflicts = mail.conflicts(&listeners);
+        assert_eq!(conflicts.len(), 2);
+        assert!(conflicts_message(&conflicts).contains("TCP 25 (held on 0.0.0.0)"));
+
+        let local = local_proxy();
+        assert_eq!(local.conflicts(&listeners).len(), 1);
+        assert_eq!(local.conflicts(&listeners)[0].port, 53);
+    }
+
+    #[test]
     fn hostnames_that_could_break_a_rule_are_refused() {
         assert!(is_valid_hostname("web.example.com"));
         assert!(is_valid_hostname("a-b.c1.example.co"));
@@ -533,6 +731,7 @@ mod tests {
     async fn the_helper_only_opens_plain_port_lines() {
         assert!(helper_ports_check(&proxy().ports()).await);
         assert!(helper_ports_check("udp 19132\n").await);
+        assert!(helper_ports_check("tcp 25\ntcp 80\n").await);
         assert!(helper_ports_check("").await);
         assert!(!helper_ports_check("tcp 80; id\n").await);
         assert!(!helper_ports_check("icmp 1\n").await);

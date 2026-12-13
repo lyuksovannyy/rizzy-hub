@@ -49,12 +49,12 @@ validate_ports() {
     [ "$(wc -l < "$1")" -le 128 ] || refuse "refused more than 128 ports"
 }
 
-# Lets the rootless proxy bind 80 and 443 (53 too when it answers DNS), and accepts its ports
-# in a chain of our own, which is flushed and refilled each time so it never accumulates rules.
+# Lets the rootless proxy bind 80 and 443, and its lowest port when that's below 80 (53 for
+# DNS, 25 for forwarded mail), and accepts its ports in a chain of our own, which is flushed
+# and refilled each time so it never accumulates rules.
 open_ports() {
     if [ -s "$PORTS" ]; then
-        start=80
-        grep -q ' 53$' "$PORTS" && start=53
+        start=$(awk 'BEGIN { low = 80 } NF && $2 < low { low = $2 } END { print low }' "$PORTS")
         printf 'net.ipv4.ip_unprivileged_port_start = %s\n' "$start" > /etc/sysctl.d/60-rizzy-proxy.conf
         sysctl -q -w net.ipv4.ip_unprivileged_port_start="$start"
     elif [ -e /etc/sysctl.d/60-rizzy-proxy.conf ]; then
@@ -130,7 +130,7 @@ case "${1:-}" in
         rm -f "$CONF"
         echo "wireguard: removed"
         ;;
-    dns-check)
+    dns-check|low-ports-check)
         echo ok
         ;;
     ports-check)
@@ -171,6 +171,6 @@ UNIT
         open_ports
         ;;
     *)
-        refuse "usage: rizzy-wg check|apply|status|down|ports|ports-check|ports-restore|dns-check"
+        refuse "usage: rizzy-wg check|apply|status|down|ports|ports-check|ports-restore|dns-check|low-ports-check"
         ;;
 esac

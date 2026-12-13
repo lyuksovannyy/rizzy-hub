@@ -732,7 +732,7 @@ function Domains({
                                         <input
                                             name="public_port"
                                             type="number"
-                                            min={80}
+                                            min={1}
                                             max={65535}
                                             className="input"
                                             placeholder="same"

@@ -84,7 +84,11 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
             srv_service: None,
             proxied: false,
         };
-        report.push(proxies::attach(&hub, &service, proxy, route).await?.0);
+        report.push(
+            proxies::attach(&hub, proxies::Target::Service(&service), proxy, route)
+                .await?
+                .0,
+        );
     }
 
     deploys::start(&service, Action::Deploy, Hub::clone(&hub)).await?;

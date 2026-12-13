@@ -99,7 +99,7 @@ async fn a_domain_given_at_install_is_routed_and_becomes_the_root_url(app: Appli
     let service = Service::query().first().await?.expect("installed");
     assert_eq!(service.variables()["ROOT_URL"], "https://grafana.example.com/");
     let domain = ServiceDomain::query().first().await?.expect("domain attached");
-    assert_eq!(domain.service_id, service.id);
+    assert_eq!(domain.service_id, Some(service.id));
     assert_eq!(domain.port, 3000);
     app.assert_database_count("databases", 0).await;
 

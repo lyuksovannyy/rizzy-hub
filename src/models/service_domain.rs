@@ -4,11 +4,12 @@ use laravel::time::Timestamp;
 use crate::models::{Proxy, Service};
 
 /// A hostname a service is reachable on, served by one proxy: HTTPS for `http`, a raw port
-/// for `tcp` and `udp`.
+/// for `tcp` and `udp`. Without a service it routes to `target_host` instead: something
+/// already running outside the hub, such as Mailcow's web interface on 127.0.0.1.
 #[model]
 pub struct ServiceDomain {
     pub id: u64,
-    pub service_id: u64,
+    pub service_id: Option<u64>,
     pub proxy_id: u64,
     pub hostname: String,
     pub protocol: String,
@@ -20,11 +21,15 @@ pub struct ServiceDomain {
     pub srv_service: Option<String>,
     #[default]
     pub proxied: bool,
+    pub target_host: Option<String>,
+    /// The outside target speaks HTTPS, usually self-signed.
+    #[default]
+    pub target_https: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
     #[belongs_to]
-    pub service: BelongsTo<Service>,
+    pub service: BelongsTo<Option<Service>>,
     #[belongs_to]
     pub proxy: BelongsTo<Proxy>,
 }
