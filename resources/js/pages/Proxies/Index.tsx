@@ -47,14 +47,14 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntr
         <AppLayout title="Proxy">
             <div className="flex items-center gap-3">
                 <h1 className="text-xl font-semibold">Reverse proxy</h1>
-                <span className="text-sm text-zinc-500">
+                <span className="text-sm text-fg-subtle">
                     Hostnames ending in .lan or .home stay on your home network; every other name is served to the
                     internet.
                 </span>
             </div>
 
             {proxies.length === 0 && (
-                <p className="text-sm text-zinc-500">
+                <p className="text-sm text-fg-subtle">
                     No proxy yet. Pick the machine that will take the traffic below.
                 </p>
             )}
@@ -66,7 +66,7 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntr
                 <Install machines={machines} />
             ) : (
                 proxies.length === 0 && (
-                    <p className="text-sm text-zinc-500">
+                    <p className="text-sm text-fg-subtle">
                         Add a server and connect it to WireGuard on the{' '}
                         <Link href="/servers" className="underline">
                             Servers
@@ -85,7 +85,7 @@ function Install({ machines }: { machines: Machine[] }) {
             {({ errors, processing }) => (
                 <>
                     <h2 className="font-medium">Add a proxy</h2>
-                    <p className="text-sm text-zinc-400">
+                    <p className="text-sm text-fg-muted">
                         Installs Traefik on that machine as a rootless Quadlet. It serves domains on ports 80 and 443,
                         reaches services over WireGuard, and gets and renews Let&apos;s Encrypt certificates itself.
                         Pick a machine with open ports, such as your VPS; services on machines without open ports are
@@ -113,7 +113,7 @@ function Install({ machines }: { machines: Machine[] }) {
                             {processing ? 'Installing…' : 'Install proxy'}
                         </button>
                     </div>
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-fg-subtle">
                         Needs WireGuard connected on that machine. The rizzy-wg helper lets the hub&apos;s user bind
                         ports 80 and up and opens the proxy&apos;s ports in iptables; on a VPS, also allow TCP 80 and
                         443 in the provider&apos;s firewall (Oracle: the subnet&apos;s security list).
@@ -136,8 +136,8 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
                         {server.name}
                     </Link>
                 </h2>
-                <span className="text-sm text-zinc-400">Traefik {proxy.status}</span>
-                {proxy.synced_at && <span className="text-xs text-zinc-500">last pushed {proxy.synced_at}</span>}
+                <span className="text-sm text-fg-muted">Traefik {proxy.status}</span>
+                {proxy.synced_at && <span className="text-xs text-fg-subtle">last pushed {proxy.synced_at}</span>}
                 <div className="ml-auto flex gap-2">
                     <button
                         className="btn-ghost"
@@ -168,11 +168,11 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
                 </div>
             </div>
             {proxy.status_detail && (
-                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-zinc-300">
+                <pre className="overflow-x-auto rounded-lg bg-black p-3 font-mono text-xs whitespace-pre-wrap text-fg">
                     {proxy.status_detail}
                 </pre>
             )}
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-fg-subtle">
                 Internet names point at {publicAddress ?? 'nothing yet: set a public endpoint on the server'}. LAN names
                 are served on {proxy.lan_address ?? 'nothing yet: set the LAN address below'}.
             </p>
@@ -187,14 +187,14 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
 function Hosts({ routes }: { routes: Route[] }) {
     if (routes.length === 0) {
         return (
-            <p className="border-t border-zinc-800 pt-3 text-sm text-zinc-500">
+            <p className="border-t border-line pt-3 text-sm text-fg-subtle">
                 No hosts yet. Attach domains from a service&apos;s page, or route to something outside the hub below.
             </p>
         );
     }
 
     return (
-        <div className="space-y-2 border-t border-zinc-800 pt-3">
+        <div className="space-y-2 border-t border-line pt-3">
             <h3 className="text-sm font-medium">Hosts</h3>
             {routes.map(({ domain, service }) => (
                 <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
@@ -203,10 +203,10 @@ function Hosts({ routes }: { routes: Route[] }) {
                             ? `https://${domain.hostname}`
                             : `${domain.hostname}:${domain.public_port}`}
                     </span>
-                    <span className="text-zinc-400">
+                    <span className="text-fg-muted">
                         →{' '}
                         {service ? (
-                            <Link href={`/services/${service.uuid}`} className="text-emerald-400 hover:underline">
+                            <Link href={`/services/${service.uuid}`} className="text-accent hover:underline">
                                 {service.name}
                             </Link>
                         ) : (
@@ -217,9 +217,9 @@ function Hosts({ routes }: { routes: Route[] }) {
                         )}
                         :{domain.port}
                     </span>
-                    <span className="text-xs text-zinc-500">{reachLabel[domain.scope]}</span>
+                    <span className="text-xs text-fg-subtle">{reachLabel[domain.scope]}</span>
                     <button
-                        className="ml-auto text-xs text-red-300 hover:underline"
+                        className="ml-auto text-xs text-danger hover:underline"
                         onClick={() =>
                             window.confirm(`Remove ${domain.hostname}?`) &&
                             router.delete(`/service-domains/${domain.uuid}`, {
@@ -241,7 +241,7 @@ function LanAddress({ proxy }: { proxy: Proxy }) {
             action={`/proxies/${proxy.uuid}`}
             method="put"
             options={{ preserveScroll: true }}
-            className="grid gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-[1fr_auto] sm:items-end"
+            className="grid gap-2 border-t border-line pt-3 sm:grid-cols-[1fr_auto] sm:items-end"
         >
             {({ errors, processing }) => (
                 <>
@@ -274,7 +274,7 @@ function OutsideRoute({ proxy }: { proxy: Proxy }) {
             resetOnSuccess
             onSuccess={() => setHostname('')}
             options={{ preserveScroll: true }}
-            className="grid gap-2 border-t border-zinc-800 pt-3 sm:grid-cols-6 sm:items-end"
+            className="grid gap-2 border-t border-line pt-3 sm:grid-cols-6 sm:items-end"
         >
             {({ errors, processing }) => (
                 <>
@@ -291,7 +291,7 @@ function OutsideRoute({ proxy }: { proxy: Proxy }) {
                         />
                         {errors.hostname && <p className="error">{errors.hostname}</p>}
                     </label>
-                    <div className="pb-2 text-sm text-zinc-400">{reach ? reachLabel[reach] : ''}</div>
+                    <div className="pb-2 text-sm text-fg-muted">{reach ? reachLabel[reach] : ''}</div>
                     <label>
                         <span className="label">Type</span>
                         <select
@@ -341,7 +341,7 @@ function OutsideRoute({ proxy }: { proxy: Proxy }) {
                         </button>
                     </div>
                     {errors.proxy && <p className="error sm:col-span-6">{errors.proxy}</p>}
-                    <p className="text-xs text-zinc-500 sm:col-span-6">
+                    <p className="text-xs text-fg-subtle sm:col-span-6">
                         For things already running that the hub didn&apos;t deploy, such as a Docker container or a
                         system service. 127.0.0.1 is this proxy&apos;s machine. A web interface still on port 80 or 443
                         must move first (Mailcow: HTTP_BIND and HTTPS_BIND=127.0.0.1, HTTP_PORT=8080, HTTPS_PORT=8443).

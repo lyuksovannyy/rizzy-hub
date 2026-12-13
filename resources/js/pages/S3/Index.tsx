@@ -5,7 +5,7 @@ import Field from '@/components/Field';
 import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination, Server } from '@/types';
 
-const dot: Record<string, string> = { ok: 'bg-emerald-500', failed: 'bg-red-500' };
+const dot: Record<string, string> = { ok: 'bg-success', failed: 'bg-danger' };
 
 export default function S3Index({
     destinations,
@@ -31,27 +31,27 @@ export default function S3Index({
                 <div className="space-y-3">
                     <div>
                         <h1 className="text-xl font-semibold">S3 destinations</h1>
-                        <p className="text-sm text-zinc-500">
+                        <p className="text-sm text-fg-subtle">
                             Backups go to every destination, top of the list first. Without one, backups stay off.
                         </p>
                     </div>
                     {destinations.length === 0 && (
-                        <p className="card text-sm text-zinc-500">
+                        <p className="card text-sm text-fg-subtle">
                             No destinations yet. Add an S3-compatible bucket, or install one on a server.
                         </p>
                     )}
                     {destinations.length === 1 && (
-                        <p className="text-sm text-amber-300">
+                        <p className="text-sm text-warning">
                             One destination is one copy. Add a second one on another machine for a real backup.
                         </p>
                     )}
                     {destinations.map((d, index) => (
                         <div key={d.uuid} className="card space-y-2">
                             <div className="flex items-center gap-3">
-                                <span className="w-5 text-center text-xs text-zinc-500">{index + 1}</span>
-                                <span className={`h-2 w-2 rounded-full ${dot[d.status] ?? 'bg-amber-500'}`} />
+                                <span className="w-5 text-center text-xs text-fg-subtle">{index + 1}</span>
+                                <span className={`h-2 w-2 rounded-full ${dot[d.status] ?? 'bg-warning'}`} />
                                 <span className="font-medium">{d.name}</span>
-                                <span className="truncate text-sm text-zinc-500">
+                                <span className="truncate text-sm text-fg-subtle">
                                     {d.endpoint}/{d.bucket}
                                 </span>
                                 <div className="ml-auto flex gap-1">
@@ -90,9 +90,9 @@ export default function S3Index({
                                 </div>
                             </div>
                             {d.status === 'failed' && d.status_detail && (
-                                <p className="pl-8 text-xs text-red-300">{d.status_detail}</p>
+                                <p className="pl-8 text-xs text-danger">{d.status_detail}</p>
                             )}
-                            {warnings[d.uuid] && <p className="pl-8 text-xs text-amber-300">⚠ {warnings[d.uuid]}</p>}
+                            {warnings[d.uuid] && <p className="pl-8 text-xs text-warning">⚠ {warnings[d.uuid]}</p>}
                         </div>
                     ))}
                 </div>
@@ -102,7 +102,7 @@ export default function S3Index({
                         {({ errors, processing }) => (
                             <>
                                 <h2 className="font-medium">Add a destination</h2>
-                                <p className="text-xs text-zinc-500">
+                                <p className="text-xs text-fg-subtle">
                                     Any S3-compatible service: AWS, Backblaze B2, Cloudflare R2, Garage, MinIO. The keys
                                     need write and delete access to the bucket. The secret is stored encrypted.
                                 </p>
@@ -125,7 +125,7 @@ export default function S3Index({
                                     autoComplete="off"
                                     error={errors.secret_key}
                                 />
-                                <label className="flex items-center gap-2 text-sm text-zinc-400">
+                                <label className="flex items-center gap-2 text-sm text-fg-muted">
                                     <input type="checkbox" name="path_style" value="1" defaultChecked />
                                     Path-style URLs (leave on for self-hosted S3)
                                 </label>
@@ -148,8 +148,8 @@ function InstallForm({ servers }: { servers: Server[] }) {
 
     if (servers.length === 0) {
         return (
-            <div className="card space-y-2 text-sm text-zinc-500">
-                <h2 className="font-medium text-zinc-200">Install S3 on a server</h2>
+            <div className="card space-y-2 text-sm text-fg-subtle">
+                <h2 className="font-medium text-fg">Install S3 on a server</h2>
                 <p>
                     <Link href="/servers" className="underline">
                         Add a server
@@ -165,7 +165,7 @@ function InstallForm({ servers }: { servers: Server[] }) {
             {({ errors, processing }) => (
                 <>
                     <h2 className="font-medium">Install S3 on a server</h2>
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-fg-subtle">
                         Runs a single-node Garage as a rootless Podman Quadlet for the server&apos;s SSH user, creates
                         the bucket and keys, and adds it here. It listens only on the server&apos;s WireGuard address,
                         so the connection test only passes if the hub&apos;s own machine is in the WireGuard network

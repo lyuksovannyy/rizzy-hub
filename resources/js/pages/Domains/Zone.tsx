@@ -124,12 +124,12 @@ export default function DomainsZone(props: Props) {
     return (
         <AppLayout title={zoneName} wide>
             <div className="flex items-center gap-3">
-                <Link href="/domains" className="text-sm text-zinc-400 hover:text-white">
+                <Link href="/domains" className="text-sm text-fg-muted hover:text-fg">
                     ← Domains
                 </Link>
                 <h1 className="text-xl font-semibold">{zoneName}</h1>
-                <span className="text-sm text-zinc-500">{provider.name}</span>
-                {zone && <span className="ml-auto text-xs text-zinc-500">{zone.status}</span>}
+                <span className="text-sm text-fg-subtle">{provider.name}</span>
+                {zone && <span className="ml-auto text-xs text-fg-subtle">{zone.status}</span>}
             </div>
 
             {error && <p className="error">{error}</p>}
@@ -201,7 +201,7 @@ export default function DomainsZone(props: Props) {
                                     Proxied
                                 </label>
                             ) : (
-                                <span className="h-[38px] text-xs leading-[38px] text-zinc-500">DNS only</span>
+                                <span className="h-[38px] text-xs leading-[38px] text-fg-subtle">DNS only</span>
                             )}
                         </div>
                     </div>
@@ -241,8 +241,8 @@ export default function DomainsZone(props: Props) {
             {zone && (
                 <div className="card overflow-x-auto p-0">
                     <table className="w-full text-sm">
-                        <thead className="text-left text-xs text-zinc-500 uppercase">
-                            <tr className="border-b border-zinc-800">
+                        <thead className="text-left text-xs text-fg-subtle uppercase">
+                            <tr className="border-b border-line">
                                 <th className="px-4 py-2">Type</th>
                                 <th className="px-4 py-2">Name</th>
                                 <th className="px-4 py-2">Content</th>
@@ -251,10 +251,10 @@ export default function DomainsZone(props: Props) {
                                 <th className="px-4 py-2" />
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-zinc-800">
+                        <tbody className="divide-y divide-line">
                             {records.length === 0 && (
                                 <tr>
-                                    <td colSpan={6} className="px-4 py-3 text-zinc-500">
+                                    <td colSpan={6} className="px-4 py-3 text-fg-subtle">
                                         No records yet.
                                     </td>
                                 </tr>
@@ -264,10 +264,10 @@ export default function DomainsZone(props: Props) {
                                 const editable = !owner && editable_types.includes(record.type);
 
                                 return (
-                                    <tr key={record.id} className={editing === record.id ? 'bg-zinc-800/50' : ''}>
+                                    <tr key={record.id} className={editing === record.id ? 'bg-surface-2/50' : ''}>
                                         <td className="px-4 py-2 font-mono text-xs">{record.type}</td>
                                         <td className="px-4 py-2">{relative(record.name, zoneName)}</td>
-                                        <td className="max-w-md truncate px-4 py-2 font-mono text-xs text-zinc-300">
+                                        <td className="max-w-md truncate px-4 py-2 font-mono text-xs text-fg">
                                             {record.type === 'MX' && record.priority !== null && `${record.priority} `}
                                             {record.type === 'SRV' &&
                                                 record.data?.priority !== undefined &&
@@ -282,26 +282,26 @@ export default function DomainsZone(props: Props) {
                                                     className={`rounded-full px-2 py-0.5 text-xs ${
                                                         record.proxied
                                                             ? 'bg-orange-500/20 text-orange-300'
-                                                            : 'bg-zinc-800 text-zinc-400'
+                                                            : 'bg-surface-2 text-fg-muted'
                                                     }`}
                                                 >
                                                     {record.proxied ? 'Proxied' : 'DNS only'}
                                                 </button>
                                             ) : (
-                                                <span className="text-xs text-zinc-600">DNS only</span>
+                                                <span className="text-xs text-fg-subtle">DNS only</span>
                                             )}
                                         </td>
-                                        <td className="px-4 py-2 text-xs text-zinc-400">
+                                        <td className="px-4 py-2 text-xs text-fg-muted">
                                             {ttls.find(([value]) => value === record.ttl)?.[1] ?? `${record.ttl}s`}
                                         </td>
                                         <td className="px-4 py-2 text-right whitespace-nowrap">
                                             {owner ? (
-                                                <span className="text-xs text-emerald-400">managed by {owner}</span>
+                                                <span className="text-xs text-accent">managed by {owner}</span>
                                             ) : (
                                                 <span className="flex justify-end gap-3 text-xs">
                                                     {editable && (
                                                         <button
-                                                            className="text-zinc-400 hover:text-white"
+                                                            className="text-fg-muted hover:text-fg"
                                                             onClick={() => {
                                                                 setEditing(record.id);
                                                                 setErrors({});
@@ -312,7 +312,7 @@ export default function DomainsZone(props: Props) {
                                                         </button>
                                                     )}
                                                     <button
-                                                        className="text-zinc-500 hover:text-red-400"
+                                                        className="text-fg-subtle hover:text-danger"
                                                         onClick={() => remove(record)}
                                                     >
                                                         Delete
