@@ -26,7 +26,7 @@ interface CatalogApp {
 }
 
 interface ProxyOption {
-    id: number;
+    uuid: string;
     server: string | null;
 }
 
@@ -51,7 +51,7 @@ export default function ProjectShow({
     databases: Database[];
     servers: Server[];
     engines: EngineOption[];
-    git_providers: Pick<GitProvider, 'id' | 'name'>[];
+    git_providers: Pick<GitProvider, 'uuid' | 'name'>[];
     catalog: CatalogApp[];
     proxies: ProxyOption[];
 }) {
@@ -72,7 +72,7 @@ export default function ProjectShow({
                     className="btn-ghost ml-auto"
                     onClick={() =>
                         window.confirm(`Delete the project ${project.name}?`) &&
-                        router.delete(`/projects/${project.id}`)
+                        router.delete(`/projects/${project.uuid}`)
                     }
                 >
                     Delete project
@@ -84,8 +84,8 @@ export default function ProjectShow({
                     {services.length === 0 && <p className="text-sm text-zinc-500">No services yet.</p>}
                     {services.map((service) => (
                         <Link
-                            key={service.id}
-                            href={`/services/${service.id}`}
+                            key={service.uuid}
+                            href={`/services/${service.uuid}`}
                             className="card flex items-center gap-3 hover:border-emerald-700"
                         >
                             <StatusDot status={service.status} />
@@ -101,8 +101,8 @@ export default function ProjectShow({
                     {databases.length === 0 && <p className="text-sm text-zinc-500">No databases yet.</p>}
                     {databases.map((database) => (
                         <Link
-                            key={database.id}
-                            href={`/databases/${database.id}`}
+                            key={database.uuid}
+                            href={`/databases/${database.uuid}`}
                             className="card flex items-center gap-3 hover:border-emerald-700"
                         >
                             <StatusDot status={database.status} />
@@ -119,7 +119,7 @@ export default function ProjectShow({
                 </div>
 
                 <div className="space-y-6">
-                    <Form action={`/projects/${project.id}/installs`} method="post" className="card space-y-3">
+                    <Form action={`/projects/${project.uuid}/installs`} method="post" className="card space-y-3">
                         {({ errors, processing }) => (
                             <>
                                 <h2 className="font-medium">Install an app</h2>
@@ -152,7 +152,7 @@ export default function ProjectShow({
                                     <select name="server" className="input" defaultValue="local">
                                         <option value="local">This machine</option>
                                         {servers.map((server) => (
-                                            <option key={server.id} value={server.id}>
+                                            <option key={server.uuid} value={server.uuid}>
                                                 {server.name} ({server.status})
                                             </option>
                                         ))}
@@ -171,8 +171,8 @@ export default function ProjectShow({
                                             <span className="label">Proxy</span>
                                             <select name="proxy" className="input">
                                                 {proxies.map((proxy) => (
-                                                    <option key={proxy.id} value={proxy.id}>
-                                                        {proxy.server ?? `#${proxy.id}`}
+                                                    <option key={proxy.uuid} value={proxy.uuid}>
+                                                        {proxy.server ?? `#${proxy.uuid}`}
                                                     </option>
                                                 ))}
                                             </select>
@@ -192,7 +192,7 @@ export default function ProjectShow({
                     </Form>
 
                     <Form
-                        action={`/projects/${project.id}/services`}
+                        action={`/projects/${project.uuid}/services`}
                         method="post"
                         className="card space-y-3"
                         resetOnSuccess
@@ -206,7 +206,7 @@ export default function ProjectShow({
                                     <select name="server" className="input" defaultValue="local">
                                         <option value="local">This machine</option>
                                         {servers.map((server) => (
-                                            <option key={server.id} value={server.id}>
+                                            <option key={server.uuid} value={server.uuid}>
                                                 {server.name} ({server.status})
                                             </option>
                                         ))}
@@ -279,7 +279,7 @@ export default function ProjectShow({
                     </Form>
 
                     <Form
-                        action={`/projects/${project.id}/databases`}
+                        action={`/projects/${project.uuid}/databases`}
                         method="post"
                         className="card space-y-3"
                         resetOnSuccess
@@ -318,7 +318,7 @@ export default function ProjectShow({
                                     <select name="server" className="input" defaultValue="local">
                                         <option value="local">This machine</option>
                                         {servers.map((server) => (
-                                            <option key={server.id} value={server.id}>
+                                            <option key={server.uuid} value={server.uuid}>
                                                 {server.name} ({server.status})
                                             </option>
                                         ))}

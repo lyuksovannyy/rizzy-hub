@@ -51,7 +51,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .get()
         .await?
         .into_iter()
-        .map(|p| json!({ "id": p.id, "name": p.name }))
+        .map(|p| json!({ "uuid": p.uuid, "name": p.name }))
         .collect();
     let engines: Vec<_> = Engine::ALL
         .into_iter()
@@ -62,7 +62,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     let mut proxies = Vec::new();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
         let server = Server::find_or_fail(proxy.server_id).await?;
-        proxies.push(json!({ "id": proxy.id, "server": server.name }));
+        proxies.push(json!({ "uuid": proxy.uuid, "server": server.name }));
     }
 
     Ok(inertia::render(

@@ -49,9 +49,9 @@ async fn an_app_installs_on_a_server_bound_to_its_wireguard_address(app: Applica
     })
     .await?;
 
-    app.post(format!("/projects/{}/installs", project.id))
+    app.post(format!("/projects/{}/installs", project.uuid))
         .with_cookies_from(&session)
-        .form([("app", "forgejo".to_owned()), ("server", home.id.to_string())])
+        .form([("app", "forgejo".to_owned()), ("server", home.uuid.to_string())])
         .await
         .assert_redirect();
 
@@ -85,13 +85,13 @@ async fn a_domain_given_at_install_is_routed_and_becomes_the_root_url(app: Appli
     let proxy = create!(Proxy { server: &vps }).await?;
     let project = create!(Project { name: "Lab" }).await?;
 
-    app.post(format!("/projects/{}/installs", project.id))
+    app.post(format!("/projects/{}/installs", project.uuid))
         .with_cookies_from(&session)
         .form([
             ("app", "grafana".to_owned()),
-            ("server", home.id.to_string()),
+            ("server", home.uuid.to_string()),
             ("hostname", "grafana.example.com".to_owned()),
-            ("proxy", proxy.id.to_string()),
+            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect();
@@ -111,12 +111,12 @@ async fn installs_are_refused_where_they_could_not_be_reached(app: Application) 
     let session = unlocked(&app).await?;
     let outside = server("outside", None).await?;
     let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.id);
+    let path = format!("/projects/{}", project.uuid);
 
     app.post(format!("{path}/installs"))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("app", "grafana".to_owned()), ("server", outside.id.to_string())])
+        .form([("app", "grafana".to_owned()), ("server", outside.uuid.to_string())])
         .await
         .assert_redirect_back_with_errors(&["server"]);
     app.post(format!("{path}/installs"))
@@ -151,7 +151,7 @@ async fn on_the_hubs_own_machine_an_app_serves_the_lan_at_the_hubs_address(app: 
     .await?;
     let project = create!(Project { name: "Lab" }).await?;
 
-    app.post(format!("/projects/{}/installs", project.id))
+    app.post(format!("/projects/{}/installs", project.uuid))
         .with_cookies_from(&session)
         .form([("app", "grafana"), ("server", "local")])
         .await

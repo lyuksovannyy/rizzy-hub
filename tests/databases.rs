@@ -77,7 +77,7 @@ async fn a_new_database_gets_generated_credentials_and_starts_deploying(app: App
     let session = unlocked(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
 
-    app.post(format!("/projects/{}/databases", project.id))
+    app.post(format!("/projects/{}/databases", project.uuid))
         .with_cookies_from(&session)
         .form([
             ("name", "main"),
@@ -96,7 +96,7 @@ async fn a_new_database_gets_generated_credentials_and_starts_deploying(app: App
     assert_ne!(database.password.as_deref(), database.root_password.as_deref());
     assert!(database.container.starts_with("main-db-"));
 
-    app.get(format!("/databases/{}", database.id))
+    app.get(format!("/databases/{}", database.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok();
@@ -108,7 +108,7 @@ async fn a_new_database_gets_generated_credentials_and_starts_deploying(app: App
 async fn bad_names_engines_and_versions_are_refused(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.id);
+    let path = format!("/projects/{}", project.uuid);
 
     for (field, form) in [
         (
@@ -238,7 +238,7 @@ async fn a_database_in_a_compose_file_can_be_adopted_without_changing_it(app: Ap
     let session = unlocked(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
     let service = service(&project, None).await?;
-    let path = format!("/services/{}", service.id);
+    let path = format!("/services/{}", service.uuid);
 
     app.get(&path).with_cookies_from(&session).await.assert_ok();
 
@@ -264,7 +264,7 @@ async fn a_database_in_a_compose_file_can_be_adopted_without_changing_it(app: Ap
     assert!(!adopted.is_managed());
     assert_eq!(Service::find_or_fail(service.id).await?.compose, COMPOSE);
 
-    app.delete(format!("/databases/{}", adopted.id))
+    app.delete(format!("/databases/{}", adopted.uuid))
         .with_cookies_from(&session)
         .await
         .assert_redirect();
@@ -279,9 +279,9 @@ async fn a_project_with_a_database_is_not_deleted(app: Application) -> laravel::
     let project = create!(Project { name: "Lab" }).await?;
     database(&project, None, 0).await?;
 
-    app.delete(format!("/projects/{}", project.id))
+    app.delete(format!("/projects/{}", project.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/projects/{}", project.id))
+        .from(&format!("/projects/{}", project.uuid))
         .await
         .assert_redirect();
 
@@ -301,7 +301,7 @@ async fn an_operation_cut_off_by_a_restart_stops_blocking_the_database(app: Appl
     })
     .await?;
 
-    app.get(format!("/databases/{}", database.id))
+    app.get(format!("/databases/{}", database.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok();

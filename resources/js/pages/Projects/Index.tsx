@@ -17,14 +17,14 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                     )}
                     {projects.map((project) => (
                         <Link
-                            key={project.id}
-                            href={`/projects/${project.id}`}
+                            key={project.uuid}
+                            href={`/projects/${project.uuid}`}
                             className="card flex items-center gap-3 hover:border-emerald-700"
                         >
                             <span className="font-medium">{project.name}</span>
                             <span className="flex gap-1">
                                 {project.services?.map((service) => (
-                                    <StatusDot key={service.id} status={service.status} />
+                                    <StatusDot key={service.uuid} status={service.status} />
                                 ))}
                             </span>
                             <span className="ml-auto text-xs text-zinc-500">

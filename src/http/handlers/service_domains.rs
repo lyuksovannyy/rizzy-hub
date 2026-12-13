@@ -25,8 +25,8 @@ pub struct NewDomain {
     /// Raw services only; defaults to `port`.
     #[validate(min_value(1), max_value(65535))]
     pub public_port: Option<i64>,
-    #[validate(required)]
-    pub proxy: u64,
+    #[validate(required, max_length(36))]
+    pub proxy: String,
     #[validate(max_length(32), regex("^[a-z0-9][a-z0-9-]*$"))]
     pub srv_service: Option<String>,
     #[serde(default)]
@@ -37,7 +37,7 @@ pub struct NewDomain {
 /// records when a connected zone holds them; LAN and WireGuard-only names are answered by the
 /// proxies' own DNS servers.
 pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDomain>) -> laravel::Result<Redirect> {
-    let Some(proxy) = Proxy::find(form.proxy).await? else {
+    let Some(proxy) = Proxy::by_uuid(&form.proxy).await? else {
         invalid!(proxy => "Pick a proxy.");
     };
     let scope = form.scope.as_deref().and_then(Scope::parse).unwrap_or(Scope::Public);

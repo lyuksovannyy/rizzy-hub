@@ -60,7 +60,7 @@ export default function DatabaseShow({
     return (
         <AppLayout title={database.name}>
             <div className="flex flex-wrap items-center gap-3">
-                <Link href={`/projects/${project.id}`} className="text-sm text-zinc-400 hover:text-white">
+                <Link href={`/projects/${project.uuid}`} className="text-sm text-zinc-400 hover:text-white">
                     ← {project.name}
                 </Link>
                 <StatusDot status={database.status} />
@@ -77,13 +77,13 @@ export default function DatabaseShow({
                             className="btn"
                             disabled={busy}
                             onClick={() =>
-                                router.post(`/databases/${database.id}/deployments`, {}, { preserveScroll: true })
+                                router.post(`/databases/${database.uuid}/deployments`, {}, { preserveScroll: true })
                             }
                         >
                             {database.status === 'new' ? 'Deploy' : 'Redeploy'}
                         </button>
                     )}
-                    <a className="btn-ghost" href={`/databases/${database.id}/dump`}>
+                    <a className="btn-ghost" href={`/databases/${database.uuid}/dump`}>
                         Download dump
                     </a>
                 </div>
@@ -92,7 +92,7 @@ export default function DatabaseShow({
             {service && (
                 <section className="card text-sm text-zinc-400">
                     This database runs as <span className="font-mono">{database.container}</span> in the Compose file of{' '}
-                    <Link href={`/services/${service.id}`} className="text-emerald-400 hover:underline">
+                    <Link href={`/services/${service.uuid}`} className="text-emerald-400 hover:underline">
                         {service.name}
                     </Link>
                     . The hub only dumps it, using the credentials from that container&apos;s environment; deploying and
@@ -161,7 +161,7 @@ export default function DatabaseShow({
                             className="btn ml-auto"
                             disabled={busy || backingUp || destinations === 0 || database.status !== 'running'}
                             onClick={() =>
-                                router.post(`/databases/${database.id}/backups`, {}, { preserveScroll: true })
+                                router.post(`/databases/${database.uuid}/backups`, {}, { preserveScroll: true })
                             }
                         >
                             Back up now
@@ -175,7 +175,7 @@ export default function DatabaseShow({
                 {service ? (
                     <p className="text-sm text-zinc-400">
                         This one is dumped with every backup of{' '}
-                        <Link href={`/services/${service.id}`} className="text-emerald-400 hover:underline">
+                        <Link href={`/services/${service.uuid}`} className="text-emerald-400 hover:underline">
                             {service.name}
                         </Link>
                         , next to its volume, and restored with that service.
@@ -192,7 +192,7 @@ export default function DatabaseShow({
                             </p>
                         )}
                         <BackupScheduleForm
-                            action={`/databases/${database.id}/backup-schedule`}
+                            action={`/databases/${database.uuid}/backup-schedule`}
                             schedule={database.backup_schedule}
                             keep={database.backup_keep}
                             hour={database.backup_hour}
@@ -215,7 +215,7 @@ export default function DatabaseShow({
                                             )
                                         )
                                             router.post(
-                                                `/database-backups/${backup.id}/restores`,
+                                                `/database-backups/${backup.uuid}/restores`,
                                                 {},
                                                 { preserveScroll: true },
                                             );
@@ -230,7 +230,7 @@ export default function DatabaseShow({
             </section>
 
             <Form
-                action={`/databases/${database.id}`}
+                action={`/databases/${database.uuid}`}
                 method="delete"
                 className="card space-y-3 border-red-900/60"
                 onBefore={() => window.confirm(`Remove ${database.name}?`)}

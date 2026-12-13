@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use hub_ops::{Preflight, SshTarget};
 use laravel::model::model;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::config::hub::Hub;
@@ -12,9 +13,11 @@ use crate::config::hub::Hub;
 /// `host` is the machine's real address and is used only to reach it over SSH and, for the
 /// gateway, as the WireGuard endpoint. Everything else addresses the server by `wg_address`,
 /// which stays the same when the machine behind it is replaced...
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct Server {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub name: String,
     pub host: String,
     #[default]
@@ -63,11 +66,9 @@ impl Server {
             .await
     }
 
-    /// The `server_id` to store for a chosen server ID: the hub's own machine counts as local.
-    pub async fn placement(id: u64) -> laravel::Result<Option<u64>> {
-        Ok(Some(Self::find_or_fail(id).await?)
-            .filter(|server| !server.local)
-            .map(|server| server.id))
+    /// The `server_id` to store when this server is picked: the hub's own machine counts as local.
+    pub fn placement(&self) -> Option<u64> {
+        (!self.local).then_some(self.id)
     }
 
     pub fn key_path(hub: &Hub, id: u64) -> PathBuf {
@@ -112,3 +113,5 @@ impl Server {
             .and_then(|json| serde_json::from_str(json).ok())
     }
 }
+
+crate::models::public_id!(Server);

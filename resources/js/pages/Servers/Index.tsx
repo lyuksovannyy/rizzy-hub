@@ -49,8 +49,8 @@ export default function ServersIndex({
                     {servers.length === 0 && <p className="text-sm text-zinc-500">No remote servers yet.</p>}
                     {servers.map((server) => (
                         <Link
-                            key={server.id}
-                            href={`/servers/${server.id}`}
+                            key={server.uuid}
+                            href={`/servers/${server.uuid}`}
                             className="card flex items-center gap-3 hover:border-emerald-700"
                         >
                             <span

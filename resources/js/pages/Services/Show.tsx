@@ -21,7 +21,7 @@ import type {
 interface DetectedDatabase {
     service: string;
     engine: string;
-    database_id: number | null;
+    database: string | null;
 }
 
 interface StackInfo {
@@ -32,7 +32,7 @@ interface StackInfo {
 
 interface DomainRow {
     domain: {
-        id: number;
+        uuid: string;
         hostname: string;
         protocol: 'http' | 'tcp' | 'udp';
         scope: Scope;
@@ -47,7 +47,7 @@ interface DomainRow {
 }
 
 interface ProxyChoice {
-    id: number;
+    uuid: string;
     server: string;
     address: string | null;
     lan_address: string | null;
@@ -123,7 +123,7 @@ export default function ServiceShow({
     return (
         <AppLayout title={service.name}>
             <div className="flex flex-wrap items-center gap-3">
-                <Link href={`/projects/${project.id}`} className="text-sm text-zinc-400 hover:text-white">
+                <Link href={`/projects/${project.uuid}`} className="text-sm text-zinc-400 hover:text-white">
                     ← {project.name}
                 </Link>
                 <StatusDot status={service.status} />
@@ -134,14 +134,14 @@ export default function ServiceShow({
                     <button
                         className="btn"
                         disabled={active}
-                        onClick={() => post(`/services/${service.id}/deployments`)}
+                        onClick={() => post(`/services/${service.uuid}/deployments`)}
                     >
                         {service.status === 'new' ? 'Deploy' : 'Redeploy'}
                     </button>
                     <button
                         className="btn-ghost"
                         disabled={active}
-                        onClick={() => post(`/services/${service.id}/stops`)}
+                        onClick={() => post(`/services/${service.uuid}/stops`)}
                     >
                         Stop
                     </button>
@@ -196,6 +196,7 @@ export default function ServiceShow({
                 backups={backups}
                 destinations={destinations}
                 timezone={timezone}
+                server={server}
                 servers={servers}
                 hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
                 active={active}
@@ -226,9 +227,9 @@ export default function ServiceShow({
                         <div key={found.service} className="flex flex-wrap items-center gap-3 text-sm">
                             <span className="font-mono">{found.service}</span>
                             <span className="text-zinc-500">{found.engine}</span>
-                            {found.database_id ? (
+                            {found.database ? (
                                 <Link
-                                    href={`/databases/${found.database_id}`}
+                                    href={`/databases/${found.database}`}
                                     className="ml-auto text-xs text-emerald-400 hover:underline"
                                 >
                                     Managed: dumps and backups
@@ -238,7 +239,7 @@ export default function ServiceShow({
                                     className="btn-ghost ml-auto text-xs"
                                     onClick={() =>
                                         router.post(
-                                            `/services/${service.id}/databases`,
+                                            `/services/${service.uuid}/databases`,
                                             { name: found.service },
                                             { preserveScroll: true },
                                         )
@@ -259,7 +260,7 @@ export default function ServiceShow({
             <Source service={service} git={git} providers={git_providers} />
 
             <Form
-                action={`/services/${service.id}`}
+                action={`/services/${service.uuid}`}
                 method="put"
                 className="card space-y-3"
                 options={{ preserveScroll: true }}
@@ -319,7 +320,7 @@ export default function ServiceShow({
             </Form>
 
             <Form
-                action={`/services/${service.id}`}
+                action={`/services/${service.uuid}`}
                 method="delete"
                 className="card space-y-3 border-red-900/60"
                 onBefore={() => window.confirm(`Remove ${service.name}?`)}
@@ -385,7 +386,7 @@ function Source({
                             className="btn-ghost"
                             onClick={() =>
                                 window.confirm('Stop deploying from Git? The current Compose file stays.') &&
-                                router.delete(`/services/${service.id}/git-source`, { preserveScroll: true })
+                                router.delete(`/services/${service.uuid}/git-source`, { preserveScroll: true })
                             }
                         >
                             Detach
@@ -396,7 +397,7 @@ function Source({
 
             {editing && (
                 <Form
-                    action={`/services/${service.id}/git-source`}
+                    action={`/services/${service.uuid}/git-source`}
                     method="put"
                     className="space-y-3"
                     options={{ preserveScroll: true }}
@@ -410,7 +411,7 @@ function Source({
                                 initial={
                                     git
                                         ? {
-                                              provider: git.provider?.id,
+                                              provider: git.provider?.uuid,
                                               repository: git.repository,
                                               branch: git.branch,
                                               compose_path: git.compose_path,
@@ -466,6 +467,7 @@ function Backups({
     backups,
     destinations,
     timezone,
+    server,
     servers,
     hasVolumes,
     active,
@@ -474,6 +476,7 @@ function Backups({
     backups: Backup[];
     destinations: number;
     timezone: string;
+    server: Server | null;
     servers: Server[];
     hasVolumes: boolean;
     active: boolean;
@@ -489,7 +492,7 @@ function Backups({
                     className="btn ml-auto"
                     disabled={active || blocked !== null}
                     title={blocked ?? undefined}
-                    onClick={() => router.post(`/services/${service.id}/backups`, {}, { preserveScroll: true })}
+                    onClick={() => router.post(`/services/${service.uuid}/backups`, {}, { preserveScroll: true })}
                 >
                     Back up now
                 </button>
@@ -510,7 +513,7 @@ function Backups({
             )}
 
             <BackupScheduleForm
-                action={`/services/${service.id}/backup-schedule`}
+                action={`/services/${service.uuid}/backup-schedule`}
                 schedule={service.backup_schedule}
                 keep={service.backup_keep}
                 hour={service.backup_hour}
@@ -522,7 +525,7 @@ function Backups({
 
             {backups.length === 0 && <p className="text-sm text-zinc-500">No backups yet.</p>}
             {backups.map((backup) => (
-                <details key={backup.id} className="border-t border-zinc-800 pt-2 text-sm">
+                <details key={backup.uuid} className="border-t border-zinc-800 pt-2 text-sm">
                     <summary className="flex cursor-pointer flex-wrap items-center gap-3">
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
                         <span className="text-zinc-300">{backup.created_at}</span>
@@ -546,7 +549,7 @@ function Backups({
                         </p>
                         {backup.status === 'succeeded' && (
                             <Form
-                                action={`/backups/${backup.id}/restores`}
+                                action={`/backups/${backup.uuid}/restores`}
                                 method="post"
                                 className="flex flex-wrap items-end gap-2"
                                 options={{ preserveScroll: true }}
@@ -561,11 +564,11 @@ function Backups({
                                         <select
                                             name="server"
                                             className="input w-auto"
-                                            defaultValue={service.server_id?.toString() ?? 'local'}
+                                            defaultValue={server?.uuid ?? 'local'}
                                         >
                                             <option value="local">This machine</option>
                                             {servers.map((s) => (
-                                                <option key={s.id} value={s.id}>
+                                                <option key={s.uuid} value={s.uuid}>
                                                     {s.name}
                                                 </option>
                                             ))}
@@ -606,7 +609,7 @@ function Domains({
             <h2 className="font-medium">Domains</h2>
             {domains.length === 0 && <p className="text-sm text-zinc-500">No domains yet.</p>}
             {domains.map(({ domain, server, proxy_status, records }) => (
-                <div key={domain.id} className="flex flex-wrap items-center gap-3 text-sm">
+                <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
                     <StatusDot status={proxy_status} />
                     {domain.protocol !== 'http' ? (
                         <span className="font-mono">
@@ -637,7 +640,7 @@ function Domains({
                         className="ml-auto text-xs text-red-300 hover:underline"
                         onClick={() =>
                             window.confirm(`Remove ${domain.hostname}?`) &&
-                            router.delete(`/service-domains/${domain.id}`, { preserveScroll: true })
+                            router.delete(`/service-domains/${domain.uuid}`, { preserveScroll: true })
                         }
                     >
                         Remove
@@ -651,7 +654,7 @@ function Domains({
                 </p>
             ) : (
                 <Form
-                    action={`/services/${service.id}/domains`}
+                    action={`/services/${service.uuid}/domains`}
                     method="post"
                     resetOnSuccess
                     options={{ preserveScroll: true }}
@@ -713,7 +716,7 @@ function Domains({
                                 <span className="label">Proxy</span>
                                 <select name="proxy" className="input">
                                     {proxies.map((proxy) => (
-                                        <option key={proxy.id} value={proxy.id}>
+                                        <option key={proxy.uuid} value={proxy.uuid}>
                                             {proxy.server}
                                             {scope === 'lan'
                                                 ? ` (${proxy.lan_address ?? 'no LAN address'})`

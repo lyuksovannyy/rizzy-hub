@@ -3,6 +3,7 @@ use std::path::Path;
 use hub_ops::{Engine, ManagedDatabase, Podman, Target};
 use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::config::hub::Hub;
@@ -11,9 +12,11 @@ use crate::models::{Project, Server};
 /// A database in a project. Either the hub runs it (a managed database, `service_id` is
 /// null), or it is a container of a service's Compose file the hub was told to look after.
 /// Both can be dumped the same way, which is what backups use.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct Database {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub project_id: u64,
     pub server_id: Option<u64>,
     pub service_id: Option<u64>,
@@ -180,3 +183,5 @@ impl Database {
             .map_err(|error| laravel::Error::msg(error.to_string()))
     }
 }
+
+crate::models::public_id!(Database);

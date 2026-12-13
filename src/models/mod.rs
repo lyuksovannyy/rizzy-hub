@@ -33,3 +33,30 @@ pub use server::Server;
 pub use service::{Service, parse_env};
 pub use service_domain::ServiceDomain;
 pub use user::{User, UserFactory};
+
+/// Gives a model routed by `uuid` a fresh one on create. Pages and URLs only ever see the
+/// `uuid`; the numeric `id` stays for keys and joins.
+macro_rules! public_id {
+    ($model:ident) => {
+        impl $model {
+            /// The row a form or query string names by its `uuid`, if any.
+            pub async fn by_uuid(value: &str) -> laravel::Result<Option<Self>> {
+                let Ok(uuid) = value.parse::<laravel::str::Uuid>() else {
+                    return Ok(None);
+                };
+                Self::query().filter(Self::uuid.eq(uuid)).first().await
+            }
+        }
+
+        impl laravel::model::Hooks for $model {
+            async fn creating(draft: &mut laravel::model::Draft<Self>) -> laravel::Result<()> {
+                if draft.get($model::uuid).is_none() {
+                    draft.set($model::uuid, laravel::str::uuid7());
+                }
+
+                Ok(())
+            }
+        }
+    };
+}
+pub(crate) use public_id;

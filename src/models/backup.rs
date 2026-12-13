@@ -1,12 +1,15 @@
 use laravel::model::{BelongsTo, HasMany, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::{Database, S3Destination, Service};
 
 /// One archive of every volume a service owns, kept under `prefix` on each destination.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct Backup {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub service_id: u64,
     /// `schedule` or `manual`.
     #[default]
@@ -92,9 +95,11 @@ pub struct BackupCopy {
 }
 
 /// A dump of a managed database, stored under `key` on every destination that took it.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct DatabaseBackup {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub database_id: u64,
     #[default]
     pub trigger: String,
@@ -165,3 +170,7 @@ pub struct HubBackup {
     #[belongs_to]
     pub recovery_key: BelongsTo<RecoveryKey>,
 }
+
+crate::models::public_id!(Backup);
+
+crate::models::public_id!(DatabaseBackup);

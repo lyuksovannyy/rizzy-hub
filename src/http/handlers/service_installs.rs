@@ -17,12 +17,12 @@ use crate::support::proxies::{self, Attachment};
 pub struct NewInstall {
     #[validate(required, max_length(40))]
     pub app: String,
-    /// `local`, or a server's ID.
-    #[validate(required, max_length(20))]
+    /// `local`, or a server's UUID.
+    #[validate(required, max_length(36))]
     pub server: String,
     #[validate(max_length(253))]
     pub hostname: Option<String>,
-    pub proxy: Option<u64>,
+    pub proxy: Option<String>,
 }
 
 /// Installs a catalog app into the project as an ordinary service: its Compose file with fresh
@@ -33,8 +33,8 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
     };
     let server_id = match form.server.as_str() {
         "local" => None,
-        id => match id.parse::<u64>().ok() {
-            Some(id) => Server::placement(id).await?,
+        value => match Server::by_uuid(value).await? {
+            Some(server) => server.placement(),
             None => invalid!(server => "Pick a server."),
         },
     };
@@ -46,10 +46,10 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
     if hostname.is_some_and(|h| !hub_ops::proxy::is_valid_hostname(h)) {
         invalid!(hostname => "Use a full hostname such as grafana.example.com.");
     }
-    let proxy = match (hostname, form.proxy) {
+    let proxy = match (hostname, form.proxy.as_deref()) {
         (None, _) => None,
         (Some(_), None) => invalid!(proxy => "Pick the proxy that serves the domain."),
-        (Some(_), Some(id)) => match Proxy::find(id).await? {
+        (Some(_), Some(uuid)) => match Proxy::by_uuid(uuid).await? {
             Some(proxy) => Some(proxy),
             None => invalid!(proxy => "Pick a proxy."),
         },

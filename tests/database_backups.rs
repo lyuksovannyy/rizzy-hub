@@ -118,7 +118,7 @@ async fn the_database_page_takes_a_schedule_and_lists_backups(app: Application) 
     let session = unlocked(&app).await?;
     let main = database("main", "running", None).await?;
     finished(&main, "succeeded").await?;
-    let path = format!("/databases/{}", main.id);
+    let path = format!("/databases/{}", main.uuid);
 
     app.put(format!("{path}/backup-schedule"))
         .with_cookies_from(&session)
@@ -149,9 +149,9 @@ async fn backing_up_needs_a_destination_and_a_managed_database(app: Application)
     let session = unlocked(&app).await?;
     let main = database("main", "running", None).await?;
 
-    app.post(format!("/databases/{}/backups", main.id))
+    app.post(format!("/databases/{}/backups", main.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/databases/{}", main.id))
+        .from(&format!("/databases/{}", main.uuid))
         .await
         .assert_redirect();
 
@@ -166,9 +166,9 @@ async fn an_unfinished_dump_is_not_restored(app: Application) -> laravel::Result
     let main = database("main", "running", None).await?;
     let backup = finished(&main, "failed").await?;
 
-    app.post(format!("/database-backups/{}/restores", backup.id))
+    app.post(format!("/database-backups/{}/restores", backup.uuid))
         .with_cookies_from(&session)
-        .from(&format!("/databases/{}", main.id))
+        .from(&format!("/databases/{}", main.uuid))
         .await
         .assert_redirect();
 
@@ -199,7 +199,7 @@ async fn a_replaced_server_offers_to_restore_its_databases_too(app: Application)
     .await?;
     finished(&main, "succeeded").await?;
 
-    app.get(format!("/servers/{}", server.id))
+    app.get(format!("/servers/{}", server.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok()

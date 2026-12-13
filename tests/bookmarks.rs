@@ -33,7 +33,7 @@ async fn nobody_deletes_another_accounts_bookmark(app: Application) -> laravel::
     })
     .await?;
 
-    app.delete(format!("/bookmarks/{}", bookmark.id))
+    app.delete(format!("/bookmarks/{}", bookmark.uuid))
         .acting_as(&other)
         .await
         .assert_not_found();

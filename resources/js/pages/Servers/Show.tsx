@@ -7,7 +7,7 @@ import AppLayout from '@/layouts/AppLayout';
 import type { CheckStatus, Preflight, Server } from '@/types';
 
 interface ServerProxy {
-    id: number;
+    uuid: string;
     acme_email: string | null;
     lan_address: string | null;
     dns: boolean;
@@ -18,7 +18,7 @@ interface ServerProxy {
 }
 
 interface OutsideRoute {
-    id: number;
+    uuid: string;
     hostname: string;
     protocol: 'http' | 'tcp' | 'udp';
     scope: 'public' | 'lan';
@@ -113,12 +113,16 @@ export default function ServerShow({
                         <button
                             className="btn-ghost"
                             disabled={busy}
-                            onClick={() => run(`/servers/${server.id}/checks`)}
+                            onClick={() => run(`/servers/${server.uuid}/checks`)}
                         >
                             {busy ? 'Working…' : 'Check server'}
                         </button>
                         {needsSetup && (
-                            <button className="btn" disabled={busy} onClick={() => run(`/servers/${server.id}/setups`)}>
+                            <button
+                                className="btn"
+                                disabled={busy}
+                                onClick={() => run(`/servers/${server.uuid}/setups`)}
+                            >
                                 Set up
                             </button>
                         )}
@@ -161,7 +165,7 @@ export default function ServerShow({
                     <button
                         className="btn ml-auto"
                         disabled={busy || !gateway}
-                        onClick={() => run(`/servers/${server.id}/wireguard`)}
+                        onClick={() => run(`/servers/${server.uuid}/wireguard`)}
                     >
                         {busy ? 'Working…' : 'Connect WireGuard'}
                     </button>
@@ -198,7 +202,7 @@ export default function ServerShow({
                 </details>
 
                 <Form
-                    action={`/servers/${server.id}/gateway`}
+                    action={`/servers/${server.uuid}/gateway`}
                     method="put"
                     className="flex flex-wrap items-end gap-2 border-t border-zinc-800 pt-3"
                 >
@@ -240,7 +244,7 @@ export default function ServerShow({
                                 <button
                                     className="btn-ghost"
                                     disabled={busy}
-                                    onClick={() => run(`/proxies/${proxy.id}/syncs`)}
+                                    onClick={() => run(`/proxies/${proxy.uuid}/syncs`)}
                                 >
                                     Push config
                                 </button>
@@ -248,7 +252,7 @@ export default function ServerShow({
                                     className="btn-danger"
                                     onClick={() =>
                                         window.confirm('Stop and remove the proxy? Certificates stay on the server.') &&
-                                        router.delete(`/proxies/${proxy.id}`, { preserveScroll: true })
+                                        router.delete(`/proxies/${proxy.uuid}`, { preserveScroll: true })
                                     }
                                 >
                                     Remove
@@ -269,7 +273,7 @@ export default function ServerShow({
                     </>
                 ) : (
                     <Form
-                        action={`/servers/${server.id}/proxy`}
+                        action={`/servers/${server.uuid}/proxy`}
                         method="post"
                         options={{ preserveScroll: true }}
                         className="space-y-3"
@@ -307,7 +311,7 @@ export default function ServerShow({
             </section>
 
             <Form
-                action={`/servers/${server.id}`}
+                action={`/servers/${server.uuid}`}
                 method="put"
                 className="card grid gap-2 sm:grid-cols-[1fr_1fr_8rem_6rem_auto] sm:items-end"
             >
@@ -344,7 +348,7 @@ export default function ServerShow({
                             onClick={() =>
                                 window.confirm(
                                     `Restore the newest backup of ${restorable.join(', ')} onto ${server.name}? Their current volumes there are overwritten.`,
-                                ) && run(`/servers/${server.id}/restores`)
+                                ) && run(`/servers/${server.uuid}/restores`)
                             }
                         >
                             Restore all
@@ -358,14 +362,14 @@ export default function ServerShow({
             )}
 
             <div className="flex gap-2">
-                <Link href={`/containers?server=${server.id}`} className="btn-ghost">
+                <Link href={`/containers?server=${server.uuid}`} className="btn-ghost">
                     Containers on {server.name}
                 </Link>
                 <button
                     className="btn-danger ml-auto"
                     onClick={() =>
                         window.confirm(`Remove ${server.name}, its keys and its WireGuard interface?`) &&
-                        router.delete(`/servers/${server.id}`)
+                        router.delete(`/servers/${server.uuid}`)
                     }
                 >
                     Remove server
@@ -380,7 +384,7 @@ function LocalNames({ proxy, wgAddress }: { proxy: ServerProxy; wgAddress: strin
 
     return (
         <Form
-            action={`/proxies/${proxy.id}`}
+            action={`/proxies/${proxy.uuid}`}
             method="put"
             options={{ preserveScroll: true }}
             className="space-y-3 border-t border-zinc-800 pt-3"
@@ -435,7 +439,7 @@ function OutsideRoutes({ proxy, routes }: { proxy: ServerProxy; routes: OutsideR
         <div className="space-y-3 border-t border-zinc-800 pt-3">
             <h3 className="text-sm font-medium">Routes to services outside the hub</h3>
             {routes.map((route) => (
-                <div key={route.id} className="flex flex-wrap items-center gap-3 text-sm">
+                <div key={route.uuid} className="flex flex-wrap items-center gap-3 text-sm">
                     <span className="font-mono">
                         {route.protocol === 'http'
                             ? `https://${route.hostname}`
@@ -450,7 +454,7 @@ function OutsideRoutes({ proxy, routes }: { proxy: ServerProxy; routes: OutsideR
                         className="btn-ghost ml-auto"
                         onClick={() =>
                             window.confirm(`Remove ${route.hostname}?`) &&
-                            router.delete(`/service-domains/${route.id}`, { preserveScroll: true })
+                            router.delete(`/service-domains/${route.uuid}`, { preserveScroll: true })
                         }
                     >
                         Remove
@@ -458,7 +462,7 @@ function OutsideRoutes({ proxy, routes }: { proxy: ServerProxy; routes: OutsideR
                 </div>
             ))}
             <Form
-                action={`/proxies/${proxy.id}/routes`}
+                action={`/proxies/${proxy.uuid}/routes`}
                 method="post"
                 resetOnSuccess
                 options={{ preserveScroll: true }}

@@ -12,6 +12,7 @@ pub mod hub_backups;
 pub mod network;
 pub mod passkeys;
 pub mod proxies;
+pub mod public_ids;
 pub mod s3;
 pub mod startup;
 pub mod targets;

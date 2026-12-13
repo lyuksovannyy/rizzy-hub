@@ -25,7 +25,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .get()
         .await?
         .into_iter()
-        .map(|s| json!({ "id": s.id, "name": s.name, "host": s.host, "status": s.status, "checkedAt": s.checked_at }))
+        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": s.host, "status": s.status, "checkedAt": s.checked_at }))
         .collect();
 
     let (services, services_error) = match Podman::local().containers().await {

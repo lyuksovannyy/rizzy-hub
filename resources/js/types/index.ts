@@ -48,7 +48,7 @@ export interface Preflight {
 }
 
 export interface Server {
-    id: number;
+    uuid: string;
     name: string;
     host: string;
     port: number;
@@ -64,14 +64,14 @@ export interface Server {
 }
 
 export interface Project {
-    id: number;
+    uuid: string;
     name: string;
     created_at: string;
     services?: ProjectService[];
 }
 
 export interface ProjectService {
-    id: number;
+    uuid: string;
     project_id: number;
     server_id: number | null;
     name: string;
@@ -99,7 +99,7 @@ export interface BackupCopy {
 }
 
 export interface Backup {
-    id: number;
+    uuid: string;
     trigger: 'schedule' | 'manual';
     status: 'queued' | 'running' | 'succeeded' | 'failed';
     size: string;
@@ -111,7 +111,7 @@ export interface Backup {
 }
 
 export interface Database {
-    id: number;
+    uuid: string;
     project_id: number;
     server_id: number | null;
     service_id: number | null;
@@ -134,7 +134,8 @@ export interface Database {
 
 /** A dump of a managed database, or a sealed copy of the hub itself. */
 export interface DumpBackup {
-    id: number;
+    /** Set on database dumps, which can be restored from their own URL. */
+    uuid?: string;
     trigger: 'schedule' | 'manual';
     status: 'queued' | 'running' | 'succeeded' | 'failed';
     key: string;
@@ -164,7 +165,7 @@ export interface Volume {
 }
 
 export interface S3Destination {
-    id: number;
+    uuid: string;
     name: string;
     endpoint: string;
     region: string;
@@ -179,7 +180,7 @@ export interface S3Destination {
 }
 
 export interface DnsProvider {
-    id: number;
+    uuid: string;
     name: string;
     kind: string;
 }
@@ -210,7 +211,7 @@ export interface ManagedDnsRecord {
 }
 
 export interface GitProvider {
-    id: number;
+    uuid: string;
     name: string;
     kind: 'github' | 'forgejo';
     base_url: string;
@@ -225,7 +226,7 @@ export interface GitRepository {
 
 /** Where a service's Compose file comes from, when it comes from a repository. */
 export interface GitSource {
-    provider: Pick<GitProvider, 'id' | 'name' | 'kind' | 'base_url'> | null;
+    provider: Pick<GitProvider, 'uuid' | 'name' | 'kind' | 'base_url'> | null;
     repository: string;
     branch: string;
     compose_path: string;
