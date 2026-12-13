@@ -60,6 +60,7 @@ export interface Server {
     wg_public_key: string | null;
     wg_gateway: boolean;
     wg_endpoint: string | null;
+    local: boolean;
 }
 
 export interface Project {

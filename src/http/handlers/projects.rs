@@ -45,7 +45,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .order_by(Database::name.asc())
         .get()
         .await?;
-    let servers = Server::query().order_by(Server::name.asc()).get().await?;
+    let servers = Server::placeable().await?;
     let git_providers: Vec<_> = GitProvider::query()
         .order_by(GitProvider::name.asc())
         .get()

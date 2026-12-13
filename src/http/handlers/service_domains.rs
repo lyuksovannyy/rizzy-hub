@@ -34,7 +34,7 @@ pub struct NewDomain {
 /// DNS zone holds the hostname, the hub creates its records.
 pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDomain>) -> laravel::Result<Redirect> {
     if proxies::upstream(&service).await?.is_none() {
-        invalid!(hostname => "Domains need the service on a server in the WireGuard network. To route to this machine, add it as a server.");
+        invalid!(hostname => "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.");
     }
     let hostname = form.hostname.trim().trim_end_matches('.').to_ascii_lowercase();
     if !ops::is_valid_hostname(&hostname) {

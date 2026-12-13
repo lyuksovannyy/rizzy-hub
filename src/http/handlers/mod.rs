@@ -17,6 +17,7 @@ pub mod git_providers;
 pub mod git_repositories;
 pub mod git_webhooks;
 pub mod home;
+pub mod local_servers;
 pub mod network_syncs;
 pub mod panels;
 pub mod passkey_unlocks;

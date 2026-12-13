@@ -95,7 +95,7 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
             let Ok(server) = id.parse::<u64>() else {
                 invalid!(server => "Pick a server.");
             };
-            Some(Server::find_or_fail(server).await?.id)
+            Server::placement(server).await?
         }
     };
 
@@ -141,7 +141,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
         .await?;
     let backups = backup_list(&service).await?;
     let destinations = S3Destination::by_priority().await?.len();
-    let servers = Server::query().order_by(Server::name.asc()).get().await?;
+    let servers = Server::placeable().await?;
     let env = service.env.as_deref().cloned().unwrap_or_default();
     let links = databases::links(&service).await?;
     let adopted = Database::query()

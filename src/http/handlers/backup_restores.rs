@@ -24,7 +24,7 @@ pub async fn store(hub: Section<Hub>, backup: Backup, Valid(form): Valid<Restore
             let Ok(id) = id.parse::<u64>() else {
                 invalid!(server => "Pick a server.");
             };
-            Some(Server::find_or_fail(id).await?)
+            Some(Server::find_or_fail(id).await?).filter(|server| !server.local)
         }
     };
 

@@ -14,6 +14,28 @@ pub struct HostStats {
     pub disk_available_bytes: u64,
 }
 
+/// How the hub reaches the machine it runs on over SSH: from inside a Podman container the
+/// host is `host.containers.internal`, otherwise plain loopback.
+pub fn ssh_address() -> &'static str {
+    let in_container = ["/run/.containerenv", "/.dockerenv"]
+        .iter()
+        .any(|path| std::path::Path::new(path).exists());
+
+    if in_container {
+        "host.containers.internal"
+    } else {
+        "127.0.0.1"
+    }
+}
+
+pub async fn hostname() -> String {
+    tokio::fs::read_to_string("/proc/sys/kernel/hostname")
+        .await
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
 pub async fn stats() -> HostStats {
     let read = |path: &'static str| async move { tokio::fs::read_to_string(path).await.unwrap_or_default() };
 
