@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::hub::Hub;
 use crate::models::Server;
-use crate::support::unlock;
+use crate::support::unlock::{self, Lease};
 
 #[laravel::query]
 pub struct TerminalSize {
@@ -44,13 +44,13 @@ pub async fn show(
         return Err(laravel::abort(403));
     }
 
-    let ends_in = unlock::seconds_left(&session, &hub).unwrap_or(0);
+    let lease = unlock::lease(&session, &hub).ok_or_else(|| laravel::abort(403))?;
     let ssh = server.ssh(&hub);
     let rows = u16::try_from(size.rows).unwrap_or(24);
     let cols = u16::try_from(size.cols).unwrap_or(80);
 
     Ok(upgrade
-        .on_upgrade(move |socket| relay(socket, ssh, rows, cols, Duration::from_secs(ends_in)))
+        .on_upgrade(move |socket| relay(socket, ssh, rows, cols, lease))
         .into_response())
 }
 
@@ -69,9 +69,9 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
         .is_some_and(|(_, origin_host)| origin_host.trim_end_matches('/') == host)
 }
 
-/// Pumps bytes until either side ends or full access hits its hard cap. Killing the local
-/// `ssh` detaches from tmux; the session keeps running on the server.
-async fn relay(mut socket: WebSocket, ssh: SshTarget, rows: u16, cols: u16, ends_in: Duration) {
+/// Pumps bytes until either side ends or full access ends: Lock now, the idle timeout or the
+/// hard cap. Killing the local `ssh` detaches from tmux; the session keeps running on the server.
+async fn relay(mut socket: WebSocket, ssh: SshTarget, rows: u16, cols: u16, mut lease: Lease) {
     let Terminal { pty, mut child } = match terminal::open(&ssh, rows, cols) {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -81,8 +81,7 @@ async fn relay(mut socket: WebSocket, ssh: SshTarget, rows: u16, cols: u16, ends
     };
     let (mut output, mut input) = pty.into_split();
     let mut buffer = vec![0u8; 16 * 1024];
-    let deadline = tokio::time::sleep(ends_in);
-    tokio::pin!(deadline);
+    let mut expiry = tokio::time::interval(Duration::from_secs(15));
 
     loop {
         tokio::select! {
@@ -96,6 +95,7 @@ async fn relay(mut socket: WebSocket, ssh: SshTarget, rows: u16, cols: u16, ends
             },
             message = socket.recv() => match message {
                 Some(Ok(Message::Binary(bytes))) => {
+                    lease.record_activity();
                     if input.write_all(&bytes).await.is_err() {
                         break;
                     }
@@ -108,7 +108,16 @@ async fn relay(mut socket: WebSocket, ssh: SshTarget, rows: u16, cols: u16, ends
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
-            () = &mut deadline => {
+            _ = lease.locked.changed() => {
+                let _ = socket
+                    .send(Message::Text("\r\nLocked. Unlock again to reconnect.\r\n".into()))
+                    .await;
+                break;
+            }
+            _ = expiry.tick() => {
+                if !lease.is_expired() {
+                    continue;
+                }
                 let _ = socket
                     .send(Message::Text("\r\nFull access ended. Unlock again to reconnect.\r\n".into()))
                     .await;
