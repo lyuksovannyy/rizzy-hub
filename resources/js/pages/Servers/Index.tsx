@@ -6,6 +6,7 @@ import { ServerStatus } from '@/components/StatusDot';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Server } from '@/types';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 export default function ServersIndex({
     servers,
@@ -19,6 +20,7 @@ export default function ServersIndex({
     const [syncing, setSyncing] = useState(false);
     const gateway = servers.find((server) => server.wg_gateway);
     const thisMachine = servers.find((server) => server.local);
+    const page = usePagination(servers, 'servers');
 
     return (
         <AppLayout title="Servers">
@@ -54,7 +56,7 @@ export default function ServersIndex({
                     </div>
 
                     {servers.length === 0 && <p className="text-sm text-fg-subtle">No remote servers yet.</p>}
-                    {servers.map((server) => (
+                    {page.items.map((server) => (
                         <div
                             key={server.uuid}
                             className="card flex min-w-0 flex-wrap items-center gap-3 hover:border-accent-ink/50"
@@ -87,6 +89,7 @@ export default function ServersIndex({
                             </Link>
                         </div>
                     ))}
+                    <Pagination state={page} label="Servers" />
                 </div>
 
                 <div className="space-y-6">

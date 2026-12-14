@@ -37,7 +37,7 @@ pub async fn show(hub: Section<Hub>, mut database: Database) -> laravel::Result<
     let backups = DatabaseBackup::query()
         .filter(DatabaseBackup::database_id.eq(database.id))
         .order_by(DatabaseBackup::id.desc())
-        .limit(30)
+        .limit(100)
         .get()
         .await?;
     let destinations = S3Destination::query().count().await?;

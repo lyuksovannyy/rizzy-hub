@@ -6,6 +6,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { GitProvider } from '@/types';
 import { confirm } from '@/lib/confirm';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface ProviderRow {
     provider: GitProvider;
@@ -20,6 +21,7 @@ interface KindOption {
 
 export default function GitIndex({ providers, kinds }: { providers: ProviderRow[]; kinds: KindOption[] }) {
     const [kind, setKind] = useState<KindOption['value']>('github');
+    const page = usePagination(providers, 'git-providers');
 
     return (
         <AppLayout title="Git">
@@ -35,7 +37,7 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
                             No Git account connected yet. Connect one, then pick a repository when adding a service.
                         </p>
                     )}
-                    {providers.map(({ provider, label, services }) => (
+                    {page.items.map(({ provider, label, services }) => (
                         <section key={provider.uuid} className="card flex flex-wrap items-center gap-3">
                             <h2 className="font-medium">{provider.name}</h2>
                             <span className="text-xs text-fg-subtle">
@@ -57,6 +59,7 @@ export default function GitIndex({ providers, kinds }: { providers: ProviderRow[
                             </button>
                         </section>
                     ))}
+                    <Pagination state={page} label="Git accounts" />
                 </div>
 
                 <Form action="/git" method="post" resetOnSuccess className="card space-y-3 self-start">

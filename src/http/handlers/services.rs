@@ -160,7 +160,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
     let deployments = Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
         .order_by(Deployment::id.desc())
-        .limit(10)
+        .limit(50)
         .get()
         .await?;
     let backups = backup_list(&service).await?;
@@ -268,7 +268,7 @@ async fn backup_list(service: &Service) -> laravel::Result<Vec<serde_json::Value
     let backups = Backup::query()
         .filter(Backup::service_id.eq(service.id))
         .order_by(Backup::id.desc())
-        .limit(20)
+        .limit(100)
         .get()
         .await?;
     let destinations = S3Destination::by_priority().await?;

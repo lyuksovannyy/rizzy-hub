@@ -6,6 +6,7 @@ import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsZone } from '@/types';
 import { confirm } from '@/lib/confirm';
 import Time from '@/components/ui/Time';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface ProviderZones {
     provider: DnsProvider;
@@ -36,6 +37,8 @@ export default function DomainsIndex({
     kinds: KindOption[];
     certificates: WildcardCertificate[];
 }) {
+    const providerPage = usePagination(providers, 'dns-providers');
+    const certificatePage = usePagination(certificates, 'certificates');
     return (
         <AppLayout title="Domains">
             <PageHeader
@@ -46,7 +49,7 @@ export default function DomainsIndex({
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-4">
                     {providers.length === 0 && <p className="text-sm text-fg-subtle">No DNS provider connected yet.</p>}
-                    {providers.map(({ provider, label, zones, error }) => (
+                    {providerPage.items.map(({ provider, label, zones, error }) => (
                         <section key={provider.uuid} className="card space-y-3">
                             <div className="flex items-center gap-2">
                                 <h2 className="font-medium">{provider.name}</h2>
@@ -85,6 +88,7 @@ export default function DomainsIndex({
                             </div>
                         </section>
                     ))}
+                    <Pagination state={providerPage} label="DNS providers" />
 
                     <section className="card space-y-3">
                         <h2 className="font-medium">Certificates</h2>
@@ -94,7 +98,7 @@ export default function DomainsIndex({
                             *.sub.example.com. They renew a month before expiry.
                         </p>
                         {certificates.length === 0 && <p className="text-sm text-fg-subtle">No wildcards yet.</p>}
-                        {certificates.map((certificate) => (
+                        {certificatePage.items.map((certificate) => (
                             <div key={certificate.id} className="flex flex-wrap items-center gap-3 text-sm">
                                 <span className="font-mono">{certificate.name}</span>
                                 <span className="text-xs text-fg-subtle">
@@ -109,6 +113,7 @@ export default function DomainsIndex({
                                 {certificate.error && <span className="error">{certificate.error}</span>}
                             </div>
                         ))}
+                        <Pagination state={certificatePage} label="Certificates" />
                         <p className="border-t border-line pt-3 text-sm text-fg-muted">
                             LAN and WireGuard-only names (.lan, .home, .internal) are signed by the hub&apos;s own
                             authority. Install it once on each device and they open without warnings; it can&apos;t sign

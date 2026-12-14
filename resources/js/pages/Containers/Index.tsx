@@ -4,6 +4,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Container } from '@/types';
 import { confirm } from '@/lib/confirm';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface Props {
     server: string;
@@ -71,6 +72,7 @@ function Actions({ server, container, wrap = true }: { server: string; container
 
 export default function ContainersIndex({ server, servers, containers, error }: Props) {
     const targets = [{ id: 'local', name: 'This machine' }, ...servers];
+    const page = usePagination(containers, 'containers');
 
     return (
         <AppLayout title="Containers">
@@ -102,7 +104,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
             {containers.length > 0 && (
                 <>
                     <ul className="space-y-2 lg:hidden">
-                        {containers.map((container) => (
+                        {page.items.map((container) => (
                             <li key={container.id} className="card space-y-2">
                                 <div className="flex items-start gap-2">
                                     <StateDot state={container.state} />
@@ -134,7 +136,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                                 </tr>
                             </thead>
                             <tbody>
-                                {containers.map((container) => (
+                                {page.items.map((container) => (
                                     <tr key={container.id} className="border-t border-line align-top">
                                         <td className="px-3 py-2 font-medium">
                                             <span className="flex items-start gap-2">
@@ -163,6 +165,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                             </tbody>
                         </table>
                     </div>
+                    <Pagination state={page} label="Containers" />
                 </>
             )}
             <p className="text-xs text-fg-subtle">

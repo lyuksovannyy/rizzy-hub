@@ -15,6 +15,7 @@ import AppLayout from '@/layouts/AppLayout';
 import { timeAgo } from '@/lib/time';
 import type { Project } from '@/types';
 import { confirm } from '@/lib/confirm';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 type Sort = 'newest' | 'oldest' | 'name' | 'services';
 
@@ -45,6 +46,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
             .filter((p) => tags.every((tag) => p.tags.includes(tag)))
             .sort(sorts[sort].compare);
     }, [projects, query, tags, sort]);
+    const page = usePagination(shown, 'projects');
 
     const toggleTag = (tag: string) =>
         setTags((current) => (current.includes(tag) ? current.filter((t) => t !== tag) : [...current, tag]));
@@ -134,16 +136,19 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                             Change the filter or clear the selected tags.
                         </EmptyState>
                     ) : (
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {shown.map((project, index) => (
-                                <ProjectCard
-                                    key={project.uuid}
-                                    project={project}
-                                    delay={Math.min(index, 8) * 30}
-                                    onEdit={() => setEditing(project)}
-                                />
-                            ))}
-                        </div>
+                        <>
+                            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                                {page.items.map((project, index) => (
+                                    <ProjectCard
+                                        key={project.uuid}
+                                        project={project}
+                                        delay={Math.min(index, 8) * 30}
+                                        onEdit={() => setEditing(project)}
+                                    />
+                                ))}
+                            </div>
+                            <Pagination state={page} label="Projects" />
+                        </>
                     )}
                 </>
             )}
