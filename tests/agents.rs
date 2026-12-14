@@ -176,3 +176,87 @@ async fn t3_code_on_the_hub_machine_stays_off_the_lan(app: Application) -> larav
 
     Ok(())
 }
+
+#[laravel::test]
+async fn setting_up_installs_on_every_server_in_wireguard(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let outside = server("laptop", None).await?;
+    install(&app, &session, &vps).await;
+
+    app.post("/ai/setup")
+        .with_cookies_from(&session)
+        .from("/ai")
+        .await
+        .assert_redirect_to("/ai");
+
+    assert!(AgentInstance::for_server(&vps).await?.expect("kept").main);
+    assert!(!AgentInstance::for_server(&home).await?.expect("installed").main);
+    assert!(AgentInstance::for_server(&outside).await?.is_none());
+    app.assert_database_count("agent_instances", 2).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_joining_the_network_gets_t3_code_once_it_is_set_up(app: Application) -> laravel::Result<()> {
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+
+    assert!(
+        app::support::agents::joined(&hub, &vps).await?.is_none(),
+        "not set up yet"
+    );
+    assert!(AgentInstance::for_server(&vps).await?.is_none());
+
+    app::support::agents::set_up(&hub).await?;
+    let late = server("late", Some("10.213.7.3")).await?;
+    assert!(app::support::agents::joined(&hub, &late).await?.is_some());
+    assert!(AgentInstance::for_server(&late).await?.is_some());
+    assert!(AgentInstance::for_server(&home).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_main_instance_opens(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    install(&app, &session, &vps).await;
+    install(&app, &session, &home).await;
+
+    let refused = app
+        .post(format!("/ai/servers/{}/sign-in", home.uuid))
+        .with_cookies_from(&session)
+        .from("/ai")
+        .await;
+    refused.assert_redirect_to("/ai");
+    app.get("/ai")
+        .with_cookies_from(&session)
+        .with_cookies_from(&refused)
+        .await
+        .assert_inertia()
+        .flash("error", "Open the main instance; home is reached through it.");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_oldest_instance_takes_over_when_the_main_one_is_gone(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    install(&app, &session, &vps).await;
+    install(&app, &session, &home).await;
+    AgentInstance::for_server(&vps).await?.expect("main").delete().await?;
+
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    app::support::agents::pair(&hub).await?;
+
+    assert!(AgentInstance::for_server(&home).await?.expect("left").main);
+
+    Ok(())
+}

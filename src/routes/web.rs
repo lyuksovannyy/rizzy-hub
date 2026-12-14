@@ -4,7 +4,7 @@ use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_instances, agent_mains, agent_pairings, agent_sign_ins, agents, appearance_files,
+    accounts, agent_instances, agent_mains, agent_pairings, agent_setups, agent_sign_ins, agents, appearance_files,
     appearance_themes, appearances, backup_restores, bookmarks, certificate_authorities, container_actions,
     container_logs, containers, database_backup_schedules, database_backups, database_deployments, database_dumps,
     database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers, git_repositories,
@@ -169,6 +169,7 @@ fn full_access(route: &mut Router) {
 
     route.get("/ai", agents::index);
     route.post("/ai/pairings", agent_pairings::store);
+    route.post("/ai/setup", agent_setups::store);
     route.post("/ai/servers/{server}/instance", agent_instances::store);
     route.put("/ai/servers/{server}/main", agent_mains::update);
     route.post("/ai/servers/{server}/sign-in", agent_sign_ins::store);

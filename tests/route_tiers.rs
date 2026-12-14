@@ -48,6 +48,7 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/domains/providers",
     "/accounts",
     "/ai/pairings",
+    "/ai/setup",
     "/ai/servers/1/instance",
     "/ai/servers/1/sign-in",
     "/passkeys/options",
