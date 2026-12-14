@@ -1,6 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import {
     Activity,
+    ChevronRight,
+    ChevronRightDuotone,
+    ChevronRightPixelated,
+    Package,
+    PackageDuotone,
+    PackageFill,
+    PackagePixelated,
     ActivityDuotone,
     ActivityPixelated,
     Archive,
@@ -155,6 +162,8 @@ import {
     XDuotone,
     XPixelated,
 } from 'runeicons-react';
+
+import { brands } from '@/components/ui/brands';
 import type { IconComponent } from 'runeicons-react';
 
 import { appearanceEvent } from '@/lib/appearance';
@@ -167,12 +176,14 @@ type Style = 'normal' | 'duotone' | 'fill' | 'pixelated';
  * back to its normal outline.
  */
 const icons = {
+    apps: { normal: Package, duotone: PackageDuotone, fill: PackageFill, pixelated: PackagePixelated },
     activity: { normal: Activity, duotone: ActivityDuotone, pixelated: ActivityPixelated },
     add: { normal: Plus, duotone: PlusDuotone, pixelated: PlusPixelated },
     ai: { normal: Sparkles, duotone: SparklesDuotone, fill: SparklesFill, pixelated: SparklesPixelated },
     backups: { normal: Archive, duotone: ArchiveDuotone, fill: ArchiveFill, pixelated: ArchivePixelated },
     bookmark: { normal: Bookmark, duotone: BookmarkDuotone, fill: BookmarkFill, pixelated: BookmarkPixelated },
     check: { normal: Check, duotone: CheckDuotone, pixelated: CheckPixelated },
+    chevronRight: { normal: ChevronRight, duotone: ChevronRightDuotone, pixelated: ChevronRightPixelated },
     chevron: { normal: ChevronDown, duotone: ChevronDownDuotone, pixelated: ChevronDownPixelated },
     clock: { normal: Clock, duotone: ClockDuotone, fill: ClockFill, pixelated: ClockPixelated },
     close: { normal: X, duotone: XDuotone, pixelated: XPixelated },
@@ -239,5 +250,41 @@ export default function Icon({ name, size = 16, className }: { name: IconName; s
         <span aria-hidden className={`rune-icon inline-flex shrink-0 ${className ?? ''}`}>
             <Glyph size={size} />
         </span>
+    );
+}
+
+/** Products without a logo in the set, drawn with the closest plain icon instead. */
+const brandless: Record<string, IconName> = { forgejo: 'git', t3code: 'ai' };
+
+/**
+ * A product's own logo (Grafana, PostgreSQL…), in its colours, falling back to a plain icon.
+ * Every logo has the same id prefix per page, so draw one per brand per screen region.
+ */
+export function BrandIcon({
+    name,
+    fallback,
+    size = 16,
+    className,
+}: {
+    name: string;
+    fallback?: IconName;
+    size?: number;
+    className?: string;
+}) {
+    const brand = (brands as Record<string, { viewBox: string; markup: string }>)[name];
+    if (!brand) {
+        return <Icon name={fallback ?? brandless[name] ?? 'apps'} size={size} className={className} />;
+    }
+
+    return (
+        <svg
+            aria-hidden
+            width={size}
+            height={size}
+            viewBox={brand.viewBox}
+            className={`shrink-0 ${className ?? ''}`}
+            // Bundled CC0 markup from the icon package, never user input.
+            dangerouslySetInnerHTML={{ __html: brand.markup }}
+        />
     );
 }

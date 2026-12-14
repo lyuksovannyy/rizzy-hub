@@ -60,6 +60,10 @@ A deploy cut off by a hub restart is marked failed the next time its project or 
 
 Known gaps: no health checks or `depends_on: condition`, no image builds.
 
+### Apps
+
+Grafana, Forgejo and Authentik each have their own tab under **Apps** in the sidebar. The tab lists every machine: where the app runs (status, project, link) and where it doesn't ("Grafana is not installed on nas", with **Install here**). A server that isn't on the WireGuard network yet can't take one. An install is an ordinary service with pinned images and fresh secrets, put in the `Apps` project; its database is adopted so the backups dump it. A service counts as an install by its image, so a Grafana you wrote yourself shows up on the tab too.
+
 ### AI
 
 **AI** lists every server with its [T3 Code](https://github.com/pingdotgg/t3code) state, installed ones first. **Install** puts T3 Code (with Claude Code and Codex) on a server as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy on the Proxy page. **Open** signs the browser in with a one-time pairing link. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.

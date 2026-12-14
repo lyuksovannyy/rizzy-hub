@@ -14,10 +14,13 @@ const items = (menu: HTMLElement | null) =>
 export default function Menu({
     label,
     trigger,
+    primary = false,
     children,
 }: {
     label: string;
     trigger?: ReactNode;
+    /** Styles the trigger as the page's main button. */
+    primary?: boolean;
     children: (close: () => void) => ReactNode;
 }) {
     const [open, setOpen] = useState(false);
@@ -97,7 +100,11 @@ export default function Menu({
                     }
                 }}
                 className={
-                    trigger ? 'btn-ghost' : 'tap justify-center p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg'
+                    trigger
+                        ? primary
+                            ? 'btn'
+                            : 'btn-ghost'
+                        : 'tap justify-center p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg'
                 }
             >
                 {trigger ?? <Icon name="more" />}
@@ -121,11 +128,14 @@ export default function Menu({
 export function MenuItem({
     icon,
     danger,
+    hint,
     onSelect,
     children,
 }: {
     icon?: IconName;
     danger?: boolean;
+    /** A second, quieter line under the label. */
+    hint?: string;
     onSelect: () => void;
     children: ReactNode;
 }) {
@@ -137,8 +147,15 @@ export function MenuItem({
             onClick={onSelect}
             className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-surface-2 focus:bg-surface-2 focus:outline-none ${danger ? 'text-danger' : 'text-fg'}`}
         >
-            {icon && <Icon name={icon} />}
-            {children}
+            {icon && <Icon name={icon} className={hint ? 'self-start pt-0.5' : ''} />}
+            {hint ? (
+                <span className="min-w-0">
+                    <span className="block">{children}</span>
+                    <span className="block text-xs text-fg-subtle">{hint}</span>
+                </span>
+            ) : (
+                children
+            )}
         </button>
     );
 }

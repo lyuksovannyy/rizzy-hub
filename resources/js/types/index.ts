@@ -24,6 +24,8 @@ export interface SharedProps {
     auth: AuthUser | null;
     unlockedUntil: number | null;
     status: string | null;
+    /** Catalog apps, each with its own tab. */
+    apps: { key: string; name: string }[];
     [key: string]: unknown;
 }
 

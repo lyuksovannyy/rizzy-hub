@@ -17,6 +17,7 @@ const UNLOCKED: &[&str] = &[
     "/appearance",
     "/containers/local/anything/logs",
     "/projects/1",
+    "/apps/grafana",
     "/services/1",
     "/s3",
     "/databases/1",
@@ -31,7 +32,7 @@ const UNLOCKED: &[&str] = &[
 const UNLOCKED_POSTS: &[&str] = &[
     "/projects",
     "/projects/1/services",
-    "/projects/1/installs",
+    "/apps/grafana/installs",
     "/services/1/deployments",
     "/services/1/stops",
     "/services/1/backups",

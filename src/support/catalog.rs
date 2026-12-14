@@ -16,6 +16,9 @@ pub struct App {
     pub summary: &'static str,
     /// Shown after the install: how to sign in the first time.
     pub first_login: &'static str,
+    /// Part of the image name that marks a service as this app, however it was created.
+    #[serde(skip)]
+    pub image: &'static str,
     #[serde(skip)]
     pub compose: &'static str,
     /// The Compose service whose port the web UI and its domain use.
@@ -44,6 +47,7 @@ pub const APPS: [App; 3] = [
         name: "Grafana",
         summary: "Dashboards and alerting. Embedding is on, so shared panels can go on the startpage.",
         first_login: "Sign in as admin with ADMIN_PASSWORD from the service's environment.",
+        image: "grafana/grafana",
         compose: include_str!("../../resources/catalog/grafana.yml"),
         web: Port {
             variable: "PORT",
@@ -58,6 +62,7 @@ pub const APPS: [App; 3] = [
         name: "Forgejo",
         summary: "Git server with issues, pull requests and packages, on PostgreSQL.",
         first_login: "Register right away: the first account becomes the admin. Then set DISABLE_REGISTRATION=true and redeploy.",
+        image: "forgejo/forgejo",
         compose: include_str!("../../resources/catalog/forgejo.yml"),
         web: Port {
             variable: "PORT",
@@ -75,6 +80,7 @@ pub const APPS: [App; 3] = [
         name: "Authentik",
         summary: "Single sign-on and identity provider, on PostgreSQL.",
         first_login: "Sign in as akadmin with ADMIN_PASSWORD from the service's environment.",
+        image: "goauthentik/server",
         compose: include_str!("../../resources/catalog/authentik.yml"),
         web: Port {
             variable: "PORT",
@@ -88,6 +94,13 @@ pub const APPS: [App; 3] = [
 
 pub fn find(key: &str) -> Option<&'static App> {
     APPS.iter().find(|app| app.key == key)
+}
+
+/// The catalog app a service runs, told by its images so edited or hand-written installs count.
+pub fn of(service: &Service) -> Option<&'static App> {
+    let stack = service.stack().ok()?;
+    APPS.iter()
+        .find(|app| stack.services.iter().any(|compose| compose.image.contains(app.image)))
 }
 
 /// Where an installed app is reached: the address its ports bind to, the ports it got, and

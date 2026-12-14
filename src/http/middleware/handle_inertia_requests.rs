@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Appearance, User};
-use crate::support::unlock;
+use crate::support::{catalog, unlock};
 
 pub struct HandleInertiaRequests;
 
@@ -25,6 +25,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             appearance => Appearance::shared(appearance.as_ref()),
             auth => user.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
             unlockedUntil => unlocked_until,
+            apps => catalog::APPS.iter().map(|app| json!({ "key": app.key, "name": app.name })).collect::<Vec<_>>(),
             status => session.and_then(|session| session.get::<String>("status")),
         })
     }

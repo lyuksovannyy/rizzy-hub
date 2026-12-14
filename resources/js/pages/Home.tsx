@@ -109,9 +109,9 @@ export default function Home(props: Props) {
     };
 
     return (
-        <AppLayout title="Start">
+        <AppLayout title="Home">
             {/* The start page leads with its widgets, not a title bar; the heading is for screen readers. */}
-            <h1 className="sr-only">Start</h1>
+            <h1 className="sr-only">Home</h1>
             <div className="flex items-center justify-end gap-2">
                 {customizing && (
                     <span className="mr-auto text-sm text-fg-muted">

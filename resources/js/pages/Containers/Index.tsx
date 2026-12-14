@@ -167,7 +167,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
             )}
             <p className="text-xs text-fg-subtle">
                 Containers with a <code>rizzy.url</code> (or Homepage&apos;s <code>homepage.href</code>) label show up
-                on the startpage automatically.
+                on Home automatically.
             </p>
         </AppLayout>
     );

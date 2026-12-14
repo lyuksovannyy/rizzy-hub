@@ -15,8 +15,6 @@ use crate::support::{authentik, catalog};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewInstall {
-    #[validate(required, max_length(40))]
-    pub app: String,
     /// `local`, or a server's UUID.
     #[validate(required, max_length(36))]
     pub server: String,
@@ -25,11 +23,15 @@ pub struct NewInstall {
     pub proxy: Option<String>,
 }
 
-/// Installs a catalog app into the project as an ordinary service: its Compose file with fresh
-/// secrets, its database adopted for backups, an optional domain, then the first deploy.
-pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewInstall>) -> laravel::Result<Redirect> {
-    let Some(app) = catalog::find(&form.app) else {
-        invalid!(app => "Pick an app from the catalog.");
+/// Installs a catalog app as an ordinary service in the Apps project: its Compose file with
+/// fresh secrets, its database adopted for backups, an optional domain, then the first deploy.
+pub async fn store(
+    hub: Section<Hub>,
+    Params(key): Params<String>,
+    Valid(form): Valid<NewInstall>,
+) -> laravel::Result<Redirect> {
+    let Some(app) = catalog::find(&key) else {
+        laravel::abort!(404);
     };
     let server_id = match form.server.as_str() {
         "local" => None,
@@ -58,6 +60,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
         invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
     };
 
+    let project = apps_project().await?;
     let name = unique_name(&project, app.name).await?;
     let mut service = create!(Service {
         project: &project,
@@ -105,6 +108,16 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewIn
 
     Ok(redirect!(super::services::show, &service))
 }
+
+/// Apps live apart from the user's own projects, in one project made on the first install.
+async fn apps_project() -> laravel::Result<Project> {
+    match Project::query().filter(Project::name.eq(APPS_PROJECT)).first().await? {
+        Some(project) => Ok(project),
+        None => create!(Project { name: APPS_PROJECT }).await,
+    }
+}
+
+pub const APPS_PROJECT: &str = "Apps";
 
 /// The app's name, numbered when the project already has a service called that.
 async fn unique_name(project: &Project, base: &str) -> laravel::Result<String> {

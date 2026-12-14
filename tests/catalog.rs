@@ -49,9 +49,9 @@ async fn an_app_installs_on_a_server_bound_to_its_wireguard_address(app: Applica
     })
     .await?;
 
-    app.post(format!("/projects/{}/installs", project.uuid))
+    app.post("/apps/forgejo/installs")
         .with_cookies_from(&session)
-        .form([("app", "forgejo".to_owned()), ("server", home.uuid.to_string())])
+        .form([("server", home.uuid.to_string())])
         .await
         .assert_redirect();
 
@@ -83,12 +83,10 @@ async fn a_domain_given_at_install_is_routed_and_becomes_the_root_url(app: Appli
     let vps = server("vps", Some("10.213.7.1")).await?;
     let home = server("home", Some("10.213.7.2")).await?;
     let proxy = create!(Proxy { server: &vps }).await?;
-    let project = create!(Project { name: "Lab" }).await?;
 
-    app.post(format!("/projects/{}/installs", project.uuid))
+    app.post("/apps/grafana/installs")
         .with_cookies_from(&session)
         .form([
-            ("app", "grafana".to_owned()),
             ("server", home.uuid.to_string()),
             ("hostname", "grafana.example.com".to_owned()),
             ("proxy", proxy.uuid.to_string()),
@@ -110,27 +108,25 @@ async fn a_domain_given_at_install_is_routed_and_becomes_the_root_url(app: Appli
 async fn installs_are_refused_where_they_could_not_be_reached(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let outside = server("outside", None).await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.uuid);
+    let path = "/apps/grafana";
 
     app.post(format!("{path}/installs"))
         .with_cookies_from(&session)
-        .from(&path)
-        .form([("app", "grafana".to_owned()), ("server", outside.uuid.to_string())])
+        .from(path)
+        .form([("server", outside.uuid.to_string())])
         .await
         .assert_redirect_back_with_errors(&["server"]);
     app.post(format!("{path}/installs"))
         .with_cookies_from(&session)
-        .from(&path)
-        .form([("app", "grafana"), ("server", "local"), ("hostname", "g.example.com")])
+        .from(path)
+        .form([("server", "local"), ("hostname", "g.example.com")])
         .await
         .assert_redirect_back_with_errors(&["hostname"]);
-    app.post(format!("{path}/installs"))
+    app.post("/apps/wordpress/installs")
         .with_cookies_from(&session)
-        .from(&path)
-        .form([("app", "wordpress"), ("server", "local")])
+        .form([("server", "local")])
         .await
-        .assert_redirect_back_with_errors(&["app"]);
+        .assert_status(404);
     app.assert_database_count("services", 0).await;
 
     Ok(())
@@ -149,11 +145,10 @@ async fn on_the_hubs_own_machine_an_app_listens_on_its_wireguard_address(app: Ap
         local: true,
     })
     .await?;
-    let project = create!(Project { name: "Lab" }).await?;
 
-    app.post(format!("/projects/{}/installs", project.uuid))
+    app.post("/apps/grafana/installs")
         .with_cookies_from(&session)
-        .form([("app", "grafana"), ("server", "local")])
+        .form([("server", "local")])
         .await
         .assert_redirect();
 
@@ -161,6 +156,70 @@ async fn on_the_hubs_own_machine_an_app_listens_on_its_wireguard_address(app: Ap
     assert_eq!(service.server_id, None);
     assert_eq!(service.variables()["BIND_IP"], "10.213.7.9");
     assert_eq!(service.variables()["ROOT_URL"], "http://10.213.7.9:3000/");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_tab_lists_every_host_and_finds_installs_by_image(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    server("outside", None).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    create!(Service {
+        project: &project,
+        server_id: Some(home.id),
+        name: "Dashboards",
+        app_name: "dashboards-abc123",
+        compose: "services:\n  grafana:\n    image: docker.io/grafana/grafana:12.0.0\n",
+    })
+    .await?;
+
+    app.get("/apps/grafana")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Apps/Show")
+        .has_count("hosts", 3)
+        .equals("hosts.0.key", "local")
+        .has_count("hosts.0.installs", 0)
+        .equals("hosts.1.name", "home")
+        .equals("hosts.1.installs.0.name", "Dashboards")
+        .equals("hosts.1.installs.0.project", "Lab")
+        .equals("hosts.2.reason", "outside isn't on the WireGuard network yet.");
+
+    app.get("/apps/forgejo")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("hosts.1.installs", 0);
+    app.get("/apps/wordpress")
+        .with_cookies_from(&session)
+        .await
+        .assert_status(404);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn installs_go_into_one_apps_project(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+
+    for key in ["grafana", "forgejo"] {
+        app.post(format!("/apps/{key}/installs"))
+            .with_cookies_from(&session)
+            .form([("server", home.uuid.to_string())])
+            .await
+            .assert_redirect();
+    }
+
+    let projects = Project::query().get().await?;
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].name, "Apps");
+    app.assert_database_count("services", 2).await;
 
     Ok(())
 }
