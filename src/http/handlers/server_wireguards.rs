@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use crate::config::hub::Hub;
 use crate::http::handlers::server_checks;
 use crate::models::Server;
-use crate::support::network;
+use crate::support::{agents, network};
 
 /// Connects a server to the hub's WireGuard network: installs the root helper if it's missing,
 /// pushes the server's config, then updates the other side of the tunnel.
@@ -59,6 +59,7 @@ pub async fn store(hub: Section<Hub>, mut server: Server) -> laravel::Result<Red
             Err(error) => format!("{} (gateway): {error}", gateway.name),
         });
     }
+    report.extend(agents::joined(&hub, &server).await?);
     inertia::flash("toast", report.join("\n"))?;
 
     server_checks::store(hub, server).await

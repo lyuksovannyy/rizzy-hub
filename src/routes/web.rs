@@ -4,16 +4,16 @@ use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_instances, agent_mains, agent_pairings, agent_sign_ins, agents, app_installs, appearance_files,
-    appearance_themes, appearances, apps, backup_restores, bookmarks, certificate_authorities, container_actions,
-    container_logs, containers, database_backup_schedules, database_backups, database_deployments, database_dumps,
-    database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers, git_repositories,
-    home, home_notes, home_widgets, hub_backups, local_dns, local_servers, network_syncs, panels, passkey_unlocks,
-    passkeys, projects, proxies, proxy_routes, proxy_syncs, recovery_keys, recovery_sheets, s3_destination_checks,
-    s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_restores,
-    server_setups, server_wireguards, servers, service_backup_schedules, service_backups, service_databases,
-    service_deployments, service_domain_guards, service_domains, service_git_sources, service_sign_ins, service_stops,
-    services, sessions, settings, totp, unlocks, zones,
+    accounts, agent_instances, agent_mains, agent_pairings, agent_setups, agent_sign_ins, agents, app_installs,
+    appearance_files, appearance_themes, appearances, apps, backup_restores, bookmarks, certificate_authorities,
+    container_actions, container_logs, containers, database_backup_schedules, database_backups, database_deployments,
+    database_dumps, database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers,
+    git_repositories, home, home_notes, home_widgets, hub_backups, local_dns, local_servers, network_syncs, panels,
+    passkey_unlocks, passkeys, projects, proxies, proxy_routes, proxy_syncs, recovery_keys, recovery_sheets,
+    s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
+    server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
+    service_databases, service_deployments, service_domain_guards, service_domains, service_git_sources,
+    service_sign_ins, service_stops, services, sessions, settings, totp, unlocks, zones,
 };
 use crate::http::handlers::{server_terminals, terminal_sockets};
 use crate::http::middleware::require_unlock;
@@ -171,6 +171,7 @@ fn full_access(route: &mut Router) {
 
     route.get("/ai", agents::index);
     route.post("/ai/pairings", agent_pairings::store);
+    route.post("/ai/setup", agent_setups::store);
     route.post("/ai/servers/{server}/instance", agent_instances::store);
     route.put("/ai/servers/{server}/main", agent_mains::update);
     route.post("/ai/servers/{server}/sign-in", agent_sign_ins::store);

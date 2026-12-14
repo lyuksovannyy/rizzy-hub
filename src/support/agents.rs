@@ -1,7 +1,8 @@
 //! T3 Code on every server. Each one is an ordinary service in the `AI` project, published on
 //! the server's WireGuard address and served over HTTPS on its `.internal` name. One instance
-//! is the main one; the hub links it to every other instance with T3 Code's own linked
-//! environments (`t3 environment link`), so agents on the main one can work on every server.
+//! is the main one, the only one a person opens; the hub links it to every other instance with
+//! T3 Code's own linked environments (`t3 environment link`), so agents on the main one carry
+//! work on to every server. Setting up installs it everywhere and keeps the links alive.
 //!
 //! T3 Code sends a link's pairing code and token only over HTTPS (or loopback or Tailscale),
 //! which is why the links use the `.internal` names and every instance trusts the hub's
@@ -15,7 +16,9 @@ use laravel::task;
 use serde::Deserialize;
 
 use crate::config::hub::Hub;
-use crate::models::{AgentInstance, Project, Server, Service, ServiceDomain};
+use tokio::sync::Mutex;
+
+use crate::models::{AgentInstance, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::catalog::{self, App, Port};
 use crate::support::deploys::{self, Action};
 use crate::support::{certificates, proxies};
@@ -25,6 +28,10 @@ pub const PROJECT: &str = "AI";
 const COMPOSE_SERVICE: &str = "t3";
 const READY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const READY_POLL: Duration = Duration::from_secs(10);
+
+/// Every finished deploy pairs, so setting up several servers at once would otherwise link
+/// the same instance twice.
+static PAIRING: Mutex<()> = Mutex::const_new(());
 
 const APP: App = App {
     key: "t3code",
@@ -42,6 +49,63 @@ const APP: App = App {
     secrets: &[],
     database: None,
 };
+
+/// Puts T3 Code on every server in the WireGuard network that lacks it, with a proxy to serve
+/// the `.internal` names the links go over. Each finished deploy links itself to the main
+/// instance. Returns one line per thing it did or couldn't do.
+pub async fn set_up(hub: &Hub) -> laravel::Result<Vec<String>> {
+    let servers: Vec<Server> = Server::query()
+        .order_by(Server::name.asc())
+        .get()
+        .await?
+        .into_iter()
+        .filter(|server| server.wireguard_ip().is_some())
+        .collect();
+    if servers.is_empty() {
+        return Ok(vec![
+            "No server is in the WireGuard network yet. Connect one on the Servers page first.".into(),
+        ]);
+    }
+
+    let mut report = Vec::new();
+    if !Proxy::query().exists().await? {
+        let gateway = servers.iter().find(|server| server.wg_gateway).unwrap_or(&servers[0]);
+        report.push(match proxies::install(hub, gateway, None).await? {
+            Ok(_) => format!("Installed a proxy on {} for the .internal names.", gateway.name),
+            Err(error) => error,
+        });
+    }
+    for server in &servers {
+        if AgentInstance::for_server(server).await?.is_some() {
+            continue;
+        }
+        report.push(match install(hub, server).await? {
+            Ok(_) => format!("Installing on {}.", server.name),
+            Err(error) => error,
+        });
+    }
+    if report.is_empty() {
+        report.push("T3 Code is on every server already. Linking them again.".into());
+        pair_later(hub.clone())?;
+    }
+
+    Ok(report)
+}
+
+/// Once T3 Code is set up, a server that joins the network gets it too.
+pub async fn joined(hub: &Hub, server: &Server) -> laravel::Result<Option<String>> {
+    if !AgentInstance::query().exists().await? || AgentInstance::for_server(server).await?.is_some() {
+        return Ok(None);
+    }
+
+    Ok(Some(match install(hub, server).await? {
+        Ok(_) => format!(
+            "Installing T3 Code on {}; it links to the main instance once it starts.",
+            server.name
+        ),
+        Err(error) => error,
+    }))
+}
 
 /// Installs T3 Code on a server and starts its first deploy. The first instance becomes the
 /// main one. `Err` explains why the server can't take it.
@@ -266,18 +330,27 @@ pub fn pair_later(hub: Hub) -> laravel::Result<()> {
 /// Links the main instance to every other instance it isn't linked to yet, and records how
 /// each one went.
 pub async fn pair(hub: &Hub) -> laravel::Result<()> {
-    let Some(mut main) = AgentInstance::main_one().await? else {
+    let _running = PAIRING.lock().await;
+    let Some(mut main) = main_or_oldest().await? else {
         return Ok(());
     };
     let main_service = Service::find_or_fail(main.service_id).await?;
     let main_podman = deploys::podman(&main_service, hub).await?;
     let main_container = container(&main_service);
-    let hosts = proxies::internal_hosts().await?;
-
     let others = AgentInstance::query()
         .filter(AgentInstance::id.ne(main.id))
         .get()
         .await?;
+
+    // An instance deployed before any proxy was in reach has no `.internal` name yet.
+    for other in &others {
+        let service = Service::find_or_fail(other.service_id).await?;
+        if service.status == "running" && link_address(&service).await?.is_none() {
+            let _ = proxies::ensure_internal(hub, &service).await;
+        }
+    }
+
+    let hosts = proxies::internal_hosts().await?;
 
     // Containers resolve the `.internal` names from their deploy; names that appeared since
     // are added to the running main instance too.
@@ -340,7 +413,7 @@ async fn link(
 ) -> laravel::Result<Result<String, String>> {
     let Some(url) = link_address(service).await? else {
         return Ok(Err(
-            "No HTTPS name yet: it needs a proxy in reach. Deploy it again once there is one.".into(),
+            "No HTTPS name yet: it needs a running proxy. Linking retries every hour.".into(),
         ));
     };
     if let Some(existing) = linked.iter().find(|l| l.urls.contains(&url)) {
@@ -399,6 +472,19 @@ async fn link(
         .await
         .map(|_| "Linked to the main instance.".to_owned())
         .map_err(|error| format!("Linking failed: {error}")))
+}
+
+/// The main instance; when it was removed, the oldest remaining one takes over.
+async fn main_or_oldest() -> laravel::Result<Option<AgentInstance>> {
+    if let Some(main) = AgentInstance::main_one().await? {
+        return Ok(Some(main));
+    }
+    let Some(mut oldest) = AgentInstance::query().order_by(AgentInstance::id.asc()).first().await? else {
+        return Ok(None);
+    };
+    update!(oldest { main: true }).await?;
+
+    Ok(Some(oldest))
 }
 
 async fn record(instance: &mut AgentInstance, pairing: String) -> laravel::Result<()> {

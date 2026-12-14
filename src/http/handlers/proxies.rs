@@ -1,7 +1,6 @@
-use hub_ops::wireguard::{self, Install};
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
-use laravel::model::{create, update};
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
@@ -63,8 +62,7 @@ pub struct NewProxy {
     pub acme_email: Option<String>,
 }
 
-/// Installs Traefik on the server. Binding 80 and 443 as the rootless user needs one root
-/// change, which the WireGuard helper makes; older helpers are reinstalled first.
+/// Installs Traefik on the chosen server.
 pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewProxy>) -> laravel::Result<Redirect> {
     let Some(server) = Server::by_uuid(&form.server).await? else {
         invalid!(server => "Pick a machine.");
@@ -74,35 +72,10 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewProxy>) -> laravel::
         return Ok(Redirect::back());
     }
 
-    let ssh = server.ssh(&hub);
-    if !wireguard::helper_opens_ports(&ssh).await {
-        match wireguard::install(&ssh).await {
-            Ok(Install::Installed(_)) => {}
-            Ok(Install::NeedsRoot { command, reason }) => {
-                inertia::flash(
-                    "error",
-                    format!(
-                        "The proxy needs root once to open ports 80 and 443. On the server, run:\n{command}\n\nThen click Install proxy again. ({reason})"
-                    ),
-                )?;
-                return Ok(Redirect::back());
-            }
-            Err(error) => {
-                inertia::flash("error", error.to_string())?;
-                return Ok(Redirect::back());
-            }
-        }
-    }
-
-    let mut proxy = create!(Proxy {
-        server: &server,
-        acme_email: form.acme_email.as_deref().map(str::trim).filter(|e| !e.is_empty()),
-    })
-    .await?;
-
-    match proxies::sync(&hub, &mut proxy).await? {
+    let acme_email = form.acme_email.as_deref().map(str::trim).filter(|e| !e.is_empty());
+    match proxies::install(&hub, &server, acme_email).await? {
         Ok(output) => inertia::flash("toast", output)?,
-        Err(error) => inertia::flash("error", format!("Traefik didn't start: {error}"))?,
+        Err(error) => inertia::flash("error", error)?,
     }
 
     Ok(Redirect::back())

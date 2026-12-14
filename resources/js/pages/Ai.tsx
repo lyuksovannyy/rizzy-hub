@@ -45,6 +45,7 @@ function openBlocked(instance: Instance): string | null {
 
 export default function Ai({ servers }: Props) {
     const installed = servers.filter((row) => row.instance).length;
+    const missing = servers.filter((row) => !row.instance && row.server.wg_address).length;
 
     return (
         <AppLayout title="AI">
@@ -53,14 +54,21 @@ export default function Ai({ servers }: Props) {
                 title="T3 Code"
                 description={`On ${installed} of ${servers.length} servers`}
                 actions={
-                    installed > 1 && (
-                        <Button
-                            variant="ghost"
-                            onClick={() => router.post('/ai/pairings', {}, { preserveScroll: true })}
-                        >
-                            Link instances now
-                        </Button>
-                    )
+                    <>
+                        {installed > 1 && (
+                            <Button
+                                variant="ghost"
+                                onClick={() => router.post('/ai/pairings', {}, { preserveScroll: true })}
+                            >
+                                Link now
+                            </Button>
+                        )}
+                        {missing > 0 && (
+                            <Button onClick={() => router.post('/ai/setup', {}, { preserveScroll: true })}>
+                                {installed === 0 ? 'Set up' : `Set up on ${missing} more`}
+                            </Button>
+                        )}
+                    </>
                 }
             />
 
@@ -94,7 +102,7 @@ export default function Ai({ servers }: Props) {
                                 <div className="min-w-0 flex-1">
                                     <div className={STATE[instance.service.status] ?? 'text-fg-muted'}>
                                         {statusLabel(instance.service.status)}
-                                        {instance.address && (
+                                        {instance.main && instance.address && (
                                             <span className="ml-2 text-xs text-fg-subtle">{instance.address}</span>
                                         )}
                                     </div>
@@ -122,16 +130,20 @@ export default function Ai({ servers }: Props) {
                                             Make main
                                         </button>
                                     )}
-                                    <Button
-                                        reason={openBlocked(instance)}
-                                        onClick={() => router.post(`/ai/servers/${server.uuid}/sign-in`)}
-                                    >
-                                        Open
-                                    </Button>
+                                    {instance.main && (
+                                        <Button
+                                            reason={openBlocked(instance)}
+                                            onClick={() => router.post(`/ai/servers/${server.uuid}/sign-in`)}
+                                        >
+                                            Open
+                                        </Button>
+                                    )}
                                 </div>
-                                <div className="basis-full">
-                                    <Reason>{openBlocked(instance)}</Reason>
-                                </div>
+                                {instance.main && (
+                                    <div className="basis-full">
+                                        <Reason>{openBlocked(instance)}</Reason>
+                                    </div>
+                                )}
                             </>
                         ) : (
                             <>
@@ -157,22 +169,18 @@ export default function Ai({ servers }: Props) {
 
             <div className="card max-w-3xl space-y-2 text-sm text-fg-muted">
                 <p>
-                    Each server runs T3 Code in its own Podman container, with Claude Code and Codex inside. You sign in
-                    to Claude or ChatGPT there with your own account; the hub never sees those tokens.
+                    Set up puts T3 Code on every server in the WireGuard network, with Claude Code and Codex inside, and
+                    links each one to the main instance as soon as it starts. Servers that join the network later get it
+                    too, and the links are checked every hour.
                 </p>
                 <p>
-                    The main instance is linked to every other one with T3 Code&apos;s linked environments, so its
-                    agents can start and delegate work on the other servers. Links go over HTTPS on each instance&apos;s{' '}
-                    <code>.internal</code> name, so a proxy has to be set up on the{' '}
-                    <Link href="/proxies" className="underline">
-                        Proxy page
-                    </Link>
-                    .
+                    You only open the main instance. The others listen on WireGuard alone and are reached from the main
+                    one, where you pick which server an agent works on. Each server&apos;s agents still need your own
+                    Claude or ChatGPT sign-in; the hub never sees those tokens.
                 </p>
                 <p>
-                    Open signs this browser in with a one-time pairing link. A <code>.internal</code> address only opens
-                    from a device in the WireGuard network that trusts the hub&apos;s certificate authority; add a
-                    public or LAN domain to the service to open it from elsewhere.
+                    Open signs this browser in with a one-time pairing link. To open the main instance from a device
+                    outside WireGuard, give its service a public or LAN domain.
                 </p>
             </div>
         </AppLayout>
