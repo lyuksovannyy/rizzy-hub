@@ -1,8 +1,9 @@
 import { Form, Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { ServerStatus } from '@/components/StatusDot';
+import StatusDot, { ServerStatus, statusLabel } from '@/components/StatusDot';
 import Icon from '@/components/ui/Icon';
+import Time from '@/components/ui/Time';
 import type { Service, SharedProps } from '@/types';
 
 export interface Bookmark {
@@ -411,5 +412,85 @@ export function PanelsWidget({ panels, editing }: { panels: Panel[]; editing: bo
                 </Form>
             )}
         </div>
+    );
+}
+
+export interface Overview {
+    projects: number;
+    services: number;
+    running: number;
+    failed: number;
+}
+
+export interface RecentDeployment {
+    id: number;
+    action: string;
+    status: string;
+    created_at: string;
+    service: { uuid: string; name: string };
+}
+
+/** Hub data stays out of the startpage until the session is unlocked. */
+function Locked({ what }: { what: string }) {
+    return (
+        <p className="flex items-center gap-2 text-sm text-fg-subtle">
+            <Icon name="lock" size={14} />
+            <span>
+                <Link href="/unlock" className="text-accent-ink hover:underline">
+                    Unlock
+                </Link>{' '}
+                to see {what}.
+            </span>
+        </p>
+    );
+}
+
+export function OverviewWidget({ overview }: { overview: Overview | null }) {
+    if (!overview) return <Locked what="projects and services" />;
+
+    const tiles = [
+        { label: 'Projects', value: overview.projects, href: '/projects', tone: '' },
+        { label: 'Services', value: overview.services, href: '/projects', tone: '' },
+        { label: 'Running', value: overview.running, href: '/containers', tone: 'text-success' },
+        { label: 'Failed', value: overview.failed, href: '/projects', tone: overview.failed > 0 ? 'text-danger' : '' },
+    ];
+
+    return (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {tiles.map((tile) => (
+                <Link
+                    key={tile.label}
+                    href={tile.href}
+                    className="rounded-lg border border-line bg-bg/40 px-3 py-2 hover:border-accent-ink/50 hover:bg-surface-2"
+                >
+                    <span className={`block text-2xl font-semibold tabular-nums ${tile.tone}`}>{tile.value}</span>
+                    <span className="text-xs text-fg-subtle">{tile.label}</span>
+                </Link>
+            ))}
+        </div>
+    );
+}
+
+export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] | null }) {
+    if (!deployments) return <Locked what="recent deployments" />;
+    if (deployments.length === 0) return <p className="text-sm text-fg-subtle">Nothing deployed yet.</p>;
+
+    return (
+        <ul className="divide-y divide-line">
+            {deployments.map((deployment) => (
+                <li key={deployment.id} className="flex min-w-0 items-center gap-3 py-2 text-sm">
+                    <StatusDot status={deployment.status} />
+                    <Link
+                        href={`/services/${deployment.service.uuid}?tab=deployments`}
+                        className="min-w-0 truncate hover:text-accent-ink"
+                        title={deployment.service.name}
+                    >
+                        {deployment.service.name}
+                    </Link>
+                    <span className="hidden text-fg-subtle sm:inline">{statusLabel(deployment.action)}</span>
+                    <Time value={deployment.created_at} className="ml-auto shrink-0 text-xs text-fg-subtle" />
+                </li>
+            ))}
+        </ul>
     );
 }

@@ -5,21 +5,33 @@ import type { ReactNode } from 'react';
 import {
     BookmarksWidget,
     ClockWidget,
+    DeploymentsWidget,
     MachineWidget,
+    OverviewWidget,
     NotesWidget,
     PanelsWidget,
     SearchWidget,
     ServersWidget,
     ServicesWidget,
 } from '@/components/home/widgets';
-import type { Bookmark, HostStats, Panel, ServerRow } from '@/components/home/widgets';
+import type { Bookmark, HostStats, Overview, Panel, RecentDeployment, ServerRow } from '@/components/home/widgets';
 import Button from '@/components/ui/Button';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import AppLayout from '@/layouts/AppLayout';
 import type { Service } from '@/types';
 
-type Kind = 'search' | 'clock' | 'services' | 'bookmarks' | 'machine' | 'servers' | 'notes' | 'panels';
+type Kind =
+    | 'search'
+    | 'clock'
+    | 'overview'
+    | 'services'
+    | 'deployments'
+    | 'bookmarks'
+    | 'machine'
+    | 'servers'
+    | 'notes'
+    | 'panels';
 type Size = 'small' | 'medium' | 'large';
 
 // A type alias, not an interface, so Inertia accepts it as request data.
@@ -38,11 +50,16 @@ interface Props {
     searchUrl: string;
     widgets: Widget[];
     note: string | null;
+    /** Both are null until the session is unlocked. */
+    overview: Overview | null;
+    deployments: RecentDeployment[] | null;
 }
 
 const catalog: Record<Kind, { title: string; icon: IconName; framed: boolean }> = {
     search: { title: 'Search', icon: 'search', framed: false },
     clock: { title: 'Clock', icon: 'clock', framed: true },
+    overview: { title: 'Overview', icon: 'projects', framed: true },
+    deployments: { title: 'Recent deployments', icon: 'activity', framed: true },
     services: { title: 'Services', icon: 'containers', framed: true },
     bookmarks: { title: 'Bookmarks', icon: 'bookmark', framed: true },
     machine: { title: 'This machine', icon: 'activity', framed: true },
@@ -65,7 +82,9 @@ export default function Home(props: Props) {
     const [dragged, setDragged] = useState<number | null>(null);
 
     // Live numbers while the page is open; paused while rearranging so nothing jumps.
-    const { start, stop } = usePoll(30_000, { only: ['host', 'servers', 'services', 'servicesError'] });
+    const { start, stop } = usePoll(30_000, {
+        only: ['host', 'servers', 'services', 'servicesError', 'overview', 'deployments'],
+    });
     useEffect(() => (customizing ? stop() : start()), [customizing, start, stop]);
 
     const save = (next: Widget[]) => {
@@ -93,6 +112,10 @@ export default function Home(props: Props) {
                 return <SearchWidget searchUrl={props.searchUrl} />;
             case 'clock':
                 return <ClockWidget />;
+            case 'overview':
+                return <OverviewWidget overview={props.overview} />;
+            case 'deployments':
+                return <DeploymentsWidget deployments={props.deployments} />;
             case 'services':
                 return <ServicesWidget services={props.services} error={props.servicesError} />;
             case 'bookmarks':
@@ -144,7 +167,7 @@ export default function Home(props: Props) {
                 </div>
             )}
 
-            <div className="grid grid-cols-1 gap-4 md:grid-flow-row-dense md:grid-cols-6">
+            <div className="grid grid-cols-1 items-start gap-4 md:grid-flow-row-dense md:grid-cols-6">
                 {layout.map((widget, index) => {
                     const meta = catalog[widget.kind];
                     const framed = meta.framed || customizing;
