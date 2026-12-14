@@ -102,6 +102,11 @@ pub fn find(key: &str) -> Option<&'static App> {
     APPS.iter().find(|app| app.key == key)
 }
 
+/// Apps with a tab of their own. Authentik has the SSO page instead.
+pub fn tabs() -> impl Iterator<Item = &'static App> {
+    APPS.iter().filter(|app| app.key != "authentik")
+}
+
 /// The catalog app a service runs, told by its images so edited or hand-written installs count.
 pub fn of(service: &Service) -> Option<&'static App> {
     let stack = service.stack().ok()?;

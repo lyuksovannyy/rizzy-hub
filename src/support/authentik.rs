@@ -216,6 +216,9 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
     let mut report = Vec::new();
 
     if is_authentik(service) {
+        if let Some(result) = first_admin(hub, service).await? {
+            report.push(outcome("First admin", result));
+        }
         let clients = Service::query()
             .filter(Service::authentik_id.eq(service.id))
             .get()
@@ -243,6 +246,68 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
     }
 
     Ok((!report.is_empty()).then(|| report.join("\n")))
+}
+
+/// The variables holding the admin asked for on the SSO page, until Authentik has them.
+pub const FIRST_ADMIN: [&str; 4] = [
+    "FIRST_ADMIN_USERNAME",
+    "FIRST_ADMIN_NAME",
+    "FIRST_ADMIN_EMAIL",
+    "FIRST_ADMIN_PASSWORD",
+];
+
+/// Creates the admin from the SSO page in Authentik's admins group, once, then forgets the
+/// password so it lives only in Authentik. A user of that name already there is left alone.
+async fn first_admin(hub: &Hub, authentik: &Service) -> laravel::Result<Option<Result<String, String>>> {
+    let vars = authentik.variables();
+    let [Some(username), Some(name), Some(email), Some(password)] = FIRST_ADMIN.map(|key| vars.get(key)) else {
+        return Ok(None);
+    };
+
+    let blueprint = admin_blueprint(username, name, email, password);
+    if let Err(error) = run_in_authentik(hub, authentik, &apply_script(&blueprint, None)).await {
+        return Ok(Some(Err(error)));
+    }
+
+    let mut authentik = authentik.clone();
+    let env: String = authentik
+        .env
+        .as_deref()
+        .map(String::as_str)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("FIRST_ADMIN_PASSWORD="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    update!(authentik { env: Some(env) }).await?;
+
+    Ok(Some(Ok(format!("{username} can sign in and is an admin."))))
+}
+
+fn admin_blueprint(username: &str, name: &str, email: &str, password: &str) -> String {
+    format!(
+        "version: 1
+metadata:
+  name: rizzy-first-admin
+entries:
+  - model: authentik_core.user
+    state: created
+    identifiers:
+      username: {username}
+    attrs:
+      name: {name}
+      email: {email}
+      password: {password}
+      is_active: true
+      groups:
+        - !Find [authentik_core.group, [name, {admins}]]
+",
+        username = quoted(username),
+        name = quoted(name),
+        email = quoted(email),
+        password = quoted(password),
+        admins = quoted(ADMINS),
+    )
 }
 
 fn outcome(what: &str, result: Result<String, String>) -> String {
@@ -589,6 +654,14 @@ outpost.save()
 mod tests {
     use super::*;
     use crate::models::parse_env;
+
+    #[test]
+    fn the_first_admin_is_created_once_and_quoted() {
+        let blueprint = admin_blueprint("egor", "Egor", "e@x.test", "pa\"ss\nword: x");
+        assert!(blueprint.contains("state: created"));
+        assert!(blueprint.contains(r#"password: "pa\"ss\nword: x""#));
+        assert!(blueprint.contains(r#"[name, "authentik Admins"]"#));
+    }
 
     #[test]
     fn values_cannot_break_out_of_the_blueprint() {
