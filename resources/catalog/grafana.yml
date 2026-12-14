@@ -2,6 +2,26 @@ services:
     grafana:
         image: docker.io/grafana/grafana:13.3.3
         restart: unless-stopped
+        depends_on:
+            - loki
+        # Every reverse proxy sends its access log to the Loki below; this makes Loki the
+        # default data source, so Explore opens on the proxies' logs.
+        entrypoint:
+            - /bin/sh
+            - -c
+            - |
+                cat > /etc/grafana/provisioning/datasources/rizzy-proxy-logs.yaml <<'YAML'
+                apiVersion: 1
+                datasources:
+                  - name: Proxy logs
+                    uid: rizzy-proxy-logs
+                    type: loki
+                    access: proxy
+                    url: http://loki:3100
+                    isDefault: true
+                    editable: false
+                YAML
+                exec /run.sh
         ports:
             - '${BIND_IP}:${PORT}:3000'
         environment:
@@ -25,5 +45,20 @@ services:
             GF_AUTH_SIGNOUT_REDIRECT_URL: ${SSO_SIGNOUT_URL:-}
         volumes:
             - data:/var/lib/grafana
+    # Takes the proxies' access logs over OTLP on the WireGuard address; kept for 30 days.
+    loki:
+        image: docker.io/grafana/loki:3.7.11
+        restart: unless-stopped
+        command: >-
+            -config.file=/etc/loki/local-config.yaml
+            -compactor.retention-enabled=true
+            -compactor.delete-request-store=filesystem
+            -store.retention=720h
+            -reporting.enabled=false
+        ports:
+            - '${BIND_IP}:${LOKI_PORT}:3100'
+        volumes:
+            - logs:/loki
 volumes:
     data:
+    logs:

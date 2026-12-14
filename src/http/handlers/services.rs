@@ -14,7 +14,7 @@ use crate::models::{
 };
 use crate::support::deploys::{self, Action};
 use crate::support::proxies;
-use crate::support::{authentik, backups, databases};
+use crate::support::{authentik, backups, databases, proxy_logs};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -337,7 +337,9 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
     proxies::detach(&hub, &service).await?;
 
     if form.forget {
+        let removed = service.clone();
         service.delete().await?;
+        proxy_logs::grafana_changed(&hub, &removed).await?;
         return Ok(redirect!(super::projects::show, &project));
     }
 
