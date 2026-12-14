@@ -13,7 +13,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, GitProvider, Server, Service};
-use crate::support::{agents, authentik, databases, proxies};
+use crate::support::{agents, authentik, databases, proxies, proxy_logs};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -110,11 +110,14 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     update!(deployment { status: "running" }).await?;
     update!(service { status: "deploying" }).await?;
 
+    let mut log = String::new();
     if matches!(action, Action::Deploy) {
         agents::keep_on_wireguard(&mut service).await?;
+        if let Some(line) = proxy_logs::upgrade(&mut service).await? {
+            log.push_str(&format!("{line}\n"));
+        }
     }
 
-    let mut log = String::new();
     let outcome = match pull(&mut service, action, &mut log).await {
         Ok(()) => execute(&service, action, &hub, &mut deployment, &mut log).await,
         Err(error) => Err(error),
@@ -141,7 +144,9 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     .await?;
 
     if outcome.is_ok() && matches!(action, Action::Remove { .. }) {
+        let removed = service.clone();
         service.delete().await?;
+        proxy_logs::grafana_changed(&hub, &removed).await?;
         return Ok(());
     }
     update!(service { status: service_status }).await?;
@@ -160,6 +165,11 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
             Ok(Some(report)) => append_log(&mut deployment, &report).await?,
             Ok(None) => {}
             Err(error) => append_log(&mut deployment, &format!("! Authentik: {error}")).await?,
+        }
+        match proxy_logs::grafana_changed(&hub, &service).await {
+            Ok(Some(report)) => append_log(&mut deployment, &report).await?,
+            Ok(None) => {}
+            Err(error) => append_log(&mut deployment, &format!("! Proxy logs: {error}")).await?,
         }
     }
 

@@ -38,18 +38,24 @@ pub struct Port {
     pub default: u16,
 }
 
+/// The port Grafana's Loki takes the proxies' access logs on.
+pub const LOKI_PORT: Port = Port {
+    variable: "LOKI_PORT",
+    default: 3100,
+};
+
 pub const APPS: [App; 3] = [
     App {
         key: "grafana",
         name: "Grafana",
-        summary: "Dashboards and alerting. Embedding is on, so shared panels can go on the startpage.",
+        summary: "Dashboards and alerting, with every reverse proxy's access log in its Loki. Embedding is on, so shared panels can go on the startpage.",
         first_login: "Sign in as admin with ADMIN_PASSWORD from the service's environment.",
         compose: include_str!("../../resources/catalog/grafana.yml"),
         web: Port {
             variable: "PORT",
             default: 3000,
         },
-        extra_ports: &[],
+        extra_ports: &[LOKI_PORT],
         secrets: &["ADMIN_PASSWORD"],
         database: None,
     },
@@ -161,6 +167,17 @@ pub async fn place(
         extra_ports,
         url,
     }))
+}
+
+/// The first port at or above `wanted` that no service on the machine publishes yet.
+pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<u16> {
+    let taken = published_ports(server_id).await?;
+    let mut port = wanted;
+    while taken.contains(&port) {
+        port += 1;
+    }
+
+    Ok(port)
 }
 
 /// The hub machine's address as browsers know it, from APP_URL, so a local app's link works
