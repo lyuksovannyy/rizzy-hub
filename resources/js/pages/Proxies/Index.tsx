@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import StatusDot from '@/components/StatusDot';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
 import AppLayout from '@/layouts/AppLayout';
 import { reachFor, reachLabel, type Reach } from '@/lib/reach';
@@ -56,6 +57,7 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntr
                 title="Reverse proxy"
                 description="Hostnames ending in .lan or .home stay on your home network; every other name is served to the internet."
             />
+            <SectionNav section="network" label="Network" />
 
             {proxies.length === 0 && (
                 <p className="text-sm text-fg-subtle">

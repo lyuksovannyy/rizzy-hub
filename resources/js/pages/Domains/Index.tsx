@@ -2,6 +2,7 @@ import { Form, Link, router } from '@inertiajs/react';
 
 import Field from '@/components/Field';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsZone } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -46,6 +47,7 @@ export default function DomainsIndex({
                 title="Domains"
                 description="Public DNS zones at your providers, and the certificates the proxies hold for them."
             />
+            <SectionNav section="network" label="Network" />
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-4">
                     {providers.length === 0 && <p className="text-sm text-fg-subtle">No DNS provider connected yet.</p>}

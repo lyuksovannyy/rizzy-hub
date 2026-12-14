@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import Field from '@/components/Field';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -36,6 +37,7 @@ export default function S3Index({
                 title="S3 destinations"
                 description="Backups go to every destination, top of the list first. Without one, backups stay off."
             />
+            <SectionNav section="backups" label="Backups" />
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-3">
                     {destinations.length === 0 && (

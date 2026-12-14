@@ -8,6 +8,7 @@ import { confirm } from '@/lib/confirm';
 import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
 import Reason from '@/components/ui/Reason';
 
 interface RecoveryKey {
@@ -86,6 +87,7 @@ export default function BackupsIndex({
                     </Button>
                 }
             />
+            <SectionNav section="backups" label="Backups" />
             <Reason>{reason}</Reason>
 
             <section className="card space-y-2 text-sm text-fg-muted">

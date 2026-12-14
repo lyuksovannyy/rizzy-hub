@@ -2,6 +2,7 @@ import { Form, Link } from '@inertiajs/react';
 
 import Field from '@/components/Field';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
 
@@ -43,6 +44,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                     </>
                 }
             />
+            <SectionNav section="network" label="Network" />
 
             <section className="card space-y-2 text-sm text-fg-muted">
                 <p>
