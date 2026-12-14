@@ -50,6 +50,7 @@ export default function MonacoEditor({
     language = 'plaintext',
     rows = 8,
     readOnly,
+    placeholder,
 }: CodeEditorProps) {
     const host = useRef<HTMLDivElement>(null);
     const [value, setValue] = useState(defaultValue);
@@ -59,6 +60,7 @@ export default function MonacoEditor({
             value: defaultValue,
             language,
             readOnly,
+            placeholder,
             theme: defineTheme(),
             automaticLayout: true,
             minimap: { enabled: false },
@@ -82,7 +84,7 @@ export default function MonacoEditor({
             editor.getModel()?.dispose();
             editor.dispose();
         };
-    }, [defaultValue, language, readOnly]);
+    }, [defaultValue, language, readOnly, placeholder]);
 
     return (
         <div className="animate-fade overflow-hidden rounded-lg border border-line-strong focus-within:border-accent-ink">

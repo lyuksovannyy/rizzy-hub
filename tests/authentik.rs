@@ -35,10 +35,10 @@ async fn server(name: &str, wg_address: &str) -> laravel::Result<Server> {
     .await
 }
 
-async fn install(app: &Application, session: &TestResponse, project: &Project, key: &str, server: &Server) -> Service {
-    app.post(format!("/projects/{}/installs", project.uuid))
+async fn install(app: &Application, session: &TestResponse, key: &str, server: &Server) -> Service {
+    app.post(format!("/apps/{key}/installs"))
         .with_cookies_from(session)
-        .form([("app", key.to_owned()), ("server", server.uuid.to_string())])
+        .form([("server", server.uuid.to_string())])
         .await
         .assert_redirect();
 
@@ -54,10 +54,9 @@ async fn install(app: &Application, session: &TestResponse, project: &Project, k
 async fn grafana_installed_next_to_authentik_signs_in_through_it(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
-    let project = create!(Project { name: "Lab" }).await?;
 
-    let authentik = install(&app, &session, &project, "authentik", &home).await;
-    let grafana = install(&app, &session, &project, "grafana", &home).await;
+    let authentik = install(&app, &session, "authentik", &home).await;
+    let grafana = install(&app, &session, "grafana", &home).await;
 
     let env = grafana.variables();
     assert_eq!(grafana.authentik_id, Some(authentik.id));
@@ -90,11 +89,9 @@ async fn grafana_installed_next_to_authentik_signs_in_through_it(app: Applicatio
 async fn an_app_can_be_linked_and_unlinked_by_hand(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let forgejo = install(&app, &session, &project, "forgejo", &home).await;
+    let forgejo = install(&app, &session, "forgejo", &home).await;
     assert_eq!(forgejo.authentik_id, None, "no Authentik yet");
-    let elsewhere = create!(Project { name: "Identity" }).await?;
-    let authentik = install(&app, &session, &elsewhere, "authentik", &home).await;
+    let authentik = install(&app, &session, "authentik", &home).await;
     let path = format!("/services/{}", forgejo.uuid);
 
     // Wait out the install's own deploy, which fails at once against port 1.
@@ -137,9 +134,8 @@ async fn an_app_can_be_linked_and_unlinked_by_hand(app: Application) -> laravel:
 async fn only_catalog_apps_sign_in_and_only_through_authentik(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let grafana = install(&app, &session, &project, "grafana", &home).await;
-    let other_grafana = install(&app, &session, &project, "grafana", &home).await;
+    let grafana = install(&app, &session, "grafana", &home).await;
+    let other_grafana = install(&app, &session, "grafana", &home).await;
     let path = format!("/services/{}", grafana.uuid);
 
     app.post(format!("{path}/sign-in"))
@@ -159,8 +155,8 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
     let vps = server("vps", "10.213.7.1").await?;
     let home = server("home", "10.213.7.2").await?;
     let proxy = create!(Proxy { server: &vps }).await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let authentik = install(&app, &session, &project, "authentik", &home).await;
+    let project = create!(Project { name: "Apps" }).await?;
+    let authentik = install(&app, &session, "authentik", &home).await;
     let web = create!(Service {
         project: &project,
         server_id: Some(home.id),

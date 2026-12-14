@@ -8,11 +8,14 @@ export default function Dialog({
     open,
     onClose,
     title,
+    wide = false,
     children,
 }: {
     open: boolean;
     onClose: () => void;
     title: string;
+    /** Room for a code editor. */
+    wide?: boolean;
     children: ReactNode;
 }) {
     const dialog = useRef<HTMLDialogElement>(null);
@@ -38,7 +41,7 @@ export default function Dialog({
             onClose={onClose}
             onClick={(event) => event.target === dialog.current && onClose()}
             aria-labelledby={titleId}
-            className="m-auto w-full max-w-md animate-pop rounded-xl border border-line bg-surface p-0 text-fg shadow-2xl shadow-black/30 backdrop:animate-fade backdrop:bg-black/50"
+            className={`m-auto w-full ${wide ? 'max-w-2xl' : 'max-w-md'} animate-pop rounded-xl border border-line bg-surface p-0 text-fg shadow-2xl shadow-black/30 backdrop:animate-fade backdrop:bg-black/50`}
         >
             {open && (
                 <div className="space-y-4 p-5">

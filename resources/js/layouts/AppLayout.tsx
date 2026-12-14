@@ -7,13 +7,13 @@ import Flash from '@/components/Flash';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
 import UnlockBadge from '@/components/UnlockBadge';
-import Icon from '@/components/ui/Icon';
+import Icon, { BrandIcon } from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import ThemeToggle from '@/components/ui/ThemeToggle';
 import type { SharedProps } from '@/types';
 
 const nav: { href: string; label: string; icon: IconName }[] = [
-    { href: '/', label: 'Start', icon: 'home' },
+    { href: '/', label: 'Home', icon: 'home' },
     { href: '/ai', label: 'AI', icon: 'ai' },
     { href: '/projects', label: 'Projects', icon: 'projects' },
     { href: '/containers', label: 'Containers', icon: 'containers' },
@@ -24,7 +24,6 @@ const nav: { href: string; label: string; icon: IconName }[] = [
     { href: '/backups', label: 'Backups', icon: 'backups' },
     { href: '/domains', label: 'Domains', icon: 'domains' },
     { href: '/git', label: 'Git', icon: 'git' },
-    { href: '/settings', label: 'Settings', icon: 'settings' },
 ];
 
 function isActive(href: string, path: string): boolean {
@@ -40,7 +39,7 @@ export default function AppLayout({
     children: ReactNode;
     wide?: boolean;
 }) {
-    const { auth, unlockedUntil, appearance } = usePage<SharedProps>().props;
+    const { auth, unlockedUntil, appearance, apps } = usePage<SharedProps>().props;
     const path = usePage().url.split('?')[0];
     const [navOpen, setNavOpen] = useState(false);
 
@@ -81,33 +80,55 @@ export default function AppLayout({
                         <Icon name="close" />
                     </button>
                 </div>
-                <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 text-sm">
+                <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3 text-sm">
                     {nav.map((item) => (
-                        <Link
+                        <NavLink
                             key={item.href}
                             href={item.href}
-                            aria-current={isActive(item.href, path) ? 'page' : undefined}
-                            className={`flex items-center gap-3 rounded-lg px-3 py-2 ${
-                                isActive(item.href, path)
-                                    ? 'bg-surface-2 font-medium text-fg'
-                                    : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
-                            }`}
+                            active={isActive(item.href, path)}
+                            locked={!unlockedUntil && item.href !== '/'}
+                            icon={
+                                <Icon name={item.icon} className={isActive(item.href, path) ? 'text-accent-ink' : ''} />
+                            }
                         >
-                            <Icon name={item.icon} className={isActive(item.href, path) ? 'text-accent-ink' : ''} />
                             {item.label}
-                            {!unlockedUntil && item.href !== '/' && (
-                                <span className="ml-auto text-fg-subtle" title="Asks for your password first">
-                                    <Icon name="lock" size={12} />
-                                    <span className="sr-only">(locked)</span>
-                                </span>
-                            )}
-                        </Link>
+                        </NavLink>
                     ))}
+                    {apps.length > 0 && <p className="px-3 pt-4 pb-1 text-xs font-medium text-fg-subtle">Apps</p>}
+                    {apps.map((app) => {
+                        const href = `/apps/${app.key}`;
+                        const active = isActive(href, path);
+                        return (
+                            <NavLink
+                                key={app.key}
+                                href={href}
+                                active={active}
+                                locked={!unlockedUntil}
+                                icon={
+                                    <BrandIcon
+                                        name={app.key}
+                                        className={`transition-[filter,opacity] duration-[var(--motion-fast)] ${active ? '' : 'opacity-70 grayscale'}`}
+                                    />
+                                }
+                            >
+                                {app.name}
+                            </NavLink>
+                        );
+                    })}
                 </nav>
                 <div className="flex items-center gap-1 border-t border-line px-3 py-3 text-sm">
                     <span className="min-w-0 flex-1 truncate px-2 text-fg-muted" title={auth?.name}>
                         {auth?.name}
                     </span>
+                    <Link
+                        href="/settings"
+                        title="Settings"
+                        aria-current={isActive('/settings', path) ? 'page' : undefined}
+                        className={`tap rounded-md p-2 hover:bg-surface-2 hover:text-fg ${isActive('/settings', path) ? 'text-accent-ink' : 'text-fg-muted'}`}
+                    >
+                        <Icon name="settings" />
+                        <span className="sr-only">Settings</span>
+                    </Link>
                     <ThemeToggle />
                     <Link
                         href="/logout"
@@ -155,5 +176,38 @@ export default function AppLayout({
                 </main>
             </div>
         </div>
+    );
+}
+
+function NavLink({
+    href,
+    active,
+    locked,
+    icon,
+    children,
+}: {
+    href: string;
+    active: boolean;
+    locked: boolean;
+    icon: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <Link
+            href={href}
+            aria-current={active ? 'page' : undefined}
+            className={`flex items-center gap-3 rounded-lg px-3 py-2 transition-colors duration-[var(--motion-fast)] ${
+                active ? 'bg-surface-2 font-medium text-fg' : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
+            }`}
+        >
+            {icon}
+            <span className="min-w-0 truncate">{children}</span>
+            {locked && (
+                <span className="ml-auto text-fg-subtle" title="Asks for your password first">
+                    <Icon name="lock" size={12} />
+                    <span className="sr-only">(locked)</span>
+                </span>
+            )}
+        </Link>
     );
 }

@@ -4,15 +4,15 @@ use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, agent_instances, agent_mains, agent_pairings, agent_setups, agent_sign_ins, agents, appearance_files,
-    appearance_themes, appearances, backup_restores, bookmarks, certificate_authorities, container_actions,
-    container_logs, containers, database_backup_schedules, database_backups, database_deployments, database_dumps,
-    database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers, git_repositories,
-    home, home_notes, home_widgets, hub_backups, local_dns, local_servers, network_syncs, panels, passkey_unlocks,
-    passkeys, projects, proxies, proxy_routes, proxy_syncs, recovery_keys, recovery_sheets, s3_destination_checks,
-    s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways, server_restores,
-    server_setups, server_wireguards, servers, service_backup_schedules, service_backups, service_databases,
-    service_deployments, service_domain_guards, service_domains, service_git_sources, service_installs,
+    accounts, agent_instances, agent_mains, agent_pairings, agent_setups, agent_sign_ins, agents, app_installs,
+    appearance_files, appearance_themes, appearances, apps, backup_restores, bookmarks, certificate_authorities,
+    container_actions, container_logs, containers, database_backup_schedules, database_backups, database_deployments,
+    database_dumps, database_restores, databases, dns_providers, dns_records, domains, first_run, git_providers,
+    git_repositories, home, home_notes, home_widgets, hub_backups, local_dns, local_servers, network_syncs, panels,
+    passkey_unlocks, passkeys, projects, proxies, proxy_routes, proxy_syncs, recovery_keys, recovery_sheets,
+    s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
+    server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
+    service_databases, service_deployments, service_domain_guards, service_domains, service_git_sources,
     service_sign_ins, service_stops, services, sessions, settings, totp, unlocks, zones,
 };
 use crate::http::handlers::{server_terminals, terminal_sockets};
@@ -74,13 +74,15 @@ fn full_access(route: &mut Router) {
     route.get("/containers/{server}/{name}/logs", container_logs::show);
     route.post("/containers/{server}/{name}/actions", container_actions::store);
 
+    route.get("/apps/{app}", apps::show);
+    route.post("/apps/{app}/installs", app_installs::store);
+
     route.get("/projects", projects::index);
     route.post("/projects", projects::store);
     route.get("/projects/{project}", projects::show);
     route.put("/projects/{project}", projects::update);
     route.delete("/projects/{project}", projects::destroy);
     route.post("/projects/{project}/services", services::store);
-    route.post("/projects/{project}/installs", service_installs::store);
     route.get("/services/{service}", services::show);
     route.put("/services/{service}", services::update);
     route.delete("/services/{service}", services::destroy);

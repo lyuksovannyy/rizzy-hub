@@ -38,6 +38,8 @@ const APP: App = App {
     name: "T3 Code",
     summary: "Coding agents (Claude Code, Codex) driven from the browser.",
     first_login: "Sign in to Claude or ChatGPT inside T3 Code with your own account.",
+    // Not in the catalog, so never looked up by image.
+    image: "",
     compose: include_str!("../../resources/catalog/t3code.yml"),
     web: Port {
         variable: "PORT",
