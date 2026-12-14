@@ -62,7 +62,9 @@ Known gaps: no health checks or `depends_on: condition`, no image builds.
 
 ### Apps
 
-Grafana, Forgejo and Authentik each have their own tab under **Apps** in the sidebar. The tab lists every machine: where the app runs (status, project, link) and where it doesn't ("Grafana is not installed on nas", with **Install here**). A server that isn't on the WireGuard network yet can't take one. An install is an ordinary service with pinned images and fresh secrets, put in the `Apps` project; its database is adopted so the backups dump it. A service counts as an install by its image, so a Grafana you wrote yourself shows up on the tab too.
+Grafana and Forgejo each have their own tab under **Apps** in the sidebar; Authentik lives on **SSO**. The tab lists every machine: where the app runs (status, project, link) and where it doesn't ("Grafana is not installed on nas", with **Install here**). A server that isn't on the WireGuard network yet can't take one. An install is an ordinary service with pinned images and fresh secrets, put in the `Apps` project; its database is adopted so the backups dump it. A service counts as an install by its image, so a Grafana you wrote yourself shows up on the tab too.
+
+**SSO** sets up Authentik in one form: where it runs, an optional domain (recommended, since apps send the browser to it), and your admin account. Name, username and email come from your hub account; the password you type twice and the page checks it as you go. After the first deploy the hub creates that admin in Authentik's admins group, once, and then drops the password from the service's environment. The page then lists every Grafana and Forgejo with **Connect** / **Disconnect**, and offers to install the ones you don't have.
 
 ### AI
 

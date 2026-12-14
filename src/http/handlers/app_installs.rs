@@ -33,6 +33,19 @@ pub async fn store(
     let Some(app) = catalog::find(&key) else {
         laravel::abort!(404);
     };
+    let service = install(&hub, app, &form, &[]).await?;
+
+    Ok(redirect!(super::services::show, &service))
+}
+
+/// The install itself, shared with the SSO page, which adds Authentik's first admin as `extra`
+/// variables.
+pub async fn install(
+    hub: &Hub,
+    app: &'static catalog::App,
+    form: &NewInstall,
+    extra: &[(&str, String)],
+) -> laravel::Result<Service> {
     let server_id = match form.server.as_str() {
         "local" => None,
         value => match Server::by_uuid(value).await? {
@@ -68,7 +81,13 @@ pub async fn store(
         name: &name,
         app_name: Service::app_name_for(&name),
         compose: app.compose,
-        env: Some(app.env(&placement)),
+        env: Some(
+            app.env(&placement)
+                + &extra
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}\n"))
+                    .collect::<String>()
+        ),
     })
     .await?;
 
@@ -97,16 +116,16 @@ pub async fn store(
             managed: false,
         };
         report.push(
-            proxies::attach(&hub, proxies::Target::Service(&service), proxy, route)
+            proxies::attach(hub, proxies::Target::Service(&service), proxy, route)
                 .await?
                 .0,
         );
     }
 
-    deploys::start(&service, Action::Deploy, Hub::clone(&hub)).await?;
+    deploys::start(&service, Action::Deploy, hub.clone()).await?;
     inertia::flash("toast", report.join("\n"))?;
 
-    Ok(redirect!(super::services::show, &service))
+    Ok(service)
 }
 
 /// Apps live apart from the user's own projects, in one project made on the first install.

@@ -94,7 +94,15 @@ export default function AppLayout({
                             {item.label}
                         </NavLink>
                     ))}
-                    {apps.length > 0 && <p className="px-3 pt-4 pb-1 text-xs font-medium text-fg-subtle">Apps</p>}
+                    <p className="px-3 pt-4 pb-1 text-xs font-medium text-fg-subtle">Apps</p>
+                    <NavLink
+                        href="/sso"
+                        active={isActive('/sso', path)}
+                        locked={!unlockedUntil}
+                        icon={<Icon name="sso" className={isActive('/sso', path) ? 'text-accent-ink' : ''} />}
+                    >
+                        SSO
+                    </NavLink>
                     {apps.map((app) => {
                         const href = `/apps/${app.key}`;
                         const active = isActive(href, path);

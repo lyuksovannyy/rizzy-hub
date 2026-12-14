@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import {
     Activity,
+    ShieldCheck,
+    ShieldCheckDuotone,
+    ShieldCheckFill,
+    ShieldCheckPixelated,
     ChevronRight,
     ChevronRightDuotone,
     ChevronRightPixelated,
@@ -219,6 +223,7 @@ const icons = {
     search: { normal: Search, duotone: SearchDuotone, fill: SearchFill, pixelated: SearchPixelated },
     servers: { normal: Server, duotone: ServerDuotone, fill: ServerFill, pixelated: ServerPixelated },
     settings: { normal: Settings, duotone: SettingsDuotone, fill: SettingsFill, pixelated: SettingsPixelated },
+    sso: { normal: ShieldCheck, duotone: ShieldCheckDuotone, fill: ShieldCheckFill, pixelated: ShieldCheckPixelated },
     sort: { normal: ArrowUpDown, duotone: ArrowUpDownDuotone, pixelated: ArrowUpDownPixelated },
     system: { normal: Laptop, duotone: LaptopDuotone, fill: LaptopFill, pixelated: LaptopPixelated },
     tag: { normal: Tag, duotone: TagDuotone, fill: TagFill, pixelated: TagPixelated },

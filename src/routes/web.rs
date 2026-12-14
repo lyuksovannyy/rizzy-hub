@@ -13,7 +13,7 @@ use crate::http::handlers::{
     s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
     server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
     service_databases, service_deployments, service_domain_guards, service_domains, service_git_sources,
-    service_sign_ins, service_stops, services, sessions, settings, totp, unlocks, zones,
+    service_sign_ins, service_stops, services, sessions, settings, sso, totp, unlocks, zones,
 };
 use crate::http::handlers::{server_terminals, terminal_sockets};
 use crate::http::middleware::require_unlock;
@@ -74,6 +74,8 @@ fn full_access(route: &mut Router) {
     route.get("/containers/{server}/{name}/logs", container_logs::show);
     route.post("/containers/{server}/{name}/actions", container_actions::store);
 
+    route.get("/sso", sso::show);
+    route.post("/sso", sso::store);
     route.get("/apps/{app}", apps::show);
     route.post("/apps/{app}/installs", app_installs::store);
 

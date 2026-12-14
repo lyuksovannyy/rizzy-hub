@@ -1,4 +1,4 @@
-use laravel::inertia::{self, Page, props};
+use laravel::inertia::{self, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
@@ -6,10 +6,13 @@ use crate::models::{Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::catalog::{self, App};
 
 /// One catalog app across every machine: where it runs, and where it could be installed.
-pub async fn show(Params(key): Params<String>) -> laravel::Result<Page> {
+pub async fn show(Params(key): Params<String>) -> laravel::Result<Response> {
     let Some(app) = catalog::find(&key) else {
         laravel::abort!(404);
     };
+    if app.key == "authentik" {
+        return Ok(Redirect::to("/sso").into_response());
+    }
 
     let mut installs = Vec::new();
     for service in Service::query().order_by(Service::name.asc()).get().await? {
@@ -34,7 +37,7 @@ pub async fn show(Params(key): Params<String>) -> laravel::Result<Page> {
         proxies.push(json!({ "uuid": proxy.uuid, "server": server.name }));
     }
 
-    Ok(inertia::render("Apps/Show", props! { app, hosts, proxies }))
+    Ok(inertia::render("Apps/Show", props! { app, hosts, proxies }).into_response())
 }
 
 async fn host_row(
