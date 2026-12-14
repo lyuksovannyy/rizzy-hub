@@ -7,6 +7,9 @@
 //!
 //! Next to it a proxy can run CoreDNS, which answers for the WireGuard-only and LAN names and
 //! forwards everything else, so a router or a device can use it as its only resolver.
+//!
+//! When a Grafana from the catalog runs somewhere on the network, Traefik also sends its access
+//! log over OTLP straight to that Grafana's Loki, so no log shipper runs next to it.
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
@@ -227,6 +230,13 @@ pub struct Dns {
     pub upstreams: Vec<IpAddr>,
 }
 
+/// Where Traefik sends its access log: a Loki OTLP endpoint, and the name its lines carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessLogs {
+    pub endpoint: String,
+    pub server: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Proxy {
     pub acme_email: Option<String>,
@@ -237,6 +247,7 @@ pub struct Proxy {
     /// The proxy's address on the home network: LAN names are served there.
     pub lan_address: Option<Ipv4Addr>,
     pub dns: Option<Dns>,
+    pub access_logs: Option<AccessLogs>,
 }
 
 impl Proxy {
@@ -390,13 +401,31 @@ impl Proxy {
             acme["email"] = json!(email);
         }
 
-        yaml(&json!({
+        let mut config = json!({
             "entryPoints": entry_points,
             "providers": { "file": { "directory": "/etc/traefik/dynamic", "watch": true } },
             "certificatesResolvers": { RESOLVER: { "acme": acme } },
             "log": { "level": "INFO" },
             "global": { "checkNewVersion": false, "sendAnonymousUsage": false },
-        }))
+        });
+        if let Some(logs) = &self.access_logs {
+            // Loki indexes service.name, service.namespace and service.instance.id as labels,
+            // so every proxy's lines are one `{service_namespace="rizzy-proxy"}` away.
+            config["experimental"] = json!({ "otlpLogs": true });
+            config["accessLog"] = json!({
+                "otlp": {
+                    "serviceName": "traefik",
+                    "resourceAttributes": {
+                        "service.namespace": "rizzy-proxy",
+                        "service.instance.id": logs.server,
+                        "host.name": logs.server,
+                    },
+                    "http": { "endpoint": logs.endpoint },
+                },
+            });
+        }
+
+        yaml(&config)
     }
 
     pub fn dynamic_config(&self) -> String {
@@ -781,6 +810,22 @@ mod tests {
             }),
             ..Proxy::default()
         }
+    }
+
+    #[test]
+    fn access_logs_go_to_loki_only_when_a_grafana_takes_them() {
+        assert!(!proxy().static_config().contains("accessLog"));
+
+        let mut proxy = proxy();
+        proxy.access_logs = Some(AccessLogs {
+            endpoint: "http://10.213.7.4:3100/otlp/v1/logs".into(),
+            server: "vps-1".into(),
+        });
+        let config = proxy.static_config();
+
+        assert!(config.contains("experimental:\n  otlpLogs: true"));
+        assert!(config.contains("endpoint: http://10.213.7.4:3100/otlp/v1/logs"));
+        assert!(config.contains("service.instance.id: vps-1"));
     }
 
     #[test]

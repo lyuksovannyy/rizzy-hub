@@ -13,13 +13,23 @@ use laravel::validation::invalid;
 use crate::config::hub::Hub;
 use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::dns::{self, RecordInput, Srv, Zone};
-use crate::support::{authentik, certificates};
+use crate::support::{authentik, certificates, proxy_logs};
 
 /// Pushes every route of the proxy to its server and records how that went.
 pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String, String>> {
     let server = Server::find_or_fail(proxy.server_id).await?;
     let outcome = match config(proxy, &server).await? {
-        Ok(config) => config.apply(&server.ssh(hub)).await.map_err(|error| error.to_string()),
+        Ok(config) => {
+            let logs = config
+                .access_logs
+                .as_ref()
+                .map(|logs| format!("access logs → Grafana's Loki at {}\n", logs.endpoint));
+            config
+                .apply(&server.ssh(hub))
+                .await
+                .map(|output| format!("{}{output}", logs.unwrap_or_default()))
+                .map_err(|error| error.to_string())
+        }
         Err(error) => Err(error),
     };
 
@@ -165,6 +175,7 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
         wg_address: server.wireguard_ip(),
         lan_address: proxy.lan_ip(),
         dns,
+        access_logs: proxy_logs::for_proxy(server).await?,
     }))
 }
 

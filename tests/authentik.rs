@@ -67,7 +67,11 @@ async fn grafana_installed_next_to_authentik_signs_in_through_it(app: Applicatio
     assert_eq!(env["SSO_CLIENT_SECRET"].len(), 64);
     let stack = grafana.stack().unwrap();
     let variable = |name: &str| {
-        stack.services[0]
+        stack
+            .services
+            .iter()
+            .find(|service| service.name == "grafana")
+            .expect("grafana container")
             .env
             .iter()
             .find(|(key, _)| key == name)
