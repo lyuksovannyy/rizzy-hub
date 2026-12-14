@@ -60,6 +60,10 @@ A deploy cut off by a hub restart is marked failed the next time its project or 
 
 Known gaps: no health checks or `depends_on: condition`, no image builds.
 
+A service page has tabs: **Overview** (containers, the last deploy's log, volumes), **Compose** (source, file and environment), **Domains**, **Databases**, **Backups** and **Deployments**. Remove sits in the `⋯` menu.
+
+**Databases belong to services.** A database image in the Compose file (official `postgres`, `mariadb`, `mysql`, `mongo`, plus PostGIS/pgvector) is managed as soon as the file is saved or fetched, so backups dump it. Stopping that on its page is remembered, and **Manage it** turns it back on. **Add database** (PostgreSQL 18, MariaDB 11.8, MySQL 8.4, MongoDB 8.0) writes the block into the editor: a `db` service (then `db2`, …) with a pinned image, its volume, `DB_NAME`/`DB_USER`/`DB_PASSWORD` in the environment (never replacing a value already there, so an existing volume keeps its password), and `DATABASE_URL` in the app service's `environment`, in the form that section already uses. Comments and layout stay as written. Nothing is stored until **Save**. A file that comes from Git is changed in the repository instead. Creating standalone project databases is retired; ones made earlier keep running, keep their backups and are still listed on the project page.
+
 ### Apps
 
 Grafana and Forgejo each have their own tab under **Apps** in the sidebar; Authentik lives on **SSO**. The tab lists every machine: where the app runs (status, project, link) and where it doesn't ("Grafana is not installed on nas", with **Install here**). A server that isn't on the WireGuard network yet can't take one. An install is an ordinary service with pinned images and fresh secrets, put in the `Apps` project; its database is adopted so the backups dump it. A service counts as an install by its image, so a Grafana you wrote yourself shows up on the tab too.

@@ -254,3 +254,71 @@ async fn run_steps(podman: &hub_ops::Podman, steps: Vec<Step>, log: &mut String)
 
     Ok(())
 }
+
+/// Takes every database the service's Compose file runs under management (so backups dump it),
+/// except those the user stopped managing. Returns the Compose names newly adopted.
+pub async fn adopt_detected(service: &Service) -> laravel::Result<Vec<String>> {
+    let Ok(stack) = service.stack() else {
+        return Ok(Vec::new());
+    };
+    let mut adopted = Vec::new();
+    for compose in &stack.services {
+        if service.unmanaged_databases.contains(&compose.name) {
+            continue;
+        }
+        if adopt(service, &stack, &compose.name).await?.is_some() {
+            adopted.push(compose.name.clone());
+        }
+    }
+
+    Ok(adopted)
+}
+
+/// Starts looking after one database the Compose file runs. `None` when it isn't a database
+/// the hub knows, or already is managed. The file is never changed.
+pub async fn adopt(service: &Service, stack: &Stack, compose_name: &str) -> laravel::Result<Option<Database>> {
+    let Some(compose) = stack.services.iter().find(|s| s.name == compose_name) else {
+        return Ok(None);
+    };
+    let Some(engine) = Engine::detect(&compose.image) else {
+        return Ok(None);
+    };
+    let container = stack.container_name(compose_name);
+    if Database::query()
+        .filter(Database::container.eq(container.as_str()))
+        .exists()
+        .await?
+    {
+        return Ok(None);
+    }
+
+    let taken = Database::query()
+        .filter(Database::project_id.eq(service.project_id))
+        .filter(Database::name.eq(compose_name))
+        .exists()
+        .await?;
+    let name = if taken {
+        format!("{}-{compose_name}", service.app_name)
+    } else {
+        compose_name.to_owned()
+    };
+
+    Ok(Some(
+        laravel::model::create!(Database {
+            project_id: service.project_id,
+            server_id: service.server_id,
+            service_id: Some(service.id),
+            name: &name,
+            engine: engine.key(),
+            version: compose.image.rsplit_once(':').map(|(_, tag)| tag.to_owned()),
+            container: &container,
+            database_name: None,
+            username: None,
+            password: None,
+            root_password: None,
+            log: None,
+            runner: None,
+        })
+        .await?,
+    ))
+}

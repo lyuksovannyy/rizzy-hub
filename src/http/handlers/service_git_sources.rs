@@ -41,6 +41,7 @@ pub async fn update(mut service: Service, Valid(form): Valid<GitSource>) -> lara
         webhook_secret: Some(secret),
     })
     .await?;
+    crate::support::databases::adopt_detected(&service).await?;
     inertia::flash("toast", "Connected. Deploy to apply it.")?;
 
     Ok(Redirect::back())

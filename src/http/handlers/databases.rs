@@ -1,29 +1,13 @@
-use hub_ops::Engine;
-use hub_ops::database::{generate_secret, is_valid_version};
 use laravel::config::Section;
+use laravel::db::Json;
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::update;
 use laravel::prelude::*;
-use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Database, DatabaseBackup, Project, S3Destination, Server, Service};
 use crate::support::databases::{self, Action};
-
-#[laravel::input]
-#[validate(authenticated)]
-pub struct NewDatabase {
-    #[validate(required, max_length(30))]
-    pub name: String,
-    #[validate(required, max_length(20))]
-    pub engine: String,
-    #[validate(max_length(64))]
-    pub version: Option<String>,
-    /// `local`, or a server's UUID.
-    #[validate(required, max_length(36))]
-    pub server: String,
-}
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -34,65 +18,6 @@ pub struct Removal {
     /// Drop the database from the hub without touching its machine.
     #[serde(default)]
     pub forget: bool,
-}
-
-pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewDatabase>) -> laravel::Result<Redirect> {
-    let name = form.name.trim().to_ascii_lowercase();
-    if !is_valid_name(&name) {
-        invalid!(name => "Use lowercase letters, digits and dashes, starting with a letter.");
-    }
-    let taken = Database::query()
-        .filter(Database::project_id.eq(project.id))
-        .filter(Database::name.eq(name.as_str()))
-        .exists()
-        .await?;
-    if taken {
-        invalid!(name => "The project already has a database with this name.");
-    }
-    let Some(engine) = Engine::from_key(&form.engine) else {
-        invalid!(engine => "Pick an engine.");
-    };
-    let version = form
-        .version
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(engine.default_version())
-        .to_owned();
-    if !is_valid_version(&version) {
-        invalid!(version => "Use an image tag such as 11.8 or 16-alpine.");
-    }
-    let server_id = match form.server.as_str() {
-        "local" => None,
-        value => {
-            let Some(server) = Server::by_uuid(value).await? else {
-                invalid!(server => "Pick a server.");
-            };
-            server.placement()
-        }
-    };
-
-    let identifier = name.replace('-', "_");
-    let mut database = create!(Database {
-        project: &project,
-        server_id,
-        service_id: None,
-        name: &name,
-        engine: engine.key(),
-        version: Some(version),
-        container: Database::container_for(&name),
-        port: databases::free_port(engine, server_id).await?,
-        database_name: Some(identifier.clone()),
-        username: Some(identifier),
-        password: Some(generate_secret()),
-        root_password: Some(generate_secret()),
-        log: None,
-        runner: None,
-    })
-    .await?;
-    databases::start(&mut database, Action::Deploy, Hub::clone(&hub)).await?;
-
-    Ok(redirect!(show, &database))
 }
 
 pub async fn show(hub: Section<Hub>, mut database: Database) -> laravel::Result<Page> {
@@ -132,6 +57,7 @@ pub async fn destroy(
     let project = Project::find_or_fail(database.project_id).await?;
 
     if form.forget || !database.is_managed() {
+        stop_adopting(&database).await?;
         database.delete().await?;
         return Ok(redirect!(super::projects::show, &project));
     }
@@ -144,6 +70,28 @@ pub async fn destroy(
     inertia::flash("toast", format!("Removing {}…", database.name))?;
 
     Ok(redirect!(super::projects::show, &project))
+}
+
+/// Remembers that the user no longer wants this Compose database managed, so the next save of
+/// the file doesn't adopt it again.
+async fn stop_adopting(database: &Database) -> laravel::Result<()> {
+    let Some(mut service) = (match database.service_id {
+        Some(id) => Service::find(id).await?,
+        None => None,
+    }) else {
+        return Ok(());
+    };
+    let Some(name) = database.container.strip_prefix(&format!("{}-", service.app_name)) else {
+        return Ok(());
+    };
+    let mut unmanaged = service.unmanaged_databases.0.clone();
+    if !unmanaged.iter().any(|n| n == name) {
+        unmanaged.push(name.to_owned());
+    }
+    update!(service {
+        unmanaged_databases: Json(unmanaged)
+    })
+    .await
 }
 
 /// The address, credentials and variables a service uses, from the same machine and over
@@ -169,13 +117,4 @@ fn connections(database: &Database, server: Option<&Server>) -> serde_json::Valu
             json!({ "label": label, "host": endpoint.host, "port": endpoint.port, "variables": variables })
         })
         .collect()
-}
-
-fn is_valid_name(name: &str) -> bool {
-    name.len() <= 30
-        && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !name.ends_with('-')
 }

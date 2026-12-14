@@ -146,7 +146,7 @@ impl Engine {
         }
     }
 
-    fn data_dir(self, version: &str) -> &'static str {
+    pub fn data_dir(self, version: &str) -> &'static str {
         match self {
             Engine::MariaDb | Engine::MySql => "/var/lib/mysql",
             // Postgres 18 images keep data in a versioned directory under this one...
