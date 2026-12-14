@@ -1,4 +1,4 @@
-use app::models::{Project, Server, Service, User};
+use app::models::{Server, Service, User};
 use app::support::proxy_logs;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -35,11 +35,9 @@ async fn install_grafana(app: &Application) -> laravel::Result<Service> {
         wg_address: Some("10.213.7.2"),
     })
     .await?;
-    let project = create!(Project { name: "Lab" }).await?;
-
-    app.post(format!("/projects/{}/installs", project.uuid))
+    app.post("/apps/grafana/installs")
         .with_cookies_from(&session)
-        .form([("app", "grafana".to_owned()), ("server", server.uuid.to_string())])
+        .form([("server", server.uuid.to_string())])
         .await
         .assert_redirect();
 
