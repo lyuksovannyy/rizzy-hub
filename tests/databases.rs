@@ -73,81 +73,26 @@ async fn service(project: &Project, server_id: Option<u64>) -> laravel::Result<S
 }
 
 #[laravel::test]
-async fn a_new_database_gets_generated_credentials_and_starts_deploying(app: Application) -> laravel::Result<()> {
+async fn standalone_databases_are_no_longer_created_but_old_ones_still_open(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
+    let old = database(&project, None, 3306).await?;
 
-    app.post(format!("/projects/{}/databases", project.uuid))
+    let response = app
+        .post(format!("/projects/{}/databases", project.uuid))
         .with_cookies_from(&session)
-        .form([
-            ("name", "main"),
-            ("engine", "postgres"),
-            ("version", ""),
-            ("server", "local"),
-        ])
-        .await
-        .assert_redirect();
-
-    let database = Database::query().first().await?.expect("database created");
-    assert_eq!(database.kind(), Engine::Postgres);
-    assert_eq!(database.version.as_deref(), Some("18"));
-    assert_eq!(database.username.as_deref(), Some("main"));
-    assert_eq!(database.password.as_deref().map(String::len), Some(48));
-    assert_ne!(database.password.as_deref(), database.root_password.as_deref());
-    assert!(database.container.starts_with("main-db-"));
-
-    app.get(format!("/databases/{}", database.uuid))
+        .form([("name", "main"), ("engine", "postgres"), ("server", "local")])
+        .await;
+    assert!(response.status().is_client_error());
+    app.get(format!("/databases/{}", old.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok();
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn bad_names_engines_and_versions_are_refused(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.uuid);
-
-    for (field, form) in [
-        (
-            "name",
-            [
-                ("name", "Main DB"),
-                ("engine", "mariadb"),
-                ("version", ""),
-                ("server", "local"),
-            ],
-        ),
-        (
-            "engine",
-            [
-                ("name", "main"),
-                ("engine", "oracle"),
-                ("version", ""),
-                ("server", "local"),
-            ],
-        ),
-        (
-            "version",
-            [
-                ("name", "main"),
-                ("engine", "mariadb"),
-                ("version", "11 --privileged"),
-                ("server", "local"),
-            ],
-        ),
-    ] {
-        app.post(format!("{path}/databases"))
-            .with_cookies_from(&session)
-            .from(&path)
-            .form(form)
-            .await
-            .assert_redirect_back_with_errors(&[field]);
-    }
-
-    assert!(Database::query().first().await?.is_none());
+    app.get(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("databases", 1);
 
     Ok(())
 }
@@ -307,6 +252,88 @@ async fn an_operation_cut_off_by_a_restart_stops_blocking_the_database(app: Appl
         .assert_ok();
 
     assert_eq!(Database::find_or_fail(database.id).await?.status, "failed");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn adding_a_database_drafts_the_file_and_saving_adopts_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = create!(Service {
+        project: &project,
+        name: "Wiki",
+        app_name: "wiki-abc123",
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n",
+    })
+    .await?;
+    let path = format!("/services/{}", service.uuid);
+
+    let draft: serde_json::Value = app
+        .post(format!("{path}/database-drafts"))
+        .with_cookies_from(&session)
+        .json(serde_json::json!({
+            "engine": "postgres",
+            "app": "web",
+            "compose": service.compose,
+            "env": "TZ=UTC\n",
+        }))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(draft["error"], serde_json::Value::Null);
+    assert_eq!(draft["service"], "db");
+    assert_eq!(draft["url_variable"], "DATABASE_URL");
+    let env = draft["env"].as_str().unwrap();
+    assert!(env.starts_with("TZ=UTC\nDB_NAME=app\nDB_USER=app\nDB_PASSWORD="));
+    app.assert_database_count("databases", 0).await;
+
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("compose", draft["compose"].as_str().unwrap()), ("env", env)])
+        .await
+        .assert_redirect();
+    let adopted = Database::query().first().await?.expect("adopted on save");
+    assert_eq!(adopted.container, "wiki-abc123-db");
+
+    app.delete(format!("/databases/{}", adopted.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("compose", draft["compose"].as_str().unwrap()), ("env", env)])
+        .await
+        .assert_redirect();
+    app.assert_database_count("databases", 0).await;
+    let service = Service::find_or_fail(service.id).await?;
+    assert_eq!(service.unmanaged_databases.0, ["db"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_repository_compose_file_is_not_drafted(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let mut service = service(&project, None).await?;
+    update!(service {
+        repository: Some("egor/wiki".to_owned()),
+        branch: Some("main".to_owned()),
+        compose_path: Some("compose.yml".to_owned())
+    })
+    .await?;
+
+    let draft: serde_json::Value = app
+        .post(format!("/services/{}/database-drafts", service.uuid))
+        .with_cookies_from(&session)
+        .json(serde_json::json!({ "engine": "postgres", "compose": COMPOSE }))
+        .await
+        .assert_ok()
+        .json();
+    assert!(draft["error"].as_str().unwrap().contains("repository"));
 
     Ok(())
 }

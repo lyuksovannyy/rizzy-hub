@@ -133,7 +133,19 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
         .await?;
     }
 
+    databases::adopt_detected(&service).await?;
+
     Ok(redirect!(show, &service))
+}
+
+fn saved_message(adopted: &[String]) -> String {
+    match adopted {
+        [] => "Saved. Deploy to apply it.".to_owned(),
+        names => format!(
+            "Saved. {} now managed as a database, so backups dump it. Deploy to apply it.",
+            names.join(", ")
+        ),
+    }
 }
 
 pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Page> {
@@ -164,11 +176,21 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
         .await?;
     let (stack, detected) = match links.stack(&service) {
         Ok(stack) => (
-            json!({ "volumes": stack.volumes, "warnings": stack.warnings, "error": null }),
+            json!({
+                "volumes": stack.volumes,
+                "warnings": stack.warnings,
+                "error": null,
+                "apps": stack
+                    .services
+                    .iter()
+                    .filter(|s| hub_ops::Engine::detect(&s.image).is_none())
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>(),
+            }),
             detected(&stack, &adopted),
         ),
         Err(error) => (
-            json!({ "volumes": [], "warnings": [], "error": error.to_string() }),
+            json!({ "volumes": [], "warnings": [], "error": error.to_string(), "apps": [] }),
             json!([]),
         ),
     };
@@ -322,7 +344,8 @@ pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) ->
         env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
     })
     .await?;
-    inertia::flash("toast", "Saved. Deploy to apply it.")?;
+    let adopted = databases::adopt_detected(&service).await?;
+    inertia::flash("toast", saved_message(&adopted))?;
 
     Ok(Redirect::back())
 }

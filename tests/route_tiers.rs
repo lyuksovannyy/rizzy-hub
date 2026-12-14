@@ -41,7 +41,7 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/backups/1/restores",
     "/servers/1/restores",
     "/services/1/databases",
-    "/projects/1/databases",
+    "/services/1/database-drafts",
     "/databases/1/deployments",
     "/databases/1/backups",
     "/database-backups/1/restores",

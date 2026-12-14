@@ -200,7 +200,12 @@ async fn pull(service: &mut Service, action: Action, log: &mut String) -> Result
         commit: Some(snapshot.commit),
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    for name in databases::adopt_detected(service).await.map_err(|e| e.to_string())? {
+        log.push_str(&format!("  {name} runs a database: now managed, so backups dump it\n"));
+    }
+
+    Ok(())
 }
 
 async fn provider(service: &Service) -> Result<GitProvider, String> {

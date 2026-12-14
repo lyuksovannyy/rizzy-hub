@@ -21,7 +21,13 @@ import type {
 } from '@/types';
 import { confirm } from '@/lib/confirm';
 import ConfirmForm from '@/components/ConfirmForm';
+import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
+import Dialog from '@/components/ui/Dialog';
+import Icon from '@/components/ui/Icon';
+import Menu, { MenuItem } from '@/components/ui/Menu';
+import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
+import { postJson } from '@/lib/http';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import Time from '@/components/ui/Time';
@@ -36,6 +42,8 @@ interface StackInfo {
     volumes: Volume[];
     warnings: string[];
     error: string | null;
+    /** Compose services that aren't databases: where a connection URL can go. */
+    apps: string[];
 }
 
 interface DomainRow {
@@ -150,6 +158,50 @@ export default function ServiceShow({
     }, [active, start, stop]);
 
     const post = (path: string) => router.post(path, {}, { preserveScroll: true });
+    const [tab, setTab] = useTab(tabKeys, 'overview');
+    const [removing, setRemoving] = useState(false);
+    const [draft, setDraft] = useState<Draft | null>(null);
+    const [drafting, setDrafting] = useState<string | null>(null);
+    const [draftError, setDraftError] = useState<string | null>(null);
+    const [wireInto, setWireInto] = useState(stack.apps[0] ?? '');
+    const composeForm = useRef<HTMLDivElement>(null);
+    const latest = deployments[0];
+
+    const addDatabase = async (engine: string) => {
+        const field = (name: string) =>
+            composeForm.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)?.value;
+        setDrafting(engine);
+        setDraftError(null);
+        try {
+            const answer = await postJson<DraftAnswer>(`/services/${service.uuid}/database-drafts`, {
+                engine,
+                app: wireInto,
+                compose: field('compose') ?? draft?.compose ?? service.compose,
+                env: field('env') ?? draft?.env ?? env,
+            });
+            if (answer.error) {
+                setDraftError(answer.error);
+            } else {
+                setDraft({ ...answer, revision: (draft?.revision ?? 0) + 1 });
+                setTab('compose');
+            }
+        } catch {
+            setDraftError('The hub did not answer. Try again.');
+        } finally {
+            setDrafting(null);
+        }
+    };
+
+    const addDatabaseMenu = (
+        <AddDatabaseMenu
+            git={!!git}
+            busy={drafting}
+            apps={stack.apps}
+            wireInto={wireInto}
+            onWireInto={setWireInto}
+            onPick={(engine) => void addDatabase(engine)}
+        />
+    );
 
     return (
         <AppLayout title={service.name}>
@@ -175,205 +227,425 @@ export default function ServiceShow({
                         >
                             Stop
                         </Button>
+                        <Menu label={`Actions for ${service.name}`}>
+                            {(close) => (
+                                <MenuItem
+                                    icon="delete"
+                                    danger
+                                    onSelect={() => {
+                                        close();
+                                        setRemoving(true);
+                                    }}
+                                >
+                                    Remove service…
+                                </MenuItem>
+                            )}
+                        </Menu>
                     </>
                 }
             />
             <Reason>{busyReason}</Reason>
 
-            <section className="card space-y-2">
-                <h2 className="font-medium">Containers</h2>
-                {containers.error && <p className="text-sm text-danger">{containers.error}</p>}
-                {!containers.error && containers.list.length === 0 && (
-                    <p className="text-sm text-fg-subtle">Nothing running yet. Deploy to start it.</p>
-                )}
-                {containers.list.map((container) => (
-                    <div key={container.id} className="flex flex-wrap items-center gap-3 text-sm">
-                        <StatusDot status={container.state === 'running' ? 'running' : 'stopped'} />
-                        <span className="min-w-0 font-mono break-all">{container.name}</span>
-                        <span className="min-w-0 break-all text-fg-subtle">{container.image}</span>
-                        <span className="text-fg-subtle">{container.ports.join(', ')}</span>
-                        <span className="text-xs text-fg-subtle">{container.status}</span>
-                        <Link
-                            href={`/containers/${target}/${container.name}/logs`}
-                            className="tap ml-auto text-xs text-accent-ink hover:underline"
-                        >
-                            Logs
-                        </Link>
-                    </div>
-                ))}
-            </section>
-
-            <Domains service={service} domains={domains} proxies={proxies} installs={sign_in.installs} />
-
-            {sign_in.client && <SignInPanel service={service} signIn={sign_in} />}
-
-            <section className="card space-y-2">
-                <h2 className="font-medium">Deployments</h2>
-                {deployments.length === 0 && <p className="text-sm text-fg-subtle">None yet.</p>}
-                {deployments.map((deployment, index) => (
-                    <details key={deployment.id} open={index === 0} className="text-sm">
-                        <summary className="flex cursor-pointer items-center gap-3">
-                            <StatusDot status={deployment.status === 'running' ? 'deploying' : deployment.status} />
-                            <span className="font-medium">{deployment.action}</span>
-                            <span className="text-fg-muted">{deployment.status}</span>
-                            <Time value={deployment.created_at} className="ml-auto text-xs text-fg-subtle" />
-                        </summary>
-                        <pre className="mt-2 max-h-96 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
-                            {deployment.log ?? 'Waiting…'}
-                        </pre>
-                    </details>
-                ))}
-            </section>
-
-            <Backups
-                service={service}
-                backups={backups}
-                destinations={destinations}
-                timezone={timezone}
-                server={server}
-                servers={servers}
-                hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
-                busy={busyReason}
+            <Tabs
+                label="Service sections"
+                value={tab}
+                onChange={setTab}
+                tabs={[
+                    { key: 'overview', label: 'Overview' },
+                    { key: 'compose', label: 'Compose' },
+                    { key: 'domains', label: 'Domains', count: domains.length },
+                    { key: 'databases', label: 'Databases', count: detected.length },
+                    { key: 'backups', label: 'Backups' },
+                    { key: 'deployments', label: 'Deployments' },
+                ]}
             />
 
-            <section className="card space-y-2">
-                <h2 className="font-medium">Volumes</h2>
-                {stack.volumes.length === 0 && <p className="text-sm text-fg-subtle">This service keeps no data.</p>}
-                {stack.volumes.map((volume) => (
-                    <div key={`${volume.service}-${volume.target}`} className="flex flex-wrap gap-3 text-sm">
-                        <span className="font-mono">{volume.source}</span>
-                        <span className="text-fg-subtle">
-                            → {volume.service}:{volume.target}
-                        </span>
-                        <span
-                            className={`ml-auto text-xs ${volume.kind === 'named' ? 'text-fg-subtle' : 'text-warning'}`}
-                        >
-                            {volumeNote[volume.kind]}
-                        </span>
-                    </div>
-                ))}
-            </section>
-
-            {detected.length > 0 && (
-                <section className="card space-y-2">
-                    <h2 className="font-medium">Databases in this file</h2>
-                    {detected.map((found) => (
-                        <div key={found.service} className="flex flex-wrap items-center gap-3 text-sm">
-                            <span className="font-mono">{found.service}</span>
-                            <span className="text-fg-subtle">{found.engine}</span>
-                            {found.database ? (
+            {tab === 'overview' && (
+                <TabPanel tab="overview">
+                    <section className="card space-y-2">
+                        <h2 className="font-medium">Containers</h2>
+                        {containers.error && <p className="text-sm text-danger">{containers.error}</p>}
+                        {!containers.error && containers.list.length === 0 && (
+                            <p className="text-sm text-fg-subtle">Nothing running yet. Deploy to start it.</p>
+                        )}
+                        {containers.list.map((container) => (
+                            <div key={container.id} className="flex flex-wrap items-center gap-3 text-sm">
+                                <StatusDot status={container.state === 'running' ? 'running' : 'stopped'} />
+                                <span className="min-w-0 font-mono break-all">{container.name}</span>
+                                <span className="min-w-0 break-all text-fg-subtle">{container.image}</span>
+                                <span className="text-fg-subtle">{container.ports.join(', ')}</span>
+                                <span className="text-xs text-fg-subtle">{container.status}</span>
                                 <Link
-                                    href={`/databases/${found.database}`}
+                                    href={`/containers/${target}/${container.name}/logs`}
                                     className="tap ml-auto text-xs text-accent-ink hover:underline"
                                 >
-                                    Managed: dumps and backups
+                                    Logs
                                 </Link>
-                            ) : (
+                            </div>
+                        ))}
+                    </section>
+
+                    {latest && (
+                        <section className="card space-y-2">
+                            <div className="flex flex-wrap items-center gap-3">
+                                <h2 className="font-medium">Last deployment</h2>
+                                <StatusDot status={latest.status === 'running' ? 'deploying' : latest.status} />
+                                <span className="text-sm text-fg-muted">
+                                    {latest.action} · {latest.status}
+                                </span>
+                                <Time value={latest.created_at} className="ml-auto text-xs text-fg-subtle" />
+                            </div>
+                            <LogTail log={latest.log} />
+                            {deployments.length > 1 && (
                                 <button
-                                    className="btn-ghost ml-auto text-xs"
-                                    onClick={() =>
-                                        router.post(
-                                            `/services/${service.uuid}/databases`,
-                                            { name: found.service },
-                                            { preserveScroll: true },
-                                        )
-                                    }
+                                    type="button"
+                                    className="tap text-xs text-accent-ink hover:underline"
+                                    onClick={() => setTab('deployments')}
                                 >
-                                    Manage it (dumps for backups)
+                                    All deployments
                                 </button>
                             )}
-                        </div>
-                    ))}
-                    <p className="text-xs text-fg-subtle">
-                        Managing a database here never changes the Compose file. Its volume is then backed up as a dump,
-                        which is consistent, rather than as raw files.
-                    </p>
-                </section>
+                        </section>
+                    )}
+
+                    <section className="card space-y-2">
+                        <h2 className="font-medium">Volumes</h2>
+                        {stack.volumes.length === 0 && (
+                            <p className="text-sm text-fg-subtle">This service keeps no data.</p>
+                        )}
+                        {stack.volumes.map((volume) => (
+                            <div key={`${volume.service}-${volume.target}`} className="flex flex-wrap gap-3 text-sm">
+                                <span className="font-mono">{volume.source}</span>
+                                <span className="text-fg-subtle">
+                                    → {volume.service}:{volume.target}
+                                </span>
+                                <span
+                                    className={`ml-auto text-xs ${volume.kind === 'named' ? 'text-fg-subtle' : 'text-warning'}`}
+                                >
+                                    {volumeNote[volume.kind]}
+                                </span>
+                            </div>
+                        ))}
+                    </section>
+                </TabPanel>
             )}
 
-            <Source service={service} git={git} providers={git_providers} />
+            {/* Kept mounted so unsaved edits survive a look at another tab. */}
+            <TabPanel tab="compose" hidden={tab !== 'compose'}>
+                <Source service={service} git={git} providers={git_providers} />
 
-            <Form
-                action={`/services/${service.uuid}`}
-                method="put"
-                className="card space-y-3"
-                options={{ preserveScroll: true }}
-            >
-                {({ errors, processing }) => (
-                    <>
-                        <h2 className="font-medium">
-                            Compose file
-                            {git && (
-                                <span className="ml-2 text-xs text-fg-subtle">read-only, from {git.compose_path}</span>
-                            )}
-                        </h2>
-                        {stack.error && <p className="text-sm text-danger">{stack.error}</p>}
-                        {stack.warnings.map((warning) => (
-                            <p key={warning} className="text-sm text-warning">
-                                {warning}
-                            </p>
-                        ))}
-                        <CodeEditor
-                            key={service.commit ?? 'manual'}
-                            name={git ? undefined : 'compose'}
-                            language="yaml"
-                            rows={16}
-                            defaultValue={service.compose}
-                            readOnly={!!git}
-                        />
-                        {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
-                        {variables.length > 0 && (
-                            <p className="text-xs text-fg-subtle">
-                                From the project&apos;s databases:{' '}
-                                {variables.map((name) => (
-                                    <code key={name} className="mr-1">
-                                        ${'{'}
-                                        {name}
-                                        {'}'}
-                                    </code>
+                <div ref={composeForm}>
+                    <Form
+                        action={`/services/${service.uuid}`}
+                        method="put"
+                        className="card space-y-3"
+                        options={{ preserveScroll: true }}
+                        onSuccess={() => setDraft(null)}
+                    >
+                        {({ errors, processing }) => (
+                            <>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <h2 className="font-medium">
+                                        Compose file
+                                        {git && (
+                                            <span className="ml-2 text-xs text-fg-subtle">
+                                                read-only, from {git.compose_path}
+                                            </span>
+                                        )}
+                                    </h2>
+                                    <div className="ml-auto">{addDatabaseMenu}</div>
+                                </div>
+                                {draftError && <p className="text-sm text-danger">{draftError}</p>}
+                                {draft && (
+                                    <div className="flex animate-enter flex-wrap items-center gap-2 rounded-lg border border-accent-ink/40 bg-surface-2 px-3 py-2 text-sm">
+                                        <Icon name="info" className="text-accent-ink" />
+                                        <span className="min-w-0 flex-1">
+                                            Added a {draft.engine} service <code>{draft.service}</code>
+                                            {draft.url_variable && (
+                                                <>
+                                                    {' '}
+                                                    and <code>{draft.url_variable}</code> for <code>{wireInto}</code>
+                                                </>
+                                            )}
+                                            , with a generated password in the environment. Nothing is saved until you
+                                            press Save.
+                                        </span>
+                                        <Button type="button" variant="ghost" onClick={() => setDraft(null)}>
+                                            Discard
+                                        </Button>
+                                    </div>
+                                )}
+                                {stack.error && <p className="text-sm text-danger">{stack.error}</p>}
+                                {stack.warnings.map((warning) => (
+                                    <p key={warning} className="text-sm text-warning">
+                                        {warning}
+                                    </p>
                                 ))}
+                                <CodeEditor
+                                    key={`${service.commit ?? 'manual'}-${draft?.revision ?? 0}`}
+                                    name={git ? undefined : 'compose'}
+                                    language="yaml"
+                                    rows={18}
+                                    defaultValue={draft?.compose ?? service.compose}
+                                    readOnly={!!git}
+                                />
+                                {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
+                                {variables.length > 0 && (
+                                    <p className="text-xs text-fg-subtle">
+                                        From the project&apos;s shared databases:{' '}
+                                        {variables.map((name) => (
+                                            <code key={name} className="mr-1">
+                                                ${'{'}
+                                                {name}
+                                                {'}'}
+                                            </code>
+                                        ))}
+                                    </p>
+                                )}
+                                <label className="block">
+                                    <span className="label">Environment (KEY=value per line, stored encrypted)</span>
+                                    <CodeEditor
+                                        key={`env-${draft?.revision ?? 0}`}
+                                        name="env"
+                                        language="ini"
+                                        rows={6}
+                                        defaultValue={draft?.env ?? env}
+                                    />
+                                    {errors.env && <p className="error">{errors.env}</p>}
+                                </label>
+                                <div className="flex justify-end">
+                                    <Button disabled={processing}>Save</Button>
+                                </div>
+                            </>
+                        )}
+                    </Form>
+                </div>
+            </TabPanel>
+
+            {tab === 'domains' && (
+                <TabPanel tab="domains">
+                    <Domains service={service} domains={domains} proxies={proxies} installs={sign_in.installs} />
+                    {sign_in.client && <SignInPanel service={service} signIn={sign_in} />}
+                </TabPanel>
+            )}
+
+            {tab === 'databases' && (
+                <TabPanel tab="databases">
+                    <section className="card space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="font-medium">Databases in this file</h2>
+                            <div className="ml-auto">{addDatabaseMenu}</div>
+                        </div>
+                        {draftError && <p className="text-sm text-danger">{draftError}</p>}
+                        {detected.length === 0 && (
+                            <p className="text-sm text-fg-muted">
+                                This service runs no database. Add one and the hub writes its Compose block, a password
+                                and the connection URL for your app, then backs it up with dumps.
                             </p>
                         )}
-                        <label className="block">
-                            <span className="label">Environment (KEY=value per line, stored encrypted)</span>
-                            <CodeEditor name="env" language="ini" rows={4} defaultValue={env} />
-                            {errors.env && <p className="error">{errors.env}</p>}
-                        </label>
-                        <button className="btn" disabled={processing}>
-                            Save
-                        </button>
-                    </>
-                )}
-            </Form>
-
-            <ConfirmForm
-                action={`/services/${service.uuid}`}
-                method="delete"
-                className="card space-y-3 border-danger/40"
-                question={`Remove ${service.name}?`}
-                confirmLabel="Remove"
-            >
-                {({ processing }) => (
-                    <>
-                        <h2 className="font-medium">Remove</h2>
-                        <p className="text-sm text-fg-muted">
-                            Removes the containers and network. Volumes stay unless you tick the box below.
+                        {detected.map((found) => (
+                            <div key={found.service} className="flex flex-wrap items-center gap-3 text-sm">
+                                <Badge>{found.engine}</Badge>
+                                <span className="font-mono">{found.service}</span>
+                                {found.database ? (
+                                    <Link
+                                        href={`/databases/${found.database}`}
+                                        className="tap ml-auto text-xs text-accent-ink hover:underline"
+                                    >
+                                        Managed: dumps, backups, restore
+                                    </Link>
+                                ) : (
+                                    <Button
+                                        variant="ghost"
+                                        className="ml-auto"
+                                        onClick={() =>
+                                            router.post(
+                                                `/services/${service.uuid}/databases`,
+                                                { name: found.service },
+                                                { preserveScroll: true },
+                                            )
+                                        }
+                                    >
+                                        Manage it
+                                    </Button>
+                                )}
+                            </div>
+                        ))}
+                        <p className="text-xs text-fg-subtle">
+                            Databases in the file are managed when you save it, so backups dump them consistently
+                            instead of copying raw files. The file itself is never changed behind your back.
                         </p>
-                        <label className="flex items-center gap-2 text-sm">
-                            <input type="checkbox" name="volumes" value="1" /> Also delete its named volumes (its data)
-                        </label>
-                        <label className="flex items-center gap-2 text-sm">
-                            <input type="checkbox" name="forget" value="1" /> Only remove it from the hub, touch nothing
-                            on the machine
-                        </label>
-                        <Reason>{busyReason}</Reason>
-                        <Button variant="danger" disabled={processing} reason={busyReason}>
-                            Remove service
-                        </Button>
-                    </>
-                )}
-            </ConfirmForm>
+                    </section>
+                </TabPanel>
+            )}
+
+            {tab === 'backups' && (
+                <TabPanel tab="backups">
+                    <Backups
+                        service={service}
+                        backups={backups}
+                        destinations={destinations}
+                        timezone={timezone}
+                        server={server}
+                        servers={servers}
+                        hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
+                        busy={busyReason}
+                    />
+                </TabPanel>
+            )}
+
+            {tab === 'deployments' && (
+                <TabPanel tab="deployments">
+                    <section className="card space-y-2">
+                        {deployments.length === 0 && <p className="text-sm text-fg-subtle">None yet.</p>}
+                        {deployments.map((deployment, index) => (
+                            <details key={deployment.id} open={index === 0} className="text-sm">
+                                <summary className="flex cursor-pointer items-center gap-3 py-1">
+                                    <StatusDot
+                                        status={deployment.status === 'running' ? 'deploying' : deployment.status}
+                                    />
+                                    <span className="font-medium">{deployment.action}</span>
+                                    <span className="text-fg-muted">{deployment.status}</span>
+                                    <Time value={deployment.created_at} className="ml-auto text-xs text-fg-subtle" />
+                                </summary>
+                                <pre className="mt-2 max-h-96 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
+                                    {deployment.log ?? 'Waiting…'}
+                                </pre>
+                            </details>
+                        ))}
+                    </section>
+                </TabPanel>
+            )}
+
+            <Dialog open={removing} onClose={() => setRemoving(false)} title={`Remove ${service.name}?`}>
+                <Form action={`/services/${service.uuid}`} method="delete" className="space-y-3">
+                    {({ processing }) => (
+                        <>
+                            <p className="text-sm text-fg-muted">
+                                Removes the containers and network. Volumes stay unless you tick the box.
+                            </p>
+                            <label className="flex items-center gap-2 text-sm">
+                                <input type="checkbox" name="volumes" value="1" /> Also delete its named volumes (its
+                                data)
+                            </label>
+                            <label className="flex items-center gap-2 text-sm">
+                                <input type="checkbox" name="forget" value="1" /> Only remove it from the hub, touch
+                                nothing on the machine
+                            </label>
+                            <Reason>{busyReason}</Reason>
+                            <div className="flex justify-end gap-2 pt-1">
+                                <Button type="button" variant="ghost" onClick={() => setRemoving(false)}>
+                                    Cancel
+                                </Button>
+                                <Button variant="danger" disabled={processing} reason={busyReason}>
+                                    Remove service
+                                </Button>
+                            </div>
+                        </>
+                    )}
+                </Form>
+            </Dialog>
         </AppLayout>
+    );
+}
+
+const tabKeys = ['overview', 'compose', 'domains', 'databases', 'backups', 'deployments'] as const;
+
+interface DraftAnswer {
+    compose: string;
+    env: string;
+    service: string;
+    url_variable: string | null;
+    engine: string;
+    error: string | null;
+}
+
+type Draft = DraftAnswer & { revision: number };
+
+const engines = [
+    { key: 'postgres', label: 'PostgreSQL 18' },
+    { key: 'mariadb', label: 'MariaDB 11.8' },
+    { key: 'mysql', label: 'MySQL 8.4' },
+    { key: 'mongodb', label: 'MongoDB 8.0' },
+];
+
+function AddDatabaseMenu({
+    git,
+    busy,
+    apps,
+    wireInto,
+    onWireInto,
+    onPick,
+}: {
+    git: boolean;
+    busy: string | null;
+    apps: string[];
+    wireInto: string;
+    onWireInto: (app: string) => void;
+    onPick: (engine: string) => void;
+}) {
+    if (git) {
+        return (
+            <span className="text-xs text-fg-subtle" title="The file comes from the repository">
+                Add databases in the repository&apos;s Compose file
+            </span>
+        );
+    }
+
+    return (
+        <div className="flex flex-wrap items-center gap-2">
+            {apps.length > 1 && (
+                <label className="flex items-center gap-2 text-xs text-fg-muted">
+                    Connect to
+                    <select
+                        className="input w-auto py-1 text-xs"
+                        value={wireInto}
+                        onChange={(e) => onWireInto(e.target.value)}
+                    >
+                        {apps.map((app) => (
+                            <option key={app} value={app}>
+                                {app}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            )}
+            <Menu
+                label="Add a database"
+                trigger={
+                    <span className="flex items-center gap-2 text-sm">
+                        <Icon name="add" />
+                        {busy ? 'Adding…' : 'Add database'}
+                        <Icon name="chevron" size={14} />
+                    </span>
+                }
+            >
+                {(close) =>
+                    engines.map((engine) => (
+                        <MenuItem
+                            key={engine.key}
+                            icon="backups"
+                            onSelect={() => {
+                                close();
+                                onPick(engine.key);
+                            }}
+                        >
+                            {engine.label}
+                        </MenuItem>
+                    ))
+                }
+            </Menu>
+        </div>
+    );
+}
+
+/** The end of a log, where a failure usually explains itself. */
+function LogTail({ log }: { log: string | null }) {
+    const lines = (log ?? 'Waiting…').trimEnd().split('\n');
+    return (
+        <pre className="max-h-64 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
+            {lines.slice(-20).join('\n')}
+        </pre>
     );
 }
 

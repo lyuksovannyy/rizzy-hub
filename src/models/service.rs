@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use hub_ops::Stack;
 use laravel::crypt::Encrypted;
+use laravel::db::Json;
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
@@ -50,6 +51,9 @@ pub struct Service {
     /// The Authentik install this app signs in through.
     #[serde(skip)]
     pub authentik_id: Option<u64>,
+    /// Compose services running a database that the user stopped managing.
+    #[default]
+    pub unmanaged_databases: Json<Vec<String>>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

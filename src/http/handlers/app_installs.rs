@@ -1,4 +1,3 @@
-use hub_ops::Engine;
 use hub_ops::proxy::Protocol;
 use laravel::config::Section;
 use laravel::inertia;
@@ -7,10 +6,10 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
-use crate::models::{Database, Project, Proxy, Server, Service};
+use crate::models::{Project, Proxy, Server, Service};
 use crate::support::deploys::{self, Action};
 use crate::support::proxies::{self, Attachment};
-use crate::support::{authentik, catalog};
+use crate::support::{authentik, catalog, databases};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -91,9 +90,7 @@ pub async fn install(
     })
     .await?;
 
-    if let Some(database) = app.database {
-        adopt(&service, database).await?;
-    }
+    databases::adopt_detected(&service).await?;
 
     let mut report = vec![format!("Installing {}. {}", app.name, app.first_login)];
     if authentik::Client::of(&service).is_some()
@@ -152,33 +149,4 @@ async fn unique_name(project: &Project, base: &str) -> laravel::Result<String> {
         .map(|n| if n == 1 { base.to_owned() } else { format!("{base} {n}") })
         .find(|candidate| !names.contains(candidate))
         .unwrap_or_else(|| base.to_owned()))
-}
-
-async fn adopt(service: &Service, compose_name: &str) -> laravel::Result<()> {
-    let stack = service.stack().map_err(|e| laravel::Error::msg(e.to_string()))?;
-    let Some(compose) = stack.services.iter().find(|s| s.name == compose_name) else {
-        return Ok(());
-    };
-    let Some(engine) = Engine::detect(&compose.image) else {
-        return Ok(());
-    };
-
-    create!(Database {
-        project_id: service.project_id,
-        server_id: service.server_id,
-        service_id: Some(service.id),
-        name: format!("{}-{compose_name}", service.app_name),
-        engine: engine.key(),
-        version: compose.image.rsplit_once(':').map(|(_, tag)| tag.to_owned()),
-        container: stack.container_name(compose_name),
-        database_name: None,
-        username: None,
-        password: None,
-        root_password: None,
-        log: None,
-        runner: None,
-    })
-    .await?;
-
-    Ok(())
 }

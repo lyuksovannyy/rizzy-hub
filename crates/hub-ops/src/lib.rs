@@ -7,6 +7,7 @@
 pub mod archive;
 pub mod bundle;
 pub mod compose;
+pub mod compose_database;
 pub mod database;
 mod error;
 pub mod garage;

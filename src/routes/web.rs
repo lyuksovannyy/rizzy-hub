@@ -12,8 +12,8 @@ use crate::http::handlers::{
     passkey_unlocks, passkeys, projects, proxies, proxy_routes, proxy_syncs, recovery_keys, recovery_sheets,
     s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs, server_checks, server_gateways,
     server_restores, server_setups, server_wireguards, servers, service_backup_schedules, service_backups,
-    service_databases, service_deployments, service_domain_guards, service_domains, service_git_sources,
-    service_sign_ins, service_stops, services, sessions, settings, sso, totp, unlocks, zones,
+    service_database_drafts, service_databases, service_deployments, service_domain_guards, service_domains,
+    service_git_sources, service_sign_ins, service_stops, services, sessions, settings, sso, totp, unlocks, zones,
 };
 use crate::http::handlers::{server_terminals, terminal_sockets};
 use crate::http::middleware::require_unlock;
@@ -101,7 +101,7 @@ fn full_access(route: &mut Router) {
     route.post("/services/{service}/sign-in", service_sign_ins::store);
     route.delete("/services/{service}/sign-in", service_sign_ins::destroy);
     route.post("/services/{service}/databases", service_databases::store);
-    route.post("/projects/{project}/databases", databases::store);
+    route.post("/services/{service}/database-drafts", service_database_drafts::store);
     route.get("/databases/{database}", databases::show);
     route.delete("/databases/{database}", databases::destroy);
     route.post("/databases/{database}/deployments", database_deployments::store);
