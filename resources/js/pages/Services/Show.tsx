@@ -31,6 +31,7 @@ import { postJson } from '@/lib/http';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import Time from '@/components/ui/Time';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface DetectedDatabase {
     service: string;
@@ -164,6 +165,7 @@ export default function ServiceShow({
     const [drafting, setDrafting] = useState<string | null>(null);
     const [draftError, setDraftError] = useState<string | null>(null);
     const [wireInto, setWireInto] = useState(stack.apps[0] ?? '');
+    const deploymentPage = usePagination(deployments, 'deployments');
     const composeForm = useRef<HTMLDivElement>(null);
     const latest = deployments[0];
 
@@ -498,7 +500,7 @@ export default function ServiceShow({
                 <TabPanel tab="deployments">
                     <section className="card space-y-2">
                         {deployments.length === 0 && <p className="text-sm text-fg-subtle">None yet.</p>}
-                        {deployments.map((deployment, index) => (
+                        {deploymentPage.items.map((deployment, index) => (
                             <details key={deployment.id} open={index === 0} className="text-sm">
                                 <summary className="flex cursor-pointer items-center gap-3 py-1">
                                     <StatusDot
@@ -513,6 +515,7 @@ export default function ServiceShow({
                                 </pre>
                             </details>
                         ))}
+                        <Pagination state={deploymentPage} label="Deployments" />
                     </section>
                 </TabPanel>
             )}
@@ -789,6 +792,7 @@ function Backups({
 }) {
     const blocked =
         destinations === 0 ? 'Add an S3 destination first.' : !hasVolumes ? 'No named volumes to back up.' : null;
+    const page = usePagination(backups, 'service-backups');
 
     return (
         <section className="card space-y-3">
@@ -831,7 +835,7 @@ function Backups({
             </BackupScheduleForm>
 
             {backups.length === 0 && <p className="text-sm text-fg-subtle">No backups yet.</p>}
-            {backups.map((backup) => (
+            {page.items.map((backup) => (
                 <details key={backup.uuid} className="border-t border-line pt-2 text-sm">
                     <summary className="flex cursor-pointer flex-wrap items-center gap-3">
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
@@ -903,6 +907,7 @@ function Backups({
                     </div>
                 </details>
             ))}
+            <Pagination state={page} label="Backups" />
         </section>
     );
 }
@@ -991,12 +996,13 @@ function Domains({
     const scope: Scope = wireguardOnly ? 'internal' : (reachFor(hostname) ?? 'public');
     const raw = protocol !== 'http';
     const local = scope !== 'public';
+    const page = usePagination(domains, 'service-domains');
 
     return (
         <section className="card space-y-3">
             <h2 className="font-medium">Domains</h2>
             {domains.length === 0 && <p className="text-sm text-fg-subtle">No domains yet.</p>}
-            {domains.map(({ domain, server, proxy_status, records, authentik }) => (
+            {page.items.map(({ domain, server, proxy_status, records, authentik }) => (
                 <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
                     <StatusDot status={proxy_status} />
                     {domain.protocol !== 'http' ? (
@@ -1070,6 +1076,7 @@ function Domains({
                     )}
                 </div>
             ))}
+            <Pagination state={page} label="Domains" />
 
             {proxies.length === 0 ? (
                 <p className="text-sm text-fg-subtle">Install a reverse proxy first, on the Proxy page.</p>

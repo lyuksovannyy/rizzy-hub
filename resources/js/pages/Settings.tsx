@@ -8,6 +8,7 @@ import AppLayout from '@/layouts/AppLayout';
 import { passkeysSupported, registerPasskey } from '@/lib/passkeys';
 import { router } from '@inertiajs/react';
 import Time from '@/components/ui/Time';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface Props {
     accounts: { id: number; name: string; email: string }[];
@@ -20,6 +21,8 @@ interface Props {
 export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, searchUrl }: Props) {
     const [passkeyName, setPasskeyName] = useState('');
     const [passkeyError, setPasskeyError] = useState<string | null>(null);
+    const passkeyPage = usePagination(passkeys, 'passkeys');
+    const accountPage = usePagination(accounts, 'accounts');
 
     async function addPasskey() {
         setPasskeyError(null);
@@ -46,7 +49,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                     <p className="text-sm text-fg-muted">
                         The fastest way to unlock. Needs HTTPS or localhost, and APP_URL set to the address you use.
                     </p>
-                    {passkeys.map((passkey) => (
+                    {passkeyPage.items.map((passkey) => (
                         <div key={passkey.uuid} className="flex items-center gap-2 text-sm">
                             <span>{passkey.name}</span>
                             <span className="text-xs text-fg-subtle">
@@ -68,6 +71,7 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                             </Link>
                         </div>
                     ))}
+                    <Pagination state={passkeyPage} label="Passkeys" />
                     {passkeysSupported() ? (
                         <div className="flex gap-2">
                             <input
@@ -141,11 +145,12 @@ export default function Settings({ accounts, passkeys, hasTotp, pendingTotp, sea
                         Every account is a full workspace with the same access, including servers. Only create one for
                         someone you would hand root to.
                     </p>
-                    {accounts.map((account) => (
+                    {accountPage.items.map((account) => (
                         <div key={account.id} className="text-sm">
                             {account.name} <span className="text-fg-subtle">{account.email}</span>
                         </div>
                     ))}
+                    <Pagination state={accountPage} label="Accounts" />
                     <Form
                         action="/accounts"
                         method="post"

@@ -6,6 +6,7 @@ import { statusLabel } from '@/components/StatusDot';
 import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsRecord, DnsZone, ManagedDnsRecord } from '@/types';
 import { confirm } from '@/lib/confirm';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface Props {
     provider: DnsProvider;
@@ -90,6 +91,7 @@ export default function DomainsZone(props: Props) {
     const [editing, setEditing] = useState<string | null>(null);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [busy, setBusy] = useState(false);
+    const page = usePagination(records, 'dns-records');
 
     const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
     const canProxy = proxiable_types.includes(draft.type);
@@ -270,7 +272,7 @@ export default function DomainsZone(props: Props) {
                                     </td>
                                 </tr>
                             )}
-                            {records.map((record) => {
+                            {page.items.map((record) => {
                                 const owner = owners.get(record.id);
                                 const editable = !owner && editable_types.includes(record.type);
 
@@ -348,6 +350,7 @@ export default function DomainsZone(props: Props) {
                     </table>
                 </div>
             )}
+            {zone && <Pagination state={page} label="DNS records" />}
         </AppLayout>
     );
 }

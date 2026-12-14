@@ -7,7 +7,18 @@ use serde::Serialize;
 pub struct HomeWidget {
     #[validate(
         required,
-        one_of("search", "clock", "services", "bookmarks", "machine", "servers", "notes", "panels")
+        one_of(
+            "search",
+            "clock",
+            "overview",
+            "services",
+            "deployments",
+            "bookmarks",
+            "machine",
+            "servers",
+            "notes",
+            "panels"
+        )
     )]
     pub kind: String,
     #[validate(required, one_of("small", "medium", "large"))]
@@ -18,6 +29,8 @@ impl HomeWidget {
     pub fn defaults() -> Vec<Self> {
         [
             ("search", "large"),
+            ("overview", "medium"),
+            ("deployments", "medium"),
             ("services", "large"),
             ("bookmarks", "large"),
             ("machine", "small"),

@@ -12,7 +12,7 @@ pub async fn index(hub: Section<Hub>) -> laravel::Result<Page> {
     hub_backups::fail_interrupted(12).await?;
     let backups = HubBackup::query()
         .order_by(HubBackup::id.desc())
-        .limit(30)
+        .limit(100)
         .get()
         .await?;
     let key = RecoveryKey::current().await?;

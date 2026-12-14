@@ -1,4 +1,4 @@
-use app::models::User;
+use app::models::{Deployment, Project, Service, User};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -52,7 +52,7 @@ async fn unknown_widgets_are_refused(app: Application) -> laravel::Result<()> {
         .assert_status(422);
 
     let user = User::query().first().await?.expect("user");
-    assert_eq!(user.widgets().len(), 6, "still the default layout");
+    assert_eq!(user.widgets().len(), 8, "still the default layout");
 
     Ok(())
 }
@@ -77,6 +77,51 @@ async fn the_note_saves_and_clears(app: Application) -> laravel::Result<()> {
         .await
         .assert_redirect();
     assert_eq!(User::query().first().await?.expect("user").home_note, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn projects_and_deploys_reach_the_startpage_only_once_unlocked(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = create!(Service {
+        project: &project,
+        server_id: None,
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: "services:\n  web:\n    image: nginx\n",
+        status: "failed",
+    })
+    .await?;
+    create!(Deployment {
+        service: &service,
+        action: "deploy",
+        status: "failed",
+    })
+    .await?;
+
+    app.get("/")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("overview", serde_json::Value::Null)
+        .equals("deployments", serde_json::Value::Null);
+
+    let unlocked = app
+        .post("/unlock")
+        .with_cookies_from(&session)
+        .form([("password", "correct-horse")])
+        .await;
+    app.get("/")
+        .with_cookies_from(&unlocked)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("overview.projects", 1)
+        .equals("overview.failed", 1)
+        .equals("deployments.0.service.name", "Blog");
 
     Ok(())
 }

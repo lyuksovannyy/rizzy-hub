@@ -7,6 +7,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import AppLayout from '@/layouts/AppLayout';
 import type { ProjectService, Server } from '@/types';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface Instance {
     main: boolean;
@@ -46,6 +47,7 @@ function openBlocked(instance: Instance): string | null {
 export default function Ai({ servers }: Props) {
     const installed = servers.filter((row) => row.instance).length;
     const missing = servers.filter((row) => !row.instance && row.server.wg_address).length;
+    const page = usePagination(servers, 'ai-servers');
 
     return (
         <AppLayout title="AI">
@@ -83,7 +85,7 @@ export default function Ai({ servers }: Props) {
             )}
 
             <div className="space-y-2">
-                {servers.map(({ server, instance }) => (
+                {page.items.map(({ server, instance }) => (
                     <div key={server.uuid} className="card flex flex-wrap items-center gap-3 text-sm">
                         <div className="min-w-48">
                             <div className="font-medium">
@@ -165,6 +167,7 @@ export default function Ai({ servers }: Props) {
                         )}
                     </div>
                 ))}
+                <Pagination state={page} label="Servers" />
             </div>
 
             <div className="card max-w-3xl space-y-2 text-sm text-fg-muted">

@@ -2,7 +2,9 @@ import { Form, Link } from '@inertiajs/react';
 
 import Field from '@/components/Field';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface DnsServer {
     proxy: {
@@ -24,6 +26,8 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
         .filter(({ proxy }) => proxy.dns)
         .flatMap(({ proxy, server }) => [proxy.lan_address, server.wg_address])
         .filter(Boolean);
+    const namePage = usePagination(names, 'local-names');
+    const serverPage = usePagination(servers, 'dns-servers');
 
     return (
         <AppLayout title="Local DNS">
@@ -40,6 +44,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                     </>
                 }
             />
+            <SectionNav section="network" label="Network" />
 
             <section className="card space-y-2 text-sm text-fg-muted">
                 <p>
@@ -67,18 +72,24 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                     first.
                 </p>
             ) : (
-                servers.map((entry) => <DnsServerForm key={entry.proxy.uuid} entry={entry} />)
+                <>
+                    {serverPage.items.map((entry) => (
+                        <DnsServerForm key={entry.proxy.uuid} entry={entry} />
+                    ))}
+                    <Pagination state={serverPage} label="DNS servers" />
+                </>
             )}
 
             <section className="card space-y-2">
                 <h2 className="font-medium">Names it answers</h2>
                 {names.length === 0 && <p className="text-sm text-fg-subtle">No local names yet.</p>}
-                {names.map((name) => (
+                {namePage.items.map((name) => (
                     <div key={`${name.address}-${name.hostname}`} className="flex gap-3 font-mono text-sm">
                         <span>{name.hostname}</span>
                         <span className="text-fg-subtle">{name.address}</span>
                     </div>
                 ))}
+                <Pagination state={namePage} label="Local names" />
             </section>
         </AppLayout>
     );

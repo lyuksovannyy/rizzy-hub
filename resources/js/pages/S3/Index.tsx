@@ -3,9 +3,11 @@ import { useState } from 'react';
 
 import Field from '@/components/Field';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 const dot: Record<string, string> = { ok: 'bg-success', failed: 'bg-danger' };
 
@@ -19,6 +21,7 @@ export default function S3Index({
     warnings: Record<string, string>;
 }) {
     const [busy, setBusy] = useState<string | null>(null);
+    const page = usePagination(destinations, 's3');
     const options = { preserveScroll: true, onFinish: () => setBusy(null) };
     const check = (d: S3Destination) => {
         setBusy(d.uuid);
@@ -34,6 +37,7 @@ export default function S3Index({
                 title="S3 destinations"
                 description="Backups go to every destination, top of the list first. Without one, backups stay off."
             />
+            <SectionNav section="backups" label="Backups" />
             <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
                 <div className="space-y-3">
                     {destinations.length === 0 && (
@@ -46,10 +50,12 @@ export default function S3Index({
                             One destination is one copy. Add a second one on another machine for a real backup.
                         </p>
                     )}
-                    {destinations.map((d, index) => (
+                    {page.items.map((d, index) => (
                         <div key={d.uuid} className="card space-y-2">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                                <span className="w-5 text-center text-xs text-fg-subtle">{index + 1}</span>
+                                <span className="w-5 text-center text-xs text-fg-subtle">
+                                    {(page.page - 1) * page.size + index + 1}
+                                </span>
                                 <span
                                     title={d.status}
                                     className={`h-2 w-2 shrink-0 rounded-full ${dot[d.status] ?? 'bg-warning'}`}
@@ -105,6 +111,7 @@ export default function S3Index({
                             {warnings[d.uuid] && <p className="pl-8 text-xs text-warning">⚠ {warnings[d.uuid]}</p>}
                         </div>
                     ))}
+                    <Pagination state={page} label="Destinations" />
                 </div>
 
                 <div className="space-y-6">

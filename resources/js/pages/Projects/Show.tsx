@@ -17,6 +17,7 @@ import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
 import { timeAgo } from '@/lib/time';
 import type { Database, GitProvider, Project, ProjectService, Server } from '@/types';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 type Source = 'compose' | 'git';
 
@@ -43,6 +44,8 @@ export default function ProjectShow({
     git_providers: Pick<GitProvider, 'uuid' | 'name'>[];
 }) {
     const [creating, setCreating] = useState<Source | null>(null);
+    const servicePage = usePagination(services, 'project-services');
+    const databasePage = usePagination(databases, 'project-databases');
 
     const createMenu = (
         <Menu
@@ -142,11 +145,14 @@ export default function ProjectShow({
                     </div>
                 </EmptyState>
             ) : (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {services.map((service, index) => (
-                        <ServiceCard key={service.uuid} service={service} delay={Math.min(index, 8) * 30} />
-                    ))}
-                </div>
+                <>
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {servicePage.items.map((service, index) => (
+                            <ServiceCard key={service.uuid} service={service} delay={Math.min(index, 8) * 30} />
+                        ))}
+                    </div>
+                    <Pagination state={servicePage} label="Services" />
+                </>
             )}
 
             {databases.length > 0 && (
@@ -159,7 +165,7 @@ export default function ProjectShow({
                         </p>
                     </div>
                     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                        {databases.map((database) => (
+                        {databasePage.items.map((database) => (
                             <Link
                                 key={database.uuid}
                                 href={`/databases/${database.uuid}`}
@@ -178,6 +184,7 @@ export default function ProjectShow({
                             </Link>
                         ))}
                     </div>
+                    <Pagination state={databasePage} label="Databases" />
                 </section>
             )}
 

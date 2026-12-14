@@ -9,6 +9,7 @@ import Dialog from '@/components/ui/Dialog';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 interface CatalogApp {
     key: string;
@@ -41,6 +42,7 @@ interface ProxyOption {
 export default function AppShow({ app, hosts, proxies }: { app: CatalogApp; hosts: Host[]; proxies: ProxyOption[] }) {
     const [installOn, setInstallOn] = useState<Host | null>(null);
     const installed = hosts.filter((host) => host.installs.length > 0).length;
+    const page = usePagination(hosts, 'app-hosts');
 
     return (
         <AppLayout title={app.name}>
@@ -53,7 +55,7 @@ export default function AppShow({ app, hosts, proxies }: { app: CatalogApp; host
             </p>
 
             <ul className="card divide-y divide-line p-0">
-                {hosts.map((host, index) => (
+                {page.items.map((host, index) => (
                     <li
                         key={host.key}
                         className="animate-enter space-y-2 px-5 py-4"
@@ -110,6 +112,7 @@ export default function AppShow({ app, hosts, proxies }: { app: CatalogApp; host
                     </li>
                 ))}
             </ul>
+            <Pagination state={page} label="Machines" />
 
             <InstallDialog app={app} host={installOn} proxies={proxies} onClose={() => setInstallOn(null)} />
         </AppLayout>

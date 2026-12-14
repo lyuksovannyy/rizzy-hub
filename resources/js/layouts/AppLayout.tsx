@@ -9,25 +9,23 @@ import PanelName from '@/components/PanelName';
 import UnlockBadge from '@/components/UnlockBadge';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
+import { sections } from '@/components/ui/SectionNav';
 import ThemeToggle from '@/components/ui/ThemeToggle';
 import type { SharedProps } from '@/types';
 
-const nav: { href: string; label: string; icon: IconName }[] = [
+const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] = [
     { href: '/', label: 'Home', icon: 'home' },
-    { href: '/ai', label: 'AI', icon: 'ai' },
     { href: '/projects', label: 'Projects', icon: 'projects' },
     { href: '/containers', label: 'Containers', icon: 'containers' },
     { href: '/servers', label: 'Servers', icon: 'servers' },
-    { href: '/proxies', label: 'Proxy', icon: 'proxy' },
-    { href: '/local-dns', label: 'Local DNS', icon: 'localDns' },
-    { href: '/s3', label: 'S3', icon: 's3' },
-    { href: '/backups', label: 'Backups', icon: 'backups' },
-    { href: '/domains', label: 'Domains', icon: 'domains' },
+    { href: '/proxies', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },
+    { href: '/backups', label: 'Backups', icon: 'backups', covers: sections.backups.map((tab) => tab.href) },
     { href: '/git', label: 'Git', icon: 'git' },
+    { href: '/ai', label: 'AI', icon: 'ai' },
 ];
 
-function isActive(href: string, path: string): boolean {
-    return href === '/' ? path === '/' : path.startsWith(href);
+function isActive(href: string, path: string, covers: string[] = [href]): boolean {
+    return href === '/' ? path === '/' : covers.some((prefix) => path.startsWith(prefix));
 }
 
 export default function AppLayout({
@@ -85,10 +83,13 @@ export default function AppLayout({
                         <NavLink
                             key={item.href}
                             href={item.href}
-                            active={isActive(item.href, path)}
+                            active={isActive(item.href, path, item.covers)}
                             locked={!unlockedUntil && item.href !== '/'}
                             icon={
-                                <Icon name={item.icon} className={isActive(item.href, path) ? 'text-accent-ink' : ''} />
+                                <Icon
+                                    name={item.icon}
+                                    className={isActive(item.href, path, item.covers) ? 'text-accent-ink' : ''}
+                                />
                             }
                         >
                             {item.label}

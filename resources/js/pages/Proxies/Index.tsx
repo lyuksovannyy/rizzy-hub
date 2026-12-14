@@ -4,6 +4,8 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import StatusDot from '@/components/StatusDot';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 import AppLayout from '@/layouts/AppLayout';
 import { reachFor, reachLabel, type Reach } from '@/lib/reach';
 import { confirm } from '@/lib/confirm';
@@ -47,6 +49,7 @@ interface Machine {
 }
 
 export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntry[]; machines: Machine[] }) {
+    const proxyPage = usePagination(proxies, 'proxies');
     return (
         <AppLayout title="Proxy">
             <PageHeader
@@ -54,15 +57,17 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: ProxyEntr
                 title="Reverse proxy"
                 description="Hostnames ending in .lan or .home stay on your home network; every other name is served to the internet."
             />
+            <SectionNav section="network" label="Network" />
 
             {proxies.length === 0 && (
                 <p className="text-sm text-fg-subtle">
                     No proxy yet. Pick the machine that will take the traffic below.
                 </p>
             )}
-            {proxies.map((entry) => (
+            {proxyPage.items.map((entry) => (
                 <ProxyCard key={entry.proxy.uuid} entry={entry} />
             ))}
+            <Pagination state={proxyPage} label="Proxies" />
 
             {machines.length > 0 ? (
                 <Install machines={machines} />
@@ -192,6 +197,8 @@ function ProxyCard({ entry: { proxy, server, publicAddress, routes } }: { entry:
 }
 
 function Hosts({ routes }: { routes: Route[] }) {
+    const page = usePagination(routes, 'proxy-hosts');
+
     if (routes.length === 0) {
         return (
             <p className="border-t border-line pt-3 text-sm text-fg-subtle">
@@ -203,7 +210,7 @@ function Hosts({ routes }: { routes: Route[] }) {
     return (
         <div className="space-y-2 border-t border-line pt-3">
             <h3 className="text-sm font-medium">Hosts</h3>
-            {routes.map(({ domain, service }) => (
+            {page.items.map(({ domain, service }) => (
                 <div key={domain.uuid} className="flex flex-wrap items-center gap-3 text-sm">
                     <span className="font-mono">
                         {domain.protocol === 'http'
@@ -250,6 +257,7 @@ function Hosts({ routes }: { routes: Route[] }) {
                     )}
                 </div>
             ))}
+            <Pagination state={page} label="Hosts" />
         </div>
     );
 }

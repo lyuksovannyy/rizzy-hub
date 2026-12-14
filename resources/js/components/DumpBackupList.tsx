@@ -1,6 +1,7 @@
 import StatusDot, { statusLabel } from '@/components/StatusDot';
 import type { DumpBackup } from '@/types';
 import Time from '@/components/ui/Time';
+import Pagination, { usePagination } from '@/components/ui/Pagination';
 
 export function humanSize(bytes: number): string {
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -31,11 +32,12 @@ export default function DumpBackupList({
     backups: DumpBackup[];
     action?: (backup: DumpBackup) => React.ReactNode;
 }) {
+    const page = usePagination(backups, 'database-backups');
     if (backups.length === 0) return <p className="text-sm text-fg-subtle">No backups yet.</p>;
 
     return (
         <>
-            {backups.map((backup) => (
+            {page.items.map((backup) => (
                 <details key={backup.key} className="border-t border-line pt-2 text-sm">
                     <summary className="flex cursor-pointer flex-wrap items-center gap-3">
                         <StatusDot status={backup.status === 'running' ? 'deploying' : backup.status} />
@@ -67,6 +69,7 @@ export default function DumpBackupList({
                     </div>
                 </details>
             ))}
+            <Pagination state={page} label="Backups" />
         </>
     );
 }
