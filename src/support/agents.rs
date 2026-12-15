@@ -159,16 +159,20 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     Ok(Ok(instance))
 }
 
-/// T3 Code runs agents with a shell, so it listens only on its machine's WireGuard address,
-/// on the hub's own machine too, where other catalog apps take every interface. Instances
-/// installed before that move there on their next deploy.
-pub async fn keep_on_wireguard(service: &mut Service) -> laravel::Result<()> {
+/// Brings a T3 Code instance up to date before its deploy. Its Compose file is the hub's, so
+/// it follows the hub's. And T3 Code runs agents with a shell, so it listens only on its
+/// machine's WireGuard address, on the hub's own machine too, where other catalog apps take
+/// every interface; instances installed before that move there.
+pub async fn keep_current(service: &mut Service) -> laravel::Result<()> {
     if !AgentInstance::query()
         .filter(AgentInstance::service_id.eq(service.id))
         .exists()
         .await?
     {
         return Ok(());
+    }
+    if service.compose != APP.compose {
+        update!(service { compose: APP.compose }).await?;
     }
     let Some(ip) = Server::machine(service.server_id)
         .await?

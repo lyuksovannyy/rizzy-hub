@@ -112,7 +112,7 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
 
     let mut log = String::new();
     if matches!(action, Action::Deploy) {
-        agents::keep_on_wireguard(&mut service).await?;
+        agents::keep_current(&mut service).await?;
         if let Some(line) = proxy_logs::upgrade(&mut service).await? {
             log.push_str(&format!("{line}\n"));
         }

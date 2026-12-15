@@ -343,6 +343,10 @@ impl Podman {
         self.output(command, timeout).await
     }
 
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self.target, Target::Local)
+    }
+
     pub(crate) fn command(&self, args: &[&str]) -> Result<Command> {
         Ok(match &self.target {
             Target::Local => {

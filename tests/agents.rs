@@ -170,9 +170,15 @@ async fn t3_code_on_the_hub_machine_stays_off_the_lan(app: Application) -> larav
         .unwrap_or_default()
         .replace("10.213.7.1", "0.0.0.0");
     update!(service { env: Some(moved) }).await?;
-    app::support::agents::keep_on_wireguard(&mut service).await?;
+    let current = service.compose.clone();
+    update!(service {
+        compose: current.replace(" && rm -rf", " && true ||")
+    })
+    .await?;
+    app::support::agents::keep_current(&mut service).await?;
     let service = Service::find_or_fail(instance.service_id).await?;
     assert_eq!(service.variables()["BIND_IP"], "10.213.7.1");
+    assert_eq!(service.compose, current, "takes the hub's Compose file");
 
     Ok(())
 }

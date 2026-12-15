@@ -22,11 +22,48 @@ const CHUNK: usize = 1024 * 1024;
 /// Copying a large volume over a slow link is the long part...
 const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
+/// Runs `tar` against a volume on the hub's own machine, where `podman` is the remote client
+/// and has no `volume export` or `volume import`. It is the hub image's own base, so it is quick to pull.
+const TAR_IMAGE: &str = "docker.io/library/debian:trixie-slim";
+
 impl Podman {
+    /// `podman volume export|import` on a server; a throwaway `tar` container on the hub's own
+    /// machine. Either way the tar streams over stdout or stdin.
+    fn volume_tar(&self, volume: &str, export: bool) -> Result<tokio::process::Command> {
+        if !self.is_local() {
+            return match export {
+                true => self.command(&["volume", "export", volume]),
+                false => self.command(&["volume", "import", volume, "-"]),
+            };
+        }
+        let mount = format!("{volume}:/volume{}", if export { ":ro" } else { "" });
+        let mut args = vec![
+            "run",
+            "--rm",
+            "--interactive",
+            "--quiet",
+            "--network=none",
+            "--entrypoint",
+            "tar",
+            "--volume",
+            &mount,
+            TAR_IMAGE,
+            "--numeric-owner",
+            "--directory",
+            "/volume",
+        ];
+        args.extend(if export {
+            ["--create", "--file", "-", "."].as_slice()
+        } else {
+            ["--extract", "--file", "-"].as_slice()
+        });
+        self.command(&args)
+    }
+
     /// Writes the volume's contents to `path` as a gzipped tar and returns the archive's size.
     pub async fn export_volume(&self, volume: &str, path: &Path) -> Result<u64> {
         check_name(volume)?;
-        let mut command = self.command(&["volume", "export", volume])?;
+        let mut command = self.volume_tar(volume, true)?;
         command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -40,13 +77,20 @@ impl Podman {
             .await
             .map_err(|_| OpsError::TimedOut {
                 program: "podman volume export".into(),
-            })?;
+            })
+            .and_then(|copied| copied.map_err(OpsError::from));
+        if copied.is_err() {
+            // Nothing reads the export any more, so waiting on it would block on a full pipe for
+            // good, with the service still stopped.
+            let _ = child.kill().await;
+            return copied;
+        }
         let output = child.wait_with_output().await?;
         if !output.status.success() {
             return Err(failed("podman volume export", &output.stderr));
         }
 
-        copied.map_err(OpsError::from)
+        copied
     }
 
     /// Replaces the volume with the archive at `path`: it is removed, created empty, then filled,
@@ -59,7 +103,7 @@ impl Podman {
         self.run(&["volume", "rm", "--force", volume]).await?;
         self.run(&["volume", "create", "--label", &label, volume]).await?;
 
-        let mut command = self.command(&["volume", "import", volume, "-"])?;
+        let mut command = self.volume_tar(volume, false)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -69,12 +113,14 @@ impl Podman {
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let mut file = tokio::fs::File::open(path).await?;
 
-        let copied = tokio::time::timeout(TIMEOUT, gunzip(&mut file, &mut stdin))
-            .await
-            .map_err(|_| OpsError::TimedOut {
-                program: "podman volume import".into(),
-            })?;
+        let copied = tokio::time::timeout(TIMEOUT, gunzip(&mut file, &mut stdin)).await;
         drop(stdin);
+        let Ok(copied) = copied else {
+            let _ = child.kill().await;
+            return Err(OpsError::TimedOut {
+                program: "podman volume import".into(),
+            });
+        };
         let output = child.wait_with_output().await?;
         if !output.status.success() {
             return Err(failed("podman volume import", &output.stderr));
