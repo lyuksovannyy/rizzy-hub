@@ -59,7 +59,7 @@ impl Appearance {
     pub async fn current_or_create() -> laravel::Result<Self> {
         match Self::current().await? {
             Some(appearance) => Ok(appearance),
-            None => create!(Appearance {}).await,
+            None => create!(Appearance { theme: "system" }).await,
         }
     }
 
@@ -74,7 +74,7 @@ impl Appearance {
     pub fn shared(appearance: Option<&Self>) -> Value {
         let Some(a) = appearance else {
             return json!({
-                "panelName": null, "theme": "dark", "accent": "emerald", "radius": "medium",
+                "panelName": null, "theme": "system", "accent": "emerald", "radius": "medium",
                 "font": "geist", "iconStyle": "normal", "background": null, "favicon": null,
                 "style": style_for("emerald", "medium", "geist"),
             });

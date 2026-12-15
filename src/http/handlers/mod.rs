@@ -12,6 +12,7 @@ pub mod appearance_themes;
 pub mod appearances;
 pub mod apps;
 pub mod backup_restores;
+pub mod bookmark_groups;
 pub mod bookmarks;
 pub mod certificate_authorities;
 pub mod container_actions;

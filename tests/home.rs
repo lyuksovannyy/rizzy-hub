@@ -1,4 +1,4 @@
-use app::models::{Deployment, Project, Service, User};
+use app::models::{Deployment, HomeWidget, Project, Service, User};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -18,12 +18,30 @@ async fn signed_in(app: &Application) -> laravel::Result<TestResponse> {
 }
 
 #[laravel::test]
-async fn a_new_startpage_shows_search_and_bookmarks(app: Application) -> laravel::Result<()> {
+async fn a_new_startpage_shows_search_the_numbers_and_bookmarks(app: Application) -> laravel::Result<()> {
     signed_in(&app).await?;
 
     let user = User::query().first().await?.expect("user");
     let kinds: Vec<_> = user.widgets().into_iter().map(|w| w.kind).collect();
-    assert_eq!(kinds, ["search", "bookmarks"]);
+    assert_eq!(
+        kinds,
+        [
+            "search",
+            "projects",
+            "service_counts",
+            "deploys",
+            "status",
+            "deployments",
+            "bookmarks"
+        ]
+    );
+    let widgets = user.widgets();
+    assert!(
+        widgets
+            .iter()
+            .enumerate()
+            .all(|(i, a)| widgets[i + 1..].iter().all(|b| !a.overlaps(b)))
+    );
 
     Ok(())
 }
@@ -97,7 +115,7 @@ async fn unknown_widgets_and_positions_off_the_page_are_refused(app: Application
     }
 
     let user = User::query().first().await?.expect("user");
-    assert_eq!(user.widgets().len(), 2, "still the default layout");
+    assert_eq!(user.widgets(), HomeWidget::defaults(), "still the default layout");
 
     Ok(())
 }
@@ -182,7 +200,7 @@ async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::R
             { "id": "panel", "kind": "search", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "panel" },
             { "id": "web", "kind": "search", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "web", "lock": true },
             { "id": "web", "kind": "clock", "x": 0.0, "y": 0.5, "w": 0.25, "h": 0.25 },
-            { "id": "bar", "kind": "bookmarks", "x": 0.0, "y": 0.25, "w": 1.0, "h": 0.125, "style": "minimal", "source": "sites" },
+            { "id": "bar", "kind": "bookmarks", "x": 0.0, "y": 0.25, "w": 1.0, "h": 0.125, "style": "minimal", "source": "sites", "background": false },
         ]}))
         .await
         .assert_redirect();
@@ -203,6 +221,8 @@ async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::R
     );
     assert_eq!(widgets[1].lock, Some(true));
     assert_eq!(widgets[2].source.as_deref(), Some("sites"));
+    assert_eq!(widgets[2].background, Some(false));
+    assert_eq!(widgets[0].background, None);
 
     app.put("/home/widgets")
         .with_cookies_from(&session)

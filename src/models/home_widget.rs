@@ -50,11 +50,21 @@ pub struct HomeWidget {
     /// Which bookmarks a bookmarks widget shows: links into this hub, other sites, or both.
     #[validate(one_of("both", "panel", "sites"))]
     pub source: Option<String>,
+    /// Off hides the widget's card, leaving only its content on the page. Unset means on.
+    pub background: Option<bool>,
 }
 
 impl HomeWidget {
     pub fn defaults() -> Vec<Self> {
-        vec![Self::at("search", 12, 1, 24, 3), Self::at("bookmarks", 12, 5, 24, 18)]
+        vec![
+            Self::at("search", 12, 1, 24, 2),
+            Self::at("projects", 0, 4, 11, 8),
+            Self::at("service_counts", 12, 4, 11, 8),
+            Self::at("deploys", 24, 4, 11, 8),
+            Self::at("status", 36, 4, 11, 8),
+            Self::at("deployments", 0, 13, 28, 14),
+            Self::at("bookmarks", 29, 13, 18, 14),
+        ]
     }
 
     fn at(kind: &str, column: u8, row: u8, columns: u8, rows: u8) -> Self {
@@ -69,6 +79,7 @@ impl HomeWidget {
             lock: None,
             scope: None,
             source: None,
+            background: None,
         }
     }
 

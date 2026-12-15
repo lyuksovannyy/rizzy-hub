@@ -7,6 +7,8 @@ import Badge from '@/components/ui/Badge';
 import type { Tone } from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
+import WidgetMenu from '@/components/home/WidgetMenu';
+import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
@@ -19,6 +21,7 @@ export interface Bookmark {
     title: string;
     url: string;
     category: string;
+    icon: string | null;
 }
 
 export interface Panel {
@@ -154,6 +157,7 @@ export function SearchWidget({
     services,
     autoFocus,
     preview,
+    plain = false,
 }: {
     searchUrl: string;
     scope: SearchScope;
@@ -162,6 +166,8 @@ export function SearchWidget({
     autoFocus: boolean;
     /** While customizing, the field is a picture of itself. */
     preview: boolean;
+    /** The widget's background is off: only the field's outline shows. */
+    plain?: boolean;
 }) {
     const { apps } = usePage<SharedProps>().props;
     const [query, setQuery] = useState('');
@@ -209,7 +215,8 @@ export function SearchWidget({
     const webRow = scope === 'panel' || !text ? [] : [{ web: true as const }];
     const rows: ({ web: true } | PanelHit)[] = webFirst ? [...webRow, ...matches] : [...matches, ...webRow];
     const showList = open && text !== '' && scope !== 'web';
-    const mode = scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : !text ? 'Auto' : webFirst ? 'Web' : 'Panel';
+    // A fixed scope says so; with both, the list under the field shows where each query goes.
+    const mode = scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : null;
 
     const go = (row: { web: true } | PanelHit | undefined) => {
         if (!row) {
@@ -241,10 +248,15 @@ export function SearchWidget({
             }}
         >
             <label
-                style={{ background: 'linear-gradient(var(--surface), var(--surface)), var(--panel)' }}
-                className="flex h-full min-h-12 items-center gap-3 rounded-2xl border border-line-strong pr-3.5 pl-4 shadow-raised"
+                style={
+                    plain ? undefined : { background: 'linear-gradient(var(--surface), var(--surface)), var(--panel)' }
+                }
+                className={cn(
+                    'flex h-full min-h-10 items-center gap-2.5 rounded-xl border pr-3 pl-3.5',
+                    plain ? 'border-line' : 'border-line-strong shadow-raised',
+                )}
             >
-                <Icon name="search" size={18} className="shrink-0 text-fg-muted" />
+                <Icon name="search" size={16} className="shrink-0 text-fg-muted" />
                 <input
                     name="q"
                     data-home-search
@@ -253,7 +265,7 @@ export function SearchWidget({
                     aria-expanded={showList}
                     aria-controls={list}
                     aria-activedescendant={showList && rows.length > 0 ? `${list}-${active}` : undefined}
-                    className="min-w-0 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-fg-muted"
+                    className="min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-none placeholder:text-fg-muted"
                     placeholder={placeholder}
                     autoFocus={autoFocus && !preview}
                     disabled={preview}
@@ -276,9 +288,11 @@ export function SearchWidget({
                         }
                     }}
                 />
-                <span className="shrink-0 max-sm:hidden">
-                    <Badge>{mode}</Badge>
-                </span>
+                {mode && (
+                    <span className="shrink-0 max-sm:hidden">
+                        <Badge>{mode}</Badge>
+                    </span>
+                )}
                 <kbd className="shrink-0 rounded-md bg-surface-2 px-1.5 py-0.5 font-code text-[11px] text-fg-muted max-sm:hidden">
                     {isMac() ? '⌘K' : 'Ctrl K'}
                 </kbd>
@@ -363,8 +377,11 @@ function shortUrl(url: string) {
     }
 }
 
-/** A site's own favicon, or the first letter of the title if it has none. */
-function Favicon({ bookmark, small = false }: { bookmark: Bookmark; small?: boolean }) {
+/**
+ * The user's own icon, else the site's favicon, else the first letter of the title. The browser
+ * loads the favicon straight from the site, so the hub itself never fetches an address a user typed.
+ */
+function Favicon({ bookmark, small = false }: { bookmark: Pick<Bookmark, 'title' | 'url' | 'icon'>; small?: boolean }) {
     const [failed, setFailed] = useState(false);
     const page = isPanelLink(bookmark.url) ? (pageFor(bookmark.url) ?? { icon: 'link' as IconName }) : null;
     let origin: string | null = null;
@@ -373,6 +390,8 @@ function Favicon({ bookmark, small = false }: { bookmark: Bookmark; small?: bool
     } catch {
         origin = null;
     }
+    useEffect(() => setFailed(false), [origin]);
+    const src = bookmark.icon ?? (origin && !failed ? `${origin}/favicon.ico` : null);
 
     return (
         <span
@@ -382,19 +401,19 @@ function Favicon({ bookmark, small = false }: { bookmark: Bookmark; small?: bool
                 small ? 'size-4.5 rounded-[5px] text-[10px]' : 'size-7 rounded-lg text-xs',
             )}
         >
-            {page ? (
-                <Icon name={page.icon} size={small ? 11 : 14} />
-            ) : origin && !failed ? (
+            {src ? (
                 <img
-                    src={`${origin}/favicon.ico`}
+                    src={src}
                     alt=""
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={() => setFailed(true)}
-                    className={small ? 'size-3' : 'size-4'}
+                    className={bookmark.icon ? 'size-full object-cover' : small ? 'size-3' : 'size-4'}
                 />
+            ) : page ? (
+                <Icon name={page.icon} size={small ? 11 : 14} />
             ) : (
-                bookmark.title.charAt(0).toUpperCase()
+                (bookmark.title.charAt(0) || '?').toUpperCase()
             )}
         </span>
     );
@@ -404,64 +423,133 @@ function Favicon({ bookmark, small = false }: { bookmark: Bookmark; small?: bool
 function BookmarkLink({
     bookmark,
     className,
+    onContextMenu,
     children,
 }: {
     bookmark: Bookmark;
     className: string;
+    onContextMenu?: (event: React.MouseEvent) => void;
     children: ReactNode;
 }) {
     const title = `${bookmark.title}\n${bookmark.url}`;
     return isPanelLink(bookmark.url) ? (
-        <Link href={bookmark.url} title={title} className={className}>
+        <Link href={bookmark.url} title={title} className={className} onContextMenu={onContextMenu}>
             {children}
         </Link>
     ) : (
-        <a href={bookmark.url} title={title} className={className}>
+        <a href={bookmark.url} title={title} className={className} onContextMenu={onContextMenu}>
             {children}
         </a>
     );
 }
 
+type BookmarkMenu = { anchor: MenuAnchor; bookmark: Bookmark } | { anchor: MenuAnchor; group: string };
+
 export function BookmarksWidget({
     bookmarks,
     source,
     minimal,
-    onStyle,
+    editable,
 }: {
     bookmarks: Bookmark[];
     source: BookmarkSource;
     minimal: boolean;
-    /** Switches between the card and the bar; null while customizing, where the menu does it. */
-    onStyle: ((minimal: boolean) => void) | null;
+    /** Off while customizing, where right-click belongs to the widget itself. */
+    editable: boolean;
 }) {
-    const [adding, setAdding] = useState(false);
+    const [dialog, setDialog] = useState<{ bookmark: Bookmark | null; group?: string } | null>(null);
+    const [renaming, setRenaming] = useState<string | null>(null);
+    const [menu, setMenu] = useState<BookmarkMenu | null>(null);
     const shown = bookmarks.filter((b) =>
         source === 'panel' ? isPanelLink(b.url) : source === 'sites' ? !isPanelLink(b.url) : true,
     );
     const groups = groupBy(shown, (b) => b.category);
     const categories = [...new Set(bookmarks.map((b) => b.category))];
-    const remove = async (bookmark: Bookmark) => {
+
+    const removeBookmark = async (bookmark: Bookmark) => {
         if (await confirm(`Remove the bookmark “${bookmark.title}”?`, { action: 'Remove' })) {
             router.delete(`/bookmarks/${bookmark.uuid}`, { preserveScroll: true });
         }
     };
-    const actions = onStyle && (
-        <>
-            <HoverButton
-                label={minimal ? 'Show bookmarks as cards' : 'Show bookmarks as a bar'}
-                icon={minimal ? 'grid' : 'menu'}
-                onClick={() => onStyle(!minimal)}
-            />
-            <HoverButton label="Add bookmark" icon="add" onClick={() => setAdding(true)} />
-        </>
+    const removeGroup = async (group: string) => {
+        const count = bookmarks.filter((b) => b.category === group).length;
+        const what = count === 1 ? 'its bookmark' : `its ${count} bookmarks`;
+        if (await confirm(`Remove the group “${group}” and ${what}?`, { action: 'Remove' })) {
+            router.delete('/bookmark-groups', { data: { name: group }, preserveScroll: true });
+        }
+    };
+
+    // Right-click a bookmark or a group's name for its own menu instead of the browser's.
+    const opens = (target: { bookmark: Bookmark } | { group: string }) =>
+        editable
+            ? (event: React.MouseEvent) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setMenu({ anchor: { x: event.clientX, y: event.clientY }, ...target });
+              }
+            : undefined;
+
+    const menuEntries = (): MenuEntry[] => {
+        if (!menu) {
+            return [];
+        }
+        if ('bookmark' in menu) {
+            const bookmark = menu.bookmark;
+            return [
+                { type: 'item', label: 'Edit', icon: 'note', onSelect: () => setDialog({ bookmark }) },
+                {
+                    type: 'item',
+                    label: 'Open in new tab',
+                    icon: 'link',
+                    onSelect: () => window.open(bookmark.url, '_blank', 'noopener'),
+                },
+                { type: 'separator' },
+                {
+                    type: 'item',
+                    label: 'Remove',
+                    icon: 'delete',
+                    danger: true,
+                    onSelect: () => removeBookmark(bookmark),
+                },
+            ];
+        }
+        const group = menu.group;
+        return [
+            {
+                type: 'item',
+                label: 'Add bookmark here',
+                icon: 'add',
+                onSelect: () => setDialog({ bookmark: null, group }),
+            },
+            { type: 'item', label: 'Rename group', icon: 'note', onSelect: () => setRenaming(group) },
+            { type: 'separator' },
+            { type: 'item', label: 'Remove group', icon: 'delete', danger: true, onSelect: () => removeGroup(group) },
+        ];
+    };
+
+    const add = editable && (
+        <HoverButton label="Add bookmark" icon="add" onClick={() => setDialog({ bookmark: null })} />
     );
-    const dialog = (
-        <BookmarkDialog
-            open={adding}
-            onClose={() => setAdding(false)}
-            categories={categories}
-            panel={source === 'panel'}
-        />
+    const extras = (
+        <>
+            <BookmarkDialog
+                open={dialog !== null}
+                bookmark={dialog?.bookmark ?? null}
+                group={dialog?.group}
+                onClose={() => setDialog(null)}
+                categories={categories}
+                panel={source === 'panel'}
+            />
+            <GroupDialog name={renaming} onClose={() => setRenaming(null)} />
+            {menu && (
+                <WidgetMenu
+                    anchor={menu.anchor}
+                    title={'bookmark' in menu ? menu.bookmark.title : menu.group}
+                    entries={menuEntries()}
+                    onClose={() => setMenu(null)}
+                />
+            )}
+        </>
     );
 
     if (minimal) {
@@ -474,11 +562,14 @@ export function BookmarksWidget({
                 {groups.map(([category, items], index) => (
                     <div key={category} className="flex min-w-0 flex-wrap items-center gap-0.5">
                         {index > 0 && <span aria-hidden className="mx-1.5 h-4 w-px bg-line-strong" />}
-                        <span className="px-1 pl-2 text-xs text-fg-muted">{category}</span>
+                        <span className="px-1 pl-2 text-xs text-fg-muted" onContextMenu={opens({ group: category })}>
+                            {category}
+                        </span>
                         {items.map((bookmark) => (
                             <BookmarkLink
                                 key={bookmark.uuid}
                                 bookmark={bookmark}
+                                onContextMenu={opens({ bookmark })}
                                 className="inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg px-2 text-[13px] text-fg-muted hover:bg-hover hover:text-fg"
                             >
                                 <Favicon bookmark={bookmark} small />
@@ -487,15 +578,15 @@ export function BookmarksWidget({
                         ))}
                     </div>
                 ))}
-                {actions && <span className="ml-auto flex gap-0.5">{actions}</span>}
-                {dialog}
+                {add && <span className="ml-auto flex gap-0.5">{add}</span>}
+                {extras}
             </nav>
         );
     }
 
     return (
         <section className="group/card flex h-full min-h-0 flex-col">
-            <WidgetHeading title="Bookmarks">{actions}</WidgetHeading>
+            <WidgetHeading title="Bookmarks">{add}</WidgetHeading>
             <div className="min-h-0 flex-1 overflow-y-auto">
                 {groups.length === 0 && (
                     <p className="px-1 py-2 text-sm text-fg-muted">
@@ -506,66 +597,94 @@ export function BookmarksWidget({
                 )}
                 {groups.map(([category, items]) => (
                     <div key={category}>
-                        <Caption className="px-2 pt-3 pb-1">{category}</Caption>
+                        <Caption className="px-2 pt-3 pb-1">
+                            <span onContextMenu={opens({ group: category })}>{category}</span>
+                        </Caption>
                         <div className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-x-2 gap-y-0.5">
                             {items.map((bookmark) => (
-                                <div key={bookmark.uuid} className="group/row relative min-w-0">
-                                    <BookmarkLink
-                                        bookmark={bookmark}
-                                        className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-hover"
-                                    >
-                                        <Favicon bookmark={bookmark} />
-                                        <span className="min-w-0 pr-6">
-                                            <b className="block truncate text-[13px] font-medium">{bookmark.title}</b>
-                                            <small className="block truncate font-code text-[11px] text-fg-muted">
-                                                {shortUrl(bookmark.url)}
-                                            </small>
-                                        </span>
-                                    </BookmarkLink>
-                                    {onStyle && (
-                                        <button
-                                            type="button"
-                                            aria-label={`Remove ${bookmark.title}`}
-                                            title={`Remove ${bookmark.title}`}
-                                            onClick={() => remove(bookmark)}
-                                            className="tap absolute top-1/2 right-1 size-6 -translate-y-1/2 justify-center rounded-md text-fg-subtle opacity-0 group-hover/row:opacity-100 hover:bg-hover hover:text-danger focus-visible:opacity-100 pointer-coarse:opacity-100"
-                                        >
-                                            <Icon name="close" size={14} />
-                                        </button>
-                                    )}
-                                </div>
+                                <BookmarkLink
+                                    key={bookmark.uuid}
+                                    bookmark={bookmark}
+                                    onContextMenu={opens({ bookmark })}
+                                    className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-hover"
+                                >
+                                    <Favicon bookmark={bookmark} />
+                                    <span className="min-w-0">
+                                        <b className="block truncate text-[13px] font-medium">{bookmark.title}</b>
+                                        <small className="block truncate font-code text-[11px] text-fg-muted">
+                                            {shortUrl(bookmark.url)}
+                                        </small>
+                                    </span>
+                                </BookmarkLink>
                             ))}
                         </div>
                     </div>
                 ))}
             </div>
-            {dialog}
+            {extras}
         </section>
     );
 }
 
+/** Draws a picked image into a small square PNG, so any upload stays a few KB. */
+function shrinkIcon(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const image = new Image();
+        image.onload = () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 64;
+            const scale = Math.min(64 / image.naturalWidth, 64 / image.naturalHeight);
+            const w = image.naturalWidth * scale;
+            const h = image.naturalHeight * scale;
+            canvas.getContext('2d')?.drawImage(image, (64 - w) / 2, (64 - h) / 2, w, h);
+            URL.revokeObjectURL(url);
+            resolve(canvas.toDataURL('image/png'));
+        };
+        image.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error('unreadable'));
+        };
+        image.src = url;
+    });
+}
+
 function BookmarkDialog({
     open,
+    bookmark,
+    group,
     onClose,
     categories,
     panel,
 }: {
     open: boolean;
+    /** The bookmark to edit, or null for a new one. */
+    bookmark: Bookmark | null;
+    /** The group a new bookmark starts in. */
+    group?: string;
     onClose: () => void;
     categories: string[];
     panel: boolean;
 }) {
     const groups = categories.length > 0 ? categories : ['General'];
-    const form = useForm({ url: panel ? '/' : 'https://', title: '', category: groups[0] });
+    const blank = { url: panel ? '/' : 'https://', title: '', category: groups[0], icon: null as string | null };
+    const form = useForm(blank);
     const [newGroup, setNewGroup] = useState(false);
     const [touchedTitle, setTouchedTitle] = useState(false);
+    const [iconError, setIconError] = useState<string | null>(null);
+    const picker = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
         if (open) {
-            form.reset();
+            form.setData(
+                bookmark
+                    ? { url: bookmark.url, title: bookmark.title, category: bookmark.category, icon: bookmark.icon }
+                    : { ...blank, category: group ?? blank.category },
+            );
             form.clearErrors();
             setNewGroup(false);
-            setTouchedTitle(false);
+            setTouchedTitle(bookmark !== null);
+            setIconError(null);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);
@@ -582,14 +701,31 @@ function BookmarkDialog({
         }
     };
 
+    const pickIcon = async (file: File | undefined) => {
+        if (!file) {
+            return;
+        }
+        try {
+            form.setData('icon', await shrinkIcon(file));
+            setIconError(null);
+        } catch {
+            setIconError('That file isn’t an image this browser can read.');
+        }
+    };
+
     return (
-        <Dialog open={open} onClose={onClose} title="New bookmark">
+        <Dialog open={open} onClose={onClose} title={bookmark ? 'Edit bookmark' : 'New bookmark'}>
             <p className="-mt-2 text-sm text-fg-muted">Link a page of this panel, like /projects, or any website.</p>
             <form
                 className="space-y-4"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    form.post('/bookmarks', { preserveScroll: true, onSuccess: onClose });
+                    const options = { preserveScroll: true, onSuccess: onClose };
+                    if (bookmark) {
+                        form.put(`/bookmarks/${bookmark.uuid}`, options);
+                    } else {
+                        form.post('/bookmarks', options);
+                    }
                 }}
             >
                 <label className="block space-y-1.5">
@@ -611,38 +747,69 @@ function BookmarkDialog({
                         <span className="error">Use a full address (https://…) or a path that starts with /.</span>
                     )}
                 </label>
-                <label className="block space-y-1.5">
-                    <span className="text-sm font-medium">Name</span>
-                    <input
-                        className="input"
-                        value={form.data.title}
-                        aria-invalid={!!form.errors.title}
-                        maxLength={255}
-                        onChange={(event) => {
-                            setTouchedTitle(true);
-                            form.setData('title', event.target.value);
-                        }}
-                    />
-                    {form.errors.title && <span className="error">{form.errors.title}</span>}
-                </label>
+                <div className="flex items-end gap-3">
+                    <label className="block min-w-0 flex-1 space-y-1.5">
+                        <span className="text-sm font-medium">Name</span>
+                        <input
+                            className="input"
+                            value={form.data.title}
+                            aria-invalid={!!form.errors.title}
+                            maxLength={255}
+                            onChange={(event) => {
+                                setTouchedTitle(true);
+                                form.setData('title', event.target.value);
+                            }}
+                        />
+                    </label>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                            type="button"
+                            title="Use your own icon"
+                            aria-label="Use your own icon"
+                            onClick={() => picker.current?.click()}
+                            className="flex size-10 items-center justify-center rounded-lg border border-line hover:bg-hover"
+                        >
+                            <Favicon bookmark={form.data} />
+                        </button>
+                        {form.data.icon && (
+                            <Button type="button" variant="ghost" onClick={() => form.setData('icon', null)}>
+                                Site icon
+                            </Button>
+                        )}
+                        <input
+                            ref={picker}
+                            type="file"
+                            hidden
+                            accept="image/png,image/jpeg,image/webp,image/gif,image/x-icon,.ico"
+                            onChange={(event) => {
+                                void pickIcon(event.target.files?.[0]);
+                                event.target.value = '';
+                            }}
+                        />
+                    </div>
+                </div>
+                {form.errors.title && <span className="error">{form.errors.title}</span>}
+                {(iconError || form.errors.icon) && (
+                    <span className="error">{iconError ?? 'Pick a PNG, JPEG, WebP, GIF or ICO image.'}</span>
+                )}
                 <div className="space-y-1.5">
                     <span id="bookmark-group" className="text-sm font-medium">
                         Group
                     </span>
                     <div role="radiogroup" aria-labelledby="bookmark-group" className="flex flex-wrap gap-1.5">
-                        {groups.map((group) => (
+                        {groups.map((name) => (
                             <button
-                                key={group}
+                                key={name}
                                 type="button"
                                 role="radio"
-                                aria-checked={!newGroup && form.data.category === group}
+                                aria-checked={!newGroup && form.data.category === name}
                                 onClick={() => {
                                     setNewGroup(false);
-                                    form.setData('category', group);
+                                    form.setData('category', name);
                                 }}
                                 className="h-7 rounded-full border border-line bg-surface px-3 text-[13px] text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-transparent aria-checked:bg-inverse aria-checked:text-inverse-fg"
                             >
-                                {group}
+                                {name}
                             </button>
                         ))}
                         <button
@@ -674,7 +841,51 @@ function BookmarkDialog({
                     <Button type="button" variant="ghost" onClick={onClose}>
                         Cancel
                     </Button>
-                    <Button disabled={form.processing}>Save bookmark</Button>
+                    <Button disabled={form.processing}>{bookmark ? 'Save changes' : 'Save bookmark'}</Button>
+                </div>
+            </form>
+        </Dialog>
+    );
+}
+
+function GroupDialog({ name, onClose }: { name: string | null; onClose: () => void }) {
+    const form = useForm({ name: '', to: '' });
+
+    useEffect(() => {
+        if (name !== null) {
+            form.setData({ name, to: name });
+            form.clearErrors();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [name]);
+
+    return (
+        <Dialog open={name !== null} onClose={onClose} title="Rename group">
+            <form
+                className="space-y-4"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    form.put('/bookmark-groups', { preserveScroll: true, onSuccess: onClose });
+                }}
+            >
+                <label className="block space-y-1.5">
+                    <span className="text-sm font-medium">Name</span>
+                    <input
+                        className="input"
+                        data-autofocus
+                        maxLength={60}
+                        value={form.data.to}
+                        aria-invalid={!!form.errors.to}
+                        onChange={(event) => form.setData('to', event.target.value)}
+                    />
+                    {form.errors.to && <span className="error">{form.errors.to}</span>}
+                    <span className="block text-xs text-fg-muted">A name another group has merges the two.</span>
+                </label>
+                <div className="flex justify-end gap-2 pt-1">
+                    <Button type="button" variant="ghost" onClick={onClose}>
+                        Cancel
+                    </Button>
+                    <Button disabled={form.processing || form.data.to.trim() === ''}>Rename</Button>
                 </div>
             </form>
         </Dialog>

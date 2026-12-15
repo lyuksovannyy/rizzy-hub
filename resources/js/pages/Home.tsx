@@ -70,6 +70,7 @@ type Widget = {
     lock?: boolean | null;
     scope?: SearchScope | null;
     source?: BookmarkSource | null;
+    background?: boolean | null;
 };
 
 type Placed = Cells & {
@@ -79,6 +80,8 @@ type Placed = Cells & {
     lock: boolean;
     scope: SearchScope | null;
     source: BookmarkSource | null;
+    /** False hides the card; legacy 'flat' widgets read as off too. */
+    background: boolean;
 };
 
 interface Props {
@@ -110,7 +113,7 @@ type Meta = {
 
 // Sizes in cells of the 48 x 32 grid, after the design's customize board.
 const catalog: Record<Kind, Meta> = {
-    search: { title: 'Search', icon: 'search', bare: true, size: [24, 3], limits: { min: [14, 3], max: [48, 3] } },
+    search: { title: 'Search', icon: 'search', bare: true, size: [24, 2], limits: { min: [14, 2], max: [48, 3] } },
     bookmarks: { title: 'Bookmarks', icon: 'bookmark', size: [24, 18], limits: { min: [14, 10], max: [48, 24] } },
     projects: { title: 'Projects', icon: 'projects', size: [11, 8], limits: { min: [9, 7], max: [20, 10] } },
     service_counts: { title: 'Services', icon: 'containers', size: [11, 8], limits: { min: [10, 7], max: [20, 10] } },
@@ -143,21 +146,29 @@ const bar: Meta = { ...catalog.bookmarks, bare: true, size: [48, 2], limits: { m
 const metaOf = (widget: Placed): Meta =>
     widget.kind === 'bookmarks' && widget.style === 'minimal' ? bar : catalog[widget.kind];
 
+const make = (kind: Kind, x: number, y: number, w: number, h: number): Placed => ({
+    id: kind,
+    kind,
+    x,
+    y,
+    w,
+    h,
+    style: null,
+    lock: false,
+    scope: null,
+    source: null,
+    background: true,
+});
+
 // Twin of HomeWidget::defaults() in src/models/home_widget.rs.
 const defaults: Placed[] = [
-    { id: 'search', kind: 'search', x: 12, y: 1, w: 24, h: 3, style: null, lock: false, scope: null, source: null },
-    {
-        id: 'bookmarks',
-        kind: 'bookmarks',
-        x: 12,
-        y: 5,
-        w: 24,
-        h: 18,
-        style: null,
-        lock: false,
-        scope: null,
-        source: null,
-    },
+    make('search', 12, 1, 24, 2),
+    make('projects', 0, 4, 11, 8),
+    make('service_counts', 12, 4, 11, 8),
+    make('deploys', 24, 4, 11, 8),
+    make('status', 36, 4, 11, 8),
+    make('deployments', 0, 13, 28, 14),
+    make('bookmarks', 29, 13, 18, 14),
 ];
 
 const placed = (widget: Widget): Placed => ({
@@ -167,10 +178,11 @@ const placed = (widget: Widget): Placed => ({
     lock: widget.lock ?? false,
     scope: widget.scope ?? null,
     source: widget.source ?? null,
+    background: widget.background !== false && widget.style !== 'flat',
     ...toCells(widget),
 });
 
-const wire = ({ id, kind, style, lock, scope, source, ...cells }: Placed): Widget => ({
+const wire = ({ id, kind, style, lock, scope, source, background, ...cells }: Placed): Widget => ({
     id,
     kind,
     ...toFractions(cells),
@@ -178,6 +190,7 @@ const wire = ({ id, kind, style, lock, scope, source, ...cells }: Placed): Widge
     ...(lock && { lock }),
     ...(scope && { scope }),
     ...(source && { source }),
+    ...(!background && { background: false }),
 });
 
 const newId = (kind: Kind) => `${kind}-${Math.random().toString(36).slice(2, 8)}`;
@@ -242,6 +255,36 @@ export default function Home(props: Props) {
         return () => window.removeEventListener('keydown', focus);
     }, []);
 
+    // Typing anywhere on the page starts a search, unless the key is a shortcut or something else takes typing.
+    useEffect(() => {
+        if (customizing) {
+            return;
+        }
+        const typeToSearch = (event: KeyboardEvent) => {
+            if (
+                event.defaultPrevented ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
+                event.isComposing ||
+                event.key.length !== 1 ||
+                event.key === ' '
+            ) {
+                return;
+            }
+            const target = event.target as HTMLElement | null;
+            const typing = target?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+            const overlay = document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]');
+            const field = document.querySelector<HTMLInputElement>('[data-home-search]:not(:disabled)');
+            if (!typing && !overlay && field) {
+                // Focused during keydown, so the key's character lands in the field.
+                field.focus();
+            }
+        };
+        window.addEventListener('keydown', typeToSearch);
+        return () => window.removeEventListener('keydown', typeToSearch);
+    }, [customizing]);
+
     const save = (next: Placed[]) => {
         setLayout(next);
         router.put(
@@ -296,6 +339,27 @@ export default function Home(props: Props) {
         }
     };
 
+    // Delete removes the selected widget, wherever focus is, unless a field or a menu has the key.
+    useEffect(() => {
+        if (!customizing || !selected) {
+            return;
+        }
+        const press = (event: KeyboardEvent) => {
+            const target = event.target as HTMLElement | null;
+            if (
+                event.defaultPrevented ||
+                (event.key !== 'Delete' && event.key !== 'Backspace') ||
+                target?.closest('input, textarea, select, [contenteditable], [role="menu"], [role="dialog"]')
+            ) {
+                return;
+            }
+            event.preventDefault();
+            remove(selected);
+        };
+        window.addEventListener('keydown', press);
+        return () => window.removeEventListener('keydown', press);
+    });
+
     const add = (kind: Kind, cell: { x: number; y: number } | null) => {
         const [w, h] = catalog[kind].size;
         const { min } = catalog[kind].limits;
@@ -311,13 +375,13 @@ export default function Home(props: Props) {
         const spot = here ?? freeSpot(layout, sizes, GAP);
         if (spot) {
             const id = newId(kind);
-            save([...layout, { id, kind, style: null, lock: false, scope: null, source: null, ...spot }]);
+            save([...layout, { ...make(kind, 0, 0, 0, 0), id, ...spot }]);
             setSelected(id);
         }
     };
 
     const reset = async () => {
-        if (await confirm('Put the start page back to just search and bookmarks?', { action: 'Reset' })) {
+        if (await confirm('Put the start page back to the default widgets?', { action: 'Reset' })) {
             save(defaults);
             setSelected(null);
         }
@@ -455,20 +519,17 @@ export default function Home(props: Props) {
                         change(widget.id, { source: source === 'both' ? null : (source as BookmarkSource) }),
                 },
             );
-        } else {
-            entries.push({
-                type: 'choice',
-                label: 'Style',
-                value: widget.style === 'flat' ? 'flat' : 'card',
-                options: [
-                    { value: 'card', label: 'Card', icon: 'grid' },
-                    { value: 'flat', label: 'Flat', icon: 'menu' },
-                ],
-                onChange: (style) => change(widget.id, { style: style === 'flat' ? 'flat' : null }),
-            });
         }
         entries.push(
             { type: 'separator' },
+            {
+                type: 'check',
+                label: 'Background',
+                icon: 'eye',
+                checked: widget.background,
+                onChange: (background) =>
+                    change(widget.id, { background, style: widget.style === 'flat' ? null : widget.style }),
+            },
             {
                 type: 'check',
                 label: 'Lock position',
@@ -483,7 +544,8 @@ export default function Home(props: Props) {
                 label: 'Reset',
                 icon: 'sort',
                 hint: 'style, settings',
-                onSelect: () => reshape(widget.id, { style: null, lock: false, scope: null, source: null }),
+                onSelect: () =>
+                    reshape(widget.id, { style: null, lock: false, scope: null, source: null, background: true }),
             },
             {
                 type: 'item',
@@ -536,6 +598,7 @@ export default function Home(props: Props) {
                         services={props.services}
                         autoFocus={widget.id === firstSearch}
                         preview={customizing}
+                        plain={!widget.background}
                     />
                 );
             case 'bookmarks':
@@ -544,9 +607,7 @@ export default function Home(props: Props) {
                         bookmarks={props.bookmarks}
                         source={widget.source ?? 'both'}
                         minimal={widget.style === 'minimal'}
-                        onStyle={
-                            customizing ? null : (minimal) => reshape(widget.id, { style: minimal ? 'minimal' : null })
-                        }
+                        editable={!customizing}
                     />
                 );
             case 'projects':
@@ -697,9 +758,10 @@ export default function Home(props: Props) {
                             const dragging = draft?.id === widget.id;
                             const shown = dragging ? draft : widget;
                             const blocked = dragging && collides(draft);
-                            const flat = widget.style === 'flat';
-                            // The bookmarks bar is bare on the page but sits in a card while customizing, as in the design.
-                            const boxed = !meta.bare || (customizing && widget.kind === 'bookmarks');
+                            // Search draws its own field; everything else, the bookmarks bar too, sits in a card unless its background is off.
+                            const boxed = widget.background && widget.kind !== 'search';
+                            // A widget with no card still needs an edge while it is being arranged.
+                            const outlined = customizing && !widget.background && widget.kind !== 'search';
 
                             return (
                                 <section
@@ -736,6 +798,8 @@ export default function Home(props: Props) {
                                         selected === widget.id && 'outline-2 outline-fg/25',
                                         blocked && 'outline-2 outline-danger',
                                         dragging && 'z-10',
+                                        // The search results drop over the widgets below.
+                                        'focus-within:z-20',
                                     )}
                                     style={
                                         grid
@@ -753,14 +817,21 @@ export default function Home(props: Props) {
                                     <div
                                         className={cn(
                                             'flex min-h-0 flex-1 flex-col rounded-2xl',
-                                            boxed && (flat ? 'border border-transparent bg-panel p-4' : 'card'),
-                                            boxed && meta.bare && 'justify-center px-2 py-0',
+                                            boxed && 'card',
+                                            outlined && 'border border-dashed border-line-strong p-4',
+                                            meta.bare && (boxed || outlined) && 'justify-center px-2 py-0',
                                             customizing && 'pointer-events-none',
                                             dragging && 'shadow-lg',
                                             !grid && !meta.bare && 'overflow-y-auto',
                                         )}
                                         // The card's tint over the page colour, so neither the dots nor the handles show through.
-                                        style={boxed && !flat ? { background: opaque } : undefined}
+                                        style={
+                                            boxed
+                                                ? { background: opaque }
+                                                : outlined
+                                                  ? { background: 'var(--panel)' }
+                                                  : undefined
+                                        }
                                     >
                                         {body(widget)}
                                     </div>

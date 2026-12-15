@@ -12,6 +12,7 @@ pub struct Bookmark {
     pub user_id: u64,
     pub title: String,
     pub url: String,
+    pub icon: Option<String>,
     #[default]
     pub category: String,
     #[default]

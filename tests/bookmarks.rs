@@ -68,3 +68,81 @@ async fn a_bookmark_can_point_at_a_hub_page_but_not_a_script(app: Application) -
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_bookmark_can_be_edited_with_its_own_icon(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let bookmark = create!(Bookmark {
+        user: &user,
+        title: "Old",
+        url: "https://example.com"
+    })
+    .await?;
+    let icon = "data:image/png;base64,iVBORw0KGgo=";
+
+    app.put(format!("/bookmarks/{}", bookmark.uuid))
+        .acting_as(&user)
+        .from("/")
+        .json(json!({ "title": "New", "url": "https://example.org", "category": "Dev", "icon": icon }))
+        .await
+        .assert_redirect_to("/");
+    app.assert_database_has(
+        "bookmarks",
+        json!({ "id": bookmark.id, "title": "New", "url": "https://example.org", "category": "Dev", "icon": icon }),
+    )
+    .await;
+
+    app.put(format!("/bookmarks/{}", bookmark.uuid))
+        .acting_as(&user)
+        .from("/")
+        .json(json!({ "title": "New", "url": "https://example.org", "icon": "data:image/svg+xml;base64,PHN2Zz4=" }))
+        .await
+        .assert_status(422);
+
+    let other = User::factory().create().await?;
+    app.put(format!("/bookmarks/{}", bookmark.uuid))
+        .acting_as(&other)
+        .json(json!({ "title": "Stolen", "url": "https://example.org" }))
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_group_is_renamed_and_removed_for_its_owner_only(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    for (owner, title) in [(&user, "Mine"), (&other, "Theirs")] {
+        create!(Bookmark {
+            user: owner,
+            title,
+            url: "https://example.com",
+            category: "Work"
+        })
+        .await?;
+    }
+
+    app.put("/bookmark-groups")
+        .acting_as(&user)
+        .from("/")
+        .json(json!({ "name": "Work", "to": "Jobs" }))
+        .await
+        .assert_redirect_to("/");
+    app.assert_database_has("bookmarks", json!({ "title": "Mine", "category": "Jobs" }))
+        .await;
+    app.assert_database_has("bookmarks", json!({ "title": "Theirs", "category": "Work" }))
+        .await;
+
+    app.delete("/bookmark-groups")
+        .acting_as(&user)
+        .from("/")
+        .json(json!({ "name": "Jobs" }))
+        .await
+        .assert_redirect_to("/");
+    app.assert_database_missing("bookmarks", json!({ "title": "Mine" }))
+        .await;
+    app.assert_database_has("bookmarks", json!({ "title": "Theirs" })).await;
+
+    Ok(())
+}

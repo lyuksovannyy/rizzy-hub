@@ -5,7 +5,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     accounts, agent_harnesses, agent_instances, agent_mains, agent_pairings, agent_setups, agent_sign_ins, agents,
-    app_installs, appearance_files, appearance_themes, appearances, apps, backup_restores, bookmarks,
+    app_installs, appearance_files, appearance_themes, appearances, apps, backup_restores, bookmark_groups, bookmarks,
     certificate_authorities, container_actions, container_logs, containers, database_backup_schedules,
     database_backups, database_deployments, database_dumps, database_restores, databases, dns_providers, dns_records,
     domains, first_run, git_providers, git_repositories, home, home_notes, home_widgets, hub_backups, local_dns,
@@ -48,7 +48,10 @@ fn signed_in(route: &mut Router) {
     route.put("/home/widgets", home_widgets::update);
     route.put("/home/note", home_notes::update);
     route.post("/bookmarks", bookmarks::store);
+    route.put("/bookmarks/{bookmark}", bookmarks::update);
     route.delete("/bookmarks/{bookmark}", bookmarks::destroy);
+    route.put("/bookmark-groups", bookmark_groups::update);
+    route.delete("/bookmark-groups", bookmark_groups::destroy);
     route.post("/panels", panels::store);
     route.delete("/panels/{panel}", panels::destroy);
 

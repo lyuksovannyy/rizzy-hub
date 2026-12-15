@@ -56,7 +56,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
         setData({
             ...data,
             panel_name: '',
-            theme: 'dark',
+            theme: 'system',
             accent: 'emerald',
             radius: 'medium',
             font: 'geist',
