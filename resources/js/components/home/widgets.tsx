@@ -157,6 +157,60 @@ export const engines: Record<Engine, { label: string; url: string }> = {
     startpage: { label: 'Startpage', url: 'https://www.startpage.com/sp/search?query={query}' },
 };
 
+/**
+ * How each engine takes an image straight from the browser, posted as a normal form so the hub never
+ * holds or forwards the file. DuckDuckGo and Brave have no upload search.
+ */
+const imageUploads: Partial<Record<ImageEngine, { action: string; field: string; base64?: boolean }>> = {
+    google: { action: 'https://lens.google.com/v3/upload', field: 'encoded_image' },
+    bing: {
+        action: 'https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP',
+        field: 'imageBin',
+        base64: true,
+    },
+    yandex: { action: 'https://yandex.com/images/search?rpt=imageview', field: 'upfile' },
+};
+
+function postImage(file: File, engine: ImageEngine) {
+    const upload = imageUploads[engine];
+    if (!upload) {
+        return;
+    }
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.enctype = 'multipart/form-data';
+    form.action = upload.action;
+    form.hidden = true;
+    const send = () => {
+        document.body.append(form);
+        form.submit();
+        form.remove();
+    };
+    if (upload.base64) {
+        const reader = new FileReader();
+        reader.onload = () => {
+            const field = document.createElement('input');
+            field.name = upload.field;
+            field.value = (typeof reader.result === 'string' ? reader.result : '').replace(/^data:[^,]*,/, '');
+            form.append(field);
+            send();
+        };
+        reader.readAsDataURL(file);
+    } else {
+        const field = document.createElement('input');
+        field.type = 'file';
+        field.name = upload.field;
+        const files = new DataTransfer();
+        files.items.add(file);
+        field.files = files.files;
+        form.append(field);
+        send();
+    }
+}
+
+const imageIn = (data: DataTransfer) =>
+    Array.from(data.items).some((item) => item.kind === 'file' && item.type.startsWith('image/'));
+
 export const imageEngines: Record<ImageEngine, { label: string; url: string }> = {
     google: { label: 'Google Images', url: 'https://www.google.com/search?tbm=isch&q={query}' },
     duckduckgo: { label: 'DuckDuckGo Images', url: 'https://duckduckgo.com/?q={query}&iax=images&ia=images' },
@@ -199,6 +253,13 @@ export function SearchWidget({
     const [open, setOpen] = useState(false);
     // The Images toggle sends the query to the image engine and skips the panel.
     const [images, setImages] = useState(false);
+    // An image dropped on the field: it switches to image search and is sent only when the search runs.
+    const [picture, setPicture] = useState<File | null>(null);
+    const [dragging, setDragging] = useState(false);
+    const imageEngineName = imageEngine ?? 'google';
+    const uploads = imageUploads[imageEngineName] !== undefined;
+    const thumbnail = useMemo(() => (picture ? URL.createObjectURL(picture) : null), [picture]);
+    useEffect(() => () => void (thumbnail && URL.revokeObjectURL(thumbnail)), [thumbnail]);
     const scope: SearchScope = images ? 'web' : chosenScope;
     const webUrl = images ? imageEngines[imageEngine ?? 'google'].url : engine ? engines[engine].url : searchUrl;
     const list = useId();
@@ -247,6 +308,10 @@ export function SearchWidget({
     const mode = images ? null : scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : null;
 
     const go = (row: { web: true } | PanelHit | undefined) => {
+        if (picture) {
+            postImage(picture, imageEngineName);
+            return;
+        }
         if (!row) {
             return;
         }
@@ -271,6 +336,28 @@ export function SearchWidget({
         <form
             role="search"
             className="relative h-full"
+            onDragOver={(event) => {
+                if (!preview && chosenScope !== 'panel' && imageIn(event.dataTransfer)) {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'copy';
+                    setDragging(true);
+                }
+            }}
+            onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    setDragging(false);
+                }
+            }}
+            onDrop={(event) => {
+                const file = Array.from(event.dataTransfer.files).find((f) => f.type.startsWith('image/'));
+                setDragging(false);
+                if (file) {
+                    event.preventDefault();
+                    setPicture(file);
+                    setImages(true);
+                    event.currentTarget.querySelector<HTMLInputElement>('[data-home-search]')?.focus();
+                }
+            }}
             onSubmit={(event) => {
                 event.preventDefault();
                 go(rows[Math.min(active, rows.length - 1)]);
@@ -283,9 +370,25 @@ export function SearchWidget({
                 className={cn(
                     'flex h-full min-h-10 items-center gap-2.5 rounded-2xl border pr-3 pl-3.5',
                     plain ? 'border-line' : 'border-line-strong shadow-raised',
+                    dragging && 'border-dashed border-fg-muted',
                 )}
             >
                 <Icon name="search" size={16} className="shrink-0 text-fg-muted" />
+                {picture && thumbnail && (
+                    <span className="flex max-w-48 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface-2 py-0.5 pr-1 pl-0.5 text-xs">
+                        <img src={thumbnail} alt="" className="size-6 rounded-md object-cover" />
+                        <span className="truncate">{picture.name}</span>
+                        <button
+                            type="button"
+                            aria-label="Remove the image"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => setPicture(null)}
+                            className="flex size-5 items-center justify-center rounded text-fg-muted hover:bg-hover hover:text-fg"
+                        >
+                            <Icon name="close" size={12} />
+                        </button>
+                    </span>
+                )}
                 <input
                     name="q"
                     data-home-search
@@ -295,7 +398,7 @@ export function SearchWidget({
                     aria-controls={list}
                     aria-activedescendant={showList && rows.length > 0 ? `${list}-${active}` : undefined}
                     className="min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-none placeholder:text-fg-muted"
-                    placeholder={placeholder}
+                    placeholder={picture ? 'Press Enter to search by this image' : placeholder}
                     autoFocus={autoFocus && !preview}
                     disabled={preview}
                     autoComplete="off"
@@ -314,6 +417,7 @@ export function SearchWidget({
                             setActive((current) => (current + step + rows.length) % Math.max(rows.length, 1));
                         } else if (event.key === 'Escape') {
                             setQuery('');
+                            setPicture(null);
                         }
                     }}
                 />
@@ -332,6 +436,7 @@ export function SearchWidget({
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
                             setImages(!images);
+                            setPicture(null);
                             setActive(0);
                         }}
                         className="tap size-7 shrink-0 justify-center rounded-lg text-fg-muted hover:bg-hover hover:text-fg aria-pressed:bg-surface-2 aria-pressed:text-fg"
@@ -343,7 +448,28 @@ export function SearchWidget({
                     {isMac() ? '⌘K' : 'Ctrl K'}
                 </kbd>
             </label>
-            {showList && (
+            {(dragging || picture) && (
+                <div
+                    role="status"
+                    className="popover absolute inset-x-0 top-full z-30 mt-1.5 flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm"
+                >
+                    <Icon name="image" size={16} className="shrink-0 text-fg-muted" />
+                    {dragging ? (
+                        <span>Drop the image to search by it</span>
+                    ) : uploads ? (
+                        <span>
+                            Image search with {imageEngines[imageEngineName].label}. Enter sends the image there;
+                            nothing is uploaded before that.
+                        </span>
+                    ) : (
+                        <span className="text-fg-muted">
+                            {imageEngines[imageEngineName].label} can’t search by an uploaded image. Pick Google, Bing
+                            or Yandex as this widget’s image engine.
+                        </span>
+                    )}
+                </div>
+            )}
+            {showList && !picture && (
                 <div
                     id={list}
                     role="listbox"
