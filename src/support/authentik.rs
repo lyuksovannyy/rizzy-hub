@@ -311,7 +311,7 @@ pub const FIRST_ADMIN: [&str; 4] = [
 
 /// Creates the admin from the SSO page in Authentik's admins group, once, then forgets the
 /// password so it lives only in Authentik. A user of that name already there is left alone.
-async fn first_admin(hub: &Hub, authentik: &Service) -> laravel::Result<Option<Result<String, String>>> {
+pub async fn first_admin(hub: &Hub, authentik: &Service) -> laravel::Result<Option<Result<String, String>>> {
     let vars = authentik.variables();
     let [Some(username), Some(name), Some(email), Some(password)] = FIRST_ADMIN.map(|key| vars.get(key)) else {
         return Ok(None);

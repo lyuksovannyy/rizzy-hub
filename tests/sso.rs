@@ -140,3 +140,74 @@ async fn the_admin_needs_a_confirmed_password_and_a_plain_username(app: Applicat
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_authentik_without_an_admin_gets_one_from_the_sso_page(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home").await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let authentik = create!(Service {
+        project: &project,
+        server_id: Some(home.id),
+        name: "Authentik",
+        app_name: "authentik-old",
+        compose: "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n",
+        env: Some("ADMIN_PASSWORD=x\n"),
+    })
+    .await?;
+    let form = |username: &str| {
+        [
+            ("name", "Egor".to_owned()),
+            ("username", username.to_owned()),
+            ("email", "egor@example.test".to_owned()),
+            ("password", "long enough one".to_owned()),
+            ("password_confirmation", "long enough one".to_owned()),
+        ]
+    };
+    let path = format!("/sso/{}/admin", authentik.uuid);
+
+    app.post(&path)
+        .with_cookies_from(&session)
+        .from("/sso")
+        .form(form("akadmin"))
+        .await
+        .assert_redirect_back_with_errors(&["username"]);
+    app.post(&path)
+        .with_cookies_from(&session)
+        .from("/sso")
+        .form(form("egor"))
+        .await
+        .assert_redirect_to("/sso");
+
+    let env = Service::find_or_fail(authentik.id).await?.variables();
+    assert_eq!(env["ADMIN_PASSWORD"], "x");
+    assert_eq!(env["FIRST_ADMIN_USERNAME"], "egor");
+    assert_eq!(
+        env["FIRST_ADMIN_PASSWORD"], "long enough one",
+        "kept until Authentik answers"
+    );
+
+    app.post(&path)
+        .with_cookies_from(&session)
+        .from("/sso")
+        .form(form("other"))
+        .await
+        .assert_redirect_back_with_errors(&["username"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn authentik_from_the_catalog_goes_through_the_sso_page(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home").await?;
+
+    app.post("/apps/authentik/installs")
+        .with_cookies_from(&session)
+        .form([("server", home.uuid.to_string())])
+        .await
+        .assert_redirect_to("/sso");
+    app.assert_database_count("services", 0).await;
+
+    Ok(())
+}

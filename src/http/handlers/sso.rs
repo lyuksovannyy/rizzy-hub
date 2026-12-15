@@ -84,7 +84,27 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
 /// Installs Authentik with the admin typed on the page; the deploy hook creates that admin
 /// once Authentik answers.
 pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewSignOn>) -> laravel::Result<Redirect> {
-    let username = form.username.trim();
+    let app = catalog::find("authentik").expect("Authentik is in the catalog");
+    let install = NewInstall {
+        server: form.server.clone(),
+        hostname: form.hostname.clone(),
+        proxy: form.proxy.clone(),
+    };
+    let admin = admin_variables(&form.username, &form.name, &form.email, &form.password)?;
+    app_installs::install(&hub, app, &install, &admin).await?;
+
+    Ok(redirect!(show))
+}
+
+/// The first admin as the variables Authentik's deploy hook reads, once the username is one
+/// Authentik and a blueprint both take.
+pub(crate) fn admin_variables(
+    username: &str,
+    name: &str,
+    email: &str,
+    password: &str,
+) -> laravel::Result<[(&'static str, String); 4]> {
+    let username = username.trim();
     if !username
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
@@ -94,27 +114,14 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewSignOn>) -> laravel:
     if username == "akadmin" {
         invalid!(username => "akadmin is Authentik's own recovery account. Pick another name.");
     }
-    let app = catalog::find("authentik").expect("Authentik is in the catalog");
-    let install = NewInstall {
-        server: form.server.clone(),
-        hostname: form.hostname.clone(),
-        proxy: form.proxy.clone(),
-    };
     let [user_key, name_key, email_key, password_key] = authentik::FIRST_ADMIN;
-    app_installs::install(
-        &hub,
-        app,
-        &install,
-        &[
-            (user_key, quoted(username)),
-            (name_key, quoted(&form.name)),
-            (email_key, quoted(&form.email)),
-            (password_key, quoted(&form.password)),
-        ],
-    )
-    .await?;
 
-    Ok(redirect!(show))
+    Ok([
+        (user_key, quoted(username)),
+        (name_key, quoted(name)),
+        (email_key, quoted(email)),
+        (password_key, quoted(password)),
+    ])
 }
 
 /// One `.env` value, read back exactly: the outer quotes are the only ones the reader strips,

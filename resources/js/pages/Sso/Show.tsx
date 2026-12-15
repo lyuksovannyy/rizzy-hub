@@ -1,5 +1,5 @@
 import { Form, Link, router } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import Field from '@/components/Field';
 import StatusDot, { statusLabel } from '@/components/StatusDot';
@@ -93,6 +93,12 @@ export default function SsoShow({
                         ))}
                     </section>
 
+                    {providers
+                        .filter((provider) => !provider.admin)
+                        .map((provider) => (
+                            <AdminForm key={provider.uuid} provider={provider} admin={admin} />
+                        ))}
+
                     <section className="space-y-3">
                         <div>
                             <h2 className="font-medium">Connections</h2>
@@ -183,14 +189,7 @@ function SetupForm({
     proxies: ProxyOption[];
     admin: { name: string; username: string; email: string };
 }) {
-    const [password, setPassword] = useState('');
-    const [confirmation, setConfirmation] = useState('');
-    const checks = [
-        { ok: password.length >= 8, label: 'At least 8 characters' },
-        { ok: password.length >= 12 || /[^a-zA-Z0-9]/.test(password), label: '12+ characters or a symbol' },
-        { ok: password !== '' && password === confirmation, label: 'Both passwords match' },
-    ];
-    const ready = checks[0].ok && checks[2].ok;
+    const [ready, setReady] = useState(false);
     const usable = hosts.filter((host) => !host.reason);
 
     if (usable.length === 0) {
@@ -258,63 +257,7 @@ function SetupForm({
                         </p>
                     </fieldset>
 
-                    <fieldset className="space-y-3">
-                        <legend className="text-sm font-medium">Your admin account in Authentik</legend>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                            <Field
-                                label="Name"
-                                name="name"
-                                defaultValue={admin.name}
-                                maxLength={150}
-                                error={errors.name}
-                            />
-                            <Field
-                                label="Username"
-                                name="username"
-                                defaultValue={admin.username}
-                                maxLength={150}
-                                autoComplete="off"
-                                error={errors.username}
-                            />
-                        </div>
-                        <Field
-                            label="Email"
-                            name="email"
-                            type="email"
-                            defaultValue={admin.email}
-                            error={errors.email}
-                        />
-                        <div className="grid gap-3 sm:grid-cols-2">
-                            <Field
-                                label="Password"
-                                name="password"
-                                type="password"
-                                autoComplete="new-password"
-                                value={password}
-                                onChange={(event) => setPassword(event.target.value)}
-                                error={errors.password}
-                            />
-                            <Field
-                                label="Confirm password"
-                                name="password_confirmation"
-                                type="password"
-                                autoComplete="new-password"
-                                value={confirmation}
-                                onChange={(event) => setConfirmation(event.target.value)}
-                            />
-                        </div>
-                        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-live="polite">
-                            {checks.map((check) => (
-                                <li
-                                    key={check.label}
-                                    className={`flex items-center gap-1 transition-colors duration-[var(--motion-fast)] ${check.ok ? 'text-success' : 'text-fg-subtle'}`}
-                                >
-                                    <Icon name={check.ok ? 'check' : 'close'} size={12} />
-                                    {check.label}
-                                </li>
-                            ))}
-                        </ul>
-                    </fieldset>
+                    <AdminFields admin={admin} errors={errors} onReady={setReady} />
 
                     <div className="flex justify-end">
                         <Button
@@ -323,6 +266,114 @@ function SetupForm({
                             reason={ready ? null : 'Pick a password of 8+ characters and type it twice.'}
                         >
                             Set up single sign-on
+                        </Button>
+                    </div>
+                </>
+            )}
+        </Form>
+    );
+}
+
+type Admin = { name: string; username: string; email: string };
+
+/** The admin account typed for Authentik, with live password checks. */
+function AdminFields({
+    admin,
+    errors,
+    onReady,
+}: {
+    admin: Admin;
+    errors: Record<string, string>;
+    onReady: (ready: boolean) => void;
+}) {
+    const [password, setPassword] = useState('');
+    const [confirmation, setConfirmation] = useState('');
+    const checks = [
+        { ok: password.length >= 8, label: 'At least 8 characters' },
+        { ok: password.length >= 12 || /[^a-zA-Z0-9]/.test(password), label: '12+ characters or a symbol' },
+        { ok: password !== '' && password === confirmation, label: 'Both passwords match' },
+    ];
+    const ready = checks[0].ok && checks[2].ok;
+    useEffect(() => onReady(ready), [ready, onReady]);
+
+    return (
+        <fieldset className="space-y-3">
+            <legend className="text-sm font-medium">Your admin account in Authentik</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Name" name="name" defaultValue={admin.name} maxLength={150} error={errors.name} />
+                <Field
+                    label="Username"
+                    name="username"
+                    defaultValue={admin.username}
+                    maxLength={150}
+                    autoComplete="off"
+                    error={errors.username}
+                />
+            </div>
+            <Field label="Email" name="email" type="email" defaultValue={admin.email} error={errors.email} />
+            <div className="grid gap-3 sm:grid-cols-2">
+                <Field
+                    label="Password"
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    error={errors.password}
+                />
+                <Field
+                    label="Confirm password"
+                    name="password_confirmation"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmation}
+                    onChange={(event) => setConfirmation(event.target.value)}
+                />
+            </div>
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-live="polite">
+                {checks.map((check) => (
+                    <li
+                        key={check.label}
+                        className={`flex items-center gap-1 transition-colors duration-[var(--motion-fast)] ${check.ok ? 'text-success' : 'text-fg-subtle'}`}
+                    >
+                        <Icon name={check.ok ? 'check' : 'close'} size={12} />
+                        {check.label}
+                    </li>
+                ))}
+            </ul>
+        </fieldset>
+    );
+}
+
+/** For an Authentik installed before the hub asked for an admin: only akadmin could sign in. */
+function AdminForm({ provider, admin }: { provider: Install; admin: Admin }) {
+    const [ready, setReady] = useState(false);
+
+    return (
+        <Form
+            action={`/sso/${provider.uuid}/admin`}
+            method="post"
+            className="card max-w-2xl space-y-4 p-6"
+            options={{ preserveScroll: true }}
+            resetOnSuccess
+        >
+            {({ errors, processing }) => (
+                <>
+                    <div>
+                        <h2 className="font-medium">No admin account in {provider.name} yet</h2>
+                        <p className="text-sm text-fg-muted">
+                            It was installed without one, so only its recovery account akadmin can sign in. Add yours
+                            and sign in with it everywhere Authentik is connected.
+                        </p>
+                    </div>
+                    <AdminFields admin={admin} errors={errors} onReady={setReady} />
+                    <div className="flex justify-end">
+                        <Button
+                            icon="sso"
+                            disabled={processing}
+                            reason={ready ? null : 'Pick a password of 8+ characters and type it twice.'}
+                        >
+                            Add admin account
                         </Button>
                     </div>
                 </>
