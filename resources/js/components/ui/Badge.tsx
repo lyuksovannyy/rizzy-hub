@@ -17,13 +17,16 @@ export default function Badge({ tone = 'neutral', children }: { tone?: Tone; chi
     return <span className={`${base} ${tones[tone]}`}>{children}</span>;
 }
 
-/** A stable colour per tag name, so "infra" looks the same on every card without storing a colour. */
+/**
+ * A stable colour per tag name, so "infra" looks the same on every card without storing a colour.
+ * Hues run from green round to pink and skip red, orange and amber, which mean danger and warning.
+ */
 function hue(name: string): number {
     let hash = 0;
     for (const char of name.toLowerCase()) {
         hash = (hash * 31 + char.charCodeAt(0)) % 360;
     }
-    return hash;
+    return 75 + (hash % 260);
 }
 
 export function TagBadge({ name, onClick, active }: { name: string; onClick?: () => void; active?: boolean }) {

@@ -67,7 +67,10 @@ export default function Tabs<K extends string>({
             role="tablist"
             aria-label={label}
             onKeyDown={onKeyDown}
-            className="-mx-1 flex gap-1 overflow-x-auto border-b border-line px-1"
+            ref={(row) =>
+                row?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+            }
+            className="flex gap-1 overflow-x-auto border-b border-line max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)]"
         >
             {tabs.map((tab) => {
                 const active = tab.key === value;
@@ -82,7 +85,7 @@ export default function Tabs<K extends string>({
                         aria-controls={`panel-${tab.key}`}
                         tabIndex={active ? 0 : -1}
                         onClick={() => onChange(tab.key)}
-                        className={`-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm transition-colors duration-[var(--motion-fast)] ${
+                        className={`-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm focus-visible:outline-offset-[-2px] transition-colors duration-[var(--motion-fast)] ${
                             active
                                 ? 'border-accent-ink font-medium text-fg'
                                 : 'border-transparent text-fg-muted hover:text-fg'
@@ -102,7 +105,7 @@ export default function Tabs<K extends string>({
     );
 }
 
-/** The panel of the open tab. Re-mounting on change replays the entrance motion. */
+/** The panel of the open tab. Switching tabs is frequent, so the new panel only fades in. */
 export function TabPanel({ tab, hidden, children }: { tab: string; hidden?: boolean; children: ReactNode }) {
     return (
         <div
@@ -111,7 +114,7 @@ export function TabPanel({ tab, hidden, children }: { tab: string; hidden?: bool
             id={`panel-${tab}`}
             aria-labelledby={`tab-${tab}`}
             hidden={hidden}
-            className="animate-enter space-y-6"
+            className="animate-fade space-y-6"
         >
             {children}
         </div>

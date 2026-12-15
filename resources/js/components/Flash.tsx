@@ -4,7 +4,7 @@ export default function Flash() {
     const { toast, error } = usePage().flash as Record<string, unknown>;
 
     return (
-        <div className="space-y-2">
+        <div className="space-y-2 empty:hidden">
             {typeof toast === 'string' && toast !== '' && (
                 <div
                     role="status"

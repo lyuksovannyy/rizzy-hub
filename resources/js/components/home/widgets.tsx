@@ -451,18 +451,19 @@ export function OverviewWidget({ overview }: { overview: Overview | null }) {
     const tiles = [
         { label: 'Projects', value: overview.projects, href: '/projects', tone: '' },
         { label: 'Services', value: overview.services, href: '/projects', tone: '' },
-        { label: 'Running', value: overview.running, href: '/containers', tone: 'text-success' },
+        {
+            label: 'Running',
+            value: overview.running,
+            href: '/containers',
+            tone: overview.running > 0 ? 'text-success' : '',
+        },
         { label: 'Failed', value: overview.failed, href: '/projects', tone: overview.failed > 0 ? 'text-danger' : '' },
     ];
 
     return (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="-mx-3 -mb-2 grid grid-cols-2 sm:grid-cols-4">
             {tiles.map((tile) => (
-                <Link
-                    key={tile.label}
-                    href={tile.href}
-                    className="rounded-lg border border-line bg-bg/40 px-3 py-2 hover:border-accent-ink/50 hover:bg-surface-2"
-                >
+                <Link key={tile.label} href={tile.href} className="rounded-md px-3 py-2 hover:bg-surface-2">
                     <span className={`block text-2xl font-semibold tabular-nums ${tile.tone}`}>{tile.value}</span>
                     <span className="text-xs text-fg-subtle">{tile.label}</span>
                 </Link>

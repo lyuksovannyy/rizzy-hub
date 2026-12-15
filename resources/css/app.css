@@ -25,7 +25,10 @@
     --motion-fast: 120ms;
     --motion-base: 200ms;
     --motion-slow: 320ms;
+    /* Exits run faster than entrances; nothing UI-sized animates past 300ms. */
+    --motion-exit: 100ms;
     --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 :root,
@@ -46,6 +49,13 @@
     --warning: #fbbf24;
     --danger: #f87171;
     --info: #38bdf8;
+    /* The unlocked tier's own colour, kept apart from --warning so a warning never looks like it. */
+    --privilege: #fbbf24;
+    --privilege-ink: #fbbf24;
+    --input-bg: var(--bg);
+    /* Depth on near-black is a light ring, not a shadow nobody can see. */
+    --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.06), 0 1px 2px oklch(0 0 0 / 0.4);
+    --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.08), 0 16px 32px -8px oklch(0 0 0 / 0.6);
 }
 
 [data-theme='light'] {
@@ -65,6 +75,12 @@
     --warning: #a14a07;
     --danger: #b91c1c;
     --info: #0369a1;
+    --privilege: #f59e0b;
+    --privilege-ink: #a14a07;
+    --input-bg: var(--surface);
+    --shadow-raised: 0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px oklch(0 0 0 / 0.04);
+    --shadow-overlay:
+        0 0 0 1px oklch(0 0 0 / 0.06), 0 4px 6px -2px oklch(0 0 0 / 0.05), 0 12px 24px -6px oklch(0 0 0 / 0.14);
 }
 
 @theme inline {
@@ -87,6 +103,9 @@
     --color-warning: var(--warning);
     --color-danger: var(--danger);
     --color-info: var(--info);
+    --color-privilege: var(--privilege);
+    --color-privilege-ink: var(--privilege-ink);
+    --color-input: var(--input-bg);
 
     --radius-sm: calc(var(--radius) * 0.5);
     --radius-md: calc(var(--radius) * 0.75);
@@ -118,20 +137,36 @@
     }
 }
 
+/* Reduced motion keeps the fades, so state changes still read, and drops every movement. */
 @media (prefers-reduced-motion: reduce) {
-    :root {
-        --motion-fast: 0ms;
-        --motion-base: 0ms;
-        --motion-slow: 0ms;
+    @keyframes enter {
+        from {
+            opacity: 0;
+        }
+    }
+
+    @keyframes pop {
+        from {
+            opacity: 0;
+        }
     }
 
     *,
     *::before,
     *::after {
-        animation-duration: 0ms !important;
         animation-iteration-count: 1 !important;
-        transition-duration: 0ms !important;
         scroll-behavior: auto !important;
+    }
+
+    .btn,
+    .btn-ghost,
+    .btn-danger {
+        transition-property: color, background-color, border-color, box-shadow, opacity !important;
+    }
+
+    .menu-panel,
+    dialog {
+        --menu-from: none;
     }
 }
 
@@ -163,7 +198,19 @@
     textarea {
         transition-property: color, background-color, border-color, box-shadow, opacity, transform;
         transition-duration: var(--motion-fast);
-        transition-timing-function: ease-out;
+        transition-timing-function: var(--ease-out-soft);
+    }
+
+    h1,
+    h2,
+    h3 {
+        text-wrap: balance;
+    }
+
+    p,
+    li,
+    dd {
+        text-wrap: pretty;
     }
 
     :focus-visible {
@@ -201,12 +248,13 @@
         @apply rounded-xl border border-line bg-surface p-4;
     }
 
+    /* Hovered tens of times a day, so it only brightens: no lift, no motion. */
     .card-interactive {
-        @apply hover:-translate-y-0.5 hover:border-line-strong hover:bg-surface-2 hover:shadow-lg hover:shadow-black/10;
+        @apply hover:border-line-strong hover:bg-surface-2;
     }
 
     .input {
-        @apply w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent-ink focus:outline-none;
+        @apply w-full rounded-lg border border-line-strong bg-input px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent-ink focus:outline-none;
     }
 
     /* Disabled buttons keep pointer events so their title (the reason) shows on hover. */
@@ -227,12 +275,85 @@
         @apply inline-flex items-center rounded-md;
     }
 
+    /* Sentence case: labels quote things the user must type exactly, like {query}. */
     .label {
-        @apply mb-1 block text-xs font-medium tracking-wide text-fg-muted uppercase;
+        @apply mb-1 block text-xs font-medium text-fg-muted;
     }
 
     .error {
         @apply mt-1 text-xs text-danger;
+    }
+
+    /* Dropdown panels: grow from their trigger, leave faster than they came. */
+    .menu-panel {
+        --menu-from: scale(0.96);
+        box-shadow: var(--shadow-overlay);
+        border: 1px solid transparent;
+        transition:
+            opacity var(--motion-base) var(--ease-out-soft),
+            transform var(--motion-base) var(--ease-out-soft);
+
+        @starting-style {
+            opacity: 0;
+            transform: var(--menu-from);
+        }
+
+        &[data-closed] {
+            opacity: 0;
+            transform: var(--menu-from);
+            transition-duration: var(--motion-exit);
+            pointer-events: none;
+        }
+    }
+
+    /*
+     * Modals on the native <dialog>. Browsers that can animate the top layer fade and scale it
+     * both ways; the rest open and close instantly.
+     */
+    dialog.dialog-panel {
+        --menu-from: scale(0.96);
+        box-shadow: var(--shadow-overlay);
+        transition:
+            opacity var(--motion-base) var(--ease-out-soft),
+            transform var(--motion-base) var(--ease-out-soft),
+            overlay var(--motion-base) allow-discrete,
+            display var(--motion-base) allow-discrete;
+
+        &:not([open]) {
+            opacity: 0;
+            transform: var(--menu-from);
+            transition-duration: var(--motion-exit);
+        }
+
+        @starting-style {
+            &[open] {
+                opacity: 0;
+                transform: var(--menu-from);
+            }
+        }
+
+        &::backdrop {
+            background-color: oklch(0 0 0 / 0.5);
+            transition:
+                background-color var(--motion-base) var(--ease-out-soft),
+                overlay var(--motion-base) allow-discrete,
+                display var(--motion-base) allow-discrete;
+        }
+
+        &:not([open])::backdrop {
+            background-color: transparent;
+            transition-duration: var(--motion-exit);
+        }
+
+        @starting-style {
+            &[open]::backdrop {
+                background-color: transparent;
+            }
+        }
+    }
+
+    .tabular {
+        font-variant-numeric: tabular-nums;
     }
 
     .skip-link {

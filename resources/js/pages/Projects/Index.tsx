@@ -160,15 +160,16 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
 
 function ProjectCard({ project, delay, onEdit }: { project: Project; delay: number; onEdit: () => void }) {
     const count = project.services?.length ?? 0;
+    const failed = project.services?.filter((service) => service.status === 'failed').length ?? 0;
 
     return (
         <article
-            className="card card-interactive relative flex min-h-40 animate-enter flex-col gap-3 p-5"
+            className="card card-interactive relative flex min-h-40 flex-col gap-3 p-5"
             style={{ animationDelay: `${delay}ms` } as CSSProperties}
         >
             <div className="flex items-start gap-2">
                 <Icon name="projects" className="mt-0.5 text-fg-muted" />
-                <h2 className="min-w-0 flex-1 truncate font-medium" title={project.name}>
+                <h2 className="line-clamp-2 min-w-0 flex-1 font-medium" title={project.name}>
                     {/* The link covers the whole card; the menu sits above it. */}
                     <Link href={`/projects/${project.uuid}`} className="after:absolute after:inset-0">
                         {project.name}
@@ -222,6 +223,7 @@ function ProjectCard({ project, delay, onEdit }: { project: Project; delay: numb
                 </span>
                 <span className="font-medium whitespace-nowrap text-fg">
                     {count} service{count === 1 ? '' : 's'}
+                    {failed > 0 && <span className="text-danger"> · {failed} failed</span>}
                 </span>
             </div>
         </article>

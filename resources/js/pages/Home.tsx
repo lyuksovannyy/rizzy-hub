@@ -191,16 +191,15 @@ export default function Home(props: Props) {
                                 }
                                 setDragged(null);
                             }}
-                            className={`min-w-0 animate-enter ${spans[widget.size]} ${framed ? 'card space-y-3' : 'self-center'} ${
+                            className={`min-w-0 ${spans[widget.size]} ${framed ? 'card space-y-3' : 'self-center'} ${
                                 customizing ? 'cursor-grab ring-1 ring-line-strong ring-offset-0' : ''
                             } ${dragged === index ? 'opacity-50' : ''}`}
-                            style={{ animationDelay: `${Math.min(index, 8) * 30}ms` }}
                         >
                             {framed && (
                                 <header className="flex min-w-0 items-center gap-2">
                                     {customizing && <Icon name="grip" className="text-fg-subtle" />}
-                                    <h2 className="label mb-0 flex min-w-0 items-center gap-1.5 truncate">
-                                        <Icon name={meta.icon} size={14} />
+                                    <h2 className="flex min-w-0 items-center gap-2 truncate text-sm font-medium">
+                                        <Icon name={meta.icon} size={14} className="text-fg-muted" />
                                         {meta.title}
                                     </h2>
                                     {customizing && (
