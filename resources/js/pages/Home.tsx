@@ -108,49 +108,50 @@ type Meta = {
     retired?: boolean;
 };
 
+// Sizes in cells of the 48 x 32 grid, after the design's customize board.
 const catalog: Record<Kind, Meta> = {
-    search: { title: 'Search', icon: 'search', bare: true, size: [16, 3], limits: { min: [6, 2], max: [24, 4] } },
-    bookmarks: { title: 'Bookmarks', icon: 'bookmark', size: [16, 10], limits: { min: [6, 5], max: [24, 24] } },
-    projects: { title: 'Projects', icon: 'projects', size: [6, 5], limits: { min: [4, 4], max: [12, 8] } },
-    service_counts: { title: 'Services', icon: 'containers', size: [6, 5], limits: { min: [5, 4], max: [12, 8] } },
-    deploys: { title: 'Deploys / 7d', icon: 'activity', size: [6, 5], limits: { min: [5, 4], max: [12, 8] } },
-    status: { title: 'Status', icon: 'activity', size: [6, 6], limits: { min: [4, 5], max: [12, 8] } },
+    search: { title: 'Search', icon: 'search', bare: true, size: [24, 3], limits: { min: [14, 3], max: [48, 3] } },
+    bookmarks: { title: 'Bookmarks', icon: 'bookmark', size: [24, 18], limits: { min: [14, 10], max: [48, 24] } },
+    projects: { title: 'Projects', icon: 'projects', size: [11, 8], limits: { min: [9, 7], max: [20, 10] } },
+    service_counts: { title: 'Services', icon: 'containers', size: [11, 8], limits: { min: [10, 7], max: [20, 10] } },
+    deploys: { title: 'Deploys / 7d', icon: 'activity', size: [11, 8], limits: { min: [10, 7], max: [20, 10] } },
+    status: { title: 'Status', icon: 'activity', size: [11, 8], limits: { min: [9, 8], max: [20, 10] } },
     deployments: {
         title: 'Recent deployments',
         icon: 'backups',
-        size: [12, 9],
-        limits: { min: [8, 5], max: [24, 24] },
+        size: [24, 14],
+        limits: { min: [18, 8], max: [48, 18] },
     },
-    clock: { title: 'Clock', icon: 'clock', size: [6, 5], limits: { min: [4, 4], max: [12, 8] } },
-    services: { title: 'Service links', icon: 'link', size: [12, 8], limits: { min: [6, 4], max: [24, 24] } },
-    machine: { title: 'This machine', icon: 'servers', size: [6, 7], limits: { min: [5, 6], max: [12, 10] } },
-    servers: { title: 'Servers', icon: 'servers', size: [8, 8], limits: { min: [6, 4], max: [24, 24] } },
-    notes: { title: 'Notes', icon: 'note', size: [8, 8], limits: { min: [4, 4], max: [24, 24] } },
-    panels: { title: 'Panels', icon: 'grid', size: [16, 10], limits: { min: [6, 5], max: [24, 24] } },
+    clock: { title: 'Clock', icon: 'clock', size: [11, 8], limits: { min: [9, 7], max: [20, 10] } },
+    services: { title: 'Service links', icon: 'link', size: [24, 12], limits: { min: [12, 6], max: [48, 24] } },
+    machine: { title: 'This machine', icon: 'servers', size: [12, 11], limits: { min: [10, 10], max: [20, 14] } },
+    servers: { title: 'Servers', icon: 'servers', size: [16, 12], limits: { min: [12, 6], max: [48, 24] } },
+    notes: { title: 'Notes', icon: 'note', size: [16, 12], limits: { min: [8, 6], max: [48, 24] } },
+    panels: { title: 'Panels', icon: 'grid', size: [24, 16], limits: { min: [12, 8], max: [48, 32] } },
     overview: {
         title: 'Overview',
         icon: 'projects',
-        size: [10, 5],
-        limits: { min: [8, 4], max: [24, 8] },
+        size: [20, 8],
+        limits: { min: [16, 6], max: [48, 10] },
         retired: true,
     },
 };
 
 /** The bookmarks bar is one line high, so it has its own limits. */
-const bar: Meta = { ...catalog.bookmarks, bare: true, size: [24, 2], limits: { min: [6, 2], max: [24, 3] } };
+const bar: Meta = { ...catalog.bookmarks, bare: true, size: [48, 2], limits: { min: [12, 2], max: [48, 3] } };
 
 const metaOf = (widget: Placed): Meta =>
     widget.kind === 'bookmarks' && widget.style === 'minimal' ? bar : catalog[widget.kind];
 
 // Twin of HomeWidget::defaults() in src/models/home_widget.rs.
 const defaults: Placed[] = [
-    { id: 'search', kind: 'search', x: 4, y: 1, w: 16, h: 3, style: null, lock: false, scope: null, source: null },
+    { id: 'search', kind: 'search', x: 12, y: 1, w: 24, h: 3, style: null, lock: false, scope: null, source: null },
     {
         id: 'bookmarks',
         kind: 'bookmarks',
-        x: 2,
+        x: 12,
         y: 5,
-        w: 20,
+        w: 24,
         h: 18,
         style: null,
         lock: false,
@@ -181,13 +182,20 @@ const wire = ({ id, kind, style, lock, scope, source, ...cells }: Placed): Widge
 
 const newId = (kind: Kind) => `${kind}-${Math.random().toString(36).slice(2, 8)}`;
 
+const GAP = 1;
+const opaque = 'linear-gradient(var(--surface), var(--surface)), var(--panel)';
+/** Padding around the grid, and how far a widget reaches past its cells, in pixels (the design's 12 and 3). */
+const PAD = 12;
+const BLEED = 3;
+
 const cellsOf = ({ x, y, w, h }: Cells): Cells => ({ x, y, w, h });
 
+// Squares tucked behind the card's rounded corners, as in the design: only the corner shows.
 const corners: { corner: Corner; className: string }[] = [
-    { corner: 'nw', className: '-left-1.5 -top-1.5 cursor-nwse-resize' },
-    { corner: 'ne', className: '-right-1.5 -top-1.5 cursor-nesw-resize' },
-    { corner: 'sw', className: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
-    { corner: 'se', className: '-right-1.5 -bottom-1.5 cursor-nwse-resize' },
+    { corner: 'nw', className: '-left-0.5 -top-0.5 cursor-nwse-resize' },
+    { corner: 'ne', className: '-right-0.5 -top-0.5 cursor-nesw-resize' },
+    { corner: 'sw', className: '-bottom-0.5 -left-0.5 cursor-nesw-resize' },
+    { corner: 'se', className: '-right-0.5 -bottom-0.5 cursor-nwse-resize' },
 ];
 
 type Gesture = {
@@ -209,9 +217,9 @@ export default function Home(props: Props) {
     const [selected, setSelected] = useState<string | null>(null);
     const [menu, setMenu] = useState<MenuState | null>(null);
     const canvas = useRef<HTMLDivElement>(null);
-    const addButton = useRef<HTMLButtonElement>(null);
     const grid = useGridMode();
-    const height = useCanvasHeight(canvas, grid, customizing);
+    const frame = useRef<HTMLDivElement>(null);
+    const cell = useCellSize(frame, grid, customizing);
 
     // Live numbers while the page is open; paused while rearranging so nothing jumps.
     const { start, stop } = usePoll(30_000, {
@@ -244,7 +252,8 @@ export default function Home(props: Props) {
     };
 
     const find = (id: string) => layout.find((w) => w.id === id);
-    const collides = (rect: Placed) => layout.some((other) => other.id !== rect.id && overlaps(other, rect));
+    // Widgets keep at least one empty cell between them, as on the design's board.
+    const collides = (rect: Placed) => layout.some((other) => other.id !== rect.id && overlaps(other, rect, GAP));
     const change = (id: string, patch: Partial<Placed>) => {
         const widget = find(id);
         if (widget) {
@@ -270,9 +279,11 @@ export default function Home(props: Props) {
             });
             const sizes = [fits(size[0], size[1]), fits(widget.w, size[1]), fits(widget.w, widget.h)];
             const others = layout.filter((o) => o.id !== id);
-            const free = (rect: Cells) => !others.some((o) => overlaps(o, rect));
+            const free = (rect: Cells) => !others.some((o) => overlaps(o, rect, GAP));
             const spot =
-                sizes.map((s) => at(widget.x, widget.y, s)).find(free) ?? freeSpot(others, sizes) ?? cellsOf(widget);
+                sizes.map((s) => at(widget.x, widget.y, s)).find(free) ??
+                freeSpot(others, sizes, GAP) ??
+                cellsOf(widget);
             Object.assign(next, spot);
         }
         save(layout.map((w) => (w.id === id ? next : w)));
@@ -295,9 +306,9 @@ export default function Home(props: Props) {
             { w: min[0], h: min[1] },
         ];
         const here = cell
-            ? sizes.map((size) => at(cell.x, cell.y, size)).find((rect) => !layout.some((o) => overlaps(o, rect)))
+            ? sizes.map((size) => at(cell.x, cell.y, size)).find((rect) => !layout.some((o) => overlaps(o, rect, GAP)))
             : undefined;
-        const spot = here ?? freeSpot(layout, sizes);
+        const spot = here ?? freeSpot(layout, sizes, GAP);
         if (spot) {
             const id = newId(kind);
             save([...layout, { id, kind, style: null, lock: false, scope: null, source: null, ...spot }]);
@@ -329,13 +340,12 @@ export default function Home(props: Props) {
     };
 
     const track = (event: ReactPointerEvent) => {
-        const box = canvas.current?.getBoundingClientRect();
-        if (!gesture || !box) {
+        if (!gesture) {
             return;
         }
         // The widget follows the pointer in whole cells, so it always sits on the grid.
-        const dx = Math.round(((event.clientX - gesture.pointerX) / box.width) * COLUMNS);
-        const dy = Math.round(((event.clientY - gesture.pointerY) / box.height) * ROWS);
+        const dx = Math.round((event.clientX - gesture.pointerX) / cell);
+        const dy = Math.round((event.clientY - gesture.pointerY) / cell);
         const cells =
             gesture.mode === 'move'
                 ? moved(gesture.start, dx, dy)
@@ -361,8 +371,8 @@ export default function Home(props: Props) {
             return null;
         }
         return {
-            x: Math.floor(((clientX - box.left) / box.width) * COLUMNS),
-            y: Math.floor(((clientY - box.top) / box.height) * ROWS),
+            x: Math.floor((clientX - box.left - PAD) / cell),
+            y: Math.floor((clientY - box.top - PAD) / cell),
         };
     };
 
@@ -491,7 +501,7 @@ export default function Home(props: Props) {
     const addMenu = (cell: { x: number; y: number } | null): { title: string; entries: MenuEntry[] } => {
         const offered = (Object.keys(catalog) as Kind[]).filter((kind) => !catalog[kind].retired);
         const room = (kind: Kind) =>
-            freeSpot(layout, [{ w: catalog[kind].limits.min[0], h: catalog[kind].limits.min[1] }]) !== null;
+            freeSpot(layout, [{ w: catalog[kind].limits.min[0], h: catalog[kind].limits.min[1] }], GAP) !== null;
         return {
             title: 'Add widget',
             entries: [
@@ -570,12 +580,19 @@ export default function Home(props: Props) {
     const reading = [...layout].sort((a, b) => a.y - b.y || a.x - b.x);
     const ordered = grid ? layout : reading;
     const firstSearch = reading.find((w) => w.kind === 'search')?.id;
-    const running = props.services.filter((s) => s.running).length;
+    // Hub services once unlocked, the local Podman ones before that.
+    const counts = props.overview
+        ? { running: props.overview.running, total: props.overview.services }
+        : { running: props.services.filter((s) => s.running).length, total: props.services.length };
 
     return (
         <AppLayout title={customizing ? 'Customize' : 'Home'} wide>
             <div className="mx-auto flex max-w-6xl flex-col gap-4">
-                <header className="flex flex-col gap-x-6 gap-y-3 md:flex-row md:items-center md:justify-between">
+                <header
+                    className="mx-auto flex w-full flex-col gap-x-6 gap-y-3 md:flex-row md:items-center md:justify-between"
+                    // Lined up with the widgets' outer edges.
+                    style={grid ? { maxWidth: COLUMNS * cell + 2 * BLEED } : undefined}
+                >
                     {customizing ? (
                         <div className="min-w-0 flex-1 space-y-1">
                             <h1 className="text-[28px]/tight font-semibold tracking-tight">Customize start page</h1>
@@ -591,11 +608,11 @@ export default function Home(props: Props) {
                                 Welcome back{auth ? `, ${auth.name.split(' ')[0]}` : ''}
                             </h1>
                             <p className="text-fg-muted">
-                                <LocalTime />
-                                {props.services.length > 0 && (
+                                <ServerTime />
+                                {counts.total > 0 && (
                                     <>
                                         {' · '}
-                                        {running} of {props.services.length} services running
+                                        {counts.running} of {counts.total} services running
                                     </>
                                 )}
                             </p>
@@ -606,19 +623,6 @@ export default function Home(props: Props) {
                             <>
                                 <Button variant="ghost" type="button" onClick={reset}>
                                     Reset
-                                </Button>
-                                <Button
-                                    variant="ghost"
-                                    type="button"
-                                    icon="add"
-                                    ref={addButton}
-                                    aria-haspopup="menu"
-                                    onClick={() =>
-                                        addButton.current &&
-                                        setMenu({ anchor: addButton.current, target: { cell: null } })
-                                    }
-                                >
-                                    Add widget
                                 </Button>
                                 <Button
                                     type="button"
@@ -632,153 +636,174 @@ export default function Home(props: Props) {
                                 </Button>
                             </>
                         ) : (
-                            <Button variant="ghost" type="button" icon="settings" onClick={() => setCustomizing(true)}>
+                            <Button variant="ghost" type="button" icon="grid" onClick={() => setCustomizing(true)}>
                                 Customize
                             </Button>
                         )}
                     </div>
                 </header>
 
-                <div
-                    ref={canvas}
-                    onPointerMove={track}
-                    onPointerUp={finish}
-                    onPointerCancel={finish}
-                    onPointerDown={() => {
-                        setSelected(null);
-                        setMenu(null);
-                    }}
-                    onContextMenu={(event) => {
-                        if (!customizing || !grid) {
-                            return;
+                <div ref={frame} className={grid ? 'flex justify-center' : undefined}>
+                    <div
+                        ref={canvas}
+                        tabIndex={customizing && grid ? 0 : undefined}
+                        aria-label={customizing && grid ? 'Start page grid. Press Enter to add a widget.' : undefined}
+                        onKeyDown={(event) => {
+                            if (customizing && event.target === event.currentTarget && event.key === 'Enter') {
+                                event.preventDefault();
+                                setMenu({ anchor: event.currentTarget, target: { cell: null } });
+                            }
+                        }}
+                        onPointerMove={track}
+                        onPointerUp={finish}
+                        onPointerCancel={finish}
+                        onPointerDown={() => {
+                            setSelected(null);
+                            setMenu(null);
+                        }}
+                        onContextMenu={(event) => {
+                            if (!customizing || !grid) {
+                                return;
+                            }
+                            event.preventDefault();
+                            setSelected(null);
+                            setMenu({
+                                anchor: { x: event.clientX, y: event.clientY },
+                                target: { cell: cellAt(event.clientX, event.clientY) },
+                            });
+                        }}
+                        className={
+                            grid
+                                ? 'relative shrink-0 touch-none rounded-2xl focus-visible:outline-2 focus-visible:outline-fg/30'
+                                : 'flex flex-col gap-4 pb-8'
                         }
-                        event.preventDefault();
-                        setSelected(null);
-                        setMenu({
-                            anchor: { x: event.clientX, y: event.clientY },
-                            target: { cell: cellAt(event.clientX, event.clientY) },
-                        });
-                    }}
-                    className={grid ? 'relative -mx-2 touch-none' : 'flex flex-col gap-4 pb-8'}
-                    style={
-                        grid
-                            ? {
-                                  height,
-                                  // A dot per cell, as on the design's customize board.
-                                  backgroundImage: customizing
-                                      ? 'radial-gradient(circle, var(--line-strong) 1.5px, transparent 2px)'
-                                      : undefined,
-                                  backgroundSize: customizing ? `${100 / COLUMNS}% ${100 / ROWS}%` : undefined,
-                              }
-                            : undefined
-                    }
-                >
-                    {ordered.map((widget) => {
-                        const meta = metaOf(widget);
-                        const dragging = draft?.id === widget.id;
-                        const shown = dragging ? draft : widget;
-                        const blocked = dragging && collides(draft);
-                        const flat = widget.style === 'flat';
+                        style={
+                            grid
+                                ? {
+                                      width: COLUMNS * cell + 2 * PAD,
+                                      height: ROWS * cell + 2 * PAD,
+                                      // A dot on every cell corner, as on the design's customize board.
+                                      backgroundImage: customizing
+                                          ? 'radial-gradient(circle, color-mix(in oklab, var(--fg) 30%, transparent) 1.6px, transparent 2.2px)'
+                                          : undefined,
+                                      backgroundSize: `${cell}px ${cell}px`,
+                                      backgroundPosition: `${PAD - cell / 2}px ${PAD - cell / 2}px`,
+                                  }
+                                : undefined
+                        }
+                    >
+                        {ordered.map((widget) => {
+                            const meta = metaOf(widget);
+                            const dragging = draft?.id === widget.id;
+                            const shown = dragging ? draft : widget;
+                            const blocked = dragging && collides(draft);
+                            const flat = widget.style === 'flat';
+                            // The bookmarks bar is bare on the page but sits in a card while customizing, as in the design.
+                            const boxed = !meta.bare || (customizing && widget.kind === 'bookmarks');
 
-                        return (
-                            <section
-                                key={widget.id}
-                                aria-label={meta.title}
-                                aria-roledescription={customizing ? 'movable widget' : undefined}
-                                tabIndex={customizing ? 0 : undefined}
-                                onPointerDown={
-                                    customizing && grid ? (event) => begin(event, widget, 'move') : undefined
-                                }
-                                onKeyDown={customizing ? (event) => keys(event, widget) : undefined}
-                                onContextMenu={
-                                    customizing
-                                        ? (event) => {
-                                              event.preventDefault();
-                                              event.stopPropagation();
-                                              setSelected(widget.id);
-                                              setMenu({
-                                                  anchor: { x: event.clientX, y: event.clientY },
-                                                  target: { widget: widget.id },
-                                              });
-                                          }
-                                        : undefined
-                                }
-                                className={cn(
-                                    'flex min-w-0 flex-col rounded-2xl',
-                                    !meta.bare && (flat ? 'p-4' : 'card'),
-                                    grid ? 'absolute' : 'relative',
-                                    customizing && 'select-none focus-visible:outline-2 focus-visible:outline-fg/40',
-                                    customizing &&
-                                        grid &&
-                                        (widget.lock ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'),
-                                    selected === widget.id && 'outline-2 outline-fg/25',
-                                    customizing &&
-                                        meta.bare &&
-                                        'ring-1 ring-line-strong ring-offset-4 ring-offset-transparent',
-                                    blocked && 'outline-2 outline-danger',
-                                    dragging && 'z-10 shadow-lg',
-                                )}
-                                style={
-                                    grid
-                                        ? {
-                                              left: `calc(${(shown.x / COLUMNS) * 100}% + 0.5rem)`,
-                                              top: `calc(${(shown.y / ROWS) * 100}% + 0.5rem)`,
-                                              width: `calc(${(shown.w / COLUMNS) * 100}% - 1rem)`,
-                                              height: `calc(${(shown.h / ROWS) * 100}% - 1rem)`,
-                                          }
-                                        : meta.bare
-                                          ? undefined
-                                          : { maxHeight: '32rem' }
-                                }
-                            >
-                                <div
+                            return (
+                                <section
+                                    key={widget.id}
+                                    aria-label={meta.title}
+                                    aria-roledescription={customizing ? 'movable widget' : undefined}
+                                    tabIndex={customizing ? 0 : undefined}
+                                    onPointerDown={
+                                        customizing && grid ? (event) => begin(event, widget, 'move') : undefined
+                                    }
+                                    onKeyDown={customizing ? (event) => keys(event, widget) : undefined}
+                                    onContextMenu={
+                                        customizing
+                                            ? (event) => {
+                                                  event.preventDefault();
+                                                  event.stopPropagation();
+                                                  setSelected(widget.id);
+                                                  setMenu({
+                                                      anchor: { x: event.clientX, y: event.clientY },
+                                                      target: { widget: widget.id },
+                                                  });
+                                              }
+                                            : undefined
+                                    }
                                     className={cn(
-                                        'flex min-h-0 flex-1 flex-col',
-                                        customizing && 'pointer-events-none',
-                                        !grid && !meta.bare && 'overflow-y-auto',
+                                        // Isolated, so the corner handles can sit behind the card and show only at its corners.
+                                        'isolate flex min-w-0 flex-col rounded-2xl',
+                                        grid ? 'absolute' : 'relative',
+                                        customizing &&
+                                            'select-none focus-visible:outline-2 focus-visible:outline-fg/40',
+                                        customizing &&
+                                            grid &&
+                                            (widget.lock ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'),
+                                        selected === widget.id && 'outline-2 outline-fg/25',
+                                        blocked && 'outline-2 outline-danger',
+                                        dragging && 'z-10',
                                     )}
+                                    style={
+                                        grid
+                                            ? {
+                                                  left: PAD + shown.x * cell - BLEED,
+                                                  top: PAD + shown.y * cell - BLEED,
+                                                  width: shown.w * cell + 2 * BLEED,
+                                                  height: shown.h * cell + 2 * BLEED,
+                                              }
+                                            : meta.bare
+                                              ? undefined
+                                              : { maxHeight: '32rem' }
+                                    }
                                 >
-                                    {body(widget)}
-                                </div>
-                                {customizing && widget.lock && (
-                                    <span
-                                        title="Locked"
-                                        className="absolute -top-2.5 -right-2.5 flex size-6 items-center justify-center rounded-full border border-line-strong bg-panel text-fg-muted"
+                                    <div
+                                        className={cn(
+                                            'flex min-h-0 flex-1 flex-col rounded-2xl',
+                                            boxed && (flat ? 'border border-transparent bg-panel p-4' : 'card'),
+                                            boxed && meta.bare && 'justify-center px-2 py-0',
+                                            customizing && 'pointer-events-none',
+                                            dragging && 'shadow-lg',
+                                            !grid && !meta.bare && 'overflow-y-auto',
+                                        )}
+                                        // The card's tint over the page colour, so neither the dots nor the handles show through.
+                                        style={boxed && !flat ? { background: opaque } : undefined}
                                     >
-                                        <Icon name="lock" size={12} />
-                                        <span className="sr-only">Locked</span>
-                                    </span>
-                                )}
-                                {customizing && !grid && (
-                                    <button
-                                        type="button"
-                                        aria-label={`${meta.title} options`}
-                                        aria-haspopup="menu"
-                                        onClick={(event) =>
-                                            setMenu({ anchor: event.currentTarget, target: { widget: widget.id } })
-                                        }
-                                        className="tap absolute -top-3 -right-3 size-8 justify-center rounded-full border border-line-strong bg-panel text-fg-muted shadow hover:text-fg"
-                                    >
-                                        <Icon name="more" size={16} />
-                                    </button>
-                                )}
-                                {customizing &&
-                                    grid &&
-                                    !widget.lock &&
-                                    corners.map(({ corner, className }) => (
+                                        {body(widget)}
+                                    </div>
+                                    {customizing && widget.lock && (
                                         <span
-                                            key={corner}
-                                            aria-hidden
-                                            onPointerDown={(event) => begin(event, widget, corner)}
-                                            className={cn(
-                                                'absolute z-20 size-3.5 rounded-[4px] bg-fg/50 hover:bg-fg/80',
-                                                className,
-                                            )}
-                                        />
-                                    ))}
-                            </section>
-                        );
-                    })}
+                                            title="Locked"
+                                            className="absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border border-line-strong bg-panel text-fg-muted"
+                                        >
+                                            <Icon name="lock" size={12} />
+                                            <span className="sr-only">Locked</span>
+                                        </span>
+                                    )}
+                                    {customizing && !grid && (
+                                        <button
+                                            type="button"
+                                            aria-label={`${meta.title} options`}
+                                            aria-haspopup="menu"
+                                            onClick={(event) =>
+                                                setMenu({ anchor: event.currentTarget, target: { widget: widget.id } })
+                                            }
+                                            className="tap absolute -top-3 -right-3 size-8 justify-center rounded-full border border-line-strong bg-panel text-fg-muted shadow hover:text-fg"
+                                        >
+                                            <Icon name="more" size={16} />
+                                        </button>
+                                    )}
+                                    {customizing &&
+                                        grid &&
+                                        !widget.lock &&
+                                        corners.map(({ corner, className }) => (
+                                            <span
+                                                key={corner}
+                                                aria-hidden
+                                                onPointerDown={(event) => begin(event, widget, corner)}
+                                                className={cn(
+                                                    'absolute -z-10 size-4 rounded-[4px] bg-fg/50',
+                                                    className,
+                                                )}
+                                            />
+                                        ))}
+                                </section>
+                            );
+                        })}
+                    </div>
                 </div>
             </div>
 
@@ -794,8 +819,8 @@ export default function Home(props: Props) {
     );
 }
 
-/** The time in the header, kept current to the minute. */
-function LocalTime() {
+/** The time in the header, in UTC like the server's logs, kept current to the minute. */
+function ServerTime() {
     const [now, setNow] = useState(() => new Date());
     useEffect(() => {
         const timer = window.setInterval(() => setNow(new Date()), 15_000);
@@ -804,10 +829,11 @@ function LocalTime() {
 
     return (
         <>
-            It’s{' '}
-            <time dateTime={now.toISOString()} className="font-code text-fg">
-                {now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
-            </time>
+            Server time{' '}
+            <time dateTime={now.toISOString()} className="font-code text-fg-muted">
+                {now.toISOString().slice(11, 16)}
+            </time>{' '}
+            UTC
         </>
     );
 }
@@ -826,20 +852,31 @@ function useGridMode(): boolean {
     return matches;
 }
 
-/** The page fills the window below wherever the canvas starts, so y=1 is the bottom of the screen. */
-function useCanvasHeight(canvas: React.RefObject<HTMLDivElement | null>, grid: boolean, customizing: boolean): number {
-    const [height, setHeight] = useState(640);
+/**
+ * Cells are square, like the design's 20px grid: as big as fits the page's width and the window
+ * below the header, so the whole page shows without scrolling and y=1 is the bottom of the screen.
+ */
+function useCellSize(frame: React.RefObject<HTMLDivElement | null>, grid: boolean, customizing: boolean): number {
+    const [cell, setCell] = useState(20);
     useLayoutEffect(() => {
-        if (!grid) {
+        const box = frame.current;
+        if (!grid || !box) {
             return;
         }
         const measure = () => {
-            const top = (canvas.current?.getBoundingClientRect().top ?? 0) + window.scrollY;
-            setHeight(Math.max(480, window.innerHeight - top - 24));
+            const top = box.getBoundingClientRect().top + window.scrollY;
+            const byWidth = (box.clientWidth - 2 * PAD) / COLUMNS;
+            const byHeight = (window.innerHeight - top - 24 - 2 * PAD) / ROWS;
+            setCell(Math.max(12, Math.floor(Math.min(byWidth, byHeight) * 4) / 4));
         };
         measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(box);
         window.addEventListener('resize', measure);
-        return () => window.removeEventListener('resize', measure);
-    }, [canvas, grid, customizing]);
-    return height;
+        return () => {
+            observer.disconnect();
+            window.removeEventListener('resize', measure);
+        };
+    }, [frame, grid, customizing]);
+    return cell;
 }

@@ -1,6 +1,6 @@
 // Twin of src/models/home_widget.rs: the page is COLUMNS x ROWS cells and widgets store fractions of it.
-export const COLUMNS = 24;
-export const ROWS = 24;
+export const COLUMNS = 48;
+export const ROWS = 32;
 
 export type Cells = { x: number; y: number; w: number; h: number };
 export type Fractions = Cells;
@@ -25,8 +25,9 @@ export function toFractions(cells: Cells): Fractions {
     };
 }
 
-export function overlaps(a: Cells, b: Cells): boolean {
-    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+/** With a gap, rects closer than that many cells count as overlapping too. */
+export function overlaps(a: Cells, b: Cells, gap = 0): boolean {
+    return a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
 }
 
 /** Moves a rect by whole cells, keeping its size and keeping it on the page. */
@@ -77,12 +78,12 @@ export function at(x: number, y: number, size: { w: number; h: number }): Cells 
 }
 
 /** The first free spot for a widget, trying smaller sizes when the page is full. */
-export function freeSpot(taken: Cells[], sizes: { w: number; h: number }[]): Cells | null {
+export function freeSpot(taken: Cells[], sizes: { w: number; h: number }[], gap = 0): Cells | null {
     for (const size of sizes) {
         for (let y = 0; y + size.h <= ROWS; y++) {
             for (let x = 0; x + size.w <= COLUMNS; x++) {
                 const spot = { x, y, ...size };
-                if (!taken.some((rect) => overlaps(rect, spot))) {
+                if (!taken.some((rect) => overlaps(rect, spot, gap))) {
                     return spot;
                 }
             }

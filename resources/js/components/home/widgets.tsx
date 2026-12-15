@@ -240,7 +240,10 @@ export function SearchWidget({
                 go(rows[Math.min(active, rows.length - 1)]);
             }}
         >
-            <label className="flex h-full min-h-12 items-center gap-3 rounded-2xl border border-line-strong bg-surface pr-3.5 pl-4 shadow-raised">
+            <label
+                style={{ background: 'linear-gradient(var(--surface), var(--surface)), var(--panel)' }}
+                className="flex h-full min-h-12 items-center gap-3 rounded-2xl border border-line-strong pr-3.5 pl-4 shadow-raised"
+            >
                 <Icon name="search" size={18} className="shrink-0 text-fg-muted" />
                 <input
                     name="q"

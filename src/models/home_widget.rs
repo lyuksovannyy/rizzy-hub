@@ -2,8 +2,8 @@ use laravel::db;
 use serde::Serialize;
 
 /// Columns and rows of the startpage grid; widgets snap to these fractions.
-pub const COLUMNS: f64 = 24.0;
-pub const ROWS: f64 = 24.0;
+pub const COLUMNS: f64 = 48.0;
+pub const ROWS: f64 = 32.0;
 
 /// One tile on the startpage. Position and size are fractions of the page (0-1), snapped to the grid.
 #[laravel::input]
@@ -54,7 +54,7 @@ pub struct HomeWidget {
 
 impl HomeWidget {
     pub fn defaults() -> Vec<Self> {
-        vec![Self::at("search", 4, 1, 16, 3), Self::at("bookmarks", 2, 5, 20, 18)]
+        vec![Self::at("search", 12, 1, 24, 3), Self::at("bookmarks", 12, 5, 24, 18)]
     }
 
     fn at(kind: &str, column: u8, row: u8, columns: u8, rows: u8) -> Self {
