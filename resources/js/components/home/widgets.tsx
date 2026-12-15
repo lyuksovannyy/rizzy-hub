@@ -802,6 +802,33 @@ function BookmarkDialog({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);
 
+    const { apps } = usePage<SharedProps>().props;
+    const [suggesting, setSuggesting] = useState(false);
+    const [active, setActive] = useState(0);
+    const suggestList = useId();
+    // Panel pages and apps for an address that starts with /, like the search bar's results: five at most.
+    const typed = form.data.url.trim().toLowerCase();
+    const suggestions =
+        suggesting && typed.startsWith('/')
+            ? [
+                  ...pages,
+                  ...apps.map((app) => ({ title: app.name, href: `/apps/${app.key}`, icon: 'apps' as IconName })),
+              ]
+                  .filter(
+                      (page) =>
+                          page.href !== typed &&
+                          (page.href.startsWith(typed) || page.title.toLowerCase().includes(typed.slice(1))),
+                  )
+                  .slice(0, 5)
+            : [];
+
+    const setUrl = (url: string) =>
+        form.setData((data) => ({ ...data, url, title: touchedTitle ? data.title : guessTitle(url) }));
+    const pick = (href: string) => {
+        setUrl(href);
+        setSuggesting(false);
+    };
+
     const guessTitle = (url: string) => {
         if (isPanelLink(url)) {
             return pageFor(url)?.title ?? '';
@@ -844,30 +871,78 @@ function BookmarkDialog({
                     }
                 }}
             >
-                <label className="block space-y-1.5">
+                <label className="relative block space-y-1.5">
                     <span className="text-sm font-medium">URL</span>
                     <input
                         className="input font-code"
-                        list="bookmark-pages"
+                        role="combobox"
+                        aria-expanded={suggestions.length > 0}
+                        aria-controls={suggestList}
+                        aria-autocomplete="list"
+                        aria-activedescendant={
+                            suggestions.length > 0
+                                ? `${suggestList}-${Math.min(active, suggestions.length - 1)}`
+                                : undefined
+                        }
                         placeholder="https://example.com  or  /projects for a panel page"
                         value={form.data.url}
                         aria-invalid={!!form.errors.url}
                         maxLength={2000}
+                        onFocus={() => setSuggesting(true)}
+                        onBlur={() => setSuggesting(false)}
                         onChange={(event) => {
-                            form.setData((data) => ({
-                                ...data,
-                                url: event.target.value,
-                                title: touchedTitle ? data.title : guessTitle(event.target.value),
-                            }));
+                            setUrl(event.target.value);
+                            setSuggesting(true);
+                            setActive(0);
+                        }}
+                        onKeyDown={(event) => {
+                            if (suggestions.length === 0) {
+                                return;
+                            }
+                            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                                event.preventDefault();
+                                const step = event.key === 'ArrowDown' ? 1 : -1;
+                                setActive((i) => (i + step + suggestions.length) % suggestions.length);
+                            } else if (event.key === 'Enter' || event.key === 'Tab') {
+                                event.preventDefault();
+                                pick(suggestions[Math.min(active, suggestions.length - 1)].href);
+                            } else if (event.key === 'Escape') {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setSuggesting(false);
+                            }
                         }}
                     />
-                    <datalist id="bookmark-pages">
-                        {pages.map((page) => (
-                            <option key={page.href} value={page.href}>
-                                {page.title}
-                            </option>
-                        ))}
-                    </datalist>
+                    {suggestions.length > 0 && (
+                        <div
+                            id={suggestList}
+                            role="listbox"
+                            aria-label="Panel pages"
+                            className="popover absolute inset-x-0 top-full z-30 mt-1.5 flex flex-col gap-0.5 rounded-xl p-1.5"
+                        >
+                            {suggestions.map((page, i) => (
+                                <div
+                                    key={page.href}
+                                    id={`${suggestList}-${i}`}
+                                    role="option"
+                                    aria-selected={i === active}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onMouseEnter={() => setActive(i)}
+                                    onClick={() => pick(page.href)}
+                                    className={cn(
+                                        'flex min-h-10 cursor-pointer items-center gap-3 rounded-lg px-2.5 py-1',
+                                        i === active && 'bg-hover',
+                                    )}
+                                >
+                                    <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2">
+                                        <Icon name={page.icon} size={14} />
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{page.title}</span>
+                                    <span className="shrink-0 font-code text-xs text-fg-muted">{page.href}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
                     {form.errors.url && (
                         <span className="error">Use a full address (https://…) or a path that starts with /.</span>
                     )}
