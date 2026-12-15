@@ -19,6 +19,9 @@ import {
     ArchiveFill,
     ArchivePixelated,
     ArrowDown,
+    ArrowLeft,
+    ArrowLeftDuotone,
+    ArrowLeftPixelated,
     ArrowDownDuotone,
     ArrowDownPixelated,
     ArrowUp,
@@ -78,9 +81,6 @@ import {
     Globe,
     GlobeDuotone,
     GlobePixelated,
-    GripHorizontal,
-    GripHorizontalDuotone,
-    GripHorizontalPixelated,
     GripVertical,
     GripVerticalDuotone,
     GripVerticalPixelated,
@@ -168,11 +168,28 @@ import {
 } from 'runeicons-react';
 
 import { brands } from '@/components/ui/brands';
-import type { IconComponent } from 'runeicons-react';
+import type { IconComponent, IconProps } from 'runeicons-react';
 
 import { appearanceEvent } from '@/lib/appearance';
 
 type Style = 'normal' | 'duotone' | 'fill' | 'pixelated';
+
+// The set has no ellipsis, and a grip reads as a drag handle on a card, so "more" is drawn here.
+const Ellipsis: IconComponent = ({ size = 24 }: IconProps) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+        <circle cx="5" cy="12" r="1.75" />
+        <circle cx="12" cy="12" r="1.75" />
+        <circle cx="19" cy="12" r="1.75" />
+    </svg>
+);
+
+const EllipsisPixelated: IconComponent = ({ size = 24 }: IconProps) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+        <rect x="3" y="10" width="4" height="4" />
+        <rect x="10" y="10" width="4" height="4" />
+        <rect x="17" y="10" width="4" height="4" />
+    </svg>
+);
 
 /**
  * The only file that imports an icon set. Pages ask for icons by name, so switching
@@ -184,6 +201,7 @@ const icons = {
     activity: { normal: Activity, duotone: ActivityDuotone, pixelated: ActivityPixelated },
     add: { normal: Plus, duotone: PlusDuotone, pixelated: PlusPixelated },
     ai: { normal: Sparkles, duotone: SparklesDuotone, fill: SparklesFill, pixelated: SparklesPixelated },
+    back: { normal: ArrowLeft, duotone: ArrowLeftDuotone, pixelated: ArrowLeftPixelated },
     backups: { normal: Archive, duotone: ArchiveDuotone, fill: ArchiveFill, pixelated: ArchivePixelated },
     bookmark: { normal: Bookmark, duotone: BookmarkDuotone, fill: BookmarkFill, pixelated: BookmarkPixelated },
     check: { normal: Check, duotone: CheckDuotone, pixelated: CheckPixelated },
@@ -214,7 +232,7 @@ const icons = {
     lock: { normal: Lock, duotone: LockDuotone, fill: LockFill, pixelated: LockPixelated },
     logout: { normal: LogOut, duotone: LogOutDuotone, pixelated: LogOutPixelated },
     menu: { normal: Menu, duotone: MenuDuotone, pixelated: MenuPixelated },
-    more: { normal: GripHorizontal, duotone: GripHorizontalDuotone, pixelated: GripHorizontalPixelated },
+    more: { normal: Ellipsis, pixelated: EllipsisPixelated },
     note: { normal: FilePen, duotone: FilePenDuotone, pixelated: FilePenPixelated },
     projects: { normal: Folders, duotone: FoldersDuotone, fill: FoldersFill, pixelated: FoldersPixelated },
     proxy: { normal: Shield, duotone: ShieldDuotone, fill: ShieldFill, pixelated: ShieldPixelated },

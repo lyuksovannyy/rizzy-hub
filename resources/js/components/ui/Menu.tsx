@@ -1,11 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 
 const items = (menu: HTMLElement | null) =>
     Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []);
+
+const GAP = 4;
+const EXIT_MS = 100;
+
+/**
+ * Where the open menu sits: under the trigger's right edge, or above it when there is no room
+ * below. It is fixed to the viewport, so a scrolling card or table never clips it.
+ */
+function place(trigger: HTMLElement, menu: HTMLElement) {
+    const anchor = trigger.getBoundingClientRect();
+    const below = window.innerHeight - anchor.bottom;
+    const up = below < menu.offsetHeight + GAP && anchor.top > below;
+
+    menu.style.right = `${Math.max(8, window.innerWidth - anchor.right)}px`;
+    menu.style.top = up ? '' : `${anchor.bottom + GAP}px`;
+    menu.style.bottom = up ? `${window.innerHeight - anchor.top + GAP}px` : '';
+    menu.style.transformOrigin = up ? 'bottom right' : 'top right';
+}
 
 /**
  * A small dropdown: opens with focus on its first item, arrow keys move between items,
@@ -24,28 +43,42 @@ export default function Menu({
     children: (close: () => void) => ReactNode;
 }) {
     const [open, setOpen] = useState(false);
-    const root = useRef<HTMLDivElement>(null);
+    const [leaving, setLeaving] = useState(false);
     const button = useRef<HTMLButtonElement>(null);
     const menu = useRef<HTMLDivElement>(null);
 
     const close = (refocus = true) => {
         setOpen(false);
+        setLeaving(true);
         if (refocus) button.current?.focus();
     };
 
     useEffect(() => {
-        if (!open) {
-            return;
-        }
-        items(menu.current)[0]?.focus();
+        if (!leaving) return;
+        const done = window.setTimeout(() => setLeaving(false), EXIT_MS);
+        return () => window.clearTimeout(done);
+    }, [leaving]);
+
+    useLayoutEffect(() => {
+        if (!open || !button.current || !menu.current) return;
+        const trigger = button.current;
+        const panel = menu.current;
+        const reposition = () => place(trigger, panel);
+        reposition();
+        items(panel)[0]?.focus({ preventScroll: true });
 
         const onPointer = (event: PointerEvent) => {
-            if (!root.current?.contains(event.target as Node)) {
-                setOpen(false);
-            }
+            const target = event.target as Node;
+            if (!trigger.contains(target) && !panel.contains(target)) close(false);
         };
         document.addEventListener('pointerdown', onPointer);
-        return () => document.removeEventListener('pointerdown', onPointer);
+        window.addEventListener('resize', reposition);
+        window.addEventListener('scroll', reposition, true);
+        return () => {
+            document.removeEventListener('pointerdown', onPointer);
+            window.removeEventListener('resize', reposition);
+            window.removeEventListener('scroll', reposition, true);
+        };
     }, [open]);
 
     const onKeyDown = (event: ReactKeyboardEvent) => {
@@ -80,8 +113,11 @@ export default function Menu({
         }
     };
 
+    // Inside a modal <dialog>, only the dialog's subtree is interactive, so the menu stays in it.
+    const host = button.current?.closest('dialog') ?? (typeof document === 'undefined' ? null : document.body);
+
     return (
-        <div ref={root} className="relative">
+        <>
             <button
                 ref={button}
                 type="button"
@@ -91,7 +127,8 @@ export default function Menu({
                 onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    setOpen((value) => !value);
+                    if (open) close(false);
+                    else setOpen(true);
                 }}
                 onKeyDown={(event) => {
                     if (event.key === 'ArrowDown' && !open) {
@@ -104,24 +141,28 @@ export default function Menu({
                         ? primary
                             ? 'btn'
                             : 'btn-ghost'
-                        : 'tap justify-center p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg'
+                        : 'tap justify-center p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg aria-expanded:bg-surface-2 aria-expanded:text-fg'
                 }
             >
                 {trigger ?? <Icon name="more" />}
             </button>
-            {open && (
-                <div
-                    ref={menu}
-                    role="menu"
-                    aria-label={label}
-                    onKeyDown={onKeyDown}
-                    className="absolute right-0 z-20 mt-1 min-w-40 origin-top-right animate-pop rounded-lg border border-line bg-surface p-1 shadow-xl shadow-black/20"
-                    onClick={(event) => event.stopPropagation()}
-                >
-                    {children(() => close())}
-                </div>
-            )}
-        </div>
+            {(open || leaving) &&
+                host &&
+                createPortal(
+                    <div
+                        ref={menu}
+                        role="menu"
+                        aria-label={label}
+                        onKeyDown={onKeyDown}
+                        data-closed={open ? undefined : ''}
+                        className="menu-panel fixed z-40 max-h-[min(24rem,calc(100dvh-1rem))] max-w-[calc(100vw-1rem)] min-w-44 overflow-y-auto overscroll-contain rounded-[calc(var(--radius-md)+0.25rem)] bg-surface p-1 text-sm"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        {children(() => close())}
+                    </div>,
+                    host,
+                )}
+        </>
     );
 }
 
@@ -145,17 +186,29 @@ export function MenuItem({
             role="menuitem"
             tabIndex={-1}
             onClick={onSelect}
-            className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-surface-2 focus:bg-surface-2 focus:outline-none ${danger ? 'text-danger' : 'text-fg'}`}
+            className={`group flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left focus:outline-none ${
+                danger ? 'text-danger focus:bg-danger/10' : 'text-fg focus:bg-surface-2'
+            } ${danger ? 'hover:bg-danger/10' : 'hover:bg-surface-2'}`}
         >
-            {icon && <Icon name={icon} className={hint ? 'self-start pt-0.5' : ''} />}
+            {icon && (
+                <Icon
+                    name={icon}
+                    className={`${hint ? 'self-start pt-0.5' : ''} ${danger ? '' : 'text-fg-subtle group-hover:text-fg group-focus:text-fg'}`}
+                />
+            )}
             {hint ? (
                 <span className="min-w-0">
                     <span className="block">{children}</span>
-                    <span className="block text-xs text-fg-subtle">{hint}</span>
+                    <span className="block text-xs text-fg-muted">{hint}</span>
                 </span>
             ) : (
                 children
             )}
         </button>
     );
+}
+
+/** A hairline between groups of items. */
+export function MenuSeparator() {
+    return <div role="separator" className="-mx-1 my-1 h-px bg-line" />;
 }

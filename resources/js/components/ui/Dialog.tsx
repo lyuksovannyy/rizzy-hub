@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import Icon from '@/components/ui/Icon';
@@ -20,6 +20,17 @@ export default function Dialog({
 }) {
     const dialog = useRef<HTMLDialogElement>(null);
     const titleId = useId();
+    // The content stays for the length of the closing fade, then goes so the next open starts fresh.
+    const [shown, setShown] = useState(open);
+
+    useEffect(() => {
+        if (open) {
+            setShown(true);
+            return;
+        }
+        const done = window.setTimeout(() => setShown(false), 150);
+        return () => window.clearTimeout(done);
+    }, [open]);
 
     useEffect(() => {
         if (open && !dialog.current?.open) {
@@ -41,9 +52,9 @@ export default function Dialog({
             onClose={onClose}
             onClick={(event) => event.target === dialog.current && onClose()}
             aria-labelledby={titleId}
-            className={`m-auto w-full ${wide ? 'max-w-2xl' : 'max-w-md'} animate-pop rounded-xl border border-line bg-surface p-0 text-fg shadow-2xl shadow-black/30 backdrop:animate-fade backdrop:bg-black/50`}
+            className={`dialog-panel m-auto w-full ${wide ? 'max-w-2xl' : 'max-w-md'} overscroll-contain rounded-xl border border-transparent bg-surface p-0 text-fg`}
         >
-            {open && (
+            {(open || shown) && (
                 <div className="space-y-4 p-5">
                     <div className="flex items-center">
                         <h2 id={titleId} className="font-semibold">

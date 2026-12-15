@@ -58,7 +58,7 @@ export default function AppShow({ app, hosts, proxies }: { app: CatalogApp; host
                 {page.items.map((host, index) => (
                     <li
                         key={host.key}
-                        className="animate-enter space-y-2 px-5 py-4"
+                        className="space-y-2 px-5 py-4"
                         style={{ animationDelay: `${Math.min(index, 8) * 30}ms` } as CSSProperties}
                     >
                         <div className="flex flex-wrap items-center gap-2">

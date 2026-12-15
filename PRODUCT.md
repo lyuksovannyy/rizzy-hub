@@ -1,0 +1,59 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+> Captured on 2026-12-15 by `/impeccable init` from the README, the routes and the project brief. Facts marked *(inferred)* were not confirmed in an interview; correct them here when they are wrong.
+
+## Platform
+
+web
+
+## Users
+
+One person, the owner of a small self-hosted fleet: a hub machine plus a few remote servers and VPSes (homelab and cloud). They open Rizzy Hub dozens of times a day as their browser's new-tab page, and a few times a day to deploy, restart, read logs or check a server. Other accounts on the same hub are equal workspaces for people the owner trusts, not a separate audience. *(inferred: the owner writes names, notes and bookmarks in both Latin and Cyrillic.)*
+
+## Product Purpose
+
+Rizzy Hub replaces three self-hosted tools with one: a browser startpage (search, bookmarks, services found from container labels, machine load), a workspace for the owner's AI coding agents (T3 Code on each server), and a small Podman control plane (projects, Compose services, containers, servers, domains, backups, catalog apps such as Grafana, Forgejo and Authentik). Success is the owner never needing a separate startpage, PaaS dashboard or SSH session for routine work, and never exposing server control to the everyday browser session.
+
+## Positioning
+
+A two-tier privilege model in one interface: a long-lived, low-privilege startpage session that can never touch a server, and a short-lived "unlocked" tier (password, authenticator code or passkey) that locks after one hour idle or twelve hours at most and is always visibly marked. Deployed services appear on the startpage on their own. Every remote server joins the hub's WireGuard network and is addressed by its WireGuard address.
+
+## Operating Context
+
+- Everyday tier: a new tab in the browser, glanced at for seconds; search, a bookmark, a service tile, a load bar.
+- Unlocked tier: focused operations sessions, mostly on a desktop browser, sometimes on a phone to check status or restart something.
+- Long-running work (deploys, backups, setup scripts) runs in the background and writes step-by-step logs the owner watches on the page.
+- Podman only, rootless, one non-root SSH user per remote server; no Docker, no root except one WireGuard helper.
+
+## Capabilities and Constraints
+
+- Stack: Laravel for Rust (pinned beta) with Inertia v3, React 19, TypeScript and Tailwind CSS v4; no component library, hand-built primitives in `resources/js/components/ui`.
+- Appearance is user-configurable at runtime: dark or light theme, accent colour (presets or any hex, contrast-corrected server-side in `src/support/colors.rs`), corner radius, font, icon style, background image with dim, panel name and favicon. Every design token must keep working under all of these.
+- Terminology: project, service (one Compose file on one machine), container, server, machine ("this machine" is the hub), unlock / lock, startpage, app (catalog app), deploy.
+- Undecided: whether a component library (Headless UI was raised on 2026-12-15) replaces the hand-built menu, dialog and segmented control.
+
+## Brand Commitments
+
+- Name: Rizzy Hub; the panel name and favicon can be replaced by the owner, so the product must not depend on its own wordmark.
+- Voice: plain, exact and operational. Copy names the real command, scope or risk (token scopes, what a script does as root, data-loss warnings) instead of soothing generalities.
+- The unlocked state is always visible (the amber bar and the unlock badge with its idle countdown).
+
+## Evidence on Hand
+
+- README.md describes every feature and its limits.
+- Gemini design audits from 2026-12-13 (project library: gemini-design-audit-summary.md and -detail.md), scored 5.5/10, and the chosen UX rethink (redesign/design.md).
+- No testimonials, metrics or user research beyond the owner's own use; do not invent any.
+
+## Product Principles
+
+1. Privilege is visible and short-lived: nothing that touches a server, an agent or another account is reachable without unlocking, and the UI never hides which tier you are in.
+2. Tell the operator the truth: show the exact command, log, status and reason a control is disabled, rather than a friendly abstraction.
+3. The startpage is fast and quiet; it is opened far more often than anything else and must never feel like an admin console.
+4. One way to do each thing: one connection method, one address per server, one runtime. The UI mirrors that by offering one obvious path, not options.
+5. The owner's look wins: themes, accents and fonts are theirs, so the design system works through tokens, never hard-coded colour.
+
+## Accessibility & Inclusion
+
+WCAG 2.2 AA for contrast and keyboard use in both themes and with any accent the owner picks; 44px touch targets on coarse pointers; `prefers-reduced-motion` respected; Latin and Cyrillic text must wrap without overflow down to a 390px phone.
