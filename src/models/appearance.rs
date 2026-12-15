@@ -32,7 +32,7 @@ pub const ACCENTS: [&str; 6] = ["emerald", "sky", "violet", "rose", "amber", "zi
 pub const RADII: [(&str, &str); 4] = [
     ("none", "0rem"),
     ("small", "0.375rem"),
-    ("medium", "0.625rem"),
+    ("medium", "0.5rem"),
     ("large", "1rem"),
 ];
 pub const FONTS: [(&str, &str); 4] = [

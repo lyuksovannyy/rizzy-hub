@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
+import { Tabs as BaseTabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/base/tabs';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 
@@ -40,83 +41,61 @@ export function useTab<K extends string>(keys: readonly K[], fallback: K): [K, (
     return [tab, change];
 }
 
-/** A row of tabs; arrow keys move between them, as the ARIA tabs pattern expects. */
+/** Tabs and their panels; arrow keys move between tabs, as the ARIA tabs pattern expects. */
 export default function Tabs<K extends string>({
     label,
     tabs,
     value,
     onChange,
+    children,
 }: {
     label: string;
     tabs: TabItem<K>[];
     value: K;
     onChange: (key: K) => void;
+    children: ReactNode;
 }) {
-    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-        const index = tabs.findIndex((tab) => tab.key === value);
-        const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-        if (step === 0) return;
-        event.preventDefault();
-        const next = tabs[(index + step + tabs.length) % tabs.length];
-        onChange(next.key);
-        event.currentTarget.querySelector<HTMLElement>(`[data-tab="${next.key}"]`)?.focus();
-    };
-
     return (
-        <div
-            role="tablist"
-            aria-label={label}
-            onKeyDown={onKeyDown}
-            ref={(row) =>
-                row?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-            }
-            className="flex gap-1 overflow-x-auto border-b border-line max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)]"
-        >
-            {tabs.map((tab) => {
-                const active = tab.key === value;
-                return (
-                    <button
-                        key={tab.key}
-                        type="button"
-                        role="tab"
-                        data-tab={tab.key}
-                        id={`tab-${tab.key}`}
-                        aria-selected={active}
-                        aria-controls={`panel-${tab.key}`}
-                        tabIndex={active ? 0 : -1}
-                        onClick={() => onChange(tab.key)}
-                        className={`-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm focus-visible:outline-offset-[-2px] transition-colors duration-[var(--motion-fast)] ${
-                            active
-                                ? 'border-accent-ink font-medium text-fg'
-                                : 'border-transparent text-fg-muted hover:text-fg'
-                        }`}
-                    >
+        <BaseTabs value={value} onValueChange={(key) => onChange(key as K)}>
+            <TabsList
+                aria-label={label}
+                ref={(row) =>
+                    row
+                        ?.querySelector('[aria-selected="true"]')
+                        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+                }
+            >
+                {tabs.map((tab) => (
+                    <TabsTrigger key={tab.key} value={tab.key}>
                         {tab.icon && <Icon name={tab.icon} size={14} />}
                         {tab.label}
                         {tab.count !== undefined && tab.count > 0 && (
-                            <span className="rounded-full bg-surface-2 px-1.5 text-xs text-fg-muted tabular-nums">
+                            <span className="rounded-full bg-surface-2 px-1.5 text-xs/5 font-medium text-fg-muted tabular-nums">
                                 {tab.count}
                             </span>
                         )}
-                    </button>
-                );
-            })}
-        </div>
+                    </TabsTrigger>
+                ))}
+            </TabsList>
+            {children}
+        </BaseTabs>
     );
 }
 
-/** The panel of the open tab. Switching tabs is frequent, so the new panel only fades in. */
-export function TabPanel({ tab, hidden, children }: { tab: string; hidden?: boolean; children: ReactNode }) {
+/** The panel of one tab. Switching tabs is frequent, so the new panel only fades in. */
+export function TabPanel({
+    tab,
+    keepMounted,
+    children,
+}: {
+    tab: string;
+    /** Keeps the panel (and any unsaved edits in it) while another tab is open. */
+    keepMounted?: boolean;
+    children: ReactNode;
+}) {
     return (
-        <div
-            key={tab}
-            role="tabpanel"
-            id={`panel-${tab}`}
-            aria-labelledby={`tab-${tab}`}
-            hidden={hidden}
-            className="animate-fade space-y-6"
-        >
+        <TabsContent value={tab} keepMounted={keepMounted} className="animate-fade space-y-6">
             {children}
-        </div>
+        </TabsContent>
     );
 }

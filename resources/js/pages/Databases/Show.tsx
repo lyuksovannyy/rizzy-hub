@@ -11,6 +11,7 @@ import AppLayout from '@/layouts/AppLayout';
 import type { Database, DumpBackup, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
 import ConfirmForm from '@/components/ConfirmForm';
+import { Checkbox } from '@/components/ui/base/checkbox';
 import { formatTime } from '@/lib/time';
 
 const dumpTool: Record<string, string> = {
@@ -270,11 +271,11 @@ export default function DatabaseShow({
                                     Removes the container. The data volume stays unless you tick the box below.
                                 </p>
                                 <label className="flex items-center gap-2 text-sm">
-                                    <input type="checkbox" name="volume" value="1" /> Also delete its data volume
+                                    <Checkbox name="volume" value="1" /> Also delete its data volume
                                 </label>
                                 <label className="flex items-center gap-2 text-sm">
-                                    <input type="checkbox" name="forget" value="1" /> Only remove it from the hub, touch
-                                    nothing on the machine
+                                    <Checkbox name="forget" value="1" /> Only remove it from the hub, touch nothing on
+                                    the machine
                                 </label>
                             </>
                         )}

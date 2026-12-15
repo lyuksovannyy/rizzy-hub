@@ -8,6 +8,7 @@ import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
+import { Checkbox } from '@/components/ui/base/checkbox';
 
 const dot: Record<string, string> = { ok: 'bg-success', failed: 'bg-danger' };
 
@@ -149,7 +150,7 @@ export default function S3Index({
                                     error={errors.secret_key}
                                 />
                                 <label className="flex items-center gap-2 text-sm text-fg-muted">
-                                    <input type="checkbox" name="path_style" value="1" defaultChecked />
+                                    <Checkbox name="path_style" value="1" defaultChecked />
                                     Path-style URLs (leave on for self-hosted S3)
                                 </label>
                                 <button className="btn w-full" disabled={processing}>

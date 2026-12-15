@@ -5,6 +5,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
+import { Checkbox } from '@/components/ui/base/checkbox';
 
 interface DnsServer {
     proxy: {
@@ -112,8 +113,8 @@ function DnsServerForm({ entry: { proxy, server } }: { entry: DnsServer }) {
                         </span>
                     </div>
                     <label className="flex items-center gap-2 text-sm">
-                        <input type="checkbox" name="dns" value="1" defaultChecked={proxy.dns} /> Run a DNS server here
-                        (CoreDNS) that answers every local name and forwards the rest
+                        <Checkbox name="dns" value="1" defaultChecked={proxy.dns} /> Run a DNS server here (CoreDNS)
+                        that answers every local name and forwards the rest
                     </label>
                     <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
                         <Field

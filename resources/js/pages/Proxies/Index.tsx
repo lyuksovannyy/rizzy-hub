@@ -10,6 +10,7 @@ import AppLayout from '@/layouts/AppLayout';
 import { reachFor, reachLabel, type Reach } from '@/lib/reach';
 import { confirm } from '@/lib/confirm';
 import Time from '@/components/ui/Time';
+import { Checkbox } from '@/components/ui/base/checkbox';
 
 interface Proxy {
     uuid: string;
@@ -353,7 +354,7 @@ function OutsideRoute({ proxy }: { proxy: Proxy }) {
                         />
                     ) : (
                         <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                            <input type="checkbox" name="target_https" value="1" /> Target speaks HTTPS (not verified)
+                            <Checkbox name="target_https" value="1" /> Target speaks HTTPS (not verified)
                         </label>
                     )}
                     <div className={raw ? 'sm:col-span-5' : 'sm:col-span-4'}>

@@ -17,6 +17,7 @@
         "check:fix": "vp check --fix"
     },
     "dependencies": {
+        "@base-ui/react": "^1.9.0",
         "@inertiajs/react": "^3.8.0",
         "@inertiajs/vite": "^3.8.0",
         "@tailwindcss/vite": "^4.3.3",
@@ -25,10 +26,13 @@
         "@vitejs/plugin-react": "^6.1.1",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/xterm": "^6.0.0",
+        "class-variance-authority": "^0.7.1",
+        "clsx": "^2.1.1",
         "monaco-editor": "0.58.0",
         "react": "^19.3.0",
         "react-dom": "^19.3.0",
         "runeicons-react": "0.1.1",
+        "tailwind-merge": "^3.7.3",
         "tailwindcss": "^4.3.3",
         "typescript": "^5.9.3",
         "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"

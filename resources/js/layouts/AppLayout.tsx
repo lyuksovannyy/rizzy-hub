@@ -63,7 +63,7 @@ export default function AppLayout({
             <ConfirmHost />
 
             <aside
-                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-slow)] ease-[var(--ease-drawer)] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
+                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-popover backdrop-blur-2xl transition-transform lg:bg-surface lg:backdrop-blur-none duration-[var(--motion-slow)] ease-[var(--ease-drawer)] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
             >
                 <div className="flex items-center gap-1 pr-2">
                     <Link href="/" className="min-w-0 flex-1 px-5 py-4 text-lg font-semibold tracking-tight">
@@ -205,8 +205,8 @@ function NavLink({
         <Link
             href={href}
             aria-current={active ? 'page' : undefined}
-            className={`flex items-center gap-3 rounded-lg px-3 py-2 transition-colors duration-[var(--motion-fast)] ${
-                active ? 'bg-surface-2 font-medium text-fg' : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
+            className={`flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm/6 transition-colors duration-[var(--motion-fast)] ${
+                active ? 'bg-surface-2 font-semibold text-fg' : 'text-fg-muted hover:bg-surface hover:text-fg'
             }`}
         >
             {icon}

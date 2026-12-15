@@ -9,6 +9,7 @@ import Reason from '@/components/ui/Reason';
 import AppLayout from '@/layouts/AppLayout';
 import type { ProjectService, Server } from '@/types';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
+import { Checkbox } from '@/components/ui/base/checkbox';
 
 interface Instance {
     main: boolean;
@@ -79,11 +80,7 @@ function Harnesses({ harnesses }: { harnesses: Harness[] }) {
             <div className="flex flex-wrap gap-x-5 gap-y-2">
                 {harnesses.map((harness) => (
                     <label key={harness.key} className="flex items-center gap-2">
-                        <input
-                            type="checkbox"
-                            checked={chosen.includes(harness.key)}
-                            onChange={() => toggle(harness.key)}
-                        />
+                        <Checkbox checked={chosen.includes(harness.key)} onCheckedChange={() => toggle(harness.key)} />
                         {harness.name}
                     </label>
                 ))}

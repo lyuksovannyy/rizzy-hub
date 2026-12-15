@@ -1,20 +1,12 @@
 import type { CSSProperties, ReactNode } from 'react';
 
+import { Badge as BaseBadge } from '@/components/ui/base/badge';
+import { cn } from '@/lib/utils';
+
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
 
-const tones: Record<Tone, string> = {
-    neutral: 'border-line-strong text-fg-muted',
-    accent: 'border-accent-ink/40 bg-accent/10 text-accent-ink',
-    success: 'border-success/40 bg-success/10 text-success',
-    warning: 'border-warning/40 bg-warning/10 text-warning',
-    danger: 'border-danger/40 bg-danger/10 text-danger',
-    info: 'border-info/40 bg-info/10 text-info',
-};
-
-const base = 'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap';
-
 export default function Badge({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) {
-    return <span className={`${base} ${tones[tone]}`}>{children}</span>;
+    return <BaseBadge tone={tone}>{children}</BaseBadge>;
 }
 
 /**
@@ -35,7 +27,11 @@ export function TagBadge({ name, onClick, active }: { name: string; onClick?: ()
         '--tag': `hsl(${hue(name)} 65% 55%)`,
         '--tag-ink': `hsl(${hue(name)} 70% var(--tag-ink-l))`,
     } as CSSProperties;
-    const classes = `${base} border-[color-mix(in_oklab,var(--tag)_40%,transparent)] bg-[color-mix(in_oklab,var(--tag)_14%,transparent)] text-[var(--tag-ink)] ${active ? 'ring-1 ring-[var(--tag)]' : ''}`;
+    const classes = cn(
+        'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs/5 font-medium whitespace-nowrap ring-1 ring-inset',
+        'bg-[color-mix(in_oklab,var(--tag)_14%,transparent)] text-[var(--tag-ink)] ring-[color-mix(in_oklab,var(--tag)_30%,transparent)]',
+        active && 'ring-[var(--tag)]',
+    );
 
     return onClick ? (
         <button type="button" onClick={onClick} className={classes} style={style}>

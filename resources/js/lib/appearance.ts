@@ -10,7 +10,7 @@ export const iconStyles = ['normal', 'duotone', 'fill', 'pixelated'] as const;
 const radiusValues: Record<SharedAppearance['radius'], string> = {
     none: '0rem',
     small: '0.375rem',
-    medium: '0.625rem',
+    medium: '0.5rem',
     large: '1rem',
 };
 export const fontStacks: Record<string, string> = {
