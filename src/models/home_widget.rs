@@ -37,10 +37,7 @@ pub struct HomeWidget {
 
 impl HomeWidget {
     pub fn defaults() -> Vec<Self> {
-        vec![
-            Self::at("search", 4, 1, 16, 3),
-            Self::at("bookmarks", 2, 5, 20, 18),
-        ]
+        vec![Self::at("search", 4, 1, 16, 3), Self::at("bookmarks", 2, 5, 20, 18)]
     }
 
     fn at(kind: &str, column: u8, row: u8, columns: u8, rows: u8) -> Self {

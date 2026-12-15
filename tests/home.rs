@@ -42,7 +42,11 @@ async fn widgets_snap_to_the_grid_and_stay_on_the_page(app: Application) -> lara
         .assert_redirect();
 
     let user = User::query().first().await?.expect("user");
-    let rects: Vec<_> = user.widgets().into_iter().map(|w| (w.kind, w.x, w.y, w.w, w.h)).collect();
+    let rects: Vec<_> = user
+        .widgets()
+        .into_iter()
+        .map(|w| (w.kind, w.x, w.y, w.w, w.h))
+        .collect();
     assert_eq!(
         rects,
         [
