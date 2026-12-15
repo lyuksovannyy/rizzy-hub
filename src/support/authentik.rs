@@ -267,10 +267,12 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
             .filter(Service::authentik_id.eq(service.id))
             .get()
             .await?;
-        for client in &clients {
+        let behind = behind(service).await?;
+        for client in clients.iter().filter(|c| !behind.iter().any(|b| b.id == c.id)) {
             report.push(outcome(client.name.as_str(), sync_client(hub, client, service).await));
         }
-        for client in behind(service).await? {
+        // Their own deploy syncs them once they point at the new address.
+        for client in behind {
             crate::support::deploys::start(&client, crate::support::deploys::Action::Deploy, hub.clone()).await?;
             report.push(format!(
                 "▸ Redeploying {} to sign in at Authentik's new address",
@@ -581,6 +583,10 @@ entries:
       name: {slug}
     attrs:
 {FLOWS}      client_type: confidential
+      # Authentik 2026.x refuses every grant type a provider doesn't list.
+      grant_types:
+        - authorization_code
+        - refresh_token
       client_id: {client_id}
       client_secret: {client_secret}
       redirect_uris:
@@ -730,6 +736,7 @@ mod tests {
         assert!(blueprint.contains("name: \"Grafana\\\"\\n  - model: authentik_core.user\""));
         assert!(blueprint.contains("url: \"https://grafana.example.com/login/generic_oauth\""));
         assert!(blueprint.contains("scope-openid]]\n        - !Find"));
+        assert!(blueprint.contains("grant_types:\n        - authorization_code\n        - refresh_token\n"));
     }
 
     #[test]
