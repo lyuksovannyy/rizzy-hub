@@ -32,6 +32,10 @@ pub async fn store(
     let Some(app) = catalog::find(&key) else {
         laravel::abort!(404);
     };
+    // Its admin account is asked for there; without one nobody could sign in.
+    if app.key == "authentik" {
+        return Ok(Redirect::to("/sso"));
+    }
     let service = install(&hub, app, &form, &[]).await?;
 
     Ok(redirect!(super::services::show, &service))

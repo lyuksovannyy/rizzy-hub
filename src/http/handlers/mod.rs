@@ -71,6 +71,7 @@ pub mod services;
 pub mod sessions;
 pub mod settings;
 pub mod sso;
+pub mod sso_admins;
 pub mod terminal_sockets;
 pub mod totp;
 pub mod unlocks;

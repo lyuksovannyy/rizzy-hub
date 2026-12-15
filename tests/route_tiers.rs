@@ -35,6 +35,7 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/projects/1/services",
     "/apps/grafana/installs",
     "/sso",
+    "/sso/1/admin",
     "/services/1/deployments",
     "/services/1/stops",
     "/services/1/backups",

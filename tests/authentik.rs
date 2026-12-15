@@ -36,9 +36,23 @@ async fn server(name: &str, wg_address: &str) -> laravel::Result<Server> {
 }
 
 async fn install(app: &Application, session: &TestResponse, key: &str, server: &Server) -> Service {
-    app.post(format!("/apps/{key}/installs"))
+    let mut form = vec![("server", server.uuid.to_string())];
+    // Authentik is only installed from the SSO page, with its admin account.
+    let path = if key == "authentik" {
+        form.extend([
+            ("name", "Egor".to_owned()),
+            ("username", "egor".to_owned()),
+            ("email", "egor@example.test".to_owned()),
+            ("password", "long enough one".to_owned()),
+            ("password_confirmation", "long enough one".to_owned()),
+        ]);
+        "/sso".to_owned()
+    } else {
+        format!("/apps/{key}/installs")
+    };
+    app.post(path)
         .with_cookies_from(session)
-        .form([("server", server.uuid.to_string())])
+        .form(form)
         .await
         .assert_redirect();
 

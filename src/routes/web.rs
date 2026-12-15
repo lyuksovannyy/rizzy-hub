@@ -14,7 +14,7 @@ use crate::http::handlers::{
     server_checks, server_gateways, server_restores, server_setups, server_wireguards, servers,
     service_backup_schedules, service_backups, service_database_drafts, service_databases, service_deployments,
     service_domain_guards, service_domains, service_git_sources, service_sign_ins, service_stops, services, sessions,
-    settings, sso, totp, unlocks, zones,
+    settings, sso, sso_admins, totp, unlocks, zones,
 };
 use crate::http::handlers::{server_terminals, terminal_sockets};
 use crate::http::middleware::require_unlock;
@@ -77,6 +77,7 @@ fn full_access(route: &mut Router) {
 
     route.get("/sso", sso::show);
     route.post("/sso", sso::store);
+    route.post("/sso/{service}/admin", sso_admins::store);
     route.get("/apps/{app}", apps::show);
     route.post("/apps/{app}/installs", app_installs::store);
 
