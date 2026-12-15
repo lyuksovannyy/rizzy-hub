@@ -256,6 +256,7 @@ export function SearchWidget({
     // An image dropped on the field: it switches to image search and is sent only when the search runs.
     const [picture, setPicture] = useState<File | null>(null);
     const [dragging, setDragging] = useState(false);
+    const picker = useRef<HTMLInputElement>(null);
     const imageEngineName = imageEngine ?? 'google';
     const uploads = imageUploads[imageEngineName] !== undefined;
     const thumbnail = useMemo(() => (picture ? URL.createObjectURL(picture) : null), [picture]);
@@ -431,19 +432,42 @@ export function SearchWidget({
                         type="button"
                         aria-pressed={images}
                         aria-label="Search images"
-                        title={images ? 'Searching images. Click for the web.' : 'Search images instead'}
+                        title={
+                            images
+                                ? 'Searching images. Click for the web.'
+                                : 'Search images: pick a picture, or cancel to search images by text'
+                        }
                         // Keeps focus in the field, so the toggle doesn't close the results.
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
+                            // On: image search, with the picker open. Cancelling it leaves image search by text.
                             setImages(!images);
                             setPicture(null);
                             setActive(0);
+                            if (!images) {
+                                picker.current?.click();
+                            }
                         }}
                         className="tap size-7 shrink-0 justify-center rounded-lg text-fg-muted hover:bg-hover hover:text-fg aria-pressed:bg-surface-2 aria-pressed:text-fg"
                     >
                         <Icon name="image" size={16} />
                     </button>
                 )}
+                <input
+                    ref={picker}
+                    type="file"
+                    hidden
+                    accept="image/*"
+                    onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        if (file?.type.startsWith('image/')) {
+                            setPicture(file);
+                            setImages(true);
+                            event.currentTarget.form?.querySelector<HTMLInputElement>('[data-home-search]')?.focus();
+                        }
+                    }}
+                />
             </label>
             {(dragging || picture) && (
                 <div
