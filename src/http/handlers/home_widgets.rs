@@ -12,13 +12,14 @@ pub struct Layout {
     pub widgets: Vec<HomeWidget>,
 }
 
+/// Keeps the first of any duplicate kind and drops widgets that would land on top of an earlier one.
 pub async fn update(
     Authenticated(mut user): Authenticated<User>,
     Valid(form): Valid<Layout>,
 ) -> laravel::Result<Redirect> {
     let mut widgets: Vec<HomeWidget> = Vec::new();
-    for widget in form.widgets {
-        if !widgets.iter().any(|w| w.kind == widget.kind) {
+    for widget in form.widgets.into_iter().map(HomeWidget::snapped) {
+        if !widgets.iter().any(|w| w.kind == widget.kind || w.overlaps(&widget)) {
             widgets.push(widget);
         }
     }

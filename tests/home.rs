@@ -18,41 +18,82 @@ async fn signed_in(app: &Application) -> laravel::Result<TestResponse> {
 }
 
 #[laravel::test]
-async fn the_startpage_layout_is_kept_per_user_without_duplicates(app: Application) -> laravel::Result<()> {
+async fn a_new_startpage_shows_search_and_bookmarks(app: Application) -> laravel::Result<()> {
+    signed_in(&app).await?;
+
+    let user = User::query().first().await?.expect("user");
+    let kinds: Vec<_> = user.widgets().into_iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, ["search", "bookmarks"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn widgets_snap_to_the_grid_and_stay_on_the_page(app: Application) -> laravel::Result<()> {
     let session = signed_in(&app).await?;
 
     app.put("/home/widgets")
         .with_cookies_from(&session)
         .json(serde_json::json!({ "widgets": [
-            { "kind": "clock", "size": "small" },
-            { "kind": "notes", "size": "large" },
-            { "kind": "clock", "size": "large" },
+            { "kind": "clock", "x": 0.01, "y": 0.0, "w": 0.249, "h": 0.25 },
+            { "kind": "notes", "x": 0.9, "y": 0.9, "w": 0.5, "h": 0.5 },
         ]}))
         .await
         .assert_redirect();
 
     let user = User::query().first().await?.expect("user");
-    let kinds: Vec<_> = user.widgets().into_iter().map(|w| (w.kind, w.size)).collect();
+    let rects: Vec<_> = user.widgets().into_iter().map(|w| (w.kind, w.x, w.y, w.w, w.h)).collect();
     assert_eq!(
-        kinds,
-        [("clock".into(), "small".into()), ("notes".into(), "large".into())]
+        rects,
+        [
+            ("clock".into(), 0.0, 0.0, 0.25, 0.25),
+            ("notes".into(), 0.5, 0.5, 0.5, 0.5),
+        ]
     );
 
     Ok(())
 }
 
 #[laravel::test]
-async fn unknown_widgets_are_refused(app: Application) -> laravel::Result<()> {
+async fn duplicate_and_overlapping_widgets_are_dropped(app: Application) -> laravel::Result<()> {
     let session = signed_in(&app).await?;
 
     app.put("/home/widgets")
         .with_cookies_from(&session)
-        .json(serde_json::json!({ "widgets": [{ "kind": "iframe-anything", "size": "small" }] }))
+        .json(serde_json::json!({ "widgets": [
+            { "kind": "clock", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5 },
+            { "kind": "notes", "x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5 },
+            { "kind": "clock", "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5 },
+            { "kind": "servers", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5 },
+        ]}))
         .await
-        .assert_status(422);
+        .assert_redirect();
 
     let user = User::query().first().await?.expect("user");
-    assert_eq!(user.widgets().len(), 8, "still the default layout");
+    let kinds: Vec<_> = user.widgets().into_iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, ["clock", "servers"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn unknown_widgets_and_positions_off_the_page_are_refused(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+
+    for widget in [
+        serde_json::json!({ "kind": "iframe-anything", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5 }),
+        serde_json::json!({ "kind": "clock", "x": 1.5, "y": 0.0, "w": 0.5, "h": 0.5 }),
+        serde_json::json!({ "kind": "clock", "x": 0.0, "y": -0.1, "w": 0.5, "h": 0.5 }),
+    ] {
+        app.put("/home/widgets")
+            .with_cookies_from(&session)
+            .json(serde_json::json!({ "widgets": [widget] }))
+            .await
+            .assert_status(422);
+    }
+
+    let user = User::query().first().await?.expect("user");
+    assert_eq!(user.widgets().len(), 2, "still the default layout");
 
     Ok(())
 }
