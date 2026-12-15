@@ -31,7 +31,7 @@ export default function PageHeader({
                     href={back.href}
                     className="tap -ml-1 inline-flex max-w-full gap-1 px-1 text-sm text-fg-muted hover:text-fg"
                 >
-                    <span aria-hidden>←</span>
+                    <Icon name="back" size={14} className="self-center" />
                     <span className="truncate" title={back.label}>
                         {back.label}
                     </span>
@@ -44,7 +44,7 @@ export default function PageHeader({
                         {status}
                         <h1 className="min-w-0 text-xl font-semibold tracking-tight">{title}</h1>
                     </div>
-                    {description && <div className="text-sm text-fg-muted">{description}</div>}
+                    {description && <div className="max-w-prose text-sm text-fg-muted">{description}</div>}
                 </div>
                 {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
             </div>

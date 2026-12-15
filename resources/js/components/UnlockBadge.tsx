@@ -32,9 +32,10 @@ export default function UnlockBadge() {
     return (
         <div className="flex items-center gap-2">
             <span
-                className="rounded-full border border-warning/40 bg-warning/10 px-3 py-1 text-xs font-medium text-warning"
+                className="inline-flex items-center gap-1.5 rounded-full border border-privilege/50 bg-privilege/10 px-3 py-1 text-xs font-medium text-privilege-ink tabular"
                 title="Full access ends after an hour without activity"
             >
+                <Icon name="unlock" size={12} />
                 Unlocked · {remaining(unlockedUntil)} idle left
             </span>
             <Link href="/unlock" method="delete" as="button" className="btn-ghost">

@@ -9,6 +9,7 @@ const colors: Record<string, string> = {
     removing: 'bg-info animate-pulse',
     adopted: 'bg-success',
     stopped: 'bg-fg-subtle',
+    new: 'border border-fg-subtle',
     failed: 'bg-danger',
 };
 
@@ -40,7 +41,7 @@ const serverStates: Record<string, { label: string; tone: Tone }> = {
 
 /** A server's state in words and colour, so it never rests on a dot alone. */
 export function ServerStatus({ status }: { status: string }) {
-    const state = serverStates[status] ?? { label: status, tone: 'neutral' as Tone };
+    const state = serverStates[status] ?? { label: statusLabel(status), tone: 'neutral' as Tone };
 
     return <Badge tone={state.tone}>{state.label}</Badge>;
 }

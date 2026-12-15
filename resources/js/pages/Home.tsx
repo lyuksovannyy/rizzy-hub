@@ -312,7 +312,7 @@ export default function Home(props: Props) {
                         : undefined
                 }
             >
-                {ordered.map((widget, index) => {
+                {ordered.map((widget) => {
                     const meta = catalog[widget.kind];
                     const framed = meta.framed;
                     const shown = draft?.kind === widget.kind ? draft : widget;
@@ -322,22 +322,21 @@ export default function Home(props: Props) {
                         <section
                             key={widget.kind}
                             aria-label={meta.title}
-                            className={`flex min-w-0 animate-enter flex-col ${framed ? 'card gap-3' : 'justify-center rounded-xl'} ${
+                            className={`flex min-w-0 flex-col ${framed ? 'card gap-3' : 'justify-center rounded-xl'} ${
                                 grid ? 'absolute' : ''
                             } ${blocked ? 'ring-2 ring-danger' : customizing ? 'ring-1 ring-line-strong' : ''} ${
                                 draft?.kind === widget.kind ? 'z-10 shadow-lg' : ''
                             }`}
-                            style={{
-                                animationDelay: `${Math.min(index, 8) * 30}ms`,
-                                ...(grid
+                            style={
+                                grid
                                     ? {
                                           left: `calc(${(shown.x / COLUMNS) * 100}% + 0.5rem)`,
                                           top: `calc(${(shown.y / ROWS) * 100}% + 0.5rem)`,
                                           width: `calc(${(shown.w / COLUMNS) * 100}% - 1rem)`,
                                           height: `calc(${(shown.h / ROWS) * 100}% - 1rem)`,
                                       }
-                                    : {}),
-                            }}
+                                    : {}
+                            }
                         >
                             {(framed || customizing) && (
                                 // Unframed widgets (search) keep their look while editing; their controls float above them.
@@ -360,8 +359,8 @@ export default function Home(props: Props) {
                                             <Icon name="grip" size={14} />
                                         </button>
                                     )}
-                                    <h2 className="label mb-0 flex min-w-0 items-center gap-1.5 truncate">
-                                        <Icon name={meta.icon} size={14} />
+                                    <h2 className="flex min-w-0 items-center gap-2 truncate text-sm font-medium">
+                                        <Icon name={meta.icon} size={14} className="text-fg-muted" />
                                         {meta.title}
                                     </h2>
                                     {customizing && layout.length > 1 && (

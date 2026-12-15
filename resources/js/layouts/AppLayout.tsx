@@ -55,7 +55,7 @@ export default function AppLayout({
     }, [navOpen]);
 
     return (
-        <div className={`min-h-screen lg:flex ${unlockedUntil ? 'border-t-2 border-warning' : ''}`}>
+        <div className={`min-h-screen lg:flex ${unlockedUntil ? 'border-t-[3px] border-privilege' : ''}`}>
             <a href="#main" className="skip-link">
                 Skip to content
             </a>
@@ -63,7 +63,7 @@ export default function AppLayout({
             <ConfirmHost />
 
             <aside
-                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-base)] ease-[var(--ease-out-soft)] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
+                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-[var(--motion-slow)] ease-[var(--ease-drawer)] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
             >
                 <div className="flex items-center gap-1 pr-2">
                     <Link href="/" className="min-w-0 flex-1 px-5 py-4 text-lg font-semibold tracking-tight">
@@ -73,7 +73,7 @@ export default function AppLayout({
                         type="button"
                         aria-label="Close navigation"
                         onClick={() => setNavOpen(false)}
-                        className="rounded-md p-2.5 text-fg-muted hover:bg-surface-2 hover:text-fg lg:hidden"
+                        className="tap justify-center rounded-md p-2.5 text-fg-muted hover:bg-surface-2 hover:text-fg lg:hidden"
                     >
                         <Icon name="close" />
                     </button>
@@ -167,7 +167,7 @@ export default function AppLayout({
                         type="button"
                         aria-label="Open navigation"
                         onClick={() => setNavOpen(true)}
-                        className="rounded-md p-2.5 text-fg-muted hover:bg-surface-2 lg:hidden"
+                        className="tap justify-center rounded-md p-2.5 text-fg-muted hover:bg-surface-2 lg:hidden"
                     >
                         <Icon name="menu" />
                     </button>
@@ -178,7 +178,7 @@ export default function AppLayout({
                 <main
                     id="main"
                     tabIndex={-1}
-                    className={`mx-auto animate-enter space-y-6 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
+                    className={`mx-auto space-y-6 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
                 >
                     <Flash />
                     {children}

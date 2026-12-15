@@ -203,7 +203,7 @@ function ServiceCard({ service, delay }: { service: ServiceRow; delay: number })
     return (
         <Link
             href={`/services/${service.uuid}`}
-            className="card card-interactive flex min-h-36 animate-enter flex-col gap-3 p-5"
+            className="card card-interactive flex min-h-36 flex-col gap-3 p-5"
             style={{ animationDelay: `${delay}ms` } as CSSProperties}
         >
             <div className="flex items-start gap-2">
