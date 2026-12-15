@@ -106,3 +106,29 @@ async fn an_older_grafana_install_gets_loki_on_its_next_deploy(app: Application)
 
     Ok(())
 }
+
+/// Connecting Authentik hands an older Grafana the catalog's Compose file, Loki included, but
+/// no port for it.
+#[laravel::test]
+async fn an_older_grafana_with_lokis_compose_but_no_port_gets_one(app: Application) -> laravel::Result<()> {
+    let mut grafana = install_grafana(&app).await?;
+    let env: String = grafana
+        .env
+        .as_deref()
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("LOKI_PORT="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    update!(grafana { env: Some(env) }).await?;
+    assert_eq!(proxy_logs::sink().await?, None);
+
+    let report = proxy_logs::upgrade(&mut grafana).await?;
+
+    assert!(report.unwrap().contains("port 3100"));
+    assert_eq!(grafana.variables()["LOKI_PORT"], "3100");
+    assert!(grafana.variables().contains_key("ADMIN_PASSWORD"), "keeps its secrets");
+    assert!(proxy_logs::sink().await?.is_some());
+
+    Ok(())
+}

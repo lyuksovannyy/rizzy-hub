@@ -16,11 +16,14 @@ services:
             HUB_CA: ${HUB_CA}
             NODE_EXTRA_CA_CERTS: /data/hub-ca.pem
         working_dir: /workspace
+        # An install cut short (a stop, a backup) leaves npm's `.name-XXXXXXXX` staging folders
+        # behind, and every later install fails on them with ENOTEMPTY, so they go first.
         command:
             - sh
             - -c
             - >-
                 node -e "require('fs').writeFileSync('/data/hub-ca.pem', Buffer.from(process.env.HUB_CA, 'hex'))"
+                && rm -rf /data/npm/lib/node_modules/.[!.]*-* /data/npm/lib/node_modules/@*/.[!.]*-*
                 && npm install --global --no-fund --no-audit t3@${T3_VERSION} @anthropic-ai/claude-code @openai/codex
                 && exec t3 serve /workspace
         volumes:
