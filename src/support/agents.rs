@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 use crate::models::{AgentInstance, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::catalog::{self, App, Port};
 use crate::support::deploys::{self, Action};
-use crate::support::{certificates, proxies};
+use crate::support::{certificates, harnesses, proxies};
 
 pub const PROJECT: &str = "AI";
 
@@ -36,7 +36,7 @@ static PAIRING: Mutex<()> = Mutex::const_new(());
 const APP: App = App {
     key: "t3code",
     name: "T3 Code",
-    summary: "Coding agents (Claude Code, Codex) driven from the browser.",
+    summary: "Coding agents (Claude Code, Codex, Pi and more) driven from the browser.",
     first_login: "Sign in to Claude or ChatGPT inside T3 Code with your own account.",
     // Not in the catalog, so never looked up by image.
     image: "",
@@ -134,6 +134,8 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
         hub.t3_version,
         hex::encode(&authority.cert_pem)
     ));
+    let chosen = chosen_harnesses().await?;
+    env = catalog::with_variables(&env, &harnesses::variables(&chosen));
 
     let project = project().await?;
     let name = format!("T3 Code {}", server.name);
@@ -171,8 +173,18 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<()> {
     {
         return Ok(());
     }
-    if service.compose != APP.compose {
-        update!(service { compose: APP.compose }).await?;
+    let env = service.env.as_deref().cloned().unwrap_or_default();
+    let chosen = match service.variables().get(harnesses::VARIABLE) {
+        Some(value) => harnesses::parse(value),
+        None => harnesses::DEFAULT.to_vec(),
+    };
+    let current = catalog::with_variables(&env, &harnesses::variables(&chosen));
+    if service.compose != APP.compose || current != env {
+        update!(service {
+            compose: APP.compose,
+            env: Some(current),
+        })
+        .await?;
     }
     let Some(ip) = Server::machine(service.server_id)
         .await?
@@ -188,6 +200,34 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// Gives every instance the harnesses in `value` and redeploys it. Returns how many there are.
+pub async fn choose_harnesses(hub: &Hub, value: &str) -> laravel::Result<usize> {
+    let chosen = harnesses::parse(value).join(" ");
+    let instances = AgentInstance::query().get().await?;
+    for instance in &instances {
+        let mut service = Service::find_or_fail(instance.service_id).await?;
+        let env = service.env.as_deref().cloned().unwrap_or_default();
+        let env = catalog::with_variables(&env, &[(harnesses::VARIABLE, chosen.clone())].into());
+        update!(service { env: Some(env) }).await?;
+        deploys::start(&service, Action::Deploy, hub.clone()).await?;
+    }
+
+    Ok(instances.len())
+}
+
+/// The harnesses the main instance has, which a new instance starts with.
+pub async fn chosen_harnesses() -> laravel::Result<Vec<&'static str>> {
+    let Some(main) = AgentInstance::main_one().await? else {
+        return Ok(harnesses::DEFAULT.to_vec());
+    };
+    let service = Service::find_or_fail(main.service_id).await?;
+
+    Ok(match service.variables().get(harnesses::VARIABLE) {
+        Some(value) => harnesses::parse(value),
+        None => harnesses::DEFAULT.to_vec(),
+    })
 }
 
 fn bound_to(env: &str, ip: &str) -> String {

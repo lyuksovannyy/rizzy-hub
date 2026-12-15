@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod agent_harnesses;
 pub mod agent_instances;
 pub mod agent_mains;
 pub mod agent_pairings;

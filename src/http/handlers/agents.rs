@@ -2,7 +2,14 @@ use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
 use crate::models::{AgentInstance, Server, Service};
-use crate::support::agents;
+use crate::support::{agents, harnesses};
+
+#[derive(Serialize)]
+struct HarnessChoice {
+    key: &'static str,
+    name: &'static str,
+    chosen: bool,
+}
 
 #[derive(Serialize)]
 struct Row {
@@ -18,7 +25,7 @@ struct Instance {
     address: Option<String>,
 }
 
-/// Every server with its T3 Code: installed ones first, then the rest.
+/// Every server with its T3 Code, installed ones first, and the coding agents they carry.
 pub async fn index() -> laravel::Result<Page> {
     let mut rows = Vec::new();
     for server in Server::query().order_by(Server::name.asc()).get().await? {
@@ -37,5 +44,18 @@ pub async fn index() -> laravel::Result<Page> {
     }
     rows.sort_by_key(|row| row.instance.is_none());
 
-    Ok(inertia::render("Ai", props! { servers => rows }))
+    let chosen = agents::chosen_harnesses().await?;
+    let harnesses: Vec<HarnessChoice> = harnesses::ALL
+        .iter()
+        .map(|harness| HarnessChoice {
+            key: harness.key,
+            name: harness.name,
+            chosen: chosen.contains(&harness.key),
+        })
+        .collect();
+
+    Ok(inertia::render(
+        "Ai",
+        props! { servers => rows, harnesses => harnesses },
+    ))
 }

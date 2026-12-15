@@ -184,6 +184,50 @@ pub async fn link(client: &mut Service, authentik: &Service) -> Result<Client, S
     Ok(kind)
 }
 
+/// Points a linked app's sign-in at where its Authentik is now, before the app's deploy:
+/// Authentik's address changes when it gets a public domain.
+pub async fn keep_current(client: &mut Service) -> laravel::Result<Option<String>> {
+    let Some(authentik) = (match client.authentik_id {
+        Some(id) => Service::find(id).await?,
+        None => None,
+    }) else {
+        return Ok(None);
+    };
+    let vars = client.variables();
+    let (Some(url), Some(slug)) = (root_url(&authentik), vars.get("SSO_SLUG")) else {
+        return Ok(None);
+    };
+    if vars.get("SSO_URL") == Some(&url) {
+        return Ok(None);
+    }
+    let variables = std::collections::BTreeMap::from([
+        ("SSO_SIGNOUT_URL", format!("{url}application/o/{slug}/end-session/")),
+        ("SSO_URL", url.clone()),
+    ]);
+    let env = crate::support::catalog::with_variables(
+        client.env.as_deref().map(String::as_str).unwrap_or_default(),
+        &variables,
+    );
+    update!(client { env: Some(env) }).await?;
+
+    Ok(Some(format!("▸ Signs in through {url} now")))
+}
+
+/// Linked apps still pointing at an older Authentik address, which need a deploy to follow it.
+async fn behind(authentik: &Service) -> laravel::Result<Vec<Service>> {
+    let Some(url) = root_url(authentik) else {
+        return Ok(Vec::new());
+    };
+
+    Ok(Service::query()
+        .filter(Service::authentik_id.eq(authentik.id))
+        .get()
+        .await?
+        .into_iter()
+        .filter(|client| client.variables().get("SSO_URL") != Some(&url))
+        .collect())
+}
+
 /// Takes the sign-in variables out again; Grafana falls back to its own login on the next
 /// deploy.
 pub async fn unlink(client: &mut Service) -> laravel::Result<()> {
@@ -225,6 +269,13 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
             .await?;
         for client in &clients {
             report.push(outcome(client.name.as_str(), sync_client(hub, client, service).await));
+        }
+        for client in behind(service).await? {
+            crate::support::deploys::start(&client, crate::support::deploys::Action::Deploy, hub.clone()).await?;
+            report.push(format!(
+                "▸ Redeploying {} to sign in at Authentik's new address",
+                client.name
+            ));
         }
         let guarded = ServiceDomain::query()
             .filter(ServiceDomain::authentik_id.eq(service.id))
