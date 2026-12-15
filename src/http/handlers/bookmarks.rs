@@ -9,7 +9,8 @@ use crate::models::{Bookmark, User};
 pub struct NewBookmark {
     #[validate(required, max_length(255))]
     pub title: String,
-    #[validate(required, url, max_length(2000))]
+    /// A website, or a path in this hub such as /projects.
+    #[validate(required, max_length(2000), regex(r"^(https?://[^\s]+|/[^\s/][^\s]*|/)$"))]
     pub url: String,
     #[validate(max_length(60))]
     pub category: Option<String>,

@@ -2,19 +2,26 @@ use laravel::db;
 use serde::Serialize;
 
 /// Columns and rows of the startpage grid; widgets snap to these fractions.
-pub const COLUMNS: f64 = 24.0;
-pub const ROWS: f64 = 24.0;
+pub const COLUMNS: f64 = 48.0;
+pub const ROWS: f64 = 32.0;
 
 /// One tile on the startpage. Position and size are fractions of the page (0-1), snapped to the grid.
 #[laravel::input]
 #[derive(Clone, Debug, PartialEq, Serialize, db::Json)]
 pub struct HomeWidget {
+    /// Tells apart two widgets of the same kind; older layouts have none and use the kind.
+    #[validate(max_length(40), regex(r"^[A-Za-z0-9_-]+$"))]
+    pub id: Option<String>,
     #[validate(
         required,
         one_of(
             "search",
             "clock",
             "overview",
+            "projects",
+            "service_counts",
+            "deploys",
+            "status",
             "services",
             "deployments",
             "bookmarks",
@@ -33,20 +40,35 @@ pub struct HomeWidget {
     pub w: f64,
     #[validate(required, between(0.0, 1.0))]
     pub h: f64,
+    #[validate(one_of("card", "flat", "minimal"))]
+    pub style: Option<String>,
+    /// A locked widget keeps its place and size while customizing.
+    pub lock: Option<bool>,
+    /// What a search widget searches.
+    #[validate(one_of("both", "panel", "web"))]
+    pub scope: Option<String>,
+    /// Which bookmarks a bookmarks widget shows: links into this hub, other sites, or both.
+    #[validate(one_of("both", "panel", "sites"))]
+    pub source: Option<String>,
 }
 
 impl HomeWidget {
     pub fn defaults() -> Vec<Self> {
-        vec![Self::at("search", 4, 1, 16, 3), Self::at("bookmarks", 2, 5, 20, 18)]
+        vec![Self::at("search", 12, 1, 24, 3), Self::at("bookmarks", 12, 5, 24, 18)]
     }
 
     fn at(kind: &str, column: u8, row: u8, columns: u8, rows: u8) -> Self {
         Self {
+            id: Some(kind.into()),
             kind: kind.into(),
             x: f64::from(column) / COLUMNS,
             y: f64::from(row) / ROWS,
             w: f64::from(columns) / COLUMNS,
             h: f64::from(rows) / ROWS,
+            style: None,
+            lock: None,
+            scope: None,
+            source: None,
         }
     }
 
@@ -58,12 +80,17 @@ impl HomeWidget {
         let x = cells(self.x, COLUMNS).min(COLUMNS - w);
         let y = cells(self.y, ROWS).min(ROWS - h);
         Self {
-            kind: self.kind,
             x: x / COLUMNS,
             y: y / ROWS,
             w: w / COLUMNS,
             h: h / ROWS,
+            ..self
         }
+    }
+
+    /// The widget's own id, or its kind for layouts saved before widgets could repeat.
+    pub fn key(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.kind)
     }
 
     pub fn overlaps(&self, other: &Self) -> bool {

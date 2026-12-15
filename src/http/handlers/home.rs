@@ -3,10 +3,11 @@ use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Bookmark, Deployment, Panel, Project, Server, Service as HubService, User};
+use crate::models::{Bookmark, Database, Deployment, Panel, Project, Server, Service as HubService, User};
 use crate::support::unlock;
 
 /// The startpage: what a New Tab shows after login, before any unlock. Read-only by design.
@@ -74,12 +75,35 @@ pub async fn show(
 async fn overview() -> laravel::Result<serde_json::Value> {
     let services = HubService::query().get().await?;
     let count = |status: &str| services.iter().filter(|s| s.status == status).count();
+    let from_git = services.iter().filter(|s| s.repository.is_some()).count();
     Ok(json!({
         "projects": Project::query().count().await?,
         "services": services.len(),
+        "fromGit": from_git,
+        "databases": Database::query().count().await?,
         "running": count("running"),
         "failed": count("failed"),
+        "deploysPerDay": deploys_per_day().await?,
     }))
+}
+
+/// Deploys started on each of the last 14 days, oldest first; today is the last entry.
+async fn deploys_per_day() -> laravel::Result<Vec<u64>> {
+    const DAYS: i64 = 14;
+    let now = Timestamp::now();
+    let since = now - (DAYS * 24).hours();
+    let mut days = vec![0; DAYS as usize];
+    for deployment in Deployment::query()
+        .filter(Deployment::created_at.ge(since))
+        .get()
+        .await?
+    {
+        let age = (now.as_second() - deployment.created_at.as_second()) / 86_400;
+        if let Some(day) = (DAYS - 1).checked_sub(age).and_then(|i| days.get_mut(i as usize)) {
+            *day += 1;
+        }
+    }
+    Ok(days)
 }
 
 async fn recent_deployments() -> laravel::Result<Vec<serde_json::Value>> {
@@ -90,6 +114,8 @@ async fn recent_deployments() -> laravel::Result<Vec<serde_json::Value>> {
         .await?;
     let ids: Vec<u64> = deployments.iter().map(|d| d.service_id).collect();
     let services = HubService::query().filter(HubService::id.is_in(ids)).get().await?;
+    let project_ids: Vec<u64> = services.iter().map(|s| s.project_id).collect();
+    let projects = Project::query().filter(Project::id.is_in(project_ids)).get().await?;
     Ok(deployments
         .iter()
         .filter_map(|deployment| {
@@ -99,7 +125,7 @@ async fn recent_deployments() -> laravel::Result<Vec<serde_json::Value>> {
                 "action": deployment.action,
                 "status": deployment.status,
                 "created_at": deployment.created_at,
-                "service": { "uuid": service.uuid, "name": service.name },
+                "service": { "uuid": service.uuid, "name": service.name, "project": projects.iter().find(|p| p.id == service.project_id).map(|p| p.name.clone()) },
             }))
         })
         .collect())
