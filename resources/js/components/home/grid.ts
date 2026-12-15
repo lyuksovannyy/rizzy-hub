@@ -40,25 +40,40 @@ export function moved(start: Cells, dx: number, dy: number): Cells {
 
 export type Corner = 'nw' | 'ne' | 'sw' | 'se';
 
-/** Drags one corner by whole cells; the opposite corner stays put and the widget stays at least one cell. */
-export function resized(start: Cells, corner: Corner, dx: number, dy: number): Cells {
+/** The smallest and largest size, in cells, a widget can be pulled to. */
+export type Limits = { min: [number, number]; max: [number, number] };
+
+const anySize: Limits = { min: [1, 1], max: [COLUMNS, ROWS] };
+
+/** Drags one corner by whole cells; the opposite corner stays put and the size stays within its limits. */
+export function resized(start: Cells, corner: Corner, dx: number, dy: number, limits: Limits = anySize): Cells {
     let left = start.x;
     let right = start.x + start.w;
     let top = start.y;
     let bottom = start.y + start.h;
 
+    const [minW, minH] = limits.min;
+    const [maxW, maxH] = limits.max;
+
     if (corner === 'nw' || corner === 'sw') {
-        left = clamp(left + dx, 0, right - 1);
+        left = clamp(left + dx, Math.max(0, right - maxW), Math.max(0, right - minW));
     } else {
-        right = clamp(right + dx, left + 1, COLUMNS);
+        right = clamp(right + dx, Math.min(COLUMNS, left + minW), Math.min(COLUMNS, left + maxW));
     }
     if (corner === 'nw' || corner === 'ne') {
-        top = clamp(top + dy, 0, bottom - 1);
+        top = clamp(top + dy, Math.max(0, bottom - maxH), Math.max(0, bottom - minH));
     } else {
-        bottom = clamp(bottom + dy, top + 1, ROWS);
+        bottom = clamp(bottom + dy, Math.min(ROWS, top + minH), Math.min(ROWS, top + maxH));
     }
 
     return { x: left, y: top, w: right - left, h: bottom - top };
+}
+
+/** A widget of this size at (x, y), pulled back onto the page. */
+export function at(x: number, y: number, size: { w: number; h: number }): Cells {
+    const w = clamp(size.w, 1, COLUMNS);
+    const h = clamp(size.h, 1, ROWS);
+    return { x: clamp(x, 0, COLUMNS - w), y: clamp(y, 0, ROWS - h), w, h };
 }
 
 /** The first free spot for a widget, trying smaller sizes when the page is full. */

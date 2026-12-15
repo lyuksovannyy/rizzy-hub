@@ -166,7 +166,51 @@ async fn projects_and_deploys_reach_the_startpage_only_once_unlocked(app: Applic
         .assert_inertia()
         .equals("overview.projects", 1)
         .equals("overview.failed", 1)
+        .equals("overview.deploysPerDay.13", 1)
         .equals("deployments.0.service.name", "Blog");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+
+    app.put("/home/widgets")
+        .with_cookies_from(&session)
+        .json(serde_json::json!({ "widgets": [
+            { "id": "panel", "kind": "search", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "panel" },
+            { "id": "web", "kind": "search", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "web", "lock": true },
+            { "id": "web", "kind": "clock", "x": 0.0, "y": 0.5, "w": 0.25, "h": 0.25 },
+            { "id": "bar", "kind": "bookmarks", "x": 0.0, "y": 0.25, "w": 1.0, "h": 0.125, "style": "minimal", "source": "sites" },
+        ]}))
+        .await
+        .assert_redirect();
+
+    let user = User::query().first().await?.expect("user");
+    let widgets = user.widgets();
+    let summary: Vec<_> = widgets
+        .iter()
+        .map(|w| (w.key(), w.kind.as_str(), w.scope.as_deref(), w.style.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("panel", "search", Some("panel"), None),
+            ("web", "search", Some("web"), None),
+            ("bar", "bookmarks", None, Some("minimal")),
+        ]
+    );
+    assert_eq!(widgets[1].lock, Some(true));
+    assert_eq!(widgets[2].source.as_deref(), Some("sites"));
+
+    app.put("/home/widgets")
+        .with_cookies_from(&session)
+        .json(serde_json::json!({ "widgets": [
+            { "id": "a", "kind": "search", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "everything" },
+        ]}))
+        .await
+        .assert_status(422);
 
     Ok(())
 }

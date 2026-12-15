@@ -1,9 +1,17 @@
-import { Form, Link, router, usePage } from '@inertiajs/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, router, useForm, usePage } from '@inertiajs/react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 
-import StatusDot, { ServerStatus, statusLabel } from '@/components/StatusDot';
+import { ServerStatus, statusLabel } from '@/components/StatusDot';
+import Badge from '@/components/ui/Badge';
+import type { Tone } from '@/components/ui/Badge';
+import Button from '@/components/ui/Button';
+import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
+import type { IconName } from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
+import { confirm } from '@/lib/confirm';
+import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
 
 export interface Bookmark {
@@ -38,6 +46,25 @@ export interface ServerRow {
     status: string;
 }
 
+export interface Overview {
+    projects: number;
+    services: number;
+    fromGit: number;
+    databases: number;
+    running: number;
+    failed: number;
+    /** Deploys on each of the last 14 days, oldest first. */
+    deploysPerDay: number[];
+}
+
+export interface RecentDeployment {
+    id: number;
+    action: string;
+    status: string;
+    created_at: string;
+    service: { uuid: string; name: string; project: string | null };
+}
+
 const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 
 function uptime(seconds: number): string {
@@ -54,30 +81,876 @@ function groupBy<T>(items: T[], key: (item: T) => string): [string, T[]][] {
     return [...groups.entries()];
 }
 
-export function SearchWidget({ searchUrl }: { searchUrl: string }) {
-    function search(event: React.FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        const value = new FormData(event.currentTarget).get('q');
-        const query = typeof value === 'string' ? value.trim() : '';
-        if (query) {
-            window.location.href = searchUrl.replace('{query}', encodeURIComponent(query));
+/** A widget's title row, the same in every card. */
+export function WidgetHeading({ title, children }: { title: string; children?: ReactNode }) {
+    return (
+        <div className="flex min-h-8 shrink-0 items-center justify-between gap-2">
+            <h2 className="truncate text-[15px] font-semibold">{title}</h2>
+            {children && <div className="flex shrink-0 items-center gap-0.5">{children}</div>}
+        </div>
+    );
+}
+
+/** The small caps label stat cards and groups use. */
+function Caption({ children, className }: { children: ReactNode; className?: string }) {
+    return (
+        <div className={cn('text-xs font-medium tracking-wider text-fg-muted uppercase', className)}>{children}</div>
+    );
+}
+
+/** Quiet icon buttons that show when the card is hovered or focused, as in the design. */
+function HoverButton({ label, icon, onClick }: { label: string; icon: IconName; onClick: () => void }) {
+    return (
+        <button
+            type="button"
+            aria-label={label}
+            title={label}
+            onClick={onClick}
+            className="tap size-7.5 justify-center rounded-lg text-fg-muted opacity-0 group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 pointer-coarse:opacity-100"
+        >
+            <Icon name={icon} size={16} />
+        </button>
+    );
+}
+
+// ---------------------------------------------------------------- Search
+
+type PanelHit = { title: string; sub: string; href: string; icon: IconName; external: boolean };
+
+const pages: { title: string; href: string; icon: IconName }[] = [
+    { title: 'Home', href: '/', icon: 'home' },
+    { title: 'Projects', href: '/projects', icon: 'projects' },
+    { title: 'Containers', href: '/containers', icon: 'containers' },
+    { title: 'Servers', href: '/servers', icon: 'servers' },
+    { title: 'Proxy', href: '/proxies', icon: 'proxy' },
+    { title: 'Domains', href: '/domains', icon: 'domains' },
+    { title: 'Local DNS', href: '/local-dns', icon: 'localDns' },
+    { title: 'Backups', href: '/backups', icon: 'backups' },
+    { title: 'S3 storage', href: '/s3', icon: 's3' },
+    { title: 'Git', href: '/git', icon: 'git' },
+    { title: 'AI', href: '/ai', icon: 'ai' },
+    { title: 'SSO', href: '/sso', icon: 'sso' },
+    { title: 'Settings', href: '/settings', icon: 'settings' },
+    { title: 'Appearance', href: '/appearance', icon: 'grid' },
+];
+
+/** The hub page a path belongs to, for its icon. */
+function pageFor(path: string) {
+    return pages.find((page) => page.href !== '/' && path.startsWith(page.href));
+}
+
+const questionWords = /^(how|what|why|when|where|who|which|can|is|are|does|do)\b/i;
+
+export type SearchScope = 'both' | 'panel' | 'web';
+
+/**
+ * Searches this hub's pages, bookmarks and services, the web, or both. With both, a question
+ * or a query nothing here matches goes to the web first.
+ */
+export function SearchWidget({
+    searchUrl,
+    scope,
+    bookmarks,
+    services,
+    autoFocus,
+    preview,
+}: {
+    searchUrl: string;
+    scope: SearchScope;
+    bookmarks: Bookmark[];
+    services: Service[];
+    autoFocus: boolean;
+    /** While customizing, the field is a picture of itself. */
+    preview: boolean;
+}) {
+    const { apps } = usePage<SharedProps>().props;
+    const [query, setQuery] = useState('');
+    const [active, setActive] = useState(0);
+    const [open, setOpen] = useState(false);
+    const list = useId();
+
+    const index = useMemo<PanelHit[]>(
+        () => [
+            ...pages.map((page) => ({ ...page, sub: 'Page', external: false })),
+            ...apps.map((app) => ({
+                title: app.name,
+                sub: 'App',
+                href: `/apps/${app.key}`,
+                icon: 'apps' as IconName,
+                external: false,
+            })),
+            ...services.map((service) => ({
+                title: service.name,
+                sub: `Service · ${service.group}`,
+                href: service.url,
+                icon: 'containers' as IconName,
+                external: true,
+            })),
+            ...bookmarks.map((bookmark) => ({
+                title: bookmark.title,
+                sub: `Bookmark · ${shortUrl(bookmark.url)}`,
+                href: bookmark.url,
+                icon: 'bookmark' as IconName,
+                external: !bookmark.url.startsWith('/'),
+            })),
+        ],
+        [apps, services, bookmarks],
+    );
+
+    const text = query.trim();
+    const matches =
+        scope === 'web' || !text
+            ? []
+            : index.filter((hit) => hit.title.toLowerCase().includes(text.toLowerCase())).slice(0, 5);
+    const webFirst =
+        scope === 'web' ||
+        (scope === 'both' &&
+            (matches.length === 0 || text.endsWith('?') || questionWords.test(text) || text.split(/\s+/).length >= 4));
+    const webRow = scope === 'panel' || !text ? [] : [{ web: true as const }];
+    const rows: ({ web: true } | PanelHit)[] = webFirst ? [...webRow, ...matches] : [...matches, ...webRow];
+    const showList = open && text !== '' && scope !== 'web';
+    const mode = scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : !text ? 'Auto' : webFirst ? 'Web' : 'Panel';
+
+    const go = (row: { web: true } | PanelHit | undefined) => {
+        if (!row) {
+            return;
         }
-    }
+        if ('web' in row) {
+            window.location.href = searchUrl.replace('{query}', encodeURIComponent(text));
+        } else if (row.external) {
+            window.location.href = row.href;
+        } else {
+            router.visit(row.href);
+        }
+    };
+
+    const placeholder =
+        scope === 'web'
+            ? 'Search the web'
+            : scope === 'panel'
+              ? 'Search pages, services and bookmarks'
+              : 'Search the panel, or ask the web';
 
     return (
-        <form onSubmit={search} className="relative">
-            <Icon name="search" size={18} className="absolute top-1/2 left-4 -translate-y-1/2 text-fg-subtle" />
-            <input
-                name="q"
-                aria-label="Search the web"
-                className="input py-3 pl-11 text-base"
-                placeholder="Search the web…"
-                autoFocus
-                autoComplete="off"
-            />
+        <form
+            role="search"
+            className="relative h-full"
+            onSubmit={(event) => {
+                event.preventDefault();
+                go(rows[Math.min(active, rows.length - 1)]);
+            }}
+        >
+            <label className="flex h-full min-h-12 items-center gap-3 rounded-2xl border border-line-strong bg-surface pr-3.5 pl-4 shadow-raised">
+                <Icon name="search" size={18} className="shrink-0 text-fg-muted" />
+                <input
+                    name="q"
+                    data-home-search
+                    role="combobox"
+                    aria-label={placeholder}
+                    aria-expanded={showList}
+                    aria-controls={list}
+                    aria-activedescendant={showList && rows.length > 0 ? `${list}-${active}` : undefined}
+                    className="min-w-0 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-fg-muted"
+                    placeholder={placeholder}
+                    autoFocus={autoFocus && !preview}
+                    disabled={preview}
+                    autoComplete="off"
+                    value={query}
+                    onChange={(event) => {
+                        setQuery(event.target.value);
+                        setActive(0);
+                        setOpen(true);
+                    }}
+                    onFocus={() => setOpen(true)}
+                    onBlur={() => setOpen(false)}
+                    onKeyDown={(event) => {
+                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            const step = event.key === 'ArrowDown' ? 1 : -1;
+                            setActive((current) => (current + step + rows.length) % Math.max(rows.length, 1));
+                        } else if (event.key === 'Escape') {
+                            setQuery('');
+                        }
+                    }}
+                />
+                <span className="shrink-0 max-sm:hidden">
+                    <Badge>{mode}</Badge>
+                </span>
+                <kbd className="shrink-0 rounded-md bg-surface-2 px-1.5 py-0.5 font-code text-[11px] text-fg-muted max-sm:hidden">
+                    {isMac() ? '⌘K' : 'Ctrl K'}
+                </kbd>
+            </label>
+            {showList && (
+                <div
+                    id={list}
+                    role="listbox"
+                    aria-label="Results"
+                    className="popover absolute inset-x-0 top-full z-30 mt-1.5 flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-xl p-1.5"
+                >
+                    <div className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">
+                        {scope === 'panel'
+                            ? matches.length === 0
+                                ? 'Nothing in the panel matches'
+                                : 'In this panel'
+                            : matches.length === 0
+                              ? 'Nothing in the panel matches, so this goes to the web'
+                              : webFirst
+                                ? 'Reads like a question, so the web comes first'
+                                : 'In this panel'}
+                    </div>
+                    {rows.map((row, i) => (
+                        <div
+                            key={'web' in row ? 'web' : `${row.href}-${i}`}
+                            id={`${list}-${i}`}
+                            role="option"
+                            aria-selected={i === active}
+                            // Keep focus in the field so the list stays open while picking.
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setActive(i)}
+                            onClick={() => go(row)}
+                            className={cn(
+                                'flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2.5 py-1',
+                                i === active && 'bg-hover',
+                            )}
+                        >
+                            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2">
+                                <Icon name={'web' in row ? 'search' : row.icon} size={14} />
+                            </span>
+                            <span className="flex min-w-0 flex-col">
+                                <span className="truncate text-sm font-medium">
+                                    {'web' in row ? `Search the web for “${text}”` : row.title}
+                                </span>
+                                <span className="truncate text-xs text-fg-muted">
+                                    {'web' in row ? 'Opens your search engine' : row.sub}
+                                </span>
+                            </span>
+                            {i === active && (
+                                <kbd className="ml-auto shrink-0 font-code text-[11px] text-fg-muted">Enter</kbd>
+                            )}
+                        </div>
+                    ))}
+                </div>
+            )}
         </form>
     );
 }
+
+function isMac() {
+    return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+}
+
+// ---------------------------------------------------------------- Bookmarks
+
+export type BookmarkSource = 'both' | 'panel' | 'sites';
+
+/** A path in this hub, as opposed to another site. */
+function isPanelLink(url: string) {
+    return url.startsWith('/');
+}
+
+function shortUrl(url: string) {
+    if (isPanelLink(url)) {
+        return url;
+    }
+    try {
+        const parsed = new URL(url);
+        return parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname);
+    } catch {
+        return url;
+    }
+}
+
+/** A site's own favicon, or the first letter of the title if it has none. */
+function Favicon({ bookmark, small = false }: { bookmark: Bookmark; small?: boolean }) {
+    const [failed, setFailed] = useState(false);
+    const page = isPanelLink(bookmark.url) ? (pageFor(bookmark.url) ?? { icon: 'link' as IconName }) : null;
+    let origin: string | null = null;
+    try {
+        origin = page ? null : new URL(bookmark.url).origin;
+    } catch {
+        origin = null;
+    }
+
+    return (
+        <span
+            aria-hidden
+            className={cn(
+                'flex shrink-0 items-center justify-center overflow-hidden border border-line bg-surface-2 font-semibold text-fg',
+                small ? 'size-4.5 rounded-[5px] text-[10px]' : 'size-7 rounded-lg text-xs',
+            )}
+        >
+            {page ? (
+                <Icon name={page.icon} size={small ? 11 : 14} />
+            ) : origin && !failed ? (
+                <img
+                    src={`${origin}/favicon.ico`}
+                    alt=""
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    onError={() => setFailed(true)}
+                    className={small ? 'size-3' : 'size-4'}
+                />
+            ) : (
+                bookmark.title.charAt(0).toUpperCase()
+            )}
+        </span>
+    );
+}
+
+/** Opens a hub path in place and other sites as a normal link. */
+function BookmarkLink({
+    bookmark,
+    className,
+    children,
+}: {
+    bookmark: Bookmark;
+    className: string;
+    children: ReactNode;
+}) {
+    const title = `${bookmark.title}\n${bookmark.url}`;
+    return isPanelLink(bookmark.url) ? (
+        <Link href={bookmark.url} title={title} className={className}>
+            {children}
+        </Link>
+    ) : (
+        <a href={bookmark.url} title={title} className={className}>
+            {children}
+        </a>
+    );
+}
+
+export function BookmarksWidget({
+    bookmarks,
+    source,
+    minimal,
+    onStyle,
+}: {
+    bookmarks: Bookmark[];
+    source: BookmarkSource;
+    minimal: boolean;
+    /** Switches between the card and the bar; null while customizing, where the menu does it. */
+    onStyle: ((minimal: boolean) => void) | null;
+}) {
+    const [adding, setAdding] = useState(false);
+    const shown = bookmarks.filter((b) =>
+        source === 'panel' ? isPanelLink(b.url) : source === 'sites' ? !isPanelLink(b.url) : true,
+    );
+    const groups = groupBy(shown, (b) => b.category);
+    const categories = [...new Set(bookmarks.map((b) => b.category))];
+    const remove = async (bookmark: Bookmark) => {
+        if (await confirm(`Remove the bookmark “${bookmark.title}”?`, { action: 'Remove' })) {
+            router.delete(`/bookmarks/${bookmark.uuid}`, { preserveScroll: true });
+        }
+    };
+    const actions = onStyle && (
+        <>
+            <HoverButton
+                label={minimal ? 'Show bookmarks as cards' : 'Show bookmarks as a bar'}
+                icon={minimal ? 'grid' : 'menu'}
+                onClick={() => onStyle(!minimal)}
+            />
+            <HoverButton label="Add bookmark" icon="add" onClick={() => setAdding(true)} />
+        </>
+    );
+    const dialog = (
+        <BookmarkDialog
+            open={adding}
+            onClose={() => setAdding(false)}
+            categories={categories}
+            panel={source === 'panel'}
+        />
+    );
+
+    if (minimal) {
+        return (
+            <nav
+                aria-label="Bookmarks"
+                className="group/card flex h-full min-h-9 flex-wrap content-center items-center gap-0.5 overflow-hidden px-1"
+            >
+                {groups.length === 0 && <span className="px-2 text-sm text-fg-muted">No bookmarks yet.</span>}
+                {groups.map(([category, items], index) => (
+                    <div key={category} className="flex min-w-0 flex-wrap items-center gap-0.5">
+                        {index > 0 && <span aria-hidden className="mx-1.5 h-4 w-px bg-line-strong" />}
+                        <span className="px-1 pl-2 text-xs text-fg-muted">{category}</span>
+                        {items.map((bookmark) => (
+                            <BookmarkLink
+                                key={bookmark.uuid}
+                                bookmark={bookmark}
+                                className="inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg px-2 text-[13px] text-fg-muted hover:bg-hover hover:text-fg"
+                            >
+                                <Favicon bookmark={bookmark} small />
+                                <span className="truncate">{bookmark.title}</span>
+                            </BookmarkLink>
+                        ))}
+                    </div>
+                ))}
+                {actions && <span className="ml-auto flex gap-0.5">{actions}</span>}
+                {dialog}
+            </nav>
+        );
+    }
+
+    return (
+        <section className="group/card flex h-full min-h-0 flex-col">
+            <WidgetHeading title="Bookmarks">{actions}</WidgetHeading>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+                {groups.length === 0 && (
+                    <p className="px-1 py-2 text-sm text-fg-muted">
+                        {source === 'panel'
+                            ? 'No panel pages bookmarked yet.'
+                            : 'No bookmarks yet. Add the sites you open every day.'}
+                    </p>
+                )}
+                {groups.map(([category, items]) => (
+                    <div key={category}>
+                        <Caption className="px-2 pt-3 pb-1">{category}</Caption>
+                        <div className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-x-2 gap-y-0.5">
+                            {items.map((bookmark) => (
+                                <div key={bookmark.uuid} className="group/row relative min-w-0">
+                                    <BookmarkLink
+                                        bookmark={bookmark}
+                                        className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-hover"
+                                    >
+                                        <Favicon bookmark={bookmark} />
+                                        <span className="min-w-0 pr-6">
+                                            <b className="block truncate text-[13px] font-medium">{bookmark.title}</b>
+                                            <small className="block truncate font-code text-[11px] text-fg-muted">
+                                                {shortUrl(bookmark.url)}
+                                            </small>
+                                        </span>
+                                    </BookmarkLink>
+                                    {onStyle && (
+                                        <button
+                                            type="button"
+                                            aria-label={`Remove ${bookmark.title}`}
+                                            title={`Remove ${bookmark.title}`}
+                                            onClick={() => remove(bookmark)}
+                                            className="tap absolute top-1/2 right-1 size-6 -translate-y-1/2 justify-center rounded-md text-fg-subtle opacity-0 group-hover/row:opacity-100 hover:bg-hover hover:text-danger focus-visible:opacity-100 pointer-coarse:opacity-100"
+                                        >
+                                            <Icon name="close" size={14} />
+                                        </button>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                ))}
+            </div>
+            {dialog}
+        </section>
+    );
+}
+
+function BookmarkDialog({
+    open,
+    onClose,
+    categories,
+    panel,
+}: {
+    open: boolean;
+    onClose: () => void;
+    categories: string[];
+    panel: boolean;
+}) {
+    const groups = categories.length > 0 ? categories : ['General'];
+    const form = useForm({ url: panel ? '/' : 'https://', title: '', category: groups[0] });
+    const [newGroup, setNewGroup] = useState(false);
+    const [touchedTitle, setTouchedTitle] = useState(false);
+
+    useEffect(() => {
+        if (open) {
+            form.reset();
+            form.clearErrors();
+            setNewGroup(false);
+            setTouchedTitle(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open]);
+
+    const guessTitle = (url: string) => {
+        if (isPanelLink(url)) {
+            return pageFor(url)?.title ?? '';
+        }
+        try {
+            const host = new URL(url).hostname.replace(/^www\./, '');
+            return host.charAt(0).toUpperCase() + host.slice(1);
+        } catch {
+            return '';
+        }
+    };
+
+    return (
+        <Dialog open={open} onClose={onClose} title="New bookmark">
+            <p className="-mt-2 text-sm text-fg-muted">Link a page of this panel, like /projects, or any website.</p>
+            <form
+                className="space-y-4"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    form.post('/bookmarks', { preserveScroll: true, onSuccess: onClose });
+                }}
+            >
+                <label className="block space-y-1.5">
+                    <span className="text-sm font-medium">URL</span>
+                    <input
+                        className="input font-code"
+                        value={form.data.url}
+                        aria-invalid={!!form.errors.url}
+                        maxLength={2000}
+                        onChange={(event) => {
+                            form.setData((data) => ({
+                                ...data,
+                                url: event.target.value,
+                                title: touchedTitle ? data.title : guessTitle(event.target.value),
+                            }));
+                        }}
+                    />
+                    {form.errors.url && (
+                        <span className="error">Use a full address (https://…) or a path that starts with /.</span>
+                    )}
+                </label>
+                <label className="block space-y-1.5">
+                    <span className="text-sm font-medium">Name</span>
+                    <input
+                        className="input"
+                        value={form.data.title}
+                        aria-invalid={!!form.errors.title}
+                        maxLength={255}
+                        onChange={(event) => {
+                            setTouchedTitle(true);
+                            form.setData('title', event.target.value);
+                        }}
+                    />
+                    {form.errors.title && <span className="error">{form.errors.title}</span>}
+                </label>
+                <div className="space-y-1.5">
+                    <span id="bookmark-group" className="text-sm font-medium">
+                        Group
+                    </span>
+                    <div role="radiogroup" aria-labelledby="bookmark-group" className="flex flex-wrap gap-1.5">
+                        {groups.map((group) => (
+                            <button
+                                key={group}
+                                type="button"
+                                role="radio"
+                                aria-checked={!newGroup && form.data.category === group}
+                                onClick={() => {
+                                    setNewGroup(false);
+                                    form.setData('category', group);
+                                }}
+                                className="h-7 rounded-full border border-line bg-surface px-3 text-[13px] text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-transparent aria-checked:bg-inverse aria-checked:text-inverse-fg"
+                            >
+                                {group}
+                            </button>
+                        ))}
+                        <button
+                            type="button"
+                            role="radio"
+                            aria-checked={newGroup}
+                            onClick={() => {
+                                setNewGroup(true);
+                                form.setData('category', '');
+                            }}
+                            className="h-7 rounded-full border border-dashed border-line-strong px-3 text-[13px] text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-solid aria-checked:text-fg"
+                        >
+                            New group
+                        </button>
+                    </div>
+                    {newGroup && (
+                        <input
+                            className="input"
+                            aria-label="New group name"
+                            placeholder="Group name"
+                            maxLength={60}
+                            autoFocus
+                            value={form.data.category}
+                            onChange={(event) => form.setData('category', event.target.value)}
+                        />
+                    )}
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                    <Button type="button" variant="ghost" onClick={onClose}>
+                        Cancel
+                    </Button>
+                    <Button disabled={form.processing}>Save bookmark</Button>
+                </div>
+            </form>
+        </Dialog>
+    );
+}
+
+// ---------------------------------------------------------------- Stat cards
+
+/** Hub data stays out of the startpage until the session is unlocked. */
+function Locked({ what }: { what: string }) {
+    return (
+        <p className="flex items-center gap-2 text-sm text-fg-muted">
+            <Icon name="lock" size={14} className="shrink-0" />
+            <span>
+                <Link href="/unlock" className="text-accent-ink hover:underline">
+                    Unlock
+                </Link>{' '}
+                to see {what}.
+            </span>
+        </p>
+    );
+}
+
+function StatCard({ caption, children }: { caption: string; children: ReactNode }) {
+    return (
+        <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
+            <Caption>{caption}</Caption>
+            {children}
+        </div>
+    );
+}
+
+const big = 'text-[28px]/[1.1] font-semibold tracking-tight tabular-nums';
+
+/** A thin split bar; colours carry meaning only together with the words under it. */
+function Split({ parts, label }: { parts: { value: number; className: string }[]; label: string }) {
+    const total = parts.reduce((sum, part) => sum + part.value, 0);
+    return (
+        <div role="img" aria-label={label} className="flex h-1.5 shrink-0 gap-0.75">
+            {total === 0 ? (
+                <span className="flex-1 rounded-full bg-surface-2" />
+            ) : (
+                parts
+                    .filter((part) => part.value > 0)
+                    .map((part, index) => (
+                        <span key={index} className={cn('rounded-full', part.className)} style={{ flex: part.value }} />
+                    ))
+            )}
+        </div>
+    );
+}
+
+export function ProjectsWidget({ overview }: { overview: Overview | null }) {
+    return (
+        <StatCard caption="Projects">
+            {overview ? (
+                <>
+                    <Link href="/projects" className={cn(big, 'hover:text-accent-ink')}>
+                        {overview.projects}
+                    </Link>
+                    <div className="mt-auto text-[13px] text-fg-muted">
+                        {overview.services} {overview.services === 1 ? 'service' : 'services'} in them
+                    </div>
+                </>
+            ) : (
+                <Locked what="projects" />
+            )}
+        </StatCard>
+    );
+}
+
+export function ServiceCountsWidget({ overview }: { overview: Overview | null }) {
+    if (!overview) {
+        return (
+            <StatCard caption="Services">
+                <Locked what="services" />
+            </StatCard>
+        );
+    }
+    const compose = overview.services - overview.fromGit;
+    const summary = `${overview.fromGit} from Git · ${compose} compose · ${overview.databases} ${overview.databases === 1 ? 'database' : 'databases'}`;
+
+    return (
+        <StatCard caption="Services">
+            <div className={big}>{overview.services}</div>
+            <Split
+                label={summary}
+                parts={[
+                    { value: overview.fromGit, className: 'bg-fg' },
+                    { value: compose, className: 'bg-fg-subtle' },
+                ]}
+            />
+            <div className="mt-auto truncate text-[13px] text-fg-muted" title={summary}>
+                {summary}
+            </div>
+        </StatCard>
+    );
+}
+
+export function DeploysWidget({ overview }: { overview: Overview | null }) {
+    if (!overview) {
+        return (
+            <StatCard caption="Deploys / 7d">
+                <Locked what="deploys" />
+            </StatCard>
+        );
+    }
+    const days = overview.deploysPerDay;
+    const last = days.slice(7).reduce((a, b) => a + b, 0);
+    const before = days.slice(0, 7).reduce((a, b) => a + b, 0);
+    const change = before === 0 ? null : Math.round(((last - before) / before) * 100);
+    const peak = Math.max(1, ...days);
+    const tone: Tone = change === null || change === 0 ? 'neutral' : change > 0 ? 'success' : 'danger';
+
+    return (
+        <StatCard caption="Deploys / 7d">
+            <div className="flex items-end justify-between gap-3">
+                <div className={big}>{last}</div>
+                <div
+                    role="img"
+                    aria-label={`Deploys per day, last 14 days: ${days.join(', ')}`}
+                    className="flex h-7.5 items-end gap-0.75"
+                >
+                    {days.map((count, index) => (
+                        <span
+                            key={index}
+                            className={cn('w-1.25 rounded-xs', count > 0 ? 'bg-fg' : 'bg-surface-2')}
+                            style={{ height: `${4 + (count / peak) * 26}px` }}
+                        />
+                    ))}
+                </div>
+            </div>
+            <div className="mt-auto flex items-center gap-2 text-[13px] text-fg-muted">
+                {change === null ? (
+                    <span>{before === 0 && last === 0 ? 'No deploys in two weeks' : 'None the week before'}</span>
+                ) : (
+                    <>
+                        <Badge tone={tone}>
+                            {change > 0 ? '+' : change < 0 ? '−' : ''}
+                            {Math.abs(change)}%
+                        </Badge>
+                        <span>vs the week before</span>
+                    </>
+                )}
+            </div>
+        </StatCard>
+    );
+}
+
+export function StatusWidget({ overview }: { overview: Overview | null }) {
+    if (!overview) {
+        return (
+            <StatCard caption="Status">
+                <Locked what="service status" />
+            </StatCard>
+        );
+    }
+    const idle = Math.max(0, overview.services - overview.running - overview.failed);
+    const rows = [
+        { label: 'running', value: overview.running, dot: 'bg-success' },
+        { label: 'failed', value: overview.failed, dot: 'bg-danger' },
+        { label: 'idle', value: idle, dot: 'bg-fg-subtle' },
+    ];
+
+    return (
+        <StatCard caption="Status">
+            <Split
+                label={rows.map((row) => `${row.value} ${row.label}`).join(', ')}
+                parts={rows.map((row) => ({ value: row.value, className: row.dot }))}
+            />
+            <div className="flex flex-col gap-1 text-[13px]">
+                {rows.map((row) => (
+                    <div key={row.label} className="flex items-center gap-2.5">
+                        <span aria-hidden className={cn('size-2 rounded-full', row.dot)} />
+                        <span className="min-w-5.5 font-semibold tabular-nums">{row.value}</span>
+                        <span className="text-fg-muted">{row.label}</span>
+                    </div>
+                ))}
+            </div>
+        </StatCard>
+    );
+}
+
+/** The old all-in-one numbers card, kept for layouts saved before the four stat cards. */
+export function OverviewWidget({ overview }: { overview: Overview | null }) {
+    if (!overview) return <Locked what="projects and services" />;
+
+    const tiles = [
+        { label: 'Projects', value: overview.projects, href: '/projects', tone: '' },
+        { label: 'Services', value: overview.services, href: '/projects', tone: '' },
+        {
+            label: 'Running',
+            value: overview.running,
+            href: '/containers',
+            tone: overview.running > 0 ? 'text-success' : '',
+        },
+        { label: 'Failed', value: overview.failed, href: '/projects', tone: overview.failed > 0 ? 'text-danger' : '' },
+    ];
+
+    return (
+        <div className="-mx-2 grid grid-cols-2 sm:grid-cols-4">
+            {tiles.map((tile) => (
+                <Link key={tile.label} href={tile.href} className="rounded-md px-2 py-2 hover:bg-hover">
+                    <span className={`block text-2xl font-semibold tabular-nums ${tile.tone}`}>{tile.value}</span>
+                    <span className="text-xs text-fg-muted">{tile.label}</span>
+                </Link>
+            ))}
+        </div>
+    );
+}
+
+const deployTones: Record<string, Tone> = {
+    succeeded: 'success',
+    running: 'success',
+    failed: 'danger',
+    deploying: 'info',
+    queued: 'info',
+};
+
+export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] | null }) {
+    return (
+        <section className="flex h-full min-h-0 flex-col">
+            <WidgetHeading title="Recent deployments" />
+            {!deployments ? (
+                <Locked what="recent deployments" />
+            ) : deployments.length === 0 ? (
+                <p className="text-sm text-fg-muted">Nothing deployed yet.</p>
+            ) : (
+                <div className="-mx-4 -mb-4 min-h-0 flex-1 overflow-auto">
+                    <table className="w-full text-[13px]">
+                        <thead>
+                            <tr className="text-left text-xs text-fg-muted">
+                                <th scope="col" className="border-t border-line px-4 py-2 font-medium">
+                                    Service
+                                </th>
+                                <th scope="col" className="border-t border-line px-4 py-2 font-medium">
+                                    Status
+                                </th>
+                                <th scope="col" className="border-t border-line px-4 py-2 font-medium">
+                                    Deployed
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {deployments.map((deployment) => (
+                                <tr key={deployment.id}>
+                                    <td className="max-w-0 border-t border-line px-4 py-2.5">
+                                        <Link
+                                            href={`/services/${deployment.service.uuid}?tab=deployments`}
+                                            className="block truncate font-medium hover:text-accent-ink"
+                                            title={deployment.service.name}
+                                        >
+                                            {deployment.service.name}
+                                        </Link>
+                                        <span className="block truncate text-xs text-fg-muted">
+                                            {[deployment.service.project, statusLabel(deployment.action)]
+                                                .filter(Boolean)
+                                                .join(' · ')}
+                                        </span>
+                                    </td>
+                                    <td className="border-t border-line px-4 py-2.5">
+                                        <Badge tone={deployTones[deployment.status] ?? 'neutral'}>
+                                            {statusLabel(deployment.status)}
+                                        </Badge>
+                                    </td>
+                                    <td className="border-t border-line px-4 py-2.5 whitespace-nowrap text-fg-muted">
+                                        <Time value={deployment.created_at} />
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </section>
+    );
+}
+
+// ---------------------------------------------------------------- Everything else
 
 export function ClockWidget() {
     const { auth } = usePage<SharedProps>().props;
@@ -93,130 +966,60 @@ export function ClockWidget() {
         hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
     return (
-        <div className="space-y-1">
+        <StatCard caption="Clock">
             <div className="text-4xl font-semibold tracking-tight tabular-nums">
                 {now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
             </div>
             <div className="text-sm text-fg-muted">
                 {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
             </div>
-            <div className="truncate text-sm text-fg-subtle" title={auth?.name}>
+            <div className="truncate text-sm text-fg-muted" title={auth?.name}>
                 {greeting}
                 {auth ? `, ${auth.name}` : ''}
             </div>
-        </div>
+        </StatCard>
     );
 }
 
 export function ServicesWidget({ services, error }: { services: Service[]; error: string | null }) {
     const groups = useMemo(() => groupBy(services, (s) => s.group), [services]);
 
-    if (groups.length === 0) {
-        return (
-            <p className="text-sm text-fg-subtle">
-                {error ? `Local Podman: ${error}` : 'Deployed services with a web address show up here.'}
-            </p>
-        );
-    }
-
     return (
-        <div className="space-y-3">
-            {groups.map(([group, items]) => (
-                <div key={group} className="space-y-1.5">
-                    <h3 className="text-xs text-fg-subtle">{group}</h3>
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-2">
-                        {items.map((service) => (
-                            <a
-                                key={service.url}
-                                href={service.url}
-                                title={`${service.name}\n${service.url}`}
-                                className="tap flex min-w-0 items-center gap-2 rounded-lg border border-line bg-bg/40 px-3 py-2 text-sm hover:border-accent-ink/50 hover:bg-surface-2"
-                            >
-                                <span
-                                    className={`h-2 w-2 shrink-0 rounded-full ${service.running ? 'bg-success' : 'bg-fg-subtle'}`}
-                                />
-                                <span className="truncate">{service.name}</span>
-                            </a>
-                        ))}
-                    </div>
-                </div>
-            ))}
-        </div>
-    );
-}
-
-export function BookmarksWidget({ bookmarks, editing }: { bookmarks: Bookmark[]; editing: boolean }) {
-    const groups = useMemo(() => groupBy(bookmarks, (b) => b.category), [bookmarks]);
-    const [adding, setAdding] = useState(false);
-    const showForm = editing || adding;
-
-    return (
-        <div className="space-y-3">
-            {groups.length === 0 && !showForm && <p className="text-sm text-fg-subtle">No bookmarks yet.</p>}
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-4">
-                {groups.map(([category, items]) => (
-                    <div key={category} className="min-w-0 space-y-1">
-                        <h3 className="truncate text-xs text-fg-subtle" title={category}>
-                            {category}
-                        </h3>
-                        {items.map((bookmark) => (
-                            <div key={bookmark.uuid} className="group flex min-w-0 items-center gap-2">
+        <section className="flex h-full min-h-0 flex-col">
+            <WidgetHeading title="Service links" />
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+                {groups.length === 0 && (
+                    <p className="text-sm text-fg-muted">
+                        {error ? `Local Podman: ${error}` : 'Deployed services with a web address show up here.'}
+                    </p>
+                )}
+                {groups.map(([group, items]) => (
+                    <div key={group} className="space-y-1">
+                        <Caption className="px-1">{group}</Caption>
+                        <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-2 gap-y-0.5">
+                            {items.map((service) => (
                                 <a
-                                    href={bookmark.url}
-                                    title={`${bookmark.title}\n${bookmark.url}`}
-                                    className="tap-line block truncate text-sm text-fg hover:text-accent-ink"
+                                    key={service.url}
+                                    href={service.url}
+                                    title={`${service.name}\n${service.url}`}
+                                    className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium hover:bg-hover"
                                 >
-                                    {bookmark.title}
+                                    <span
+                                        role="img"
+                                        aria-label={service.running ? 'Running' : 'Stopped'}
+                                        className={cn(
+                                            'size-2 shrink-0 rounded-full',
+                                            service.running ? 'bg-success' : 'bg-fg-subtle',
+                                        )}
+                                    />
+                                    <span className="truncate">{service.name}</span>
                                 </a>
-                                {showForm && (
-                                    <Link
-                                        href={`/bookmarks/${bookmark.uuid}`}
-                                        method="delete"
-                                        as="button"
-                                        aria-label={`Remove ${bookmark.title}`}
-                                        preserveScroll
-                                        className="tap ml-auto shrink-0 rounded p-0.5 text-fg-subtle hover:text-danger"
-                                    >
-                                        <Icon name="close" size={14} />
-                                    </Link>
-                                )}
-                            </div>
-                        ))}
+                            ))}
+                        </div>
                     </div>
                 ))}
             </div>
-            {showForm ? (
-                <Form
-                    action="/bookmarks"
-                    method="post"
-                    resetOnSuccess
-                    options={{ preserveScroll: true }}
-                    className="grid gap-2 sm:grid-cols-[1fr_2fr_1fr_auto]"
-                >
-                    {({ errors, processing }) => (
-                        <>
-                            <input name="title" className="input" placeholder="Title" aria-label="Title" />
-                            <input name="url" className="input" placeholder="https://…" aria-label="Address" />
-                            <input name="category" className="input" placeholder="Group (General)" aria-label="Group" />
-                            <button className="btn" disabled={processing}>
-                                Add
-                            </button>
-                            {(errors.title || errors.url) && (
-                                <p className="error sm:col-span-4">{errors.title ?? errors.url}</p>
-                            )}
-                        </>
-                    )}
-                </Form>
-            ) : (
-                <button
-                    type="button"
-                    onClick={() => setAdding(true)}
-                    className="tap inline-flex items-center gap-1 text-xs text-fg-subtle hover:text-fg"
-                >
-                    <Icon name="add" size={14} /> Add bookmark
-                </button>
-            )}
-        </div>
+        </section>
     );
 }
 
@@ -243,15 +1046,15 @@ function Meter({ label, used, total }: { label: string; used: number; total: num
 
 export function MachineWidget({ host }: { host: HostStats }) {
     return (
-        <div className="space-y-3">
-            <div className="truncate text-xs text-fg-subtle" title={host.hostname}>
+        <StatCard caption="This machine">
+            <div className="truncate text-xs text-fg-muted" title={host.hostname}>
                 {host.hostname} · {host.cpus} CPUs · up {uptime(host.uptime_secs)}
             </div>
             <div className="grid grid-cols-3 gap-2 text-center">
                 {host.load.map((value, index) => (
                     <div key={index}>
                         <div className="text-lg font-semibold tabular-nums">{value.toFixed(2)}</div>
-                        <div className="text-xs text-fg-subtle">load {[1, 5, 15][index]}m</div>
+                        <div className="text-xs text-fg-muted">load {[1, 5, 15][index]}m</div>
                     </div>
                 ))}
             </div>
@@ -265,35 +1068,41 @@ export function MachineWidget({ host }: { host: HostStats }) {
                 used={host.disk_total_bytes - host.disk_available_bytes}
                 total={host.disk_total_bytes}
             />
-        </div>
+        </StatCard>
     );
 }
 
 export function ServersWidget({ servers }: { servers: ServerRow[] }) {
-    if (servers.length === 0) {
-        return <p className="text-sm text-fg-subtle">No remote servers yet. Add them under Servers.</p>;
-    }
-
     return (
-        <ul className="divide-y divide-line">
-            {servers.map((server) => (
-                <li key={server.uuid} className="flex min-w-0 items-center gap-3 py-2 text-sm">
-                    <span className="truncate" title={server.name}>
-                        {server.name}
-                    </span>
-                    <span className="hidden truncate text-fg-subtle sm:inline" title={server.host}>
-                        {server.host}
-                    </span>
-                    <span className="ml-auto shrink-0">
-                        <ServerStatus status={server.status} />
-                    </span>
-                </li>
-            ))}
-        </ul>
+        <section className="flex h-full min-h-0 flex-col">
+            <WidgetHeading title="Servers" />
+            {servers.length === 0 ? (
+                <p className="text-sm text-fg-muted">No remote servers yet. Add them under Servers.</p>
+            ) : (
+                <ul className="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
+                    {servers.map((server) => (
+                        <li key={server.uuid} className="flex min-w-0 items-center gap-3 py-2 text-sm">
+                            <span className="truncate font-medium" title={server.name}>
+                                {server.name}
+                            </span>
+                            <span
+                                className="hidden truncate font-code text-xs text-fg-muted sm:inline"
+                                title={server.host}
+                            >
+                                {server.host}
+                            </span>
+                            <span className="ml-auto shrink-0">
+                                <ServerStatus status={server.status} />
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </section>
     );
 }
 
-export function NotesWidget({ note }: { note: string | null }) {
+export function NotesWidget({ note, preview }: { note: string | null; preview: boolean }) {
     const [value, setValue] = useState(note ?? '');
     const [state, setState] = useState<'saved' | 'typing' | 'saving'>('saved');
     const timer = useRef<number>(undefined);
@@ -308,12 +1117,17 @@ export function NotesWidget({ note }: { note: string | null }) {
     };
 
     return (
-        <div className="space-y-1">
+        <section className="flex h-full min-h-0 flex-col gap-2">
+            <WidgetHeading title="Notes">
+                <span className="text-xs text-fg-muted" aria-live="polite">
+                    {state === 'saved' ? 'Saved' : state === 'saving' ? 'Saving…' : ''}
+                </span>
+            </WidgetHeading>
             <textarea
                 aria-label="Notes"
                 value={value}
                 maxLength={5000}
-                rows={6}
+                disabled={preview}
                 placeholder="Jot something down. It saves as you type."
                 onChange={(event) => {
                     setValue(event.target.value);
@@ -322,176 +1136,120 @@ export function NotesWidget({ note }: { note: string | null }) {
                     const text = event.target.value;
                     timer.current = window.setTimeout(() => save(text), 800);
                 }}
-                className="input resize-y bg-bg/40 text-sm"
+                className="input min-h-16 flex-1 resize-none text-sm"
             />
-            <div className="text-right text-xs text-fg-subtle" aria-live="polite">
-                {state === 'saved' ? 'Saved' : state === 'saving' ? 'Saving…' : ''}
-            </div>
-        </div>
+        </section>
     );
 }
 
-export function PanelsWidget({ panels, editing }: { panels: Panel[]; editing: boolean }) {
+export function PanelsWidget({ panels }: { panels: Panel[] }) {
+    const [adding, setAdding] = useState(false);
+    const form = useForm({ title: '', url: '', height: '' });
+
     return (
-        <div className="space-y-3">
-            {panels.length === 0 && !editing && (
-                <p className="text-sm text-fg-subtle">
-                    Embed a Grafana panel or any page that allows it. Customize to add one.
-                </p>
-            )}
-            {panels.map((panel) => (
-                <div key={panel.uuid} className="space-y-1">
-                    <div className="flex items-center gap-2">
-                        <h3 className="truncate text-xs text-fg-subtle" title={panel.title}>
-                            {panel.title}
-                        </h3>
-                        <a
-                            href={panel.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            title={`Open ${panel.url} in a new tab`}
-                            className="tap gap-1 text-xs text-fg-subtle hover:text-fg"
-                        >
-                            <Icon name="link" size={12} />
-                            <span className="sr-only">Open {panel.title} in a new tab</span>
-                        </a>
-                        {editing && (
-                            <Link
-                                href={`/panels/${panel.uuid}`}
-                                method="delete"
-                                as="button"
-                                preserveScroll
+        <section className="group/card flex h-full min-h-0 flex-col">
+            <WidgetHeading title="Panels">
+                <HoverButton label="Add a panel" icon="add" onClick={() => setAdding(true)} />
+            </WidgetHeading>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+                {panels.length === 0 && (
+                    <p className="text-sm text-fg-muted">Embed a Grafana panel, or any page that allows embedding.</p>
+                )}
+                {panels.map((panel) => (
+                    <div key={panel.uuid} className="group/row space-y-1">
+                        <div className="flex items-center gap-2">
+                            <h3 className="truncate text-xs text-fg-muted" title={panel.title}>
+                                {panel.title}
+                            </h3>
+                            <a
+                                href={panel.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Open ${panel.url} in a new tab`}
+                                className="tap gap-1 text-xs text-fg-muted hover:text-fg"
+                            >
+                                <Icon name="link" size={12} />
+                                <span className="sr-only">Open {panel.title} in a new tab</span>
+                            </a>
+                            <button
+                                type="button"
                                 aria-label={`Remove ${panel.title}`}
-                                className="tap ml-auto text-fg-subtle hover:text-danger"
+                                onClick={async () => {
+                                    if (await confirm(`Remove the panel “${panel.title}”?`, { action: 'Remove' })) {
+                                        router.delete(`/panels/${panel.uuid}`, { preserveScroll: true });
+                                    }
+                                }}
+                                className="tap ml-auto text-fg-subtle opacity-0 group-hover/row:opacity-100 hover:text-danger focus-visible:opacity-100 pointer-coarse:opacity-100"
                             >
                                 <Icon name="close" size={14} />
-                            </Link>
-                        )}
-                    </div>
-                    {/* A site that refuses embedding leaves the frame transparent, so this note shows through. */}
-                    <div className="relative" style={{ height: panel.height }}>
-                        <p className="absolute inset-0 flex items-center justify-center rounded-lg border border-dashed border-line p-4 text-center text-xs text-fg-subtle">
-                            Still empty? This site may not allow embedding. Use the link above to open it.
-                        </p>
-                        <iframe
-                            src={panel.url}
-                            title={panel.title}
-                            className="relative h-full w-full rounded-lg border-0"
-                            sandbox="allow-scripts allow-same-origin"
-                        />
-                    </div>
-                </div>
-            ))}
-            {editing && (
-                <Form
-                    action="/panels"
-                    method="post"
-                    resetOnSuccess
-                    options={{ preserveScroll: true }}
-                    className="grid gap-2 sm:grid-cols-[1fr_2fr_8rem_auto]"
-                >
-                    {({ errors, processing }) => (
-                        <>
-                            <input name="title" className="input" placeholder="Panel title" aria-label="Panel title" />
-                            <input name="url" className="input" placeholder="Embed URL" aria-label="Embed URL" />
-                            <input
-                                name="height"
-                                type="number"
-                                className="input"
-                                placeholder="Height px"
-                                aria-label="Height"
-                            />
-                            <button className="btn" disabled={processing}>
-                                Add panel
                             </button>
-                            {(errors.title || errors.url || errors.height) && (
-                                <p className="error sm:col-span-4">{errors.title ?? errors.url ?? errors.height}</p>
-                            )}
-                        </>
-                    )}
-                </Form>
-            )}
-        </div>
-    );
-}
-
-export interface Overview {
-    projects: number;
-    services: number;
-    running: number;
-    failed: number;
-}
-
-export interface RecentDeployment {
-    id: number;
-    action: string;
-    status: string;
-    created_at: string;
-    service: { uuid: string; name: string };
-}
-
-/** Hub data stays out of the startpage until the session is unlocked. */
-function Locked({ what }: { what: string }) {
-    return (
-        <p className="flex items-center gap-2 text-sm text-fg-subtle">
-            <Icon name="lock" size={14} />
-            <span>
-                <Link href="/unlock" className="text-accent-ink hover:underline">
-                    Unlock
-                </Link>{' '}
-                to see {what}.
-            </span>
-        </p>
-    );
-}
-
-export function OverviewWidget({ overview }: { overview: Overview | null }) {
-    if (!overview) return <Locked what="projects and services" />;
-
-    const tiles = [
-        { label: 'Projects', value: overview.projects, href: '/projects', tone: '' },
-        { label: 'Services', value: overview.services, href: '/projects', tone: '' },
-        {
-            label: 'Running',
-            value: overview.running,
-            href: '/containers',
-            tone: overview.running > 0 ? 'text-success' : '',
-        },
-        { label: 'Failed', value: overview.failed, href: '/projects', tone: overview.failed > 0 ? 'text-danger' : '' },
-    ];
-
-    return (
-        <div className="-mx-3 -mb-2 grid grid-cols-2 sm:grid-cols-4">
-            {tiles.map((tile) => (
-                <Link key={tile.label} href={tile.href} className="rounded-md px-3 py-2 hover:bg-surface-2">
-                    <span className={`block text-2xl font-semibold tabular-nums ${tile.tone}`}>{tile.value}</span>
-                    <span className="text-xs text-fg-subtle">{tile.label}</span>
-                </Link>
-            ))}
-        </div>
-    );
-}
-
-export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] | null }) {
-    if (!deployments) return <Locked what="recent deployments" />;
-    if (deployments.length === 0) return <p className="text-sm text-fg-subtle">Nothing deployed yet.</p>;
-
-    return (
-        <ul className="divide-y divide-line">
-            {deployments.map((deployment) => (
-                <li key={deployment.id} className="flex min-w-0 items-center gap-3 py-2 text-sm">
-                    <StatusDot status={deployment.status} />
-                    <Link
-                        href={`/services/${deployment.service.uuid}?tab=deployments`}
-                        className="min-w-0 truncate hover:text-accent-ink"
-                        title={deployment.service.name}
-                    >
-                        {deployment.service.name}
-                    </Link>
-                    <span className="hidden text-fg-subtle sm:inline">{statusLabel(deployment.action)}</span>
-                    <Time value={deployment.created_at} className="ml-auto shrink-0 text-xs text-fg-subtle" />
-                </li>
-            ))}
-        </ul>
+                        </div>
+                        {/* A site that refuses embedding leaves the frame transparent, so this note shows through. */}
+                        <div className="relative" style={{ height: panel.height }}>
+                            <p className="absolute inset-0 flex items-center justify-center rounded-lg border border-dashed border-line p-4 text-center text-xs text-fg-muted">
+                                Still empty? This site may not allow embedding. Use the link above to open it.
+                            </p>
+                            <iframe
+                                src={panel.url}
+                                title={panel.title}
+                                className="relative h-full w-full rounded-lg border-0"
+                                sandbox="allow-scripts allow-same-origin"
+                            />
+                        </div>
+                    </div>
+                ))}
+            </div>
+            <Dialog open={adding} onClose={() => setAdding(false)} title="New panel">
+                <form
+                    className="space-y-4"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        form.post('/panels', {
+                            preserveScroll: true,
+                            onSuccess: () => {
+                                form.reset();
+                                setAdding(false);
+                            },
+                        });
+                    }}
+                >
+                    <label className="block space-y-1.5">
+                        <span className="text-sm font-medium">Title</span>
+                        <input
+                            className="input"
+                            value={form.data.title}
+                            onChange={(e) => form.setData('title', e.target.value)}
+                        />
+                        {form.errors.title && <span className="error">{form.errors.title}</span>}
+                    </label>
+                    <label className="block space-y-1.5">
+                        <span className="text-sm font-medium">Embed URL</span>
+                        <input
+                            className="input font-code"
+                            value={form.data.url}
+                            onChange={(e) => form.setData('url', e.target.value)}
+                        />
+                        {form.errors.url && <span className="error">{form.errors.url}</span>}
+                    </label>
+                    <label className="block space-y-1.5">
+                        <span className="text-sm font-medium">Height in pixels</span>
+                        <input
+                            className="input"
+                            type="number"
+                            placeholder="300"
+                            value={form.data.height}
+                            onChange={(e) => form.setData('height', e.target.value)}
+                        />
+                        {form.errors.height && <span className="error">{form.errors.height}</span>}
+                    </label>
+                    <div className="flex justify-end gap-2 pt-1">
+                        <Button type="button" variant="ghost" onClick={() => setAdding(false)}>
+                            Cancel
+                        </Button>
+                        <Button disabled={form.processing}>Add panel</Button>
+                    </div>
+                </form>
+            </Dialog>
+        </section>
     );
 }
