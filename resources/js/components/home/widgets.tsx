@@ -145,6 +145,25 @@ function pageFor(path: string) {
 const questionWords = /^(how|what|why|when|where|who|which|can|is|are|does|do)\b/i;
 
 export type SearchScope = 'both' | 'panel' | 'web';
+export type Engine = 'google' | 'duckduckgo' | 'bing' | 'brave' | 'startpage';
+export type ImageEngine = 'google' | 'duckduckgo' | 'bing' | 'brave' | 'yandex';
+
+/** Twin of the engine names HomeWidget accepts in src/models/home_widget.rs. */
+export const engines: Record<Engine, { label: string; url: string }> = {
+    google: { label: 'Google', url: 'https://www.google.com/search?q={query}' },
+    duckduckgo: { label: 'DuckDuckGo', url: 'https://duckduckgo.com/?q={query}' },
+    bing: { label: 'Bing', url: 'https://www.bing.com/search?q={query}' },
+    brave: { label: 'Brave Search', url: 'https://search.brave.com/search?q={query}' },
+    startpage: { label: 'Startpage', url: 'https://www.startpage.com/sp/search?query={query}' },
+};
+
+export const imageEngines: Record<ImageEngine, { label: string; url: string }> = {
+    google: { label: 'Google Images', url: 'https://www.google.com/search?tbm=isch&q={query}' },
+    duckduckgo: { label: 'DuckDuckGo Images', url: 'https://duckduckgo.com/?q={query}&iax=images&ia=images' },
+    bing: { label: 'Bing Images', url: 'https://www.bing.com/images/search?q={query}' },
+    brave: { label: 'Brave Images', url: 'https://search.brave.com/images?q={query}' },
+    yandex: { label: 'Yandex Images', url: 'https://yandex.com/images/search?text={query}' },
+};
 
 /**
  * Searches this hub's pages, bookmarks and services, the web, or both. With both, a question
@@ -152,15 +171,20 @@ export type SearchScope = 'both' | 'panel' | 'web';
  */
 export function SearchWidget({
     searchUrl,
-    scope,
+    scope: chosenScope,
+    engine,
+    imageEngine,
     bookmarks,
     services,
     autoFocus,
     preview,
     plain = false,
 }: {
+    /** The account's search address from Settings, used when the widget names no engine. */
     searchUrl: string;
     scope: SearchScope;
+    engine: Engine | null;
+    imageEngine: ImageEngine | null;
     bookmarks: Bookmark[];
     services: Service[];
     autoFocus: boolean;
@@ -173,6 +197,10 @@ export function SearchWidget({
     const [query, setQuery] = useState('');
     const [active, setActive] = useState(0);
     const [open, setOpen] = useState(false);
+    // The Images toggle sends the query to the image engine and skips the panel.
+    const [images, setImages] = useState(false);
+    const scope: SearchScope = images ? 'web' : chosenScope;
+    const webUrl = images ? imageEngines[imageEngine ?? 'google'].url : engine ? engines[engine].url : searchUrl;
     const list = useId();
 
     const index = useMemo<PanelHit[]>(
@@ -193,7 +221,7 @@ export function SearchWidget({
                 external: true,
             })),
             ...bookmarks.map((bookmark) => ({
-                title: bookmark.title,
+                title: nameOf(bookmark),
                 sub: `Bookmark · ${shortUrl(bookmark.url)}`,
                 href: bookmark.url,
                 icon: 'bookmark' as IconName,
@@ -216,14 +244,14 @@ export function SearchWidget({
     const rows: ({ web: true } | PanelHit)[] = webFirst ? [...webRow, ...matches] : [...matches, ...webRow];
     const showList = open && text !== '' && scope !== 'web';
     // A fixed scope says so; with both, the list under the field shows where each query goes.
-    const mode = scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : null;
+    const mode = images ? null : scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : null;
 
     const go = (row: { web: true } | PanelHit | undefined) => {
         if (!row) {
             return;
         }
         if ('web' in row) {
-            window.location.href = searchUrl.replace('{query}', encodeURIComponent(text));
+            window.location.href = webUrl.replace('{query}', encodeURIComponent(text));
         } else if (row.external) {
             window.location.href = row.href;
         } else {
@@ -231,12 +259,13 @@ export function SearchWidget({
         }
     };
 
-    const placeholder =
-        scope === 'web'
-            ? 'Search the web'
-            : scope === 'panel'
-              ? 'Search pages, services and bookmarks'
-              : 'Search the panel, or ask the web';
+    const placeholder = images
+        ? `Search ${imageEngines[imageEngine ?? 'google'].label}`
+        : scope === 'web'
+          ? `Search ${engine ? engines[engine].label : 'the web'}`
+          : scope === 'panel'
+            ? 'Search pages, services and bookmarks'
+            : 'Search the panel, or ask the web';
 
     return (
         <form
@@ -252,7 +281,7 @@ export function SearchWidget({
                     plain ? undefined : { background: 'linear-gradient(var(--surface), var(--surface)), var(--panel)' }
                 }
                 className={cn(
-                    'flex h-full min-h-10 items-center gap-2.5 rounded-xl border pr-3 pl-3.5',
+                    'flex h-full min-h-10 items-center gap-2.5 rounded-2xl border pr-3 pl-3.5',
                     plain ? 'border-line' : 'border-line-strong shadow-raised',
                 )}
             >
@@ -292,6 +321,23 @@ export function SearchWidget({
                     <span className="shrink-0 max-sm:hidden">
                         <Badge>{mode}</Badge>
                     </span>
+                )}
+                {chosenScope !== 'panel' && !preview && (
+                    <button
+                        type="button"
+                        aria-pressed={images}
+                        aria-label="Search images"
+                        title={images ? 'Searching images. Click for the web.' : 'Search images instead'}
+                        // Keeps focus in the field, so the toggle doesn't close the results.
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                            setImages(!images);
+                            setActive(0);
+                        }}
+                        className="tap size-7 shrink-0 justify-center rounded-lg text-fg-muted hover:bg-hover hover:text-fg aria-pressed:bg-surface-2 aria-pressed:text-fg"
+                    >
+                        <Icon name="image" size={16} />
+                    </button>
                 )}
                 <kbd className="shrink-0 rounded-md bg-surface-2 px-1.5 py-0.5 font-code text-[11px] text-fg-muted max-sm:hidden">
                     {isMac() ? '⌘K' : 'Ctrl K'}
@@ -335,10 +381,16 @@ export function SearchWidget({
                             </span>
                             <span className="flex min-w-0 flex-col">
                                 <span className="truncate text-sm font-medium">
-                                    {'web' in row ? `Search the web for “${text}”` : row.title}
+                                    {'web' in row ? `Search ${images ? 'images' : 'the web'} for “${text}”` : row.title}
                                 </span>
                                 <span className="truncate text-xs text-fg-muted">
-                                    {'web' in row ? 'Opens your search engine' : row.sub}
+                                    {'web' in row
+                                        ? images
+                                            ? `Opens ${imageEngines[imageEngine ?? 'google'].label}`
+                                            : engine
+                                              ? `Opens ${engines[engine].label}`
+                                              : 'Opens your search engine'
+                                        : row.sub}
                                 </span>
                             </span>
                             {i === active && (
@@ -363,6 +415,11 @@ export type BookmarkSource = 'both' | 'panel' | 'sites';
 /** A path in this hub, as opposed to another site. */
 function isPanelLink(url: string) {
     return url.startsWith('/');
+}
+
+/** A bookmark's name, or its address when it has none. */
+function nameOf(bookmark: Pick<Bookmark, 'title' | 'url'>) {
+    return bookmark.title || shortUrl(bookmark.url);
 }
 
 function shortUrl(url: string) {
@@ -413,7 +470,11 @@ function Favicon({ bookmark, small = false }: { bookmark: Pick<Bookmark, 'title'
             ) : page ? (
                 <Icon name={page.icon} size={small ? 11 : 14} />
             ) : (
-                (bookmark.title.charAt(0) || '?').toUpperCase()
+                (
+                    nameOf(bookmark)
+                        .replace(/^\/|^www\./, '')
+                        .charAt(0) || '?'
+                ).toUpperCase()
             )}
         </span>
     );
@@ -431,13 +492,25 @@ function BookmarkLink({
     onContextMenu?: (event: React.MouseEvent) => void;
     children: ReactNode;
 }) {
-    const title = `${bookmark.title}\n${bookmark.url}`;
+    const title = bookmark.title ? `${bookmark.title}\n${bookmark.url}` : bookmark.url;
     return isPanelLink(bookmark.url) ? (
-        <Link href={bookmark.url} title={title} className={className} onContextMenu={onContextMenu}>
+        <Link
+            href={bookmark.url}
+            title={title}
+            aria-label={nameOf(bookmark)}
+            className={className}
+            onContextMenu={onContextMenu}
+        >
             {children}
         </Link>
     ) : (
-        <a href={bookmark.url} title={title} className={className} onContextMenu={onContextMenu}>
+        <a
+            href={bookmark.url}
+            title={title}
+            aria-label={nameOf(bookmark)}
+            className={className}
+            onContextMenu={onContextMenu}
+        >
             {children}
         </a>
     );
@@ -449,11 +522,14 @@ export function BookmarksWidget({
     bookmarks,
     source,
     minimal,
+    separators,
     editable,
 }: {
     bookmarks: Bookmark[];
     source: BookmarkSource;
     minimal: boolean;
+    /** Groups get a line between them instead of their names. */
+    separators: boolean;
     /** Off while customizing, where right-click belongs to the widget itself. */
     editable: boolean;
 }) {
@@ -467,7 +543,7 @@ export function BookmarksWidget({
     const categories = [...new Set(bookmarks.map((b) => b.category))];
 
     const removeBookmark = async (bookmark: Bookmark) => {
-        if (await confirm(`Remove the bookmark “${bookmark.title}”?`, { action: 'Remove' })) {
+        if (await confirm(`Remove the bookmark “${nameOf(bookmark)}”?`, { action: 'Remove' })) {
             router.delete(`/bookmarks/${bookmark.uuid}`, { preserveScroll: true });
         }
     };
@@ -511,6 +587,17 @@ export function BookmarksWidget({
                     danger: true,
                     onSelect: () => removeBookmark(bookmark),
                 },
+                // With separators the group has no name to right-click, so its options live here too.
+                { type: 'separator' },
+                { type: 'note', label: `Group · ${bookmark.category}` },
+                { type: 'item', label: 'Rename group', icon: 'note', onSelect: () => setRenaming(bookmark.category) },
+                {
+                    type: 'item',
+                    label: 'Remove group',
+                    icon: 'delete',
+                    danger: true,
+                    onSelect: () => removeGroup(bookmark.category),
+                },
             ];
         }
         const group = menu.group;
@@ -544,7 +631,7 @@ export function BookmarksWidget({
             {menu && (
                 <WidgetMenu
                     anchor={menu.anchor}
-                    title={'bookmark' in menu ? menu.bookmark.title : menu.group}
+                    title={'bookmark' in menu ? nameOf(menu.bookmark) : menu.group}
                     entries={menuEntries()}
                     onClose={() => setMenu(null)}
                 />
@@ -561,19 +648,35 @@ export function BookmarksWidget({
                 {groups.length === 0 && <span className="px-2 text-sm text-fg-muted">No bookmarks yet.</span>}
                 {groups.map(([category, items], index) => (
                     <div key={category} className="flex min-w-0 flex-wrap items-center gap-0.5">
-                        {index > 0 && <span aria-hidden className="mx-1.5 h-4 w-px bg-line-strong" />}
-                        <span className="px-1 pl-2 text-xs text-fg-muted" onContextMenu={opens({ group: category })}>
-                            {category}
-                        </span>
+                        {index > 0 && (
+                            <span
+                                aria-hidden
+                                className="mx-1.5 h-4 w-px bg-line-strong"
+                                onContextMenu={opens({ group: category })}
+                            />
+                        )}
+                        {separators ? (
+                            <span className="sr-only">{category}</span>
+                        ) : (
+                            <span
+                                className="px-1 pl-2 text-xs text-fg-muted"
+                                onContextMenu={opens({ group: category })}
+                            >
+                                {category}
+                            </span>
+                        )}
                         {items.map((bookmark) => (
                             <BookmarkLink
                                 key={bookmark.uuid}
                                 bookmark={bookmark}
                                 onContextMenu={opens({ bookmark })}
-                                className="inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg px-2 text-[13px] text-fg-muted hover:bg-hover hover:text-fg"
+                                className={cn(
+                                    'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-[13px] text-fg-muted hover:bg-hover hover:text-fg',
+                                    bookmark.title ? 'px-2' : 'w-7.5 justify-center',
+                                )}
                             >
                                 <Favicon bookmark={bookmark} small />
-                                <span className="truncate">{bookmark.title}</span>
+                                {bookmark.title && <span className="truncate">{bookmark.title}</span>}
                             </BookmarkLink>
                         ))}
                     </div>
@@ -595,11 +698,19 @@ export function BookmarksWidget({
                             : 'No bookmarks yet. Add the sites you open every day.'}
                     </p>
                 )}
-                {groups.map(([category, items]) => (
+                {groups.map(([category, items], index) => (
                     <div key={category}>
-                        <Caption className="px-2 pt-3 pb-1">
-                            <span onContextMenu={opens({ group: category })}>{category}</span>
-                        </Caption>
+                        {!separators ? (
+                            <Caption className="px-2 pt-3 pb-1">
+                                <span onContextMenu={opens({ group: category })}>{category}</span>
+                            </Caption>
+                        ) : index > 0 ? (
+                            <hr
+                                aria-label={category}
+                                className="mx-2 my-2 border-line"
+                                onContextMenu={opens({ group: category })}
+                            />
+                        ) : null}
                         <div className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-x-2 gap-y-0.5">
                             {items.map((bookmark) => (
                                 <BookmarkLink
@@ -610,10 +721,12 @@ export function BookmarksWidget({
                                 >
                                     <Favicon bookmark={bookmark} />
                                     <span className="min-w-0">
-                                        <b className="block truncate text-[13px] font-medium">{bookmark.title}</b>
-                                        <small className="block truncate font-code text-[11px] text-fg-muted">
-                                            {shortUrl(bookmark.url)}
-                                        </small>
+                                        <b className="block truncate text-[13px] font-medium">{nameOf(bookmark)}</b>
+                                        {bookmark.title && (
+                                            <small className="block truncate font-code text-[11px] text-fg-muted">
+                                                {shortUrl(bookmark.url)}
+                                            </small>
+                                        )}
                                     </span>
                                 </BookmarkLink>
                             ))}
@@ -667,7 +780,7 @@ function BookmarkDialog({
     panel: boolean;
 }) {
     const groups = categories.length > 0 ? categories : ['General'];
-    const blank = { url: panel ? '/' : 'https://', title: '', category: groups[0], icon: null as string | null };
+    const blank = { url: panel ? '/' : '', title: '', category: groups[0], icon: null as string | null };
     const form = useForm(blank);
     const [newGroup, setNewGroup] = useState(false);
     const [touchedTitle, setTouchedTitle] = useState(false);
@@ -715,7 +828,10 @@ function BookmarkDialog({
 
     return (
         <Dialog open={open} onClose={onClose} title={bookmark ? 'Edit bookmark' : 'New bookmark'}>
-            <p className="-mt-2 text-sm text-fg-muted">Link a page of this panel, like /projects, or any website.</p>
+            <p className="-mt-2 text-sm text-fg-muted">
+                A website starts with https://. A panel page starts with /: type / to pick one, or paste the path from
+                the address bar, like /projects/….
+            </p>
             <form
                 className="space-y-4"
                 onSubmit={(event) => {
@@ -732,6 +848,8 @@ function BookmarkDialog({
                     <span className="text-sm font-medium">URL</span>
                     <input
                         className="input font-code"
+                        list="bookmark-pages"
+                        placeholder="https://example.com  or  /projects for a panel page"
                         value={form.data.url}
                         aria-invalid={!!form.errors.url}
                         maxLength={2000}
@@ -743,15 +861,25 @@ function BookmarkDialog({
                             }));
                         }}
                     />
+                    <datalist id="bookmark-pages">
+                        {pages.map((page) => (
+                            <option key={page.href} value={page.href}>
+                                {page.title}
+                            </option>
+                        ))}
+                    </datalist>
                     {form.errors.url && (
                         <span className="error">Use a full address (https://…) or a path that starts with /.</span>
                     )}
                 </label>
                 <div className="flex items-end gap-3">
                     <label className="block min-w-0 flex-1 space-y-1.5">
-                        <span className="text-sm font-medium">Name</span>
+                        <span className="text-sm font-medium">
+                            Name <span className="font-normal text-fg-muted">(optional)</span>
+                        </span>
                         <input
                             className="input"
+                            placeholder="Empty shows only the icon"
                             value={form.data.title}
                             aria-invalid={!!form.errors.title}
                             maxLength={255}

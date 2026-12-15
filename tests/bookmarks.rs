@@ -146,3 +146,22 @@ async fn a_group_is_renamed_and_removed_for_its_owner_only(app: Application) -> 
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_bookmark_may_have_no_name(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.post("/bookmarks")
+        .acting_as(&user)
+        .from("/")
+        .form([("title", ""), ("url", "https://example.com")])
+        .await
+        .assert_redirect_to("/");
+    app.assert_database_has(
+        "bookmarks",
+        json!({ "user_id": user.id, "title": "", "url": "https://example.com" }),
+    )
+    .await;
+
+    Ok(())
+}

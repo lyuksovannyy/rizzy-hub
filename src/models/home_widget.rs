@@ -47,9 +47,18 @@ pub struct HomeWidget {
     /// What a search widget searches.
     #[validate(one_of("both", "panel", "web"))]
     pub scope: Option<String>,
+    /// The web engine a search widget uses; unset means the account's search address from Settings.
+    #[validate(one_of("google", "duckduckgo", "bing", "brave", "startpage"))]
+    pub engine: Option<String>,
+    /// Where a search widget's Images toggle searches; unset means Google Images.
+    #[validate(one_of("google", "duckduckgo", "bing", "brave", "yandex"))]
+    pub image_engine: Option<String>,
     /// Which bookmarks a bookmarks widget shows: links into this hub, other sites, or both.
     #[validate(one_of("both", "panel", "sites"))]
     pub source: Option<String>,
+    /// How a bookmarks widget sets its groups apart: their names, or plain separators between them.
+    #[validate(one_of("titles", "separators"))]
+    pub groups: Option<String>,
     /// Off hides the widget's card, leaving only its content on the page. Unset means on.
     pub background: Option<bool>,
 }
@@ -78,7 +87,10 @@ impl HomeWidget {
             style: None,
             lock: None,
             scope: None,
+            engine: None,
+            image_engine: None,
             source: None,
+            groups: None,
             background: None,
         }
     }

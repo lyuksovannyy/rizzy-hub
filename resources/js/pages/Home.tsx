@@ -18,6 +18,8 @@ import {
     ProjectsWidget,
     SearchWidget,
     ServersWidget,
+    engines,
+    imageEngines,
     ServiceCountsWidget,
     ServicesWidget,
     StatusWidget,
@@ -25,7 +27,9 @@ import {
 import type {
     Bookmark,
     BookmarkSource,
+    Engine,
     HostStats,
+    ImageEngine,
     Overview,
     Panel,
     RecentDeployment,
@@ -36,7 +40,6 @@ import Button from '@/components/ui/Button';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import AppLayout from '@/layouts/AppLayout';
-import { confirm } from '@/lib/confirm';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
 
@@ -69,7 +72,10 @@ type Widget = {
     style?: Style | null;
     lock?: boolean | null;
     scope?: SearchScope | null;
+    engine?: Engine | null;
+    image_engine?: ImageEngine | null;
     source?: BookmarkSource | null;
+    groups?: 'titles' | 'separators' | null;
     background?: boolean | null;
 };
 
@@ -79,7 +85,11 @@ type Placed = Cells & {
     style: Style | null;
     lock: boolean;
     scope: SearchScope | null;
+    engine: Engine | null;
+    imageEngine: ImageEngine | null;
     source: BookmarkSource | null;
+    /** Bookmarks: name each group, or only separate them. */
+    separators: boolean;
     /** False hides the card; legacy 'flat' widgets read as off too. */
     background: boolean;
 };
@@ -156,7 +166,10 @@ const make = (kind: Kind, x: number, y: number, w: number, h: number): Placed =>
     style: null,
     lock: false,
     scope: null,
+    engine: null,
+    imageEngine: null,
     source: null,
+    separators: false,
     background: true,
 });
 
@@ -177,19 +190,37 @@ const placed = (widget: Widget): Placed => ({
     style: widget.style ?? null,
     lock: widget.lock ?? false,
     scope: widget.scope ?? null,
+    engine: widget.engine ?? null,
+    imageEngine: widget.image_engine ?? null,
     source: widget.source ?? null,
+    separators: widget.groups === 'separators',
     background: widget.background !== false && widget.style !== 'flat',
     ...toCells(widget),
 });
 
-const wire = ({ id, kind, style, lock, scope, source, background, ...cells }: Placed): Widget => ({
+const wire = ({
+    id,
+    kind,
+    style,
+    lock,
+    scope,
+    engine,
+    imageEngine,
+    source,
+    separators,
+    background,
+    ...cells
+}: Placed): Widget => ({
     id,
     kind,
     ...toFractions(cells),
     ...(style && { style }),
     ...(lock && { lock }),
     ...(scope && { scope }),
+    ...(engine && { engine }),
+    ...(imageEngine && { image_engine: imageEngine }),
     ...(source && { source }),
+    ...(separators && { groups: 'separators' as const }),
     ...(!background && { background: false }),
 });
 
@@ -223,8 +254,12 @@ type MenuState = { anchor: MenuAnchor; target: { widget: string } | { cell: { x:
 
 export default function Home(props: Props) {
     const { auth } = usePage<SharedProps>().props;
-    const [customizing, setCustomizing] = useState(false);
-    const [layout, setLayout] = useState<Placed[]>(() => props.widgets.map(placed));
+    // An unsaved customize session survives a reload: it reopens with the draft.
+    const [customizing, setCustomizing] = useState(() => readDraft() !== null);
+    const [layout, setLayout] = useState<Placed[]>(() => (readDraft() ?? props.widgets).map(placed));
+    const saved = props.widgets.map(placed);
+    const changed = JSON.stringify(layout.map(wire)) !== JSON.stringify(saved.map(wire));
+    const [saving, setSaving] = useState(false);
     const [gesture, setGesture] = useState<Gesture | null>(null);
     const [draft, setDraft] = useState<Placed | null>(null);
     const [selected, setSelected] = useState<string | null>(null);
@@ -285,13 +320,40 @@ export default function Home(props: Props) {
         return () => window.removeEventListener('keydown', typeToSearch);
     }, [customizing]);
 
+    // Every change while customizing lands in the draft; only Save sends it to the server.
     const save = (next: Placed[]) => {
         setLayout(next);
+        writeDraft(next.map(wire));
+    };
+
+    const leave = () => {
+        setCustomizing(false);
+        setSelected(null);
+        setMenu(null);
+    };
+
+    const commit = () => {
         router.put(
             '/home/widgets',
-            { widgets: next.map(wire) },
-            { preserveScroll: true, preserveState: true, only: ['widgets'] },
+            { widgets: layout.map(wire) },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                only: ['widgets'],
+                onStart: () => setSaving(true),
+                onFinish: () => setSaving(false),
+                onSuccess: () => {
+                    writeDraft(null);
+                    leave();
+                },
+            },
         );
+    };
+
+    const cancel = () => {
+        writeDraft(null);
+        setLayout(saved);
+        leave();
     };
 
     const find = (id: string) => layout.find((w) => w.id === id);
@@ -380,11 +442,10 @@ export default function Home(props: Props) {
         }
     };
 
-    const reset = async () => {
-        if (await confirm('Put the start page back to the default widgets?', { action: 'Reset' })) {
-            save(defaults);
-            setSelected(null);
-        }
+    // Only the draft changes, so Cancel still undoes it.
+    const reset = () => {
+        save(defaults);
+        setSelected(null);
     };
 
     const begin = (event: ReactPointerEvent, widget: Placed, mode: Gesture['mode']) => {
@@ -494,6 +555,39 @@ export default function Home(props: Props) {
                 ],
                 onChange: (scope) => change(widget.id, { scope: scope === 'both' ? null : (scope as SearchScope) }),
             });
+            if (widget.scope !== 'panel') {
+                entries.push(
+                    {
+                        type: 'choice',
+                        label: 'Web engine',
+                        value: widget.engine ?? 'account',
+                        options: [
+                            { value: 'account', label: 'From your settings', icon: 'settings' },
+                            ...(Object.keys(engines) as Engine[]).map((key) => ({
+                                value: key,
+                                label: engines[key].label,
+                                icon: 'search' as IconName,
+                            })),
+                        ],
+                        onChange: (engine) =>
+                            change(widget.id, { engine: engine === 'account' ? null : (engine as Engine) }),
+                    },
+                    {
+                        type: 'choice',
+                        label: 'Image engine',
+                        value: widget.imageEngine ?? 'google',
+                        options: (Object.keys(imageEngines) as ImageEngine[]).map((key) => ({
+                            value: key,
+                            label: imageEngines[key].label,
+                            icon: 'image' as IconName,
+                        })),
+                        onChange: (engine) =>
+                            change(widget.id, {
+                                imageEngine: engine === 'google' ? null : (engine as ImageEngine),
+                            }),
+                    },
+                );
+            }
         } else if (widget.kind === 'bookmarks') {
             entries.push(
                 {
@@ -517,6 +611,16 @@ export default function Home(props: Props) {
                     ],
                     onChange: (source) =>
                         change(widget.id, { source: source === 'both' ? null : (source as BookmarkSource) }),
+                },
+                {
+                    type: 'choice',
+                    label: 'Groups',
+                    value: widget.separators ? 'separators' : 'titles',
+                    options: [
+                        { value: 'titles', label: 'Named', icon: 'tag' },
+                        { value: 'separators', label: 'Separators only', icon: 'menu' },
+                    ],
+                    onChange: (groups) => change(widget.id, { separators: groups === 'separators' }),
                 },
             );
         }
@@ -545,7 +649,16 @@ export default function Home(props: Props) {
                 icon: 'sort',
                 hint: 'style, settings',
                 onSelect: () =>
-                    reshape(widget.id, { style: null, lock: false, scope: null, source: null, background: true }),
+                    reshape(widget.id, {
+                        style: null,
+                        lock: false,
+                        scope: null,
+                        engine: null,
+                        imageEngine: null,
+                        source: null,
+                        separators: false,
+                        background: true,
+                    }),
             },
             {
                 type: 'item',
@@ -594,6 +707,8 @@ export default function Home(props: Props) {
                     <SearchWidget
                         searchUrl={props.searchUrl}
                         scope={widget.scope ?? 'both'}
+                        engine={widget.engine}
+                        imageEngine={widget.imageEngine}
                         bookmarks={props.bookmarks}
                         services={props.services}
                         autoFocus={widget.id === firstSearch}
@@ -607,6 +722,7 @@ export default function Home(props: Props) {
                         bookmarks={props.bookmarks}
                         source={widget.source ?? 'both'}
                         minimal={widget.style === 'minimal'}
+                        separators={widget.separators}
                         editable={!customizing}
                     />
                 );
@@ -685,15 +801,16 @@ export default function Home(props: Props) {
                                 <Button variant="ghost" type="button" onClick={reset}>
                                     Reset
                                 </Button>
+                                <Button variant="ghost" type="button" onClick={cancel}>
+                                    Cancel
+                                </Button>
                                 <Button
                                     type="button"
-                                    onClick={() => {
-                                        setCustomizing(false);
-                                        setSelected(null);
-                                        setMenu(null);
-                                    }}
+                                    onClick={commit}
+                                    disabled={saving}
+                                    reason={changed ? null : 'No changes to save yet'}
                                 >
-                                    Done
+                                    Save
                                 </Button>
                             </>
                         ) : (
@@ -761,7 +878,9 @@ export default function Home(props: Props) {
                             // Search draws its own field; everything else, the bookmarks bar too, sits in a card unless its background is off.
                             const boxed = widget.background && widget.kind !== 'search';
                             // A widget with no card still needs an edge while it is being arranged.
-                            const outlined = customizing && !widget.background && widget.kind !== 'search';
+                            // Without its card a widget still covers the dots while customizing; all but search also get a dashed edge.
+                            const covered = customizing && !widget.background;
+                            const outlined = covered && widget.kind !== 'search';
 
                             return (
                                 <section
@@ -828,7 +947,7 @@ export default function Home(props: Props) {
                                         style={
                                             boxed
                                                 ? { background: opaque }
-                                                : outlined
+                                                : covered
                                                   ? { background: 'var(--panel)' }
                                                   : undefined
                                         }
@@ -888,6 +1007,30 @@ export default function Home(props: Props) {
             )}
         </AppLayout>
     );
+}
+
+const DRAFT = 'rizzy:home-draft';
+
+function readDraft(): Widget[] | null {
+    try {
+        const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(DRAFT);
+        const draft: unknown = raw ? JSON.parse(raw) : null;
+        return Array.isArray(draft) ? (draft as Widget[]) : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeDraft(widgets: Widget[] | null) {
+    try {
+        if (widgets) {
+            window.localStorage.setItem(DRAFT, JSON.stringify(widgets));
+        } else {
+            window.localStorage.removeItem(DRAFT);
+        }
+    } catch {
+        // Private mode or a full store: the draft just won't outlive the page.
+    }
 }
 
 /** The time in the header, in UTC like the server's logs, kept current to the minute. */

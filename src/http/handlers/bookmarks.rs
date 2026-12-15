@@ -7,8 +7,9 @@ use crate::models::{Bookmark, User};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct BookmarkForm {
-    #[validate(required, max_length(255))]
-    pub title: String,
+    /// Optional: a bookmark without a name shows as its icon.
+    #[validate(max_length(255))]
+    pub title: Option<String>,
     /// A website, or a path in this hub such as /projects.
     #[validate(required, max_length(2000), regex(r"^(https?://[^\s]+|/[^\s/][^\s]*|/)$"))]
     pub url: String,
@@ -28,7 +29,7 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     create!(Bookmark {
         user: &user,
-        title: &form.title,
+        title: form.title.as_deref().map(str::trim).unwrap_or_default(),
         url: &form.url,
         icon: form.icon.as_deref(),
         category: group_of(&form),
@@ -48,7 +49,7 @@ pub async fn update(
     }
 
     update!(bookmark {
-        title: &form.title,
+        title: form.title.as_deref().map(str::trim).unwrap_or_default(),
         url: &form.url,
         icon: form.icon.as_deref(),
         category: group_of(&form),

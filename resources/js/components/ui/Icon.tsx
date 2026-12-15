@@ -129,6 +129,9 @@ import {
     Plus,
     PlusDuotone,
     PlusPixelated,
+    Image as ImageIcon,
+    ImageDuotone,
+    ImagePixelated,
     Search,
     SearchDuotone,
     SearchFill,
@@ -229,6 +232,7 @@ const icons = {
     grid: { normal: LayoutGrid, duotone: LayoutGridDuotone, fill: LayoutGridFill, pixelated: LayoutGridPixelated },
     grip: { normal: GripVertical, duotone: GripVerticalDuotone, pixelated: GripVerticalPixelated },
     home: { normal: House, duotone: HouseDuotone, fill: HouseFill, pixelated: HousePixelated },
+    image: { normal: ImageIcon, duotone: ImageDuotone, pixelated: ImagePixelated },
     info: { normal: Info, duotone: InfoDuotone, fill: InfoFill, pixelated: InfoPixelated },
     light: { normal: Sun, duotone: SunDuotone, fill: SunFill, pixelated: SunPixelated },
     link: {

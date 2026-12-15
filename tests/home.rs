@@ -198,9 +198,9 @@ async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::R
         .with_cookies_from(&session)
         .json(serde_json::json!({ "widgets": [
             { "id": "panel", "kind": "search", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "panel" },
-            { "id": "web", "kind": "search", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "web", "lock": true },
+            { "id": "web", "kind": "search", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "web", "lock": true, "engine": "brave", "image_engine": "bing" },
             { "id": "web", "kind": "clock", "x": 0.0, "y": 0.5, "w": 0.25, "h": 0.25 },
-            { "id": "bar", "kind": "bookmarks", "x": 0.0, "y": 0.25, "w": 1.0, "h": 0.125, "style": "minimal", "source": "sites", "background": false },
+            { "id": "bar", "kind": "bookmarks", "x": 0.0, "y": 0.25, "w": 1.0, "h": 0.125, "style": "minimal", "source": "sites", "background": false, "groups": "separators" },
         ]}))
         .await
         .assert_redirect();
@@ -220,8 +220,11 @@ async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::R
         ]
     );
     assert_eq!(widgets[1].lock, Some(true));
+    assert_eq!(widgets[1].engine.as_deref(), Some("brave"));
+    assert_eq!(widgets[1].image_engine.as_deref(), Some("bing"));
     assert_eq!(widgets[2].source.as_deref(), Some("sites"));
     assert_eq!(widgets[2].background, Some(false));
+    assert_eq!(widgets[2].groups.as_deref(), Some("separators"));
     assert_eq!(widgets[0].background, None);
 
     app.put("/home/widgets")
