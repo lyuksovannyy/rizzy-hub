@@ -7,6 +7,7 @@ import AppLayout from '@/layouts/AppLayout';
 import type { DnsProvider, DnsRecord, DnsZone, ManagedDnsRecord } from '@/types';
 import { confirm } from '@/lib/confirm';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
+import { Checkbox } from '@/components/ui/base/checkbox';
 
 interface Props {
     provider: DnsProvider;
@@ -206,10 +207,9 @@ export default function DomainsZone(props: Props) {
                         <div className="flex items-end">
                             {canProxy ? (
                                 <label className="flex h-[38px] items-center gap-2 text-sm">
-                                    <input
-                                        type="checkbox"
+                                    <Checkbox
                                         checked={draft.proxied}
-                                        onChange={(e) => set('proxied', e.target.checked)}
+                                        onCheckedChange={(checked) => set('proxied', checked)}
                                     />
                                     Proxied
                                 </label>

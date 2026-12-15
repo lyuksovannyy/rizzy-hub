@@ -2,6 +2,7 @@ import { Form } from '@inertiajs/react';
 
 import Field from '@/components/Field';
 import PageHeader from '@/components/ui/PageHeader';
+import { Checkbox } from '@/components/ui/base/checkbox';
 import AppLayout from '@/layouts/AppLayout';
 import type { S3Destination } from '@/types';
 
@@ -33,7 +34,7 @@ export default function S3Edit({ destination: d }: { destination: S3Destination 
                             error={errors.secret_key}
                         />
                         <label className="flex items-center gap-2 text-sm text-fg-muted">
-                            <input type="checkbox" name="path_style" value="1" defaultChecked={d.path_style} />
+                            <Checkbox name="path_style" value="1" defaultChecked={d.path_style} />
                             Path-style URLs
                         </label>
                         <button className="btn" disabled={processing}>

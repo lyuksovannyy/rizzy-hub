@@ -2,7 +2,7 @@
 
 <!-- impeccable:product-schema 1 -->
 
-> Captured on 2026-12-15 by `/impeccable init` from the README, the routes and the project brief. Facts marked *(inferred)* were not confirmed in an interview; correct them here when they are wrong.
+> Captured on 2026-12-15 by `/impeccable init` from the README, the routes and the project brief, and confirmed by the owner the same day.
 
 ## Platform
 
@@ -10,11 +10,11 @@ web
 
 ## Users
 
-One person, the owner of a small self-hosted fleet: a hub machine plus a few remote servers and VPSes (homelab and cloud). They open Rizzy Hub dozens of times a day as their browser's new-tab page, and a few times a day to deploy, restart, read logs or check a server. Other accounts on the same hub are equal workspaces for people the owner trusts, not a separate audience. *(inferred: the owner writes names, notes and bookmarks in both Latin and Cyrillic.)*
+One person, the owner of a small self-hosted fleet: a hub machine plus a few remote servers and VPSes (homelab and cloud). They open Rizzy Hub dozens of times a day as their browser's new-tab page, and a few times a day to deploy, restart, read logs or check a server. Other accounts on the same hub are equal workspaces for people the owner trusts, not a separate audience. The owner writes names, notes and bookmarks in both Latin and Cyrillic.
 
 ## Product Purpose
 
-Rizzy Hub replaces three self-hosted tools with one: a browser startpage (search, bookmarks, services found from container labels, machine load), a workspace for the owner's AI coding agents (T3 Code on each server), and a small Podman control plane (projects, Compose services, containers, servers, domains, backups, catalog apps such as Grafana, Forgejo and Authentik). Success is the owner never needing a separate startpage, PaaS dashboard or SSH session for routine work, and never exposing server control to the everyday browser session.
+Rizzy Hub replaces three self-hosted tools with one: a browser startpage (a grid of widgets the owner arranges: search, bookmarks, services found from container labels, machine load), a workspace for the owner's AI coding agents (T3 Code on each server), and a small Podman control plane (projects, Compose services, containers, servers, domains, backups, catalog apps such as Grafana, Forgejo and Authentik). Success is the owner never needing a separate startpage, PaaS dashboard or SSH session for routine work, and never exposing server control to the everyday browser session.
 
 ## Positioning
 
@@ -23,16 +23,17 @@ A two-tier privilege model in one interface: a long-lived, low-privilege startpa
 ## Operating Context
 
 - Everyday tier: a new tab in the browser, glanced at for seconds; search, a bookmark, a service tile, a load bar.
+- The startpage is a free widget grid: each widget's position and size are stored as fractions of the page on a 24×24 grid, moved by a grip and resized from any corner, never overlapping. New accounts start with search and bookmarks only; phones stack widgets in reading order.
 - Unlocked tier: focused operations sessions, mostly on a desktop browser, sometimes on a phone to check status or restart something.
 - Long-running work (deploys, backups, setup scripts) runs in the background and writes step-by-step logs the owner watches on the page.
 - Podman only, rootless, one non-root SSH user per remote server; no Docker, no root except one WireGuard helper.
 
 ## Capabilities and Constraints
 
-- Stack: Laravel for Rust (pinned beta) with Inertia v3, React 19, TypeScript and Tailwind CSS v4; no component library, hand-built primitives in `resources/js/components/ui`.
+- Stack: Laravel for Rust (pinned beta) with Inertia v3, React 19, TypeScript and Tailwind CSS v4. Components are shadcn/ui on Base UI (`components.json`, style `base-nova`), copied into `resources/js/components/ui/base` and restyled; the app's own components in `resources/js/components/ui` wrap them.
 - Appearance is user-configurable at runtime: dark or light theme, accent colour (presets or any hex, contrast-corrected server-side in `src/support/colors.rs`), corner radius, font, icon style, background image with dim, panel name and favicon. Every design token must keep working under all of these.
 - Terminology: project, service (one Compose file on one machine), container, server, machine ("this machine" is the hub), unlock / lock, startpage, app (catalog app), deploy.
-- Undecided: whether a component library (Headless UI was raised on 2026-12-15) replaces the hand-built menu, dialog and segmented control.
+- Visual reference: the owner asked on 2026-12-15 for the Headless UI 2.x look (translucent tinted surfaces, rounded-xl panels, rounded-lg controls, `text-sm/6`, pill tabs, frosted menus and dialogs that scale from 95%). Headless UI itself is not installed; shadcn on Base UI supplies the behaviour.
 
 ## Brand Commitments
 

@@ -12,7 +12,7 @@
  *   data-theme="dark|light", plus inline --accent* / --radius / --font-body from the server.
  */
 :root {
-    --radius: 0.625rem;
+    --radius: 0.5rem;
     --font-body: 'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
     --font-code: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
@@ -29,21 +29,25 @@
     --motion-exit: 100ms;
     --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");
 }
 
 :root,
 [data-theme='dark'] {
     color-scheme: dark;
     --bg: #09090b;
-    --surface: #111113;
-    --surface-2: #1b1b1f;
-    --line: #26262b;
-    --line-strong: #3a3a41;
     --fg: #f4f4f5;
+    /* Surfaces are tints of the text colour, so cards sit on any background image the owner picks. */
+    --surface: color-mix(in oklab, var(--fg) 5%, transparent);
+    --surface-2: color-mix(in oklab, var(--fg) 10%, transparent);
+    --line: color-mix(in oklab, var(--fg) 7%, transparent);
+    --line-strong: color-mix(in oklab, var(--fg) 14%, transparent);
+    /* Menus, dialogs and the phone drawer cover content, so they stay nearly opaque under their blur. */
+    --popover: color-mix(in oklab, #1d1d21 90%, transparent);
     --fg-muted: #a1a1aa;
     --fg-subtle: #85858e;
     --accent-ink: var(--accent-ink-dark);
-    --code-bg: #050506;
+    --code-bg: color-mix(in oklab, #000 45%, transparent);
     --tag-ink-l: 74%;
     --success: #34d399;
     --warning: #fbbf24;
@@ -52,24 +56,28 @@
     /* The unlocked tier's own colour, kept apart from --warning so a warning never looks like it. */
     --privilege: #fbbf24;
     --privilege-ink: #fbbf24;
-    --input-bg: var(--bg);
-    /* Depth on near-black is a light ring, not a shadow nobody can see. */
-    --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.06), 0 1px 2px oklch(0 0 0 / 0.4);
-    --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.08), 0 16px 32px -8px oklch(0 0 0 / 0.6);
+    --input-bg: color-mix(in oklab, var(--fg) 5%, transparent);
+    --focus: color-mix(in oklab, var(--fg) 75%, transparent);
+    --chevron-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23a1a1aa'%3E%3Cpath d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");
+    /* Filled controls carry a soft top light, as in Headless UI's shadow-inner shadow-white/10. */
+    --shadow-inner: inset 0 2px 4px 0 oklch(1 0 0 / 0.1);
+    --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.05), 0 1px 2px oklch(0 0 0 / 0.4);
+    --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.06), 0 16px 32px -8px oklch(0 0 0 / 0.6);
 }
 
 [data-theme='light'] {
     color-scheme: light;
     --bg: #f6f6f7;
-    --surface: #ffffff;
-    --surface-2: #f0f0f2;
-    --line: #e4e4e7;
-    --line-strong: #d0d0d6;
     --fg: #18181b;
+    --surface: #ffffff;
+    --surface-2: color-mix(in oklab, var(--fg) 5%, transparent);
+    --line: color-mix(in oklab, var(--fg) 8%, transparent);
+    --line-strong: color-mix(in oklab, var(--fg) 15%, transparent);
+    --popover: color-mix(in oklab, #ffffff 92%, transparent);
     --fg-muted: #52525b;
     --fg-subtle: #63636b;
     --accent-ink: var(--accent-ink-light);
-    --code-bg: #f0f0f3;
+    --code-bg: color-mix(in oklab, var(--fg) 4%, transparent);
     --tag-ink-l: 25%;
     --success: #047857;
     --warning: #a14a07;
@@ -77,7 +85,10 @@
     --info: #0369a1;
     --privilege: #f59e0b;
     --privilege-ink: #a14a07;
-    --input-bg: var(--surface);
+    --input-bg: color-mix(in oklab, var(--fg) 4%, transparent);
+    --focus: color-mix(in oklab, var(--fg) 70%, transparent);
+    --chevron-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%2352525b'%3E%3Cpath d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");
+    --shadow-inner: inset 0 1px 0 0 oklch(1 0 0 / 0.5);
     --shadow-raised: 0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px oklch(0 0 0 / 0.04);
     --shadow-overlay:
         0 0 0 1px oklch(0 0 0 / 0.06), 0 4px 6px -2px oklch(0 0 0 / 0.05), 0 12px 24px -6px oklch(0 0 0 / 0.14);
@@ -90,6 +101,7 @@
     --color-bg: var(--bg);
     --color-surface: var(--surface);
     --color-surface-2: var(--surface-2);
+    --color-popover: var(--popover);
     --color-line: var(--line);
     --color-line-strong: var(--line-strong);
     --color-fg: var(--fg);
@@ -106,11 +118,26 @@
     --color-privilege: var(--privilege);
     --color-privilege-ink: var(--privilege-ink);
     --color-input: var(--input-bg);
+    --color-focus: var(--focus);
+
+    /* shadcn's names for the same tokens, so a newly added component lands in this look. */
+    --color-background: var(--bg);
+    --color-foreground: var(--fg);
+    --color-muted: var(--surface-2);
+    --color-muted-foreground: var(--fg-muted);
+    --color-popover-foreground: var(--fg);
+    --color-border: var(--line);
+    --color-ring: var(--focus);
+    --color-primary: var(--accent);
+    --color-primary-foreground: var(--accent-contrast);
+    --color-destructive: var(--danger);
+
+    --shadow-inner: var(--shadow-inner);
 
     --radius-sm: calc(var(--radius) * 0.5);
     --radius-md: calc(var(--radius) * 0.75);
     --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-xl: calc(var(--radius) * 1.5);
 
     --animate-enter: enter var(--motion-slow) var(--ease-out-soft) both;
     --animate-fade: fade var(--motion-base) ease-out both;
@@ -164,9 +191,9 @@
         transition-property: color, background-color, border-color, box-shadow, opacity !important;
     }
 
-    .menu-panel,
-    dialog {
-        --menu-from: none;
+    [data-starting-style],
+    [data-ending-style] {
+        scale: 1 !important;
     }
 }
 
@@ -214,8 +241,32 @@
     }
 
     :focus-visible {
-        outline: 2px solid var(--accent-ink);
+        outline: 2px solid var(--focus);
         outline-offset: 2px;
+    }
+
+    /* Headless UI's disclosure: no browser triangle, a chevron at the end that turns when open. */
+    details > summary {
+        list-style: none;
+        &::-webkit-details-marker {
+            display: none;
+        }
+        &::after {
+            content: '';
+            flex: none;
+            margin-left: auto;
+            width: 1rem;
+            height: 1rem;
+            display: inline-block;
+            vertical-align: middle;
+            background-color: var(--fg-subtle);
+            mask: var(--chevron) center / contain no-repeat;
+            transition: rotate var(--motion-fast) var(--ease-out-soft);
+        }
+    }
+
+    details[open] > summary::after {
+        rotate: 180deg;
     }
 
     ::selection {
@@ -253,21 +304,32 @@
         @apply hover:border-line-strong hover:bg-surface-2;
     }
 
+    /* Headless UI's Input, Select and Textarea: a tinted well, a faint edge, an inset focus outline. */
     .input {
-        @apply w-full rounded-lg border border-line-strong bg-input px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent-ink focus:outline-none;
+        @apply block w-full rounded-lg border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-line-strong ring-inset placeholder:text-fg-subtle focus:outline-2 focus:-outline-offset-2 focus:outline-fg/40 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
+    }
+
+    select.input {
+        @apply appearance-none bg-size-[1rem] bg-position-[right_0.625rem_center] bg-no-repeat pr-9;
+        background-image: var(--chevron-img);
+    }
+
+    select.input option {
+        background: var(--bg);
+        color: var(--fg);
     }
 
     /* Disabled buttons keep pointer events so their title (the reason) shows on hover. */
     .btn {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--fg)_14%,transparent)] not-disabled:hover:brightness-110 not-disabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-fg-subtle disabled:shadow-none;
+        @apply inline-flex items-center justify-center gap-2 rounded-md bg-accent px-3 py-1.5 text-sm/6 font-semibold whitespace-nowrap text-accent-contrast shadow-inner not-disabled:hover:brightness-110 not-disabled:active:brightness-95 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-fg-subtle disabled:shadow-none;
     }
 
     .btn-ghost {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line-strong px-3 py-2 text-sm text-fg not-disabled:hover:bg-surface-2 not-disabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:border-line disabled:text-fg-subtle;
+        @apply inline-flex items-center justify-center gap-2 rounded-md bg-surface-2 px-3 py-1.5 text-sm/6 font-semibold whitespace-nowrap text-fg shadow-inner not-disabled:hover:bg-fg/15 not-disabled:active:bg-fg/8 aria-expanded:bg-fg/15 disabled:cursor-not-allowed disabled:bg-surface disabled:text-fg-subtle disabled:shadow-none;
     }
 
     .btn-danger {
-        @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger not-disabled:hover:bg-danger/10 not-disabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:border-line disabled:text-fg-subtle;
+        @apply inline-flex items-center justify-center gap-2 rounded-md bg-danger/10 px-3 py-1.5 text-sm/6 font-semibold whitespace-nowrap text-danger not-disabled:hover:bg-danger/15 not-disabled:active:bg-danger/20 disabled:cursor-not-allowed disabled:bg-surface disabled:text-fg-subtle;
     }
 
     /* A small link or icon button that stands alone as a control: padded to a full tap target on touch. */
@@ -277,79 +339,16 @@
 
     /* Sentence case: labels quote things the user must type exactly, like {query}. */
     .label {
-        @apply mb-1 block text-xs font-medium text-fg-muted;
+        @apply mb-1.5 block text-sm/6 font-medium text-fg;
     }
 
     .error {
-        @apply mt-1 text-xs text-danger;
+        @apply mt-1.5 text-sm/6 text-danger;
     }
 
-    /* Dropdown panels: grow from their trigger, leave faster than they came. */
-    .menu-panel {
-        --menu-from: scale(0.96);
-        box-shadow: var(--shadow-overlay);
-        border: 1px solid transparent;
-        transition:
-            opacity var(--motion-base) var(--ease-out-soft),
-            transform var(--motion-base) var(--ease-out-soft);
-
-        @starting-style {
-            opacity: 0;
-            transform: var(--menu-from);
-        }
-
-        &[data-closed] {
-            opacity: 0;
-            transform: var(--menu-from);
-            transition-duration: var(--motion-exit);
-            pointer-events: none;
-        }
-    }
-
-    /*
-     * Modals on the native <dialog>. Browsers that can animate the top layer fade and scale it
-     * both ways; the rest open and close instantly.
-     */
-    dialog.dialog-panel {
-        --menu-from: scale(0.96);
-        box-shadow: var(--shadow-overlay);
-        transition:
-            opacity var(--motion-base) var(--ease-out-soft),
-            transform var(--motion-base) var(--ease-out-soft),
-            overlay var(--motion-base) allow-discrete,
-            display var(--motion-base) allow-discrete;
-
-        &:not([open]) {
-            opacity: 0;
-            transform: var(--menu-from);
-            transition-duration: var(--motion-exit);
-        }
-
-        @starting-style {
-            &[open] {
-                opacity: 0;
-                transform: var(--menu-from);
-            }
-        }
-
-        &::backdrop {
-            background-color: oklch(0 0 0 / 0.5);
-            transition:
-                background-color var(--motion-base) var(--ease-out-soft),
-                overlay var(--motion-base) allow-discrete,
-                display var(--motion-base) allow-discrete;
-        }
-
-        &:not([open])::backdrop {
-            background-color: transparent;
-            transition-duration: var(--motion-exit);
-        }
-
-        @starting-style {
-            &[open]::backdrop {
-                background-color: transparent;
-            }
-        }
+    /* Floating panels (menus, dialogs): frosted, a hairline edge, grow from their anchor and shrink back. */
+    .popover {
+        @apply bg-popover text-fg shadow-[var(--shadow-overlay)] backdrop-blur-2xl;
     }
 
     .tabular {

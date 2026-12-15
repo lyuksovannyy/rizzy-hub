@@ -1,25 +1,38 @@
 import { Link } from '@inertiajs/react';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
+import { Button as BaseButton, buttonVariants } from '@/components/ui/base/button';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
+import { cn } from '@/lib/utils';
 
 type Variant = 'primary' | 'ghost' | 'danger';
 
-const variants: Record<Variant, string> = { primary: 'btn', ghost: 'btn-ghost', danger: 'btn-danger' };
+const variants = { primary: 'default', ghost: 'secondary', danger: 'destructive' } as const;
 
-type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
+type Props = Omit<React.ComponentProps<typeof BaseButton>, 'className' | 'children' | 'variant' | 'size'> & {
     variant?: Variant;
+    size?: 'default' | 'sm';
     icon?: IconName;
     /** Renders an Inertia link styled as a button. */
     href?: string;
     /** Disables the button and says why on hover; pair it with a visible <Reason> for touch. */
     reason?: string | null;
+    className?: string;
     children?: ReactNode;
 };
 
-export default function Button({ variant = 'primary', icon, href, reason, className, children, ...button }: Props) {
-    const classes = `${variants[variant]} ${className ?? ''}`;
+export default function Button({
+    variant = 'primary',
+    size,
+    icon,
+    href,
+    reason,
+    className,
+    children,
+    ...button
+}: Props) {
+    const classes = cn(buttonVariants({ variant: variants[variant], size }), className);
     const content = (
         <>
             {icon && <Icon name={icon} />}
@@ -36,8 +49,16 @@ export default function Button({ variant = 'primary', icon, href, reason, classN
     }
 
     return (
-        <button className={classes} {...button} disabled={button.disabled || !!reason} title={reason ?? button.title}>
+        <BaseButton
+            // Base UI defaults to type="button"; keep the native default so a Button still submits its form.
+            type="submit"
+            {...button}
+            className={classes}
+            disabled={button.disabled || !!reason}
+            focusableWhenDisabled={!!reason}
+            title={reason ?? button.title}
+        >
             {content}
-        </button>
+        </BaseButton>
     );
 }
