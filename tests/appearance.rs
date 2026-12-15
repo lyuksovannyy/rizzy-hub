@@ -120,3 +120,17 @@ async fn a_missing_background_is_a_404(app: Application) -> laravel::Result<()> 
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_new_hub_is_set_in_geist(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app, false).await?;
+
+    app.get("/")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("--font-body:'Geist Variable'");
+    assert_eq!(Appearance::current_or_create().await?.font, "geist");
+
+    Ok(())
+}

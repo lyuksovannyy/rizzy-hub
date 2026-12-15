@@ -35,7 +35,8 @@ pub const RADII: [(&str, &str); 4] = [
     ("medium", "0.5rem"),
     ("large", "1rem"),
 ];
-pub const FONTS: [(&str, &str); 4] = [
+pub const FONTS: [(&str, &str); 5] = [
+    ("geist", "'Geist Variable', ui-sans-serif, system-ui, sans-serif"),
     ("system", "ui-sans-serif, system-ui, sans-serif"),
     (
         "rounded",
@@ -74,8 +75,8 @@ impl Appearance {
         let Some(a) = appearance else {
             return json!({
                 "panelName": null, "theme": "dark", "accent": "emerald", "radius": "medium",
-                "font": "system", "iconStyle": "normal", "background": null, "favicon": null,
-                "style": style_for("emerald", "medium", "system"),
+                "font": "geist", "iconStyle": "normal", "background": null, "favicon": null,
+                "style": style_for("emerald", "medium", "geist"),
             });
         };
         let version = a.updated_at.as_second();

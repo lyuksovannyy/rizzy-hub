@@ -10,19 +10,19 @@ function DialogClose(props: DialogPrimitive.Close.Props) {
     return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
 }
 
-/** Headless UI's DialogPanel: a frosted rounded-xl panel that scales up from 95% over a dimmed page. */
+/** A frosted rounded-2xl panel that scales up from 95% over a dimmed page. */
 function DialogContent({ className, ...props }: DialogPrimitive.Popup.Props) {
     return (
         <DialogPrimitive.Portal>
             <DialogPrimitive.Backdrop
                 data-slot="dialog-overlay"
-                className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:opacity-0"
+                className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:opacity-0"
             />
             <DialogPrimitive.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
                 <DialogPrimitive.Popup
                     data-slot="dialog-content"
                     className={cn(
-                        'popover w-full max-w-md overscroll-contain rounded-xl p-6 outline-none transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0',
+                        'popover w-full max-w-md overscroll-contain rounded-2xl p-5 outline-none transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0',
                         className,
                     )}
                     {...props}
@@ -36,7 +36,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
     return (
         <DialogPrimitive.Title
             data-slot="dialog-title"
-            className={cn('text-base/7 font-medium text-fg', className)}
+            className={cn('text-[15px]/6 font-semibold text-fg', className)}
             {...props}
         />
     );

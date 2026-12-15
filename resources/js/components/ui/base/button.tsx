@@ -14,11 +14,11 @@ const buttonVariants = cva('', {
             default: 'btn',
             secondary: 'btn-ghost',
             destructive: 'btn-danger',
-            plain: 'tap justify-center p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg aria-expanded:bg-surface-2 aria-expanded:text-fg',
+            plain: 'tap justify-center rounded-[calc(var(--radius)*1.25)] p-1.5 text-fg-muted hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg',
         },
         size: {
             default: '',
-            sm: 'gap-1.5 px-2.5 py-1 text-xs/5',
+            sm: 'min-h-7 gap-1.5 px-3 py-1 text-[13px]/5',
         },
     },
     defaultVariants: { variant: 'default', size: 'default' },

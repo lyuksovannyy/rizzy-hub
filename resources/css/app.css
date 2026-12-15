@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
 
 @source '../js';
 
@@ -13,8 +15,8 @@
  */
 :root {
     --radius: 0.5rem;
-    --font-body: 'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
-    --font-code: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-body: 'Geist Variable', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+    --font-code: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
 
     /* Overwritten from the server's colour maths (src/support/colors.rs) on <html style>. */
     --accent: #10b981;
@@ -35,17 +37,24 @@
 :root,
 [data-theme='dark'] {
     color-scheme: dark;
-    --bg: #09090b;
-    --fg: #f4f4f5;
+    /* The Dokploy panel look (Claude Design, 15 Dec 2026): neutral greys, a sidebar card and an inset page panel. */
+    --bg: #0a0a0a;
+    --fg: #fafafa;
+    --sidebar: #141414;
+    --panel: #0f0f0f;
     /* Surfaces are tints of the text colour, so cards sit on any background image the owner picks. */
-    --surface: color-mix(in oklab, var(--fg) 5%, transparent);
-    --surface-2: color-mix(in oklab, var(--fg) 10%, transparent);
-    --line: color-mix(in oklab, var(--fg) 7%, transparent);
+    --surface: color-mix(in oklab, var(--fg) 3%, transparent);
+    --surface-2: color-mix(in oklab, var(--fg) 8%, transparent);
+    --hover: color-mix(in oklab, var(--fg) 6%, transparent);
+    --line: color-mix(in oklab, var(--fg) 8%, transparent);
     --line-strong: color-mix(in oklab, var(--fg) 14%, transparent);
     /* Menus, dialogs and the phone drawer cover content, so they stay nearly opaque under their blur. */
-    --popover: color-mix(in oklab, #1d1d21 90%, transparent);
-    --fg-muted: #a1a1aa;
-    --fg-subtle: #85858e;
+    --popover: color-mix(in oklab, #1c1c1c 97%, transparent);
+    --fg-muted: #a1a1a1;
+    --fg-subtle: #8f8f8f;
+    /* The primary button and switches are the text colour inverted, as in shadcn. */
+    --inverse: #fafafa;
+    --inverse-fg: #0a0a0a;
     --accent-ink: var(--accent-ink-dark);
     --code-bg: color-mix(in oklab, #000 45%, transparent);
     --tag-ink-l: 74%;
@@ -58,24 +67,30 @@
     --privilege-ink: #fbbf24;
     --input-bg: color-mix(in oklab, var(--fg) 5%, transparent);
     --focus: color-mix(in oklab, var(--fg) 75%, transparent);
-    --chevron-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23a1a1aa'%3E%3Cpath d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");
-    /* Filled controls carry a soft top light, as in Headless UI's shadow-inner shadow-white/10. */
-    --shadow-inner: inset 0 2px 4px 0 oklch(1 0 0 / 0.1);
-    --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.05), 0 1px 2px oklch(0 0 0 / 0.4);
-    --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.06), 0 16px 32px -8px oklch(0 0 0 / 0.6);
+    --glow: 0.13;
+    --chevron-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23a1a1a1'%3E%3Cpath d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");
+    /* Cards, the sidebar and filled controls carry a hairline of light along their top edge. */
+    --shadow-inner: inset 0 1px 0 0 oklch(1 0 0 / 0.05);
+    --shadow-raised: inset 0 1px 0 0 oklch(1 0 0 / 0.05);
+    --shadow-overlay: inset 0 1px 0 0 oklch(1 0 0 / 0.05), 0 16px 40px oklch(0 0 0 / 0.5);
 }
 
 [data-theme='light'] {
     color-scheme: light;
-    --bg: #f6f6f7;
-    --fg: #18181b;
-    --surface: #ffffff;
-    --surface-2: color-mix(in oklab, var(--fg) 5%, transparent);
-    --line: color-mix(in oklab, var(--fg) 8%, transparent);
-    --line-strong: color-mix(in oklab, var(--fg) 15%, transparent);
-    --popover: color-mix(in oklab, #ffffff 92%, transparent);
-    --fg-muted: #52525b;
-    --fg-subtle: #63636b;
+    --bg: #f1f1f2;
+    --fg: #0a0a0a;
+    --sidebar: #ffffff;
+    --panel: #ffffff;
+    --surface: color-mix(in oklab, var(--fg) 3%, transparent);
+    --surface-2: color-mix(in oklab, var(--fg) 7%, transparent);
+    --hover: color-mix(in oklab, var(--fg) 5%, transparent);
+    --line: color-mix(in oklab, var(--fg) 9%, transparent);
+    --line-strong: color-mix(in oklab, var(--fg) 18%, transparent);
+    --popover: color-mix(in oklab, #ffffff 98%, transparent);
+    --fg-muted: #5c5c5c;
+    --fg-subtle: #666666;
+    --inverse: #171717;
+    --inverse-fg: #fafafa;
     --accent-ink: var(--accent-ink-light);
     --code-bg: color-mix(in oklab, var(--fg) 4%, transparent);
     --tag-ink-l: 25%;
@@ -85,13 +100,13 @@
     --info: #0369a1;
     --privilege: #f59e0b;
     --privilege-ink: #a14a07;
-    --input-bg: color-mix(in oklab, var(--fg) 4%, transparent);
+    --input-bg: color-mix(in oklab, var(--fg) 3%, transparent);
     --focus: color-mix(in oklab, var(--fg) 70%, transparent);
-    --chevron-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%2352525b'%3E%3Cpath d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");
-    --shadow-inner: inset 0 1px 0 0 oklch(1 0 0 / 0.5);
-    --shadow-raised: 0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px oklch(0 0 0 / 0.04);
-    --shadow-overlay:
-        0 0 0 1px oklch(0 0 0 / 0.06), 0 4px 6px -2px oklch(0 0 0 / 0.05), 0 12px 24px -6px oklch(0 0 0 / 0.14);
+    --glow: 0.1;
+    --chevron-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%235c5c5c'%3E%3Cpath d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E");
+    --shadow-inner: inset 0 1px 0 0 oklch(1 0 0 / 0.9);
+    --shadow-raised: inset 0 1px 0 0 oklch(1 0 0 / 0.9);
+    --shadow-overlay: inset 0 1px 0 0 oklch(1 0 0 / 0.9), 0 16px 40px oklch(0 0 0 / 0.14);
 }
 
 @theme inline {
@@ -102,6 +117,11 @@
     --color-surface: var(--surface);
     --color-surface-2: var(--surface-2);
     --color-popover: var(--popover);
+    --color-sidebar: var(--sidebar);
+    --color-panel: var(--panel);
+    --color-hover: var(--hover);
+    --color-inverse: var(--inverse);
+    --color-inverse-fg: var(--inverse-fg);
     --color-line: var(--line);
     --color-line-strong: var(--line-strong);
     --color-fg: var(--fg);
@@ -128,16 +148,21 @@
     --color-popover-foreground: var(--fg);
     --color-border: var(--line);
     --color-ring: var(--focus);
-    --color-primary: var(--accent);
-    --color-primary-foreground: var(--accent-contrast);
+    --color-primary: var(--inverse);
+    --color-primary-foreground: var(--inverse-fg);
+    --color-sidebar-foreground: var(--fg);
     --color-destructive: var(--danger);
 
     --shadow-inner: var(--shadow-inner);
+    --shadow-raised: var(--shadow-raised);
+    --shadow-overlay: var(--shadow-overlay);
 
     --radius-sm: calc(var(--radius) * 0.5);
     --radius-md: calc(var(--radius) * 0.75);
     --radius-lg: var(--radius);
     --radius-xl: calc(var(--radius) * 1.5);
+    /* Cards, the sidebar and the page panel: 16px at the default 0.5rem. */
+    --radius-2xl: calc(var(--radius) * 2);
 
     --animate-enter: enter var(--motion-slow) var(--ease-out-soft) both;
     --animate-fade: fade var(--motion-base) ease-out both;
@@ -296,17 +321,22 @@
     }
 
     .card {
-        @apply rounded-xl border border-line bg-surface p-4;
+        @apply rounded-2xl border border-line bg-surface p-4 shadow-raised;
+    }
+
+    /* A card with a titled head and a body below a hairline, as in the Dokploy panel's sections. */
+    .card-head {
+        @apply flex flex-wrap items-center gap-3 border-b border-line px-5 py-4;
     }
 
     /* Hovered tens of times a day, so it only brightens: no lift, no motion. */
     .card-interactive {
-        @apply hover:border-line-strong hover:bg-surface-2;
+        @apply hover:border-line-strong hover:bg-hover;
     }
 
     /* Headless UI's Input, Select and Textarea: a tinted well, a faint edge, an inset focus outline. */
     .input {
-        @apply block w-full rounded-lg border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-line-strong ring-inset placeholder:text-fg-subtle focus:outline-2 focus:-outline-offset-2 focus:outline-fg/40 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
+        @apply block w-full rounded-[calc(var(--radius)*1.25)] border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-line-strong ring-inset placeholder:text-fg-subtle focus:ring-fg/30 focus:outline-none focus:shadow-[0_0_0_3px_var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
     }
 
     select.input {
@@ -321,15 +351,15 @@
 
     /* Disabled buttons keep pointer events so their title (the reason) shows on hover. */
     .btn {
-        @apply inline-flex items-center justify-center gap-2 rounded-md bg-accent px-3 py-1.5 text-sm/6 font-semibold whitespace-nowrap text-accent-contrast shadow-inner not-disabled:hover:brightness-110 not-disabled:active:brightness-95 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-fg-subtle disabled:shadow-none;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full bg-inverse px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-inverse-fg not-disabled:hover:opacity-90 not-disabled:active:opacity-80 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-fg-subtle;
     }
 
     .btn-ghost {
-        @apply inline-flex items-center justify-center gap-2 rounded-md bg-surface-2 px-3 py-1.5 text-sm/6 font-semibold whitespace-nowrap text-fg shadow-inner not-disabled:hover:bg-fg/15 not-disabled:active:bg-fg/8 aria-expanded:bg-fg/15 disabled:cursor-not-allowed disabled:bg-surface disabled:text-fg-subtle disabled:shadow-none;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-line-strong bg-transparent px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-fg not-disabled:hover:bg-hover not-disabled:active:bg-surface-2 aria-expanded:bg-hover disabled:cursor-not-allowed disabled:text-fg-subtle;
     }
 
     .btn-danger {
-        @apply inline-flex items-center justify-center gap-2 rounded-md bg-danger/10 px-3 py-1.5 text-sm/6 font-semibold whitespace-nowrap text-danger not-disabled:hover:bg-danger/15 not-disabled:active:bg-danger/20 disabled:cursor-not-allowed disabled:bg-surface disabled:text-fg-subtle;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-transparent bg-danger/12 px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-danger not-disabled:hover:bg-danger/18 not-disabled:active:bg-danger/24 disabled:cursor-not-allowed disabled:bg-surface disabled:text-fg-subtle;
     }
 
     /* A small link or icon button that stands alone as a control: padded to a full tap target on touch. */
@@ -348,7 +378,30 @@
 
     /* Floating panels (menus, dialogs): frosted, a hairline edge, grow from their anchor and shrink back. */
     .popover {
-        @apply bg-popover text-fg shadow-[var(--shadow-overlay)] backdrop-blur-2xl;
+        @apply border border-line-strong bg-popover text-fg shadow-overlay backdrop-blur-lg;
+    }
+
+    /* The Dokploy panel's tables: muted small headings, hairlines between rows, roomy cells. */
+    .data-table {
+        @apply w-full text-sm;
+        & th {
+            @apply px-4 py-2 text-left text-xs font-medium text-fg-muted;
+        }
+        & td {
+            @apply border-t border-line px-4 py-2.5 align-middle;
+        }
+        & thead th {
+            @apply border-b border-line;
+        }
+        & tbody tr:first-child td {
+            @apply border-t-0;
+        }
+    }
+
+    /* Thin scrollbars that fade into any surface. */
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: rgb(128 128 128 / 0.4) transparent;
     }
 
     .tabular {
@@ -356,7 +409,7 @@
     }
 
     .skip-link {
-        @apply fixed top-2 left-2 z-50 -translate-y-16 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-contrast focus:translate-y-0;
+        @apply fixed top-2 left-2 z-50 -translate-y-16 rounded-full bg-inverse px-4 py-2 text-sm font-medium text-inverse-fg focus:translate-y-0;
     }
 }
 

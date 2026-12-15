@@ -1,6 +1,14 @@
 import { useSyncExternalStore } from 'react';
 import {
     Activity,
+    CircleUser,
+    CircleUserDuotone,
+    CircleUserFill,
+    CircleUserPixelated,
+    PanelLeft,
+    PanelLeftDuotone,
+    PanelLeftFill,
+    PanelLeftPixelated,
     ShieldCheck,
     ShieldCheckDuotone,
     ShieldCheckFill,
@@ -241,11 +249,13 @@ const icons = {
     search: { normal: Search, duotone: SearchDuotone, fill: SearchFill, pixelated: SearchPixelated },
     servers: { normal: Server, duotone: ServerDuotone, fill: ServerFill, pixelated: ServerPixelated },
     settings: { normal: Settings, duotone: SettingsDuotone, fill: SettingsFill, pixelated: SettingsPixelated },
+    sidebar: { normal: PanelLeft, duotone: PanelLeftDuotone, fill: PanelLeftFill, pixelated: PanelLeftPixelated },
     sso: { normal: ShieldCheck, duotone: ShieldCheckDuotone, fill: ShieldCheckFill, pixelated: ShieldCheckPixelated },
     sort: { normal: ArrowUpDown, duotone: ArrowUpDownDuotone, pixelated: ArrowUpDownPixelated },
     system: { normal: Laptop, duotone: LaptopDuotone, fill: LaptopFill, pixelated: LaptopPixelated },
     tag: { normal: Tag, duotone: TagDuotone, fill: TagFill, pixelated: TagPixelated },
     unlock: { normal: LockOpen, duotone: LockOpenDuotone, fill: LockOpenFill, pixelated: LockOpenPixelated },
+    user: { normal: CircleUser, duotone: CircleUserDuotone, fill: CircleUserFill, pixelated: CircleUserPixelated },
     up: { normal: ArrowUp, duotone: ArrowUpDuotone, pixelated: ArrowUpPixelated },
     warning: {
         normal: CircleAlert,

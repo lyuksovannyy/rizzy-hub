@@ -1,4 +1,4 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -7,10 +7,18 @@ import Flash from '@/components/Flash';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
 import UnlockBadge from '@/components/UnlockBadge';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/base/dropdown-menu';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import { sections } from '@/components/ui/SectionNav';
 import ThemeToggle from '@/components/ui/ThemeToggle';
+import { cn } from '@/lib/utils';
 import type { SharedProps } from '@/types';
 
 const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] = [
@@ -28,6 +36,8 @@ function isActive(href: string, path: string, covers: string[] = [href]): boolea
     return href === '/' ? path === '/' : covers.some((prefix) => path.startsWith(prefix));
 }
 
+const sidebarKey = 'rizzy:sidebar';
+
 export default function AppLayout({
     title,
     children,
@@ -40,6 +50,11 @@ export default function AppLayout({
     const { auth, unlockedUntil, appearance, apps } = usePage<SharedProps>().props;
     const path = usePage().url.split('?')[0];
     const [navOpen, setNavOpen] = useState(false);
+    // Desktop only: the sidebar can be folded away, and stays folded across pages and reloads.
+    const [folded, setFolded] = useState(
+        () => typeof window !== 'undefined' && localStorage.getItem(sidebarKey) === 'folded',
+    );
+    const glass = appearance.background !== null;
 
     useEffect(() => setNavOpen(false), [path]);
 
@@ -54,8 +69,19 @@ export default function AppLayout({
         return () => window.removeEventListener('keydown', close);
     }, [navOpen]);
 
+    const toggleSidebar = () => {
+        if (!matchMedia('(min-width: 64rem)').matches) {
+            setNavOpen(true);
+            return;
+        }
+        setFolded((was) => {
+            localStorage.setItem(sidebarKey, was ? 'open' : 'folded');
+            return !was;
+        });
+    };
+
     return (
-        <div className={`min-h-screen lg:flex ${unlockedUntil ? 'border-t-[3px] border-privilege' : ''}`}>
+        <div className={cn('min-h-screen lg:flex lg:gap-2 lg:p-2', unlockedUntil && 'border-t-[3px] border-privilege')}>
             <a href="#main" className="skip-link">
                 Skip to content
             </a>
@@ -63,22 +89,35 @@ export default function AppLayout({
             <ConfirmHost />
 
             <aside
-                className={`fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-line bg-popover backdrop-blur-2xl transition-transform lg:bg-surface lg:backdrop-blur-none duration-[var(--motion-slow)] ease-[var(--ease-drawer)] lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
+                className={cn(
+                    'fixed inset-y-0 left-0 z-30 flex w-64 flex-col gap-0.5 border-r border-line bg-popover p-3 backdrop-blur-2xl transition-transform duration-[var(--motion-slow)] ease-[var(--ease-drawer)]',
+                    'lg:sticky lg:top-2 lg:h-[calc(100vh-1rem)] lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-raised',
+                    glass ? 'lg:bg-sidebar/75 lg:backdrop-blur-xl' : 'lg:bg-sidebar lg:backdrop-blur-none',
+                    navOpen ? 'translate-x-0' : '-translate-x-full',
+                    folded && 'lg:hidden',
+                )}
             >
-                <div className="flex items-center gap-1 pr-2">
-                    <Link href="/" className="min-w-0 flex-1 px-5 py-4 text-lg font-semibold tracking-tight">
-                        <PanelName />
+                <div className="mb-2 flex items-center gap-1">
+                    <Link
+                        href="/"
+                        className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2 text-sm font-semibold hover:bg-hover"
+                    >
+                        <PanelMark />
+                        <span className="min-w-0 truncate">
+                            <PanelName />
+                        </span>
                     </Link>
                     <button
                         type="button"
                         aria-label="Close navigation"
                         onClick={() => setNavOpen(false)}
-                        className="tap justify-center rounded-md p-2.5 text-fg-muted hover:bg-surface-2 hover:text-fg lg:hidden"
+                        className="tap justify-center rounded-[calc(var(--radius)*1.25)] p-2.5 text-fg-muted hover:bg-hover hover:text-fg lg:hidden"
                     >
                         <Icon name="close" />
                     </button>
                 </div>
-                <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3 text-sm">
+                <nav aria-label="Main" className="-mx-1 flex-1 space-y-0.5 overflow-y-auto px-1 text-sm">
+                    <p className="px-2.5 pt-2 pb-1.5 text-xs font-medium text-fg-muted">Panel</p>
                     {nav.map((item) => (
                         <NavLink
                             key={item.href}
@@ -95,7 +134,7 @@ export default function AppLayout({
                             {item.label}
                         </NavLink>
                     ))}
-                    <p className="px-3 pt-4 pb-1 text-xs font-medium text-fg-subtle">Apps</p>
+                    <p className="px-2.5 pt-4 pb-1.5 text-xs font-medium text-fg-muted">Apps</p>
                     <NavLink
                         href="/sso"
                         active={isActive('/sso', path)}
@@ -125,66 +164,150 @@ export default function AppLayout({
                         );
                     })}
                 </nav>
-                <div className="flex items-center gap-1 border-t border-line px-3 py-3 text-sm">
-                    <span className="min-w-0 flex-1 truncate px-2 text-fg-muted" title={auth?.name}>
-                        {auth?.name}
-                    </span>
-                    <Link
-                        href="/settings"
-                        title="Settings"
-                        aria-current={isActive('/settings', path) ? 'page' : undefined}
-                        className={`tap rounded-md p-2 hover:bg-surface-2 hover:text-fg ${isActive('/settings', path) ? 'text-accent-ink' : 'text-fg-muted'}`}
-                    >
-                        <Icon name="settings" />
-                        <span className="sr-only">Settings</span>
-                    </Link>
-                    <ThemeToggle />
-                    <Link
-                        href="/logout"
-                        method="post"
-                        as="button"
-                        title="Log out"
-                        className="tap rounded-md p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
-                    >
-                        <Icon name="logout" />
-                    </Link>
-                </div>
+                <NavLink
+                    href="/settings"
+                    active={isActive('/settings', path)}
+                    locked={false}
+                    icon={<Icon name="settings" className={isActive('/settings', path) ? 'text-accent-ink' : ''} />}
+                >
+                    Settings
+                </NavLink>
             </aside>
 
             {navOpen && (
                 <div
-                    className="fixed inset-0 z-20 animate-fade bg-black/40 lg:hidden"
+                    className="fixed inset-0 z-20 animate-fade bg-black/60 lg:hidden"
                     onClick={() => setNavOpen(false)}
                 />
             )}
 
-            <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col lg:gap-2">
                 {/* Sticky, so whether full access is unlocked (and Lock now) never scrolls away. */}
                 <div
-                    className={`sticky top-0 z-10 flex items-center gap-3 px-4 py-2 backdrop-blur sm:px-6 lg:px-8 ${appearance.background ? 'bg-surface/50' : 'bg-bg/85'}`}
+                    className={cn(
+                        'sticky top-0 z-10 flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 backdrop-blur lg:static lg:p-0 lg:pr-1 lg:pl-2 lg:backdrop-blur-none',
+                        glass ? 'bg-sidebar/60 lg:bg-transparent' : 'bg-bg/85 lg:bg-transparent',
+                    )}
                 >
                     <button
                         type="button"
-                        aria-label="Open navigation"
-                        onClick={() => setNavOpen(true)}
-                        className="tap justify-center rounded-md p-2.5 text-fg-muted hover:bg-surface-2 lg:hidden"
+                        aria-label={folded ? 'Show the sidebar' : 'Toggle the sidebar'}
+                        aria-expanded={navOpen || !folded}
+                        onClick={toggleSidebar}
+                        className="tap justify-center rounded-lg p-2 text-fg-muted hover:bg-hover hover:text-fg"
                     >
-                        <Icon name="menu" />
+                        <Icon name="sidebar" />
                     </button>
-                    <div className="ml-auto">
+                    {title && (
+                        <>
+                            <span aria-hidden className="h-4 w-px bg-line-strong max-sm:hidden" />
+                            <span className="min-w-0 truncate text-sm text-fg max-sm:hidden">{title}</span>
+                        </>
+                    )}
+                    <div className="ml-auto flex items-center gap-1">
                         <UnlockBadge />
+                        <ThemeToggle />
+                        {auth && <AccountMenu name={auth.name} email={auth.email} />}
                     </div>
                 </div>
                 <main
                     id="main"
                     tabIndex={-1}
-                    className={`mx-auto space-y-6 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 ${wide ? 'max-w-none' : 'max-w-6xl'}`}
+                    className={cn(
+                        'relative min-h-0 flex-1 overflow-clip focus:outline-none lg:rounded-2xl lg:border lg:border-line',
+                        glass ? 'lg:bg-panel/70 lg:backdrop-blur-xl' : 'lg:bg-panel',
+                    )}
                 >
-                    <Flash />
-                    {children}
+                    {/* The accent, once, as a soft light at the top of the page. */}
+                    {!glass && (
+                        <div
+                            aria-hidden
+                            className="pointer-events-none absolute -top-52 left-1/2 h-90 w-[min(760px,100%)] -translate-x-1/2 rounded-full bg-accent opacity-(--glow) blur-[100px]"
+                        />
+                    )}
+                    <div
+                        className={cn(
+                            'relative mx-auto space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8',
+                            wide ? 'max-w-none' : 'max-w-6xl',
+                        )}
+                    >
+                        <Flash />
+                        {children}
+                    </div>
                 </main>
             </div>
         </div>
+    );
+}
+
+/** The panel's first letter on a tile, beside its name: the owner's favicon when they set one. */
+function PanelMark() {
+    const { appearance, name } = usePage<SharedProps>().props;
+    const label = appearance.panelName ?? name;
+
+    return (
+        <span
+            aria-hidden
+            className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line-strong bg-surface-2 text-[13px] font-semibold uppercase"
+        >
+            {appearance.favicon ? (
+                <img src={appearance.favicon} alt="" className="size-full object-cover" />
+            ) : (
+                label.slice(0, 1)
+            )}
+        </span>
+    );
+}
+
+function AccountMenu({ name, email }: { name: string; email: string }) {
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger
+                aria-label="Account"
+                className="tap flex items-center gap-2 rounded-[calc(var(--radius)*1.25)] py-1 pr-2 pl-1 text-sm text-fg hover:bg-hover aria-expanded:bg-hover"
+            >
+                <Avatar name={name} />
+                <span className="max-w-32 truncate max-sm:hidden">{name}</span>
+                <Icon name="chevron" size={14} className="text-fg-muted max-sm:hidden" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent aria-label="Account" className="w-60">
+                <div className="flex items-center gap-2.5 px-2.5 py-2">
+                    <Avatar name={name} large />
+                    <span className="min-w-0">
+                        <span className="block truncate font-semibold">{name}</span>
+                        <span className="block truncate text-xs text-fg-muted">{email}</span>
+                    </span>
+                </div>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem render={<Link href="/settings" />}>
+                    <Icon name="settings" className="text-fg-subtle group-data-highlighted:text-fg" />
+                    Settings
+                </DropdownMenuItem>
+                <DropdownMenuItem render={<Link href="/appearance" />}>
+                    <Icon name="light" className="text-fg-subtle group-data-highlighted:text-fg" />
+                    Appearance
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onClick={() => router.post('/logout')}>
+                    <Icon name="logout" />
+                    Log out
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
+}
+
+function Avatar({ name, large = false }: { name: string; large?: boolean }) {
+    return (
+        <span
+            aria-hidden
+            className={cn(
+                'flex shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-2 font-semibold uppercase',
+                large ? 'size-9 text-sm' : 'size-7 text-xs',
+            )}
+        >
+            {name.slice(0, 1)}
+        </span>
     );
 }
 
@@ -205,9 +328,10 @@ function NavLink({
         <Link
             href={href}
             aria-current={active ? 'page' : undefined}
-            className={`flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm/6 transition-colors duration-[var(--motion-fast)] ${
-                active ? 'bg-surface-2 font-semibold text-fg' : 'text-fg-muted hover:bg-surface hover:text-fg'
-            }`}
+            className={cn(
+                'flex min-h-[34px] items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium transition-colors duration-[var(--motion-fast)]',
+                active ? 'bg-surface-2 text-fg shadow-inner' : 'text-fg-muted hover:bg-hover hover:text-fg',
+            )}
         >
             {icon}
             <span className="min-w-0 truncate">{children}</span>

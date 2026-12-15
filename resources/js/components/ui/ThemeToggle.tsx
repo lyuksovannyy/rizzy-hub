@@ -21,7 +21,7 @@ export default function ThemeToggle() {
                 applyAppearance({ ...appearance, theme: next });
                 router.put('/appearance/theme', { theme: next }, { preserveScroll: true, preserveState: true });
             }}
-            className="tap justify-center p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
+            className="tap justify-center rounded-lg p-2 text-fg-muted hover:bg-hover hover:text-fg"
         >
             <Icon key={theme} name={theme} className="animate-pop" />
         </button>

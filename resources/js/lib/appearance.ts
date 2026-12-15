@@ -14,6 +14,7 @@ const radiusValues: Record<SharedAppearance['radius'], string> = {
     large: '1rem',
 };
 export const fontStacks: Record<string, string> = {
+    geist: "'Geist Variable', ui-sans-serif, system-ui, sans-serif",
     system: 'ui-sans-serif, system-ui, sans-serif',
     rounded: "ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, sans-serif",
     serif: "ui-serif, Georgia, 'Times New Roman', serif",

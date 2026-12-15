@@ -33,7 +33,7 @@ A two-tier privilege model in one interface: a long-lived, low-privilege startpa
 - Stack: Laravel for Rust (pinned beta) with Inertia v3, React 19, TypeScript and Tailwind CSS v4. Components are shadcn/ui on Base UI (`components.json`, style `base-nova`), copied into `resources/js/components/ui/base` and restyled; the app's own components in `resources/js/components/ui` wrap them.
 - Appearance is user-configurable at runtime: dark or light theme, accent colour (presets or any hex, contrast-corrected server-side in `src/support/colors.rs`), corner radius, font, icon style, background image with dim, panel name and favicon. Every design token must keep working under all of these.
 - Terminology: project, service (one Compose file on one machine), container, server, machine ("this machine" is the hub), unlock / lock, startpage, app (catalog app), deploy.
-- Visual reference: the owner asked on 2026-12-15 for the Headless UI 2.x look (translucent tinted surfaces, rounded-xl panels, rounded-lg controls, `text-sm/6`, pill tabs, frosted menus and dialogs that scale from 95%). Headless UI itself is not installed; shadcn on Base UI supplies the behaviour.
+- Visual reference: the owner's "Dokploy panel" design in Claude Design (15 Dec 2026): neutral near-black and near-white greys, Geist and Geist Mono, a floating sidebar card and an inset page panel, white-on-black pill buttons (the inverted text colour, not the accent), pill tabs and badges, 16px cards with a top hairline of light, frosted menus. The accent appears as active nav icons, links and one soft glow at the top of the page. shadcn on Base UI supplies the behaviour.
 
 ## Brand Commitments
 

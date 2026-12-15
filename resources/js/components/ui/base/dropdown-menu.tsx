@@ -30,7 +30,7 @@ function DropdownMenuContent({
                 <MenuPrimitive.Popup
                     data-slot="dropdown-menu-content"
                     className={cn(
-                        'popover max-h-[min(24rem,var(--available-height))] max-w-[calc(100vw-1rem)] min-w-52 origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-xl p-1 text-sm/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0',
+                        'popover max-h-[min(24rem,var(--available-height))] max-w-[calc(100vw-1rem)] min-w-52 origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-[calc(var(--radius)*1.75)] p-1 text-[13px]/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0',
                         className,
                     )}
                     {...props}
@@ -50,7 +50,7 @@ function DropdownMenuItem({
             data-slot="dropdown-menu-item"
             data-variant={variant}
             className={cn(
-                'group flex w-full cursor-default items-center gap-2 rounded-lg px-3 py-1.5 text-left outline-none select-none data-disabled:opacity-50 data-highlighted:bg-surface-2',
+                'group flex w-full cursor-default items-center gap-2 rounded-lg px-2.5 py-1 text-left outline-none select-none data-disabled:opacity-50 data-highlighted:bg-hover',
                 variant === 'destructive' ? 'text-danger data-highlighted:bg-danger/10' : 'text-fg',
                 className,
             )}
