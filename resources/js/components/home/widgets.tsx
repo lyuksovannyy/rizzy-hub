@@ -444,9 +444,6 @@ export function SearchWidget({
                         <Icon name="image" size={16} />
                     </button>
                 )}
-                <kbd className="shrink-0 rounded-md bg-surface-2 px-1.5 py-0.5 font-code text-[11px] text-fg-muted max-sm:hidden">
-                    {isMac() ? '⌘K' : 'Ctrl K'}
-                </kbd>
             </label>
             {(dragging || picture) && (
                 <div
@@ -530,10 +527,6 @@ export function SearchWidget({
     );
 }
 
-function isMac() {
-    return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-}
-
 // ---------------------------------------------------------------- Bookmarks
 
 export type BookmarkSource = 'both' | 'panel' | 'sites';
@@ -566,6 +559,7 @@ function shortUrl(url: string) {
  */
 function Favicon({ bookmark, small = false }: { bookmark: Pick<Bookmark, 'title' | 'url' | 'icon'>; small?: boolean }) {
     const [failed, setFailed] = useState(false);
+    const bare = !bookmark.title;
     const page = isPanelLink(bookmark.url) ? (pageFor(bookmark.url) ?? { icon: 'link' as IconName }) : null;
     let origin: string | null = null;
     try {
@@ -580,7 +574,9 @@ function Favicon({ bookmark, small = false }: { bookmark: Pick<Bookmark, 'title'
         <span
             aria-hidden
             className={cn(
-                'flex shrink-0 items-center justify-center overflow-hidden border border-line bg-surface-2 font-semibold text-fg',
+                'flex shrink-0 items-center justify-center overflow-hidden font-semibold text-fg',
+                // A nameless bookmark is only its icon, so it gets no tile behind it.
+                !bare && 'border border-line bg-surface-2',
                 small ? 'size-4.5 rounded-[5px] text-[10px]' : 'size-7 rounded-lg text-xs',
             )}
         >
@@ -591,7 +587,15 @@ function Favicon({ bookmark, small = false }: { bookmark: Pick<Bookmark, 'title'
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={() => setFailed(true)}
-                    className={bookmark.icon ? 'size-full object-cover' : small ? 'size-3' : 'size-4'}
+                    className={
+                        bookmark.icon
+                            ? 'size-full object-cover'
+                            : bare
+                              ? 'size-full object-contain'
+                              : small
+                                ? 'size-3'
+                                : 'size-4'
+                    }
                 />
             ) : page ? (
                 <Icon name={page.icon} size={small ? 11 : 14} />
