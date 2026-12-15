@@ -4,6 +4,9 @@ import { useEffect } from 'react';
 import { applyAppearance, onSystemThemeChange } from '@/lib/appearance';
 import type { SharedProps } from '@/types';
 
+// Pages mount their own layout; fade the background in once, not on every visit.
+let shownBackground: string | undefined;
+
 /**
  * The saved appearance for every layout: tokens on <html>, title, favicon, and the optional
  * background. A video background stays paused for people who ask for reduced motion.
@@ -33,6 +36,11 @@ export default function PanelChrome({ title }: { title?: string }) {
     }, [appearance.favicon]);
 
     const background = appearance.background;
+    const fadeIn = background !== null && background.url !== shownBackground;
+
+    useEffect(() => {
+        shownBackground = background?.url;
+    }, [background?.url]);
     const reducedMotion = typeof window !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     return (
@@ -41,7 +49,7 @@ export default function PanelChrome({ title }: { title?: string }) {
                 <title>{title ? `${title} · ${panelName}` : panelName}</title>
             </Head>
             {background && (
-                <div aria-hidden className="pointer-events-none fixed inset-0 -z-10 animate-fade">
+                <div aria-hidden className={`pointer-events-none fixed inset-0 -z-10 ${fadeIn ? 'animate-fade' : ''}`}>
                     {background.kind === 'video' ? (
                         <video
                             src={background.url}
