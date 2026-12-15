@@ -18,6 +18,8 @@
     },
     "dependencies": {
         "@base-ui/react": "^1.9.0",
+        "@fontsource-variable/geist": "5.3.1",
+        "@fontsource-variable/geist-mono": "5.3.1",
         "@inertiajs/react": "^3.8.0",
         "@inertiajs/vite": "^3.8.0",
         "@tailwindcss/vite": "^4.3.3",

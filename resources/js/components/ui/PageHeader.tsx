@@ -25,7 +25,7 @@ export default function PageHeader({
     actions?: ReactNode;
 }) {
     return (
-        <header className="space-y-1 border-b border-line pb-5">
+        <header className="space-y-2">
             {back && (
                 <Link
                     href={back.href}
@@ -39,10 +39,14 @@ export default function PageHeader({
             )}
             <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
-                    <div className="flex items-center gap-2">
-                        {icon && <Icon name={icon} size={20} className="text-fg-muted" />}
+                    <div className="flex items-center gap-3">
+                        {icon && (
+                            <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-surface shadow-inner">
+                                <Icon name={icon} size={20} />
+                            </span>
+                        )}
                         {status}
-                        <h1 className="min-w-0 text-xl font-semibold tracking-tight">{title}</h1>
+                        <h1 className="min-w-0 text-2xl font-semibold tracking-tight">{title}</h1>
                     </div>
                     {description && <div className="max-w-prose text-sm text-fg-muted">{description}</div>}
                 </div>

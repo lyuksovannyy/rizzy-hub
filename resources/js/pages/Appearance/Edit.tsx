@@ -12,7 +12,13 @@ import { applyAppearance, fontStacks, iconStyles, radii } from '@/lib/appearance
 import { accentColors, presets } from '@/lib/colors';
 import type { SharedAppearance, SharedProps } from '@/types';
 
-const fontLabels: Record<string, string> = { system: 'System', rounded: 'Rounded', serif: 'Serif', mono: 'Monospace' };
+const fontLabels: Record<string, string> = {
+    geist: 'Geist',
+    system: 'System',
+    rounded: 'Rounded',
+    serif: 'Serif',
+    mono: 'Monospace',
+};
 
 interface Fields {
     panel_name: string;
@@ -53,7 +59,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
             theme: 'dark',
             accent: 'emerald',
             radius: 'medium',
-            font: 'system',
+            font: 'geist',
             icon_style: 'normal',
             background_dim: 70,
             background: null,
@@ -69,7 +75,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
             theme: data.theme,
             accent: data.accent,
             radius: data.radius,
-            font: data.font.trim() === '' ? 'system' : data.font,
+            font: data.font.trim() === '' ? 'geist' : data.font,
             iconStyle: data.icon_style,
         });
         document.documentElement.style.setProperty('--bg-dim', String(data.background_dim / 100));
