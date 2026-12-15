@@ -1,4 +1,5 @@
 import { Link, router } from '@inertiajs/react';
+import { useState } from 'react';
 
 import { statusLabel } from '@/components/StatusDot';
 import Badge from '@/components/ui/Badge';
@@ -22,8 +23,15 @@ interface Row {
     instance: Instance | null;
 }
 
+interface Harness {
+    key: string;
+    name: string;
+    chosen: boolean;
+}
+
 interface Props {
     servers: Row[];
+    harnesses: Harness[];
 }
 
 const STATE: Record<string, string> = {
@@ -44,7 +52,60 @@ function openBlocked(instance: Instance): string | null {
     return instance.address ? null : 'No web address yet. Add a domain on its service page.';
 }
 
-export default function Ai({ servers }: Props) {
+function Harnesses({ harnesses }: { harnesses: Harness[] }) {
+    const [chosen, setChosen] = useState(() => harnesses.filter((h) => h.chosen).map((h) => h.key));
+    const [saving, setSaving] = useState(false);
+    const changed =
+        chosen.join() !==
+        harnesses
+            .filter((h) => h.chosen)
+            .map((h) => h.key)
+            .join();
+    const toggle = (key: string) =>
+        setChosen((keys) =>
+            keys.includes(key)
+                ? keys.filter((k) => k !== key)
+                : harnesses.map((h) => h.key).filter((k) => k === key || keys.includes(k)),
+        );
+
+    return (
+        <div className="card space-y-3 text-sm">
+            <div>
+                <div className="font-medium">Coding agents</div>
+                <div className="text-xs text-fg-subtle">
+                    Installed in every instance and switched on in T3 Code. Saving redeploys them all.
+                </div>
+            </div>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+                {harnesses.map((harness) => (
+                    <label key={harness.key} className="flex items-center gap-2">
+                        <input
+                            type="checkbox"
+                            checked={chosen.includes(harness.key)}
+                            onChange={() => toggle(harness.key)}
+                        />
+                        {harness.name}
+                    </label>
+                ))}
+            </div>
+            <Button
+                reason={changed ? null : 'Nothing changed.'}
+                disabled={saving}
+                onClick={() =>
+                    router.put(
+                        '/ai/harnesses',
+                        { harnesses: chosen },
+                        { preserveScroll: true, onStart: () => setSaving(true), onFinish: () => setSaving(false) },
+                    )
+                }
+            >
+                Save and redeploy
+            </Button>
+        </div>
+    );
+}
+
+export default function Ai({ servers, harnesses }: Props) {
     const installed = servers.filter((row) => row.instance).length;
     const missing = servers.filter((row) => !row.instance && row.server.wg_address).length;
     const page = usePagination(servers, 'ai-servers');
@@ -170,11 +231,13 @@ export default function Ai({ servers }: Props) {
                 <Pagination state={page} label="Servers" />
             </div>
 
+            {installed > 0 && <Harnesses harnesses={harnesses} />}
+
             <div className="card max-w-3xl space-y-2 text-sm text-fg-muted">
                 <p>
-                    Set up puts T3 Code on every server in the WireGuard network, with Claude Code and Codex inside, and
-                    links each one to the main instance as soon as it starts. Servers that join the network later get it
-                    too, and the links are checked every hour.
+                    Set up puts T3 Code on every server in the WireGuard network, with the coding agents chosen above
+                    inside, and links each one to the main instance as soon as it starts. Servers that join the network
+                    later get it too, and the links are checked every hour.
                 </p>
                 <p>
                     You only open the main instance. The others listen on WireGuard alone and are reached from the main

@@ -1,5 +1,5 @@
 use app::models::{Project, Proxy, Server, Service, ServiceDomain, User};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -202,6 +202,55 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
         .form([("authentik", web.uuid.to_string())])
         .await
         .assert_redirect_back_with_errors(&["authentik"]);
+
+    Ok(())
+}
+
+/// Installed before the machine joined WireGuard, then given public domains: Authentik and the
+/// apps signing in through it follow on their next deploys.
+#[laravel::test]
+async fn apps_follow_wireguard_and_public_domains_and_their_authentik_address(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2").await?;
+    let vps = server("vps", "10.213.7.3").await?;
+    let proxy = create!(Proxy { server: &vps }).await?;
+    let mut authentik = install(&app, &session, "authentik", &home).await;
+    let mut grafana = install(&app, &session, "grafana", &home).await;
+    for service in [&mut authentik, &mut grafana] {
+        let env = service.env.as_deref().cloned().unwrap_or_default();
+        let before = env.replace("BIND_IP=10.213.7.2", "BIND_IP=0.0.0.0");
+        update!(service { env: Some(before) }).await?;
+    }
+    for (service, hostname, port) in [
+        (&authentik, "auth.example.com", 9000),
+        (&grafana, "grafana.example.com", 3000),
+    ] {
+        create!(ServiceDomain {
+            service_id: Some(service.id),
+            proxy: &proxy,
+            hostname,
+            protocol: "http",
+            scope: "public",
+            port,
+            public_port: 443,
+        })
+        .await?;
+    }
+
+    let report = app::support::catalog::keep_current(&mut authentik)
+        .await?
+        .expect("changed");
+    assert!(report.contains("ROOT_URL=https://auth.example.com/"));
+    assert_eq!(authentik.variables()["BIND_IP"], "10.213.7.2");
+
+    app::support::catalog::keep_current(&mut grafana).await?;
+    app::support::authentik::keep_current(&mut grafana).await?;
+    let env = grafana.variables();
+    assert_eq!(env["BIND_IP"], "10.213.7.2");
+    assert_eq!(env["ROOT_URL"], "https://grafana.example.com/");
+    assert_eq!(env["SSO_URL"], "https://auth.example.com/");
+    assert!(env["SSO_SIGNOUT_URL"].starts_with("https://auth.example.com/application/o/rizzy-"));
+    assert_eq!(app::support::catalog::keep_current(&mut grafana).await?, None, "once");
 
     Ok(())
 }

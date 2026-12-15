@@ -266,3 +266,37 @@ async fn the_oldest_instance_takes_over_when_the_main_one_is_gone(app: Applicati
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_chosen_coding_agents_go_to_every_instance_and_new_ones(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    install(&app, &session, &vps).await;
+    let first = AgentInstance::for_server(&vps).await?.expect("installed");
+    assert_eq!(
+        Service::find_or_fail(first.service_id).await?.variables()["T3_NPM"],
+        "@anthropic-ai/claude-code @openai/codex",
+        "Claude Code and Codex until chosen otherwise"
+    );
+
+    app.put("/ai/harnesses")
+        .with_cookies_from(&session)
+        .from("/ai")
+        .json(serde_json::json!({ "harnesses": ["oh-my-pi", "codex", "unknown"] }))
+        .await
+        .assert_redirect_to("/ai");
+    install(&app, &session, &home).await;
+
+    for server in [&vps, &home] {
+        let instance = AgentInstance::for_server(server).await?.expect("installed");
+        let mut service = Service::find_or_fail(instance.service_id).await?;
+        app::support::agents::keep_current(&mut service).await?;
+        let env = Service::find_or_fail(instance.service_id).await?.variables();
+        assert_eq!(env["T3_HARNESSES"], "codex oh-my-pi");
+        assert_eq!(env["T3_NPM"], "@openai/codex bun @oh-my-pi/pi-coding-agent");
+    }
+    app.assert_database_count("deployments", 3).await;
+
+    Ok(())
+}

@@ -2,12 +2,13 @@
 //! variables it needs, installed as an ordinary service so deploys, domains, databases and
 //! backups treat it like any other.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use laravel::model::update;
 use laravel::str::random;
 use serde::Serialize;
 
-use crate::models::{Server, Service};
+use crate::models::{Server, Service, ServiceDomain};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct App {
@@ -196,6 +197,76 @@ pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<u
     }
 
     Ok(port)
+}
+
+/// Brings a catalog install in line before its deploy: one placed before its machine joined
+/// WireGuard moves onto the WireGuard address, and its `ROOT_URL` follows its first public
+/// domain, or else the address it listens on. A `ROOT_URL` someone set to another HTTPS
+/// address is left alone. Returns a line for the deploy log when something changed.
+pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<String>> {
+    let vars = service.variables();
+    let (Some(app), Some(bind_ip)) = (of(service), vars.get("BIND_IP")) else {
+        return Ok(None);
+    };
+    let mut changes = BTreeMap::new();
+
+    let wireguard = super::proxies::upstream(service).await?;
+    let bind_ip = match wireguard {
+        Some(ip) if bind_ip == "0.0.0.0" => {
+            changes.insert("BIND_IP", ip.to_string());
+            ip.to_string()
+        }
+        _ => bind_ip.clone(),
+    };
+
+    let public = ServiceDomain::query()
+        .filter(ServiceDomain::service_id.eq(service.id))
+        .filter(ServiceDomain::scope.eq("public"))
+        .filter(ServiceDomain::protocol.eq("http"))
+        .order_by(ServiceDomain::id.asc())
+        .first()
+        .await?;
+    let current = vars.get("ROOT_URL").map(String::as_str).unwrap_or_default();
+    let root_url = match (public, vars.get(app.web.variable)) {
+        (Some(domain), _) => Some(format!("https://{}/", domain.hostname)),
+        (None, Some(port)) if !current.starts_with("https://") => {
+            let host = if bind_ip == "0.0.0.0" { hub_host() } else { bind_ip };
+            Some(format!("http://{host}:{port}/"))
+        }
+        _ => None,
+    };
+    if let Some(url) = root_url.filter(|url| url != current) {
+        changes.insert("ROOT_URL", url);
+    }
+
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    let line = changes
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let env = with_variables(service.env.as_deref().map(String::as_str).unwrap_or_default(), &changes);
+    update!(service { env: Some(env) }).await?;
+
+    Ok(Some(format!("▸ Updated {line}")))
+}
+
+/// `env` with each of `variables` set: replaced where it was, appended where it wasn't.
+pub fn with_variables(env: &str, variables: &BTreeMap<&str, String>) -> String {
+    let mut out: String = env
+        .lines()
+        .filter(|line| {
+            line.split_once('=')
+                .is_none_or(|(key, _)| !variables.contains_key(key.trim()))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    for (key, value) in variables {
+        out.push_str(&format!("{key}={value}\n"));
+    }
+    out
 }
 
 /// The hub machine's address as browsers know it, from APP_URL, so a local app's link works

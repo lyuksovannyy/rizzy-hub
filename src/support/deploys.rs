@@ -13,7 +13,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, GitProvider, Server, Service};
-use crate::support::{agents, authentik, databases, proxies, proxy_logs};
+use crate::support::{agents, authentik, catalog, databases, proxies, proxy_logs};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -71,10 +71,15 @@ pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Resu
     })
     .await?;
 
-    let id = deployment.id;
-    task::background(async move { run(id, action, hub).await })?;
+    task::background(running(deployment.id, action, hub))?;
 
     Ok(deployment)
+}
+
+/// `run`, boxed: a deploy can start others (Authentik's linked apps), and the box keeps the
+/// compiler from chasing that loop.
+fn running(id: u64, action: Action, hub: Hub) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> {
+    Box::pin(run(id, action, hub))
 }
 
 /// Fails the deploys an earlier hub process was running when it stopped, so they no longer
@@ -113,6 +118,12 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     let mut log = String::new();
     if matches!(action, Action::Deploy) {
         agents::keep_current(&mut service).await?;
+        if let Some(line) = catalog::keep_current(&mut service).await? {
+            log.push_str(&format!("{line}\n"));
+        }
+        if let Some(line) = authentik::keep_current(&mut service).await? {
+            log.push_str(&format!("{line}\n"));
+        }
         if let Some(line) = proxy_logs::upgrade(&mut service).await? {
             log.push_str(&format!("{line}\n"));
         }

@@ -10,21 +10,39 @@ services:
             T3CODE_PORT: '3773'
             T3CODE_NO_BROWSER: 'true'
             HOME: /data/home
-            NPM_CONFIG_PREFIX: /data/npm
-            PATH: /data/npm/bin:/usr/local/bin:/usr/bin:/bin
+            # Tools install into the container, not the backed-up volume: they come back on
+            # every start, while sign-ins and sessions in HOME are kept.
+            NPM_CONFIG_PREFIX: /opt/tools/npm
+            NPM_CONFIG_CACHE: /opt/tools/npm-cache
+            PATH: /opt/tools/npm/bin:/opt/tools/home/.local/bin:/usr/local/bin:/usr/bin:/bin
+            # The harnesses chosen on the hub's AI page, turned into what to install and which
+            # T3 Code providers to switch on.
+            T3_HARNESSES: ${T3_HARNESSES:-}
+            T3_NPM: ${T3_NPM:-}
+            T3_SCRIPTS: ${T3_SCRIPTS:-}
+            T3_PROVIDERS: ${T3_PROVIDERS:-7b7d}
             # The hub's authority signs every .internal name, so linked instances trust each other.
             HUB_CA: ${HUB_CA}
             NODE_EXTRA_CA_CERTS: /data/hub-ca.pem
         working_dir: /workspace
         # An install cut short (a stop, a backup) leaves npm's `.name-XXXXXXXX` staging folders
-        # behind, and every later install fails on them with ENOTEMPTY, so they go first.
+        # behind, and every later install fails on them with ENOTEMPTY, so they go first, along
+        # with the tools older instances kept in the volume. T3 Code's own downloaded runtime
+        # lives outside the volume too.
         command:
             - sh
             - -c
             - >-
                 node -e "require('fs').writeFileSync('/data/hub-ca.pem', Buffer.from(process.env.HUB_CA, 'hex'))"
-                && rm -rf /data/npm/lib/node_modules/.[!.]*-* /data/npm/lib/node_modules/@*/.[!.]*-*
-                && npm install --global --no-fund --no-audit t3@${T3_VERSION} @anthropic-ai/claude-code @openai/codex
+                && rm -rf /data/npm /data/home/.npm /opt/tools/npm/lib/node_modules/.[!.]*-* /opt/tools/npm/lib/node_modules/@*/.[!.]*-*
+                && mkdir -p /opt/tools/home /opt/tools/t3-runtime /data/t3 && rm -rf /data/t3/runtime && ln -s /opt/tools/t3-runtime /data/t3/runtime
+                && npm install --global --no-fund --no-audit t3@${T3_VERSION} $$T3_NPM
+                && for tool in $$T3_SCRIPTS; do command -v "$${tool%%=*}" >/dev/null || curl -fsSL "$${tool#*=}" | HOME=/opt/tools/home bash || exit 1; done
+                && node -e "const fs = require('fs'), dir = '/data/t3/userdata', file = dir + '/settings.json';
+                let settings = {}; try { settings = JSON.parse(fs.readFileSync(file, 'utf8')) } catch {}
+                const ours = JSON.parse(Buffer.from(process.env.T3_PROVIDERS, 'hex')), all = settings.providerInstances || {};
+                for (const id in ours) all[id] = Object.assign({}, all[id], ours[id]);
+                settings.providerInstances = all; fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, JSON.stringify(settings, null, 2))"
                 && exec t3 serve /workspace
         volumes:
             - data:/data
