@@ -12,32 +12,51 @@ self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
 const lineHeight = 19;
 
+const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+
+/** Monaco only parses hex, but the panel's tokens are color-mix() strings, so let the browser resolve them. */
+function resolveColor(name: string): string {
+    const element = document.createElement('span');
+    element.style.color = `var(${name})`;
+    document.documentElement.append(element);
+    const color = getComputedStyle(element).color;
+    element.remove();
+
+    probe.clearRect(0, 0, 1, 1);
+    probe.fillStyle = color;
+    probe.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = probe.getImageData(0, 0, 1, 1).data;
+
+    return `#${[r, g, b, a].map((part) => part.toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** Builds a Monaco theme from the panel's live tokens, so it follows theme and accent. */
 function defineTheme(): string {
     const root = document.documentElement;
-    const token = (name: string) => getComputedStyle(root).getPropertyValue(name).trim();
+    const token = resolveColor;
     const accent = token('--accent');
+    const ink = token('--accent-ink').slice(0, 7);
 
     monaco.editor.defineTheme('rizzy', {
         base: root.dataset.theme === 'light' ? 'vs' : 'vs-dark',
         inherit: true,
         rules: [
-            { token: 'type', foreground: accent.slice(1) },
-            { token: 'keyword', foreground: accent.slice(1) },
+            { token: 'type', foreground: ink.slice(1) },
+            { token: 'keyword', foreground: ink.slice(1) },
         ],
         colors: {
             'editor.background': token('--bg'),
             'editor.foreground': token('--fg'),
             'editorLineNumber.foreground': token('--fg-subtle'),
             'editorLineNumber.activeForeground': token('--fg'),
-            'editorCursor.foreground': accent,
-            'editor.selectionBackground': `${accent}40`,
+            'editorCursor.foreground': ink,
+            'editor.selectionBackground': `${accent.slice(0, 7)}40`,
             'editor.lineHighlightBackground': token('--surface-2'),
             'editor.lineHighlightBorder': '#00000000',
             'editorIndentGuide.background1': token('--line'),
             'editorWidget.background': token('--surface'),
             'editorWidget.border': token('--line-strong'),
-            focusBorder: accent,
+            focusBorder: ink,
         },
     });
 

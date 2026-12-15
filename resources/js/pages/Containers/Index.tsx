@@ -103,7 +103,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
 
             {containers.length > 0 && (
                 <>
-                    <ul className="space-y-2 lg:hidden">
+                    <ul className="space-y-2 xl:hidden">
                         {page.items.map((container) => (
                             <li key={container.id} className="card space-y-2">
                                 <div className="flex items-start gap-2">
@@ -122,7 +122,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                         ))}
                     </ul>
 
-                    <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface lg:block">
+                    <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface xl:block">
                         <table className="w-full text-sm">
                             <thead className="bg-surface-2 text-left text-xs text-fg-muted uppercase">
                                 <tr>
@@ -138,13 +138,13 @@ export default function ContainersIndex({ server, servers, containers, error }: 
                             <tbody>
                                 {page.items.map((container) => (
                                     <tr key={container.id} className="border-t border-line align-top">
-                                        <td className="px-3 py-2 font-medium">
+                                        <td className="min-w-48 px-3 py-2 font-medium">
                                             <span className="flex items-start gap-2">
                                                 <StateDot state={container.state} />
                                                 {container.name}
                                             </span>
                                         </td>
-                                        <td className="max-w-xs px-3 py-2 break-all text-fg-muted">
+                                        <td className="max-w-xs min-w-40 px-3 py-2 break-all text-fg-muted">
                                             {container.image}
                                         </td>
                                         <td className="px-3 py-2 whitespace-nowrap text-fg-muted">

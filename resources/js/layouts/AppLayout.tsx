@@ -1,5 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import ConfirmHost from '@/components/ConfirmHost';
@@ -37,6 +37,21 @@ function isActive(href: string, path: string, covers: string[] = [href]): boolea
 }
 
 const sidebarKey = 'rizzy:sidebar';
+const desktopQuery = '(min-width: 64rem)';
+
+function useDesktop(): boolean {
+    const [desktop, setDesktop] = useState(() => typeof window === 'undefined' || matchMedia(desktopQuery).matches);
+
+    useEffect(() => {
+        const query = matchMedia(desktopQuery);
+        const update = () => setDesktop(query.matches);
+        query.addEventListener('change', update);
+
+        return () => query.removeEventListener('change', update);
+    }, []);
+
+    return desktop;
+}
 
 export default function AppLayout({
     title,
@@ -50,6 +65,9 @@ export default function AppLayout({
     const { auth, unlockedUntil, appearance, apps } = usePage<SharedProps>().props;
     const path = usePage().url.split('?')[0];
     const [navOpen, setNavOpen] = useState(false);
+    const desktop = useDesktop();
+    const toggle = useRef<HTMLButtonElement>(null);
+    const closeButton = useRef<HTMLButtonElement>(null);
     // Desktop only: the sidebar can be folded away, and stays folded across pages and reloads.
     const [folded, setFolded] = useState(
         () => typeof window !== 'undefined' && localStorage.getItem(sidebarKey) === 'folded',
@@ -58,19 +76,27 @@ export default function AppLayout({
 
     useEffect(() => setNavOpen(false), [path]);
 
+    // The phone drawer is modal: focus moves in, the page behind stops scrolling, and focus returns to the toggle.
     useEffect(() => {
-        if (!navOpen) {
+        if (!navOpen || desktop) {
             return;
         }
 
+        const returnTo = toggle.current;
         const close = (event: KeyboardEvent) => event.key === 'Escape' && setNavOpen(false);
         window.addEventListener('keydown', close);
+        document.body.style.overflow = 'hidden';
+        closeButton.current?.focus();
 
-        return () => window.removeEventListener('keydown', close);
-    }, [navOpen]);
+        return () => {
+            window.removeEventListener('keydown', close);
+            document.body.style.overflow = '';
+            returnTo?.focus();
+        };
+    }, [navOpen, desktop]);
 
     const toggleSidebar = () => {
-        if (!matchMedia('(min-width: 64rem)').matches) {
+        if (!desktop) {
             setNavOpen(true);
             return;
         }
@@ -89,6 +115,10 @@ export default function AppLayout({
             <ConfirmHost />
 
             <aside
+                inert={!desktop && !navOpen}
+                aria-modal={!desktop && navOpen ? true : undefined}
+                role={!desktop && navOpen ? 'dialog' : undefined}
+                aria-label={!desktop && navOpen ? 'Navigation' : undefined}
                 className={cn(
                     'fixed inset-y-0 left-0 z-30 flex w-64 flex-col gap-0.5 border-r border-line bg-popover p-3 backdrop-blur-2xl transition-transform duration-[var(--motion-slow)] ease-[var(--ease-drawer)]',
                     'lg:sticky lg:top-2 lg:h-[calc(100vh-1rem)] lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-raised',
@@ -108,6 +138,7 @@ export default function AppLayout({
                         </span>
                     </Link>
                     <button
+                        ref={closeButton}
                         type="button"
                         aria-label="Close navigation"
                         onClick={() => setNavOpen(false)}
@@ -181,18 +212,19 @@ export default function AppLayout({
                 />
             )}
 
-            <div className="flex min-w-0 flex-1 flex-col lg:gap-2">
-                {/* Sticky, so whether full access is unlocked (and Lock now) never scrolls away. */}
+            <div className="flex min-w-0 flex-1 flex-col lg:gap-2" inert={!desktop && navOpen}>
+                {/* Sticky and backed at every width, so whether full access is unlocked (and Lock now) stays readable and never scrolls away, even over a background image. */}
                 <div
                     className={cn(
-                        'sticky top-0 z-10 flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 backdrop-blur lg:static lg:p-0 lg:pr-1 lg:pl-2 lg:backdrop-blur-none',
-                        glass ? 'bg-sidebar/60 lg:bg-transparent' : 'bg-bg/85 lg:bg-transparent',
+                        'sticky top-0 z-10 flex min-h-11 items-center gap-3 px-3 py-2 lg:-mt-2 lg:pt-2 lg:pr-1 lg:pb-1 lg:pl-2',
+                        glass ? 'bg-sidebar/85 backdrop-blur-xl' : 'bg-bg/85 backdrop-blur',
                     )}
                 >
                     <button
+                        ref={toggle}
                         type="button"
                         aria-label={folded ? 'Show the sidebar' : 'Toggle the sidebar'}
-                        aria-expanded={navOpen || !folded}
+                        aria-expanded={desktop ? !folded : navOpen}
                         onClick={toggleSidebar}
                         className="tap justify-center rounded-lg p-2 text-fg-muted hover:bg-hover hover:text-fg"
                     >
@@ -201,10 +233,12 @@ export default function AppLayout({
                     {title && (
                         <>
                             <span aria-hidden className="h-4 w-px bg-line-strong max-sm:hidden" />
-                            <span className="min-w-0 truncate text-sm text-fg max-sm:hidden">{title}</span>
+                            <span className="min-w-0 flex-1 truncate text-sm text-fg max-sm:hidden" title={title}>
+                                {title}
+                            </span>
                         </>
                     )}
-                    <div className="ml-auto flex items-center gap-1">
+                    <div className="ml-auto flex shrink-0 items-center gap-1">
                         <UnlockBadge />
                         <ThemeToggle />
                         {auth && <AccountMenu name={auth.name} email={auth.email} />}
