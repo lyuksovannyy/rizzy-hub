@@ -2,6 +2,9 @@
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/geist-mono';
 
+/* Disabled natively, or focusably by Base UI (a Button with a reason keeps focus so its reason can be read). */
+@custom-variant off (&:is(:disabled, [data-disabled], [aria-disabled="true"]));
+
 @source '../js';
 
 @source not '../../src';
@@ -351,15 +354,15 @@
 
     /* Disabled buttons keep pointer events so their title (the reason) shows on hover. */
     .btn {
-        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full bg-inverse px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-inverse-fg not-disabled:hover:opacity-90 not-disabled:active:opacity-80 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-fg-subtle;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full bg-inverse px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-inverse-fg not-off:hover:opacity-90 not-off:active:opacity-80 off:cursor-not-allowed off:bg-surface-2 off:text-fg-subtle;
     }
 
     .btn-ghost {
-        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-line-strong bg-transparent px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-fg not-disabled:hover:bg-hover not-disabled:active:bg-surface-2 aria-expanded:bg-hover disabled:cursor-not-allowed disabled:text-fg-subtle;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-line-strong bg-transparent px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-fg not-off:hover:bg-hover not-off:active:bg-surface-2 aria-expanded:bg-hover off:cursor-not-allowed off:text-fg-subtle;
     }
 
     .btn-danger {
-        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-transparent bg-danger/12 px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-danger not-disabled:hover:bg-danger/18 not-disabled:active:bg-danger/24 disabled:cursor-not-allowed disabled:bg-surface disabled:text-fg-subtle;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-transparent bg-danger/12 px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-danger not-off:hover:bg-danger/18 not-off:active:bg-danger/24 off:cursor-not-allowed off:bg-surface off:text-fg-subtle;
     }
 
     /* A small link or icon button that stands alone as a control: padded to a full tap target on touch. */
