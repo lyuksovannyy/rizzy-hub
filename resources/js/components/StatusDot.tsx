@@ -5,6 +5,7 @@ const colors: Record<string, string> = {
     running: 'bg-success',
     succeeded: 'bg-success',
     deploying: 'bg-info animate-pulse',
+    waiting: 'bg-info animate-pulse',
     queued: 'bg-info animate-pulse',
     removing: 'bg-info animate-pulse',
     adopted: 'bg-success',

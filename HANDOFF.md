@@ -78,7 +78,7 @@ Nothing is in progress right now. In rough priority:
    - Search auto-routing to the web can leak internal hostnames or tokens to a search engine. The owner hasn't decided whether to make web search explicit only.
 3. **Design audit leftovers** (audit 2 scored 7/10; full report and screenshots are in the project files, not the repo). Still open after PR 60: N6, N7 (project card name crushed on phone), N9 (delete confirm default focus), N10, N11 (input focus indicator), N13, N14, M12, and the "Low" list.
 4. **Known functional gaps,** from the build notes:
-   - Deploys: no health checks or `depends_on: condition`. A Git push that arrives while a deploy runs gets 409 and is dropped.
+   - Deploys: no health checks or `depends_on: condition`. (A Git push that arrives mid-deploy now waits and deploys after it: status `waiting`, one per service.)
    - S3 `put` buffers whole files in memory: needs multipart/streaming before big volumes.
    - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; adopted DBs restore only via the service volume; restoring to another server leaves old containers behind.
    - Databases: `_FILE` secret env vars aren't read by dumps; credentials passed as `--env` (visible in `podman inspect`).

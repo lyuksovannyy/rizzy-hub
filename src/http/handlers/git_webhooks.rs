@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::models::Service;
-use crate::support::deploys::{self, Action};
+use crate::support::deploys;
 use crate::support::git;
 
 /// A push from GitHub or Forgejo. Reachable without a login, so the signature is the only key:
@@ -39,16 +39,12 @@ pub async fn store(
     if git::pushed_branch(&payload) != service.branch.as_deref() {
         return Ok((StatusCode::OK, Json(json!({ "ignored": "another branch" }))));
     }
-    if deploys::busy(&service).await? {
-        return Ok((
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "A deploy is already running." })),
-        ));
-    }
+    let deployment = deploys::start_or_wait(&service, Hub::clone(&hub)).await?;
 
-    let deployment = deploys::start(&service, Action::Deploy, Hub::clone(&hub)).await?;
-
-    Ok((StatusCode::ACCEPTED, Json(json!({ "deployment": deployment.id }))))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "deployment": deployment.id, "waiting": deployment.status == "waiting" })),
+    ))
 }
 
 /// The push as JSON, whether sent as `application/json` or GitHub's form-encoded `payload=`.
