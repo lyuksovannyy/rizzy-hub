@@ -28,7 +28,8 @@ services:
         # An install cut short (a stop, a backup) leaves npm's `.name-XXXXXXXX` staging folders
         # behind, and every later install fails on them with ENOTEMPTY, so they go first, along
         # with the tools older instances kept in the volume. T3 Code's own downloaded runtime
-        # lives outside the volume too.
+        # lives outside the volume too. npm's download cache goes once the install is done: it only
+        # grows (1.4 GB after a week), and nothing reads it until the next start.
         command:
             - sh
             - -c
@@ -37,6 +38,7 @@ services:
                 && rm -rf /data/npm /data/home/.npm /opt/tools/npm/lib/node_modules/.[!.]*-* /opt/tools/npm/lib/node_modules/@*/.[!.]*-*
                 && mkdir -p /opt/tools/home /opt/tools/t3-runtime /data/t3 && rm -rf /data/t3/runtime && ln -s /opt/tools/t3-runtime /data/t3/runtime
                 && npm install --global --no-fund --no-audit t3@${T3_VERSION} $$T3_NPM
+                && rm -rf /opt/tools/npm-cache
                 && for tool in $$T3_SCRIPTS; do command -v "$${tool%%=*}" >/dev/null || curl -fsSL "$${tool#*=}" | HOME=/opt/tools/home bash || exit 1; done
                 && node -e "const fs = require('fs'), dir = '/data/t3/userdata', file = dir + '/settings.json';
                 let settings = {}; try { settings = JSON.parse(fs.readFileSync(file, 'utf8')) } catch {}
