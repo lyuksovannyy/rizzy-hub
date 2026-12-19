@@ -17,7 +17,14 @@ use crate::support::{agents, authentik, catalog, databases, proxies, proxy_logs}
 
 const MAX_LOG: usize = 256 * 1024;
 
+/// Not finished: waiting behind another operation, about to start, or under way.
+const ACTIVE: [&str; 3] = ["waiting", "queued", "running"];
+
 static RUNNER: OnceLock<String> = OnceLock::new();
+
+/// Held while a waiting deploy is recorded or started, so an operation that finishes at that
+/// moment can't miss it.
+static HANDOVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -56,9 +63,36 @@ pub async fn busy(service: &Service) -> laravel::Result<bool> {
 
     Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
-        .filter(Deployment::status.is_in(["queued", "running"]))
+        .filter(Deployment::status.is_in(ACTIVE))
         .exists()
         .await
+}
+
+/// Deploys now, or right after the operation that is running. One waiting deploy is enough for
+/// any number of pushes: it reads the branch head when it starts.
+pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deployment> {
+    let _handover = HANDOVER.lock().await;
+    if !busy(service).await? {
+        return start(service, Action::Deploy, hub).await;
+    }
+
+    let waiting = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::status.eq("waiting"))
+        .first()
+        .await?;
+    match waiting {
+        Some(deployment) => Ok(deployment),
+        None => {
+            create!(Deployment {
+                service: service,
+                action: Action::Deploy.name(),
+                status: "waiting",
+                runner: runner(),
+            })
+            .await
+        }
+    }
 }
 
 /// Records the operation and starts it without waiting for it.
@@ -78,15 +112,42 @@ pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Resu
 
 /// `run`, boxed: a deploy can start others (Authentik's linked apps), and the box keeps the
 /// compiler from chasing that loop.
-fn running(id: u64, action: Action, hub: Hub) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> {
-    Box::pin(run(id, action, hub))
+pub fn running(
+    id: u64,
+    action: Action,
+    hub: Hub,
+) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> {
+    Box::pin(async move {
+        let outcome = run(id, action, hub.clone()).await;
+        start_waiting(id, hub).await?;
+        outcome
+    })
+}
+
+/// Starts the deploy that waited behind the operation `finished`, if there is one.
+async fn start_waiting(finished: u64, hub: Hub) -> laravel::Result<()> {
+    let _handover = HANDOVER.lock().await;
+    let Some(finished) = Deployment::find(finished).await? else {
+        return Ok(());
+    };
+    let waiting = Deployment::query()
+        .filter(Deployment::service_id.eq(finished.service_id))
+        .filter(Deployment::status.eq("waiting"))
+        .first()
+        .await?;
+    if let Some(mut deployment) = waiting {
+        update!(deployment { status: "queued" }).await?;
+        task::background(running(deployment.id, Action::Deploy, hub))?;
+    }
+
+    Ok(())
 }
 
 /// Fails the deploys an earlier hub process was running when it stopped, so they no longer
 /// block the service.
 pub async fn recover() -> laravel::Result<()> {
     let orphans = Deployment::query()
-        .filter(Deployment::status.is_in(["queued", "running"]))
+        .filter(Deployment::status.is_in(ACTIVE))
         .filter(Deployment::runner.is_distinct_from(Some(runner().to_owned())))
         .get()
         .await?;

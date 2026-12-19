@@ -1,4 +1,6 @@
+use app::config::hub::Hub;
 use app::models::{Deployment, GitProvider, Project, Service, User};
+use app::support::deploys::{self, Action};
 use app::support::git::Source;
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client::{self, Request};
@@ -30,6 +32,10 @@ async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
         .with_cookies_from(&login)
         .form([("password", "correct-horse")])
         .await)
+}
+
+fn hub(app: &Application) -> Hub {
+    app.config().section::<Hub>().clone()
 }
 
 async fn forgejo() -> laravel::Result<GitProvider> {
@@ -433,6 +439,56 @@ async fn a_signed_push_to_the_branch_redeploys_from_the_new_commit(app: Applicat
     assert_eq!(service.commit.as_deref(), Some(SECOND));
 
     Ok(())
+}
+
+#[laravel::test]
+async fn pushes_during_a_deploy_wait_and_deploy_once_it_ends(app: Application) -> laravel::Result<()> {
+    let provider = forgejo().await?;
+    let service = git_service(&provider).await?;
+    let _fake = fake_forgejo(SECOND, NEWER);
+    let body = push("main");
+    let pushed = || {
+        app.post(format!("/api/git/webhooks/{}", service.uuid))
+            .header("content-type", "application/json")
+            .header("x-forgejo-event", "push")
+            .header(
+                "x-forgejo-signature",
+                sign("hook-secret", &body).trim_start_matches("sha256="),
+            )
+            .body(body.clone())
+    };
+    let stop = create!(Deployment {
+        service: &service,
+        action: "stop",
+        status: "queued",
+        runner: deploys::runner(),
+    })
+    .await?;
+
+    pushed().await.assert_status(202).assert_json_path("waiting", true);
+    pushed().await.assert_status(202).assert_json_path("waiting", true);
+
+    let waiting = Deployment::query()
+        .filter(Deployment::status.eq("waiting"))
+        .get()
+        .await?;
+    assert_eq!(waiting.len(), 1, "two pushes share one waiting deploy");
+    assert_eq!(Service::find_or_fail(service.id).await?.commit.as_deref(), Some(FIRST));
+
+    laravel::task::background(deploys::running(stop.id, Action::Stop, hub(&app)))?;
+
+    for _ in 0..100 {
+        let deployment = Deployment::find_or_fail(waiting[0].id).await?;
+        if deployment.finished_at.is_some() {
+            let log = deployment.log.unwrap_or_default();
+            assert!(log.contains("commit 222222222222"), "{log}");
+            assert_eq!(Service::find_or_fail(service.id).await?.commit.as_deref(), Some(SECOND));
+            return Ok(());
+        }
+        laravel::task::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    panic!("the waiting deploy never ran");
 }
 
 #[laravel::test]

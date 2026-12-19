@@ -140,7 +140,7 @@ export default function ServiceShow({
     git_providers: GitProvider[];
     containers: { list: Container[]; error: string | null };
 }) {
-    const isActive = (status: string) => status === 'queued' || status === 'running';
+    const isActive = (status: string) => ['waiting', 'queued', 'running'].includes(status);
     const deploying = deployments.some((d) => isActive(d.status));
     const backingUp = backups.some((b) => isActive(b.status));
     const active = deploying || backingUp;

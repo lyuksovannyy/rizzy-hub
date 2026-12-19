@@ -13,7 +13,7 @@ pub struct Deployment {
     #[default]
     pub status: String,
     pub log: Option<String>,
-    /// The hub process running it. A queued or running row from another process was cut off.
+    /// The hub process running it. An unfinished row from another process was cut off.
     pub runner: Option<String>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -25,6 +25,6 @@ pub struct Deployment {
 
 impl Deployment {
     pub fn is_active(&self) -> bool {
-        matches!(self.status.as_str(), "queued" | "running")
+        matches!(self.status.as_str(), "waiting" | "queued" | "running")
     }
 }

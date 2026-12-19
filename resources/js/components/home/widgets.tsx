@@ -1459,6 +1459,7 @@ const deployTones: Record<string, Tone> = {
     running: 'success',
     failed: 'danger',
     deploying: 'info',
+    waiting: 'info',
     queued: 'info',
 };
 
