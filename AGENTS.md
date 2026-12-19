@@ -1,5 +1,7 @@
 # Laravel for Rust Application
 
+New to this repo? Read `HANDOFF.md` first: project state, the owner's decisions, open work and known traps.
+
 This is a full-stack Laravel for Rust application with an Inertia + React + TypeScript + Tailwind frontend.
 
 ## Project Layout

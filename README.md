@@ -58,7 +58,7 @@ Volumes are listed per service: named volumes are the service's data (what backu
 
 A deploy cut off by a hub restart is marked failed the next time its project or service is opened, so it doesn't block Deploy, Stop or Remove.
 
-Known gaps: no health checks or `depends_on: condition`, no image builds.
+Known gaps: no health checks or `depends_on: condition`. Image builds work only for Git services (see `build` above).
 
 A service page has tabs: **Overview** (containers, the last deploy's log, volumes), **Compose** (source, file and environment), **Domains**, **Databases**, **Backups** and **Deployments**. Remove sits in the `⋯` menu.
 
