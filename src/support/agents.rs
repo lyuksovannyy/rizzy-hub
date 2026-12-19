@@ -571,6 +571,7 @@ mod tests {
             web_port: 3773,
             extra_ports: Vec::new(),
             url: "http://10.213.7.3:3773/".into(),
+            hub_host: "hub.example.com".into(),
         };
         let mut env = APP.env(&placement);
         env.push_str("IMAGE=docker.io/library/node:22-bookworm\nT3_VERSION=0.1.16\nHUB_CA=2d2d\n");
