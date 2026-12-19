@@ -1,5 +1,5 @@
 use app::models::{Database, Project, Proxy, Server, Service, ServiceDomain, User};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -220,6 +220,57 @@ async fn installs_go_into_one_apps_project(app: Application) -> laravel::Result<
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].name, "Apps");
     app.assert_database_count("services", 2).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn forgejo_may_send_webhooks_to_the_hub_and_older_installs_catch_up(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let hub_host = url::Url::parse(&app.config().app.url)?
+        .host_str()
+        .expect("a host")
+        .to_owned();
+
+    app.post("/apps/forgejo/installs")
+        .with_cookies_from(&session)
+        .form([("server", home.uuid.to_string())])
+        .await
+        .assert_redirect();
+    let mut service = Service::query()
+        .filter(Service::name.eq("Forgejo"))
+        .first()
+        .await?
+        .expect("installed");
+    assert_eq!(service.variables()["HUB_HOST"], hub_host);
+    assert!(service.compose.contains("ALLOWED_HOST_LIST: external,${HUB_HOST}"));
+    assert_eq!(app::support::catalog::keep_current(&mut service).await?, None);
+
+    let older = service
+        .compose
+        .lines()
+        .filter(|line| !line.contains("ALLOWED_HOST_LIST"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let env = service
+        .env
+        .as_deref()
+        .map(String::as_str)
+        .unwrap_or_default()
+        .replace(&format!("HUB_HOST={hub_host}\n"), "");
+    update!(service {
+        compose: older,
+        env: Some(env),
+    })
+    .await?;
+
+    let report = app::support::catalog::keep_current(&mut service)
+        .await?
+        .expect("changed");
+    assert!(report.contains(&format!("HUB_HOST={hub_host}")), "{report}");
+    assert!(service.compose.contains("ALLOWED_HOST_LIST"));
+    assert_eq!(service.variables()["HUB_HOST"], hub_host);
 
     Ok(())
 }

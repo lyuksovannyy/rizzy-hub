@@ -123,6 +123,8 @@ pub struct Placement {
     pub web_port: u16,
     pub extra_ports: Vec<u16>,
     pub url: String,
+    /// The hub's own host, for apps that must be told where the hub is.
+    pub hub_host: String,
 }
 
 impl App {
@@ -139,6 +141,9 @@ impl App {
                 .map(|(port, value)| format!("{}={value}", port.variable)),
         );
         lines.push(format!("ROOT_URL={}", placement.url));
+        if self.compose.contains("${HUB_HOST}") {
+            lines.push(format!("HUB_HOST={}", placement.hub_host));
+        }
         lines.extend(self.secrets.iter().map(|name| format!("{name}={}", random(40))));
 
         lines.join("\n") + "\n"
@@ -185,6 +190,7 @@ pub async fn place(
         web_port,
         extra_ports,
         url,
+        hub_host: hub_host(),
     }))
 }
 
@@ -239,16 +245,34 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<Strin
         changes.insert("ROOT_URL", url);
     }
 
+    let host = hub_host();
+    if app.compose.contains("${HUB_HOST}") && vars.get("HUB_HOST") != Some(&host) {
+        changes.insert("HUB_HOST", host);
+    }
+
     if changes.is_empty() {
         return Ok(None);
     }
+    // An install from before the catalog file used a variable gets the file that reads it.
+    let reads_them = changes
+        .keys()
+        .all(|key| service.compose.contains(&format!("${{{key}}}")));
+    let compose = if reads_them {
+        service.compose.clone()
+    } else {
+        app.compose.to_owned()
+    };
     let line = changes
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join(", ");
     let env = with_variables(service.env.as_deref().map(String::as_str).unwrap_or_default(), &changes);
-    update!(service { env: Some(env) }).await?;
+    update!(service {
+        compose,
+        env: Some(env),
+    })
+    .await?;
 
     Ok(Some(format!("▸ Updated {line}")))
 }
@@ -319,6 +343,7 @@ mod tests {
             web_port: 3001,
             extra_ports: vec![2222; extra],
             url: "https://git.example.com/".into(),
+            hub_host: "hub.example.com".into(),
         }
     }
 

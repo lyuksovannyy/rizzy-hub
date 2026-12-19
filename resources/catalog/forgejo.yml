@@ -21,6 +21,9 @@ services:
             FORGEJO__service__DISABLE_REGISTRATION: ${DISABLE_REGISTRATION:-false}
             # People signing in through Authentik get an account without registering.
             FORGEJO__oauth2_client__ENABLE_AUTO_REGISTRATION: 'true'
+            # Forgejo sends webhooks only to public addresses by default, which leaves out a hub on a
+            # LAN or WireGuard address, so pushes would never redeploy. Only the hub is added.
+            FORGEJO__webhook__ALLOWED_HOST_LIST: external,${HUB_HOST}
         volumes:
             - data:/data
     db:
