@@ -1,0 +1,112 @@
+# Handoff: state of Rizzy Hub (19 Dec 2026)
+
+Read this first if you are an agent picking up the project cold. `AGENTS.md` has the coding rules, `README.md` explains features to users, and `PRODUCT.md` has the product and design brief. This file covers what those don't: what is finished, what is still open, and the decisions and traps that aren't obvious from the code.
+
+Everything here was checked against `main` at `6670829` (15 Dec 2026). Where a claim was never tested on real hardware, it says so.
+
+## What the project is
+
+A self-hosted personal hub for one person, maybe a few accounts on a shared box. It combines three things:
+
+1. **A browser startpage** (Home): widgets, search, bookmarks, read-only status. Available after a normal login.
+2. **A Dokploy-style control plane**: projects, Compose services, containers, remote servers, proxy, DNS, backups, databases, Git deploys, one-click apps. Available only after **unlocking**.
+3. **AI through T3 Code**: the hub installs and pairs T3 Code instances; it does not run its own chat or agent loop.
+
+The owner's previous attempt (`rizzy-harness`, archived) died of scope creep. Keep that in mind: small, working, daily-usable beats complete.
+
+## Decisions the owner made (don't re-argue them)
+
+- **Stack:** Laravel for Rust (`laravel-rust =0.3.0`, public beta, needs rustc 1.99+) + Inertia v3 + React + TypeScript + Tailwind. The version is pinned with `=`; upgrade only with the `upgrading-laravel-rust` skill.
+- **Accounts:** a fresh install has one account; any account can register more. **No roles or permissions.**
+- **Auth tiers:** guest → signed in (startpage, 30-day session) → unlocked (everything else). Unlock is password, TOTP or passkey. It expires after 1 h idle, 12 h max, on Lock now, or when the session-only cookie goes. Keep it simple; "not Google-level security" was his explicit ask.
+- **AI:** only through vendors' native, unmodified harnesses (T3 Code driving Codex / Claude Code etc.), so no provider ToS is broken. No hub-side chat layer. An API-key gateway is optional and not built.
+- **Podman only.** Docker support was dropped.
+- **Remote servers:** one method, SSH to a non-root user with rootless Podman. A server's address lives only on its `servers` row.
+- **WireGuard is mandatory for remote servers.** Hub-and-spoke: one gateway with an open UDP port, everyone else dials it. Each server keeps its `wg_address` (10.213.7.0/24) for life; apps address servers by it, never by the real IP. Node replacement = repoint the row's real address, the hub redoes setup and restores backups, the WG address stays.
+- **The only root access** is `sudo -n /usr/local/sbin/rizzy-wg` (installed once by a bootstrap command the user runs). The helper must keep refusing config keys that run commands (`PostUp` etc.).
+- **Reverse proxy:** Traefik only (OpenResty dropped). Reach is decided by the name, with no override: `.lan`/`.home` = LAN, `.internal` = WireGuard only, anything else = internet.
+- **`.internal` names** look like `<project>-<service>-<hash6>.internal` (hash at the end, his choice), are stored once and never re-derived, and must never be resolvable from the LAN.
+- **Published ports bind to the machine's WireGuard address by default.** Explicit host addresses in Compose are kept.
+- **Outside proxy routes** take one target field: `ip:port`, or a name that defaults to 443/80.
+- **DNS:** Cloudflare only. Hostinger/Namecheap are disabled placeholders in the picker; don't build them.
+- **Backups** need an S3 destination; without one the option is greyed out. A same-machine S3 is allowed, with a data-loss warning. Multiple destinations run by priority and each gets a copy.
+- **UUIDs, not numeric ids,** in every URL, form value and page prop. Use the ORM, not raw SQL.
+- **Catalog apps** (Grafana, Forgejo, Authentik, T3 Code) live in their own tabs, not mixed into user projects. Installs land in an automatic "Apps" / "AI" project.
+- **Every list is paginated** (`ui/Pagination`, `usePagination`). Use it for any new list.
+- **Dropped, don't build or re-propose:** scheduled API token rotation; installing inside a container (Proxmox LXC) is unsupported.
+- **Parked last:** Nextcloud-like features (files, task boards, mail). That is a second product.
+
+## How the owner works
+
+- Wants blunt, unsugarcoated critique. Push back on weak ideas.
+- Standing permission: build from the backlog freely, "as a co-owner", and merge PRs yourself once CI is green. GitHub auto-merge is disabled on the repo, so merge through the API.
+- Home/startpage follow-ups were pushed straight to `main` without PRs at his request. Other work went through PRs.
+- After each push to `main`, the hub's test VM gets the new image (`ghcr.io/lyuksovannyy/rizzy-hub:latest`, built by `.github/workflows/image.yml`), then the user units `rizzy-hub.service` and `rizzy-hub-scheduler.service` restart. Never `podman system prune` there.
+- He allows free use of his test domain and his two test nodes. On his VPS, don't touch the mail server. Ask before anything irreversible on his machines (deleting partitions, data).
+
+## Layout in one screen
+
+- `src/routes/web.rs`: three route tiers (`guest`, `signed_in`, `full_access` behind `unlocked()`). `tests/route_tiers.rs` must list every GET/POST path of the unlocked tier.
+- `src/support/`: the real logic. `deploys.rs`, `backups.rs`, `hub_backups.rs`, `databases.rs`, `proxies.rs`, `certificates.rs`, `network.rs` (WireGuard), `catalog.rs`, `authentik.rs`, `agents.rs` (T3 Code), `git.rs`, `dns.rs`, `s3.rs`, `proxy_logs.rs`, `unlock.rs`, `colors.rs`.
+- `crates/hub-ops/`: Podman, SSH, Compose parsing, WireGuard, Traefik, Garage, terminal pty, shell scripts. **Must never import `laravel`.** Build commands as argument vectors, never shell strings from user input.
+- `src/console/mod.rs`: the scheduler (due-backup check every 15 min, cert renewal at 04:30, hourly T3 relinking). Runs as its own Quadlet unit in production.
+- `resources/catalog/*.yml`: Compose templates for catalog apps, pulled in with `include_str!`.
+- `resources/js/components/ui/`: shared components (Button, Dialog, Menu, PageHeader, Pagination, Tabs, CodeEditor, Time, CopyBlock, Icon…). `resources/js/components/home/`: the Home widget grid.
+- `deploy/quadlet/` + `install.sh` + `Containerfile`: production install. `Containerfile.dev` + `scripts/`: dev.
+
+## Running and checking
+
+- Dev: `npm run dev` (runs `scripts/setup.sh` first: `npm ci`, `.env` from `.env.example` = SQLite, key, migrate). Use this, not `cargo run`, on a fresh clone. Without `.env` the DB defaults to Postgres and nothing works.
+- Before every push: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `npm run check`, `npm run types:check`. CI runs the same plus `npm run build`.
+- Test machine needs: rustc 1.99+ (`rustup update stable`), `openssh-client` (tests call `ssh-keygen`), and `wireguard-tools` for the server tests. Podman for the ignored real-Podman tests in `crates/hub-ops/tests/`.
+- Known flaky test: `tests/git.rs` `a_signed_push_to_the_branch_redeploys_from_the_new_commit` (5 s deadline) on slow machines. Re-run before assuming a regression.
+- To look at the UI without real servers: run the hub, then insert rows into SQLite for servers/proxies/backups. Docker Hub rate-limits; `mirror.gcr.io/library/<image>` works for pulls.
+
+## Finished (all merged to `main`)
+
+Prototype and auth (PR 1), WireGuard on every server (2), projects and Compose deploys (3), Cloudflare DNS panel (4), one-command first run (5), S3 destinations + one-click Garage (6), deploys survive reboots (7), Traefik proxy + HTTP-01 certs + service domains + raw TCP/UDP (8), managed databases (9), scheduled backups + restore (10), hub machine on WireGuard (11), one-click Grafana/Forgejo/Authentik (12), deploy from GitHub/Forgejo (13), hub self-backup with a recovery key (14), one-line installer + GHCR image (15/16), LAN and WireGuard-only domains with a hub CA, CoreDNS and wildcard certs (21), outside proxy routes (22), UUIDs in URLs (24), web SSH terminal over tmux (28), T3 Code per server with automatic pairing (31, 46), `build:` from Git (41), Authentik SSO for Grafana/Forgejo + forward-auth domain guards (43, 49), proxy access logs in Grafana via Loki (48), Dokploy-style IA: app tabs, project grid, service tabs, databases inside services, pagination everywhere (47, 50, 51), appearance settings (33, 35), the Dokploy panel look from the owner's Claude Design file (58, 59, 60), the Home widget grid and customize mode (34, 55, 62 and direct commits up to `6670829`).
+
+## Open work
+
+Nothing is in progress right now. In rough priority:
+
+1. **Real-hardware verification.** This is the biggest risk. Most features were tested only with fakes, local binaries or a sandbox. Never verified for real: a two-machine WireGuard tunnel through a gateway, Traefik on a real VPS + home pair, Let's Encrypt DNS-01 wildcards, catalog apps on real Podman (Authentik SSO, the Forgejo login source, Grafana OAuth), T3 Code pairing behind real Traefik, `build:` rootless over SSH, a real GitHub/Forgejo webhook deploy, hub restore on a real systemd host. Some of this was exercised on the owner's test VM in mid-December; assume the rest is unproven.
+2. **Home and customize mode** (`resources/js/pages/Home.tsx`, `components/home/`). Built: free grid (48×32 cells, positions as 0–1 fractions, twin logic in `components/home/grid.ts` and `src/models/home_widget.rs`, keep both in sync), overlaps refused, right-click widget menu, repeatable widgets with their own settings, customize as a browser draft (`localStorage` key `rizzy:home-draft`) with Reset/Cancel/Save, search engine and image-engine per search widget, search by dropped/picked image (sent by the browser straight to Google Lens/Bing/Yandex, never through the hub), bookmark groups or separators, nameless icon-only bookmarks, panel-page suggestions in the bookmark dialog. Open:
+   - The top bar from the design still lacks the **notifications bell**. The account menu and the Dark/Light/System theme menu exist.
+   - Bing and Yandex image upload use an unofficial upload format; test them first.
+   - The customize draft lives in one browser only.
+   - Search auto-routing to the web can leak internal hostnames or tokens to a search engine. The owner hasn't decided whether to make web search explicit only.
+3. **Design audit leftovers** (audit 2 scored 7/10; full report and screenshots are in the project files, not the repo). Still open after PR 60: N6, N7 (project card name crushed on phone), N9 (delete confirm default focus), N10, N11 (input focus indicator), N13, N14, M12, and the "Low" list.
+4. **Known functional gaps,** from the build notes:
+   - Deploys: no health checks or `depends_on: condition`. A Git push that arrives while a deploy runs gets 409 and is dropped.
+   - S3 `put` buffers whole files in memory: needs multipart/streaming before big volumes.
+   - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; adopted DBs restore only via the service volume; restoring to another server leaves old containers behind.
+   - Databases: `_FILE` secret env vars aren't read by dumps; credentials passed as `--env` (visible in `podman inspect`).
+   - Proxy: no PROXY protocol on raw TCP (backends see the proxy's IP); IPv4 targets only; firewalld and ip6tables not handled.
+   - Local DNS: servers don't resolve `.internal` names themselves; a removed auto `.internal` domain comes back on the next deploy.
+   - T3 Code: Claude/ChatGPT sign-in is still manual per server; the main instance needs a public or LAN domain to open from a device outside WireGuard; no uninstall button (remove the service).
+   - Authentik: `ROOT_URL` must be reachable from the browser and from app servers (a public domain; `.internal` fails because of the hub CA). Removing Authentik leaves the apps' `SSO_*` vars.
+   - Loki has no auth (WireGuard only) and no provisioned dashboard.
+   - LAN hairpin: LAN-to-LAN traffic between two nodes at the same site goes through the gateway.
+5. **Roadmap not started:** optional API-key gateway for AI; Hostinger/Namecheap (placeholders only, on purpose); Nextcloud-like features (last).
+
+## Gotchas that cost time before
+
+- Laravel for Rust binds route models by the snake_case **type** name, not the handler argument name (e.g. `{s3_destination}`).
+- `laravel::now()` panics outside a request (WebSocket tasks, background threads). Use the std clock there.
+- `<meta name="referrer" content="no-referrer">` breaks `Redirect::back()`. Keep `same-origin`.
+- The hub returns 400 for any `Host` other than `APP_URL`'s.
+- `podman --env-file` doesn't strip quotes: keep env values unquoted.
+- MariaDB auto-commits DDL, so migrations must be idempotent (`support::public_ids::add` is the pattern).
+- tokio `Command::output()` overrides a configured stdout; use `spawn` + `wait_with_output`.
+- No `podman compose`: `hub-ops/compose.rs` parses a Compose subset into plain `podman run` steps. Containers are `{app_name}-{svc}` with label `rizzy.stack`.
+- Reboot survival is `--restart always` + `podman-restart.service`, not Quadlet, for user services.
+- Deploys run in-process (`laravel::task::background`), not on a queue worker. A `runner` token marks rows from a dead process as failed.
+- Garage binds must be `0.0.0.0`, not `[::]`; it panics on hosts without IPv6.
+- T3 Code refuses plain http except loopback/Tailscale, so instance links use https `.internal` names + the hub CA (`NODE_EXTRA_CA_CERTS`), and the proxy must send `X-Forwarded-Proto: https`.
+- Every page mounts its own `AppLayout`, so chrome remounts on each Inertia visit. Entrance animations must be gated by module-level "already shown" state or they replay on every click.
+- Never use `window.confirm`; use `confirm()` from `lib/confirm` or `components/ConfirmForm`.
+- Icons are imported only in `components/ui/Icon.tsx` (Rune Icons via `runeicons-react`). Colours only through the semantic tokens in `resources/css/app.css`; accent as text or border = `accent-ink`. `src/support/colors.rs` and `resources/js/lib/colors.ts` are twins.
+- Monaco can't parse `color-mix()` CSS values; its theme colours are resolved through a canvas.
+- Favicons load in the browser only. If a server-side fetch is ever added, block private IPs and cap size and time (SSRF).
+- Crun inside a Proxmox LXC once froze the host kernel. That's why containers are unsupported install targets.
