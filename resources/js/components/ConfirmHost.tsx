@@ -22,12 +22,18 @@ export default function ConfirmHost() {
         <Dialog open={request !== null} onClose={() => answer(false)} title="Are you sure?">
             <p className="text-sm text-fg-muted">{request?.message}</p>
             <div className="flex justify-end gap-2">
-                <button type="button" className="btn-ghost" onClick={() => answer(false)}>
+                {/* Enter on a destructive question must not confirm it, so focus starts on Cancel. */}
+                <button
+                    type="button"
+                    data-autofocus={request?.danger || undefined}
+                    className="btn-ghost"
+                    onClick={() => answer(false)}
+                >
                     Cancel
                 </button>
                 <button
                     type="button"
-                    data-autofocus
+                    data-autofocus={request?.danger ? undefined : true}
                     className={request?.danger ? 'btn-danger' : 'btn'}
                     onClick={() => answer(true)}
                 >

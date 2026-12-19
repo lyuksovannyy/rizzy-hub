@@ -339,7 +339,7 @@
 
     /* Headless UI's Input, Select and Textarea: a tinted well, a faint edge, an inset focus outline. */
     .input {
-        @apply block w-full rounded-[calc(var(--radius)*1.25)] border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-line-strong ring-inset placeholder:text-fg-subtle focus:ring-fg/30 focus:outline-none focus:shadow-[0_0_0_3px_var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
+        @apply block w-full rounded-[calc(var(--radius)*1.25)] border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-line-strong ring-inset placeholder:text-fg-subtle focus:ring-2 focus:ring-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
     }
 
     select.input {
