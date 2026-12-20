@@ -24,7 +24,7 @@ pub mod wireguard;
 pub use ssh::{forget_host, generate_key};
 
 pub use compose::{Build, Stack, Step, StreamedBuild, Volume, VolumeKind};
-pub use containers::{Action, Container, Containers, RunSpec, Service};
+pub use containers::{Action, Container, Containers, ImageRemoval, RunSpec, Service};
 pub use database::{Engine, ManagedDatabase};
 pub use error::{OpsError, Result};
 pub use health::{Health, HealthTest, Healthcheck, Until, Wait};

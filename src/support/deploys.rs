@@ -7,7 +7,8 @@
 use std::sync::OnceLock;
 
 use hub_ops::compose::{self, Step};
-use hub_ops::{Containers, Stack, VolumeKind};
+use hub_ops::containers::replaced_images;
+use hub_ops::{Container, Containers, ImageRemoval, Stack, VolumeKind};
 use laravel::model::{create, update};
 use laravel::task;
 
@@ -337,13 +338,11 @@ async fn execute(
     log: &mut String,
 ) -> Result<(), String> {
     let containers = containers(service, hub).await.map_err(|e| e.to_string())?;
-    let existing: Vec<String> = containers
+    let before = containers
         .stack_containers(&service.app_name)
         .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|c| c.name)
-        .collect();
+        .map_err(|e| e.to_string())?;
+    let existing: Vec<String> = before.iter().map(|c| c.name.clone()).collect();
 
     let steps = match action {
         Action::Deploy => {
@@ -392,8 +391,37 @@ async fn execute(
             .await
             .map_err(|e| e.to_string())?;
     }
+    if action == Action::Deploy {
+        remove_replaced_images(&containers, service, &before, log).await;
+        update!(deployment { log: Some(tail(log)) })
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     Ok(())
+}
+
+/// Removes the images this deploy moved the service off, so pulls and rebuilds don't fill the
+/// disk with untagged ones. Only those, never a prune: anything else on the machine is the
+/// owner's. Whatever goes wrong here is logged and leaves the deploy succeeded.
+async fn remove_replaced_images(containers: &Containers, service: &Service, before: &[Container], log: &mut String) {
+    let after = match containers.stack_containers(&service.app_name).await {
+        Ok(after) => after,
+        Err(error) => {
+            log.push_str(&format!("! Old images not removed: {error}\n"));
+            return;
+        }
+    };
+
+    for id in replaced_images(before, &after) {
+        let short = short(&id);
+        match containers.remove_image(&id).await {
+            Ok(ImageRemoval::Removed) => log.push_str(&format!("▸ Removed the replaced image {short}\n")),
+            Ok(ImageRemoval::Missing) => {}
+            Ok(ImageRemoval::Kept(_)) => log.push_str(&format!("▸ Kept the replaced image {short}: still in use\n")),
+            Err(error) => log.push_str(&format!("! Replaced image {short} not removed: {error}\n")),
+        }
+    }
 }
 
 async fn run_step(containers: &Containers, step: &Step, log: &mut String) -> Result<(), String> {
