@@ -278,7 +278,7 @@ async fn a_docker_server_gets_no_proxy_yet(app: Application) -> laravel::Result<
 
     assert_eq!(
         refusal,
-        "The proxy needs Podman for now, and ct runs Docker. Pick a server that runs Podman."
+        "The proxy runs on Podman only, and ct runs Docker. Pick a server that runs Podman."
     );
     app.assert_database_count("proxies", 0).await;
 
