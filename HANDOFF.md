@@ -79,7 +79,7 @@ Nothing is in progress right now. In rough priority:
 4. **Known functional gaps,** from the build notes:
    - Deploys: no health checks or `depends_on: condition`. (A Git push that arrives mid-deploy now waits and deploys after it: status `waiting`, one per service.)
    - Docker servers: the proxy, its DNS and the one-click S3 stay Podman-only on purpose, see the decisions above. `build:` works there by streaming each context to the daemon (`Containers::prepare_builds`), so a dockerfile outside its context is refused.
-   - A redeploy that pulls a newer image leaves the replaced one behind untagged; nothing removes it, and the test VM filled up from that.
+   - A deploy now removes the images it moved the service off (`remove_replaced_images` in `src/support/deploys.rs`): only those, with a plain `rmi`, so an image another container still runs is kept and logged. Nothing prunes anything else: images that piled up before this change, and leftovers of deploys that failed, stay until removed by hand.
    - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; adopted DBs restore only via the service volume; restoring to another server leaves old containers behind.
    - Databases: `_FILE` secret env vars aren't read by dumps; credentials passed as `--env` (visible in `podman inspect`).
    - Proxy: no PROXY protocol on raw TCP (backends see the proxy's IP); IPv4 targets only; firewalld and ip6tables not handled.
