@@ -1,5 +1,5 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { ServerStatus, statusLabel } from '@/components/StatusDot';
@@ -47,6 +47,8 @@ export interface ServerRow {
     name: string;
     host: string;
     status: string;
+    checkedAt: string | null;
+    createdAt: string;
 }
 
 export interface Overview {
@@ -84,8 +86,23 @@ function groupBy<T>(items: T[], key: (item: T) => string): [string, T[]][] {
     return [...groups.entries()];
 }
 
-/** A widget's title row, the same in every card. */
+/** Whether the widget around shows its own title; its customize menu can turn that off. */
+export const TitleShown = createContext(true);
+
+/** A widget's title row, the same in every card. With the title off, its buttons stay. */
 export function WidgetHeading({ title, children }: { title: string; children?: ReactNode }) {
+    const shown = useContext(TitleShown);
+    if (!shown) {
+        // Out of the flow, so a hidden title leaves no empty row; its buttons sit in the card's corner.
+        return (
+            <>
+                <h2 className="sr-only">{title}</h2>
+                {children && (
+                    <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5">{children}</div>
+                )}
+            </>
+        );
+    }
     return (
         <div className="flex min-h-8 shrink-0 items-center justify-between gap-2">
             <h2 className="truncate text-[15px] font-semibold">{title}</h2>
@@ -146,7 +163,6 @@ const questionWords = /^(how|what|why|when|where|who|which|can|is|are|does|do)\b
 
 export type SearchScope = 'both' | 'panel' | 'web';
 export type Engine = 'google' | 'duckduckgo' | 'bing' | 'brave' | 'startpage';
-export type ImageEngine = 'google' | 'duckduckgo' | 'bing' | 'brave' | 'yandex';
 
 /** Twin of the engine names HomeWidget accepts in src/models/home_widget.rs. */
 export const engines: Record<Engine, { label: string; url: string }> = {
@@ -158,68 +174,6 @@ export const engines: Record<Engine, { label: string; url: string }> = {
 };
 
 /**
- * How each engine takes an image straight from the browser, posted as a normal form so the hub never
- * holds or forwards the file. DuckDuckGo and Brave have no upload search.
- */
-const imageUploads: Partial<Record<ImageEngine, { action: string; field: string; base64?: boolean }>> = {
-    google: { action: 'https://lens.google.com/v3/upload', field: 'encoded_image' },
-    bing: {
-        action: 'https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIIDP',
-        field: 'imageBin',
-        base64: true,
-    },
-    yandex: { action: 'https://yandex.com/images/search?rpt=imageview', field: 'upfile' },
-};
-
-function postImage(file: File, engine: ImageEngine) {
-    const upload = imageUploads[engine];
-    if (!upload) {
-        return;
-    }
-    const form = document.createElement('form');
-    form.method = 'post';
-    form.enctype = 'multipart/form-data';
-    form.action = upload.action;
-    form.hidden = true;
-    const send = () => {
-        document.body.append(form);
-        form.submit();
-        form.remove();
-    };
-    if (upload.base64) {
-        const reader = new FileReader();
-        reader.onload = () => {
-            const field = document.createElement('input');
-            field.name = upload.field;
-            field.value = (typeof reader.result === 'string' ? reader.result : '').replace(/^data:[^,]*,/, '');
-            form.append(field);
-            send();
-        };
-        reader.readAsDataURL(file);
-    } else {
-        const field = document.createElement('input');
-        field.type = 'file';
-        field.name = upload.field;
-        const files = new DataTransfer();
-        files.items.add(file);
-        field.files = files.files;
-        form.append(field);
-        send();
-    }
-}
-
-const imageIn = (data: DataTransfer) =>
-    Array.from(data.items).some((item) => item.kind === 'file' && item.type.startsWith('image/'));
-
-export const imageEngines: Record<ImageEngine, { label: string; url: string }> = {
-    google: { label: 'Google Images', url: 'https://www.google.com/search?tbm=isch&q={query}' },
-    duckduckgo: { label: 'DuckDuckGo Images', url: 'https://duckduckgo.com/?q={query}&iax=images&ia=images' },
-    bing: { label: 'Bing Images', url: 'https://www.bing.com/images/search?q={query}' },
-    brave: { label: 'Brave Images', url: 'https://search.brave.com/images?q={query}' },
-    yandex: { label: 'Yandex Images', url: 'https://yandex.com/images/search?text={query}' },
-};
-
-/**
  * Searches this hub's pages, bookmarks and services, the web, or both. With both, a question
  * or a query nothing here matches goes to the web first.
  */
@@ -227,7 +181,6 @@ export function SearchWidget({
     searchUrl,
     scope: chosenScope,
     engine,
-    imageEngine,
     bookmarks,
     services,
     autoFocus,
@@ -238,7 +191,6 @@ export function SearchWidget({
     searchUrl: string;
     scope: SearchScope;
     engine: Engine | null;
-    imageEngine: ImageEngine | null;
     bookmarks: Bookmark[];
     services: Service[];
     autoFocus: boolean;
@@ -251,18 +203,8 @@ export function SearchWidget({
     const [query, setQuery] = useState('');
     const [active, setActive] = useState(0);
     const [open, setOpen] = useState(false);
-    // The Images toggle sends the query to the image engine and skips the panel.
-    const [images, setImages] = useState(false);
-    // An image dropped on the field: it switches to image search and is sent only when the search runs.
-    const [picture, setPicture] = useState<File | null>(null);
-    const [dragging, setDragging] = useState(false);
-    const picker = useRef<HTMLInputElement>(null);
-    const imageEngineName = imageEngine ?? 'google';
-    const uploads = imageUploads[imageEngineName] !== undefined;
-    const thumbnail = useMemo(() => (picture ? URL.createObjectURL(picture) : null), [picture]);
-    useEffect(() => () => void (thumbnail && URL.revokeObjectURL(thumbnail)), [thumbnail]);
-    const scope: SearchScope = images ? 'web' : chosenScope;
-    const webUrl = images ? imageEngines[imageEngine ?? 'google'].url : engine ? engines[engine].url : searchUrl;
+    const scope = chosenScope;
+    const webUrl = engine ? engines[engine].url : searchUrl;
     const list = useId();
 
     const index = useMemo<PanelHit[]>(
@@ -306,13 +248,9 @@ export function SearchWidget({
     const rows: ({ web: true } | PanelHit)[] = webFirst ? [...webRow, ...matches] : [...matches, ...webRow];
     const showList = open && text !== '' && scope !== 'web';
     // A fixed scope says so; with both, the list under the field shows where each query goes.
-    const mode = images ? null : scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : null;
+    const mode = scope === 'web' ? 'Web' : scope === 'panel' ? 'Panel' : null;
 
     const go = (row: { web: true } | PanelHit | undefined) => {
-        if (picture) {
-            postImage(picture, imageEngineName);
-            return;
-        }
         if (!row) {
             return;
         }
@@ -325,40 +263,17 @@ export function SearchWidget({
         }
     };
 
-    const placeholder = images
-        ? `Search ${imageEngines[imageEngine ?? 'google'].label}`
-        : scope === 'web'
-          ? `Search ${engine ? engines[engine].label : 'the web'}`
-          : scope === 'panel'
-            ? 'Search pages, services and bookmarks'
-            : 'Search the panel, or ask the web';
+    const placeholder =
+        scope === 'web'
+            ? `Search ${engine ? engines[engine].label : 'the web'}`
+            : scope === 'panel'
+              ? 'Search pages, services and bookmarks'
+              : 'Search the panel, or ask the web';
 
     return (
         <form
             role="search"
             className="relative h-full"
-            onDragOver={(event) => {
-                if (!preview && chosenScope !== 'panel' && imageIn(event.dataTransfer)) {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = 'copy';
-                    setDragging(true);
-                }
-            }}
-            onDragLeave={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                    setDragging(false);
-                }
-            }}
-            onDrop={(event) => {
-                const file = Array.from(event.dataTransfer.files).find((f) => f.type.startsWith('image/'));
-                setDragging(false);
-                if (file) {
-                    event.preventDefault();
-                    setPicture(file);
-                    setImages(true);
-                    event.currentTarget.querySelector<HTMLInputElement>('[data-home-search]')?.focus();
-                }
-            }}
             onSubmit={(event) => {
                 event.preventDefault();
                 go(rows[Math.min(active, rows.length - 1)]);
@@ -371,25 +286,9 @@ export function SearchWidget({
                 className={cn(
                     'flex h-full min-h-10 items-center gap-2.5 rounded-2xl border pr-3 pl-3.5',
                     plain ? 'border-line' : 'border-line-strong shadow-raised',
-                    dragging && 'border-dashed border-fg-muted',
                 )}
             >
                 <Icon name="search" size={16} className="shrink-0 text-fg-muted" />
-                {picture && thumbnail && (
-                    <span className="flex max-w-48 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface-2 py-0.5 pr-1 pl-0.5 text-xs">
-                        <img src={thumbnail} alt="" className="size-6 rounded-md object-cover" />
-                        <span className="truncate">{picture.name}</span>
-                        <button
-                            type="button"
-                            aria-label="Remove the image"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => setPicture(null)}
-                            className="flex size-5 items-center justify-center rounded text-fg-muted hover:bg-hover hover:text-fg"
-                        >
-                            <Icon name="close" size={12} />
-                        </button>
-                    </span>
-                )}
                 <input
                     name="q"
                     data-home-search
@@ -399,7 +298,7 @@ export function SearchWidget({
                     aria-controls={list}
                     aria-activedescendant={showList && rows.length > 0 ? `${list}-${active}` : undefined}
                     className="min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-none placeholder:text-fg-muted"
-                    placeholder={picture ? 'Press Enter to search by this image' : placeholder}
+                    placeholder={placeholder}
                     autoFocus={autoFocus && !preview}
                     disabled={preview}
                     autoComplete="off"
@@ -418,7 +317,6 @@ export function SearchWidget({
                             setActive((current) => (current + step + rows.length) % Math.max(rows.length, 1));
                         } else if (event.key === 'Escape') {
                             setQuery('');
-                            setPicture(null);
                         }
                     }}
                 />
@@ -427,70 +325,8 @@ export function SearchWidget({
                         <Badge>{mode}</Badge>
                     </span>
                 )}
-                {chosenScope !== 'panel' && !preview && (
-                    <button
-                        type="button"
-                        aria-pressed={images}
-                        aria-label="Search images"
-                        title={
-                            images
-                                ? 'Searching images. Click for the web.'
-                                : 'Search images: pick a picture, or cancel to search images by text'
-                        }
-                        // Keeps focus in the field, so the toggle doesn't close the results.
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                            // On: image search, with the picker open. Cancelling it leaves image search by text.
-                            setImages(!images);
-                            setPicture(null);
-                            setActive(0);
-                            if (!images) {
-                                picker.current?.click();
-                            }
-                        }}
-                        className="tap size-7 shrink-0 justify-center rounded-lg text-fg-muted hover:bg-hover hover:text-fg aria-pressed:bg-surface-2 aria-pressed:text-fg"
-                    >
-                        <Icon name="image" size={16} />
-                    </button>
-                )}
-                <input
-                    ref={picker}
-                    type="file"
-                    hidden
-                    accept="image/*"
-                    onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = '';
-                        if (file?.type.startsWith('image/')) {
-                            setPicture(file);
-                            setImages(true);
-                            event.currentTarget.form?.querySelector<HTMLInputElement>('[data-home-search]')?.focus();
-                        }
-                    }}
-                />
             </label>
-            {(dragging || picture) && (
-                <div
-                    role="status"
-                    className="popover absolute inset-x-0 top-full z-30 mt-1.5 flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm"
-                >
-                    <Icon name="image" size={16} className="shrink-0 text-fg-muted" />
-                    {dragging ? (
-                        <span>Drop the image to search by it</span>
-                    ) : uploads ? (
-                        <span>
-                            Image search with {imageEngines[imageEngineName].label}. Enter sends the image there;
-                            nothing is uploaded before that.
-                        </span>
-                    ) : (
-                        <span className="text-fg-muted">
-                            {imageEngines[imageEngineName].label} can’t search by an uploaded image. Pick Google, Bing
-                            or Yandex as this widget’s image engine.
-                        </span>
-                    )}
-                </div>
-            )}
-            {showList && !picture && (
+            {showList && (
                 <div
                     id={list}
                     role="listbox"
@@ -528,15 +364,13 @@ export function SearchWidget({
                             </span>
                             <span className="flex min-w-0 flex-col">
                                 <span className="truncate text-sm font-medium">
-                                    {'web' in row ? `Search ${images ? 'images' : 'the web'} for “${text}”` : row.title}
+                                    {'web' in row ? `Search the web for “${text}”` : row.title}
                                 </span>
                                 <span className="truncate text-xs text-fg-muted">
                                     {'web' in row
-                                        ? images
-                                            ? `Opens ${imageEngines[imageEngine ?? 'google'].label}`
-                                            : engine
-                                              ? `Opens ${engines[engine].label}`
-                                              : 'Opens your search engine'
+                                        ? engine
+                                            ? `Opens ${engines[engine].label}`
+                                            : 'Opens your search engine'
                                         : row.sub}
                                 </span>
                             </span>
@@ -1267,9 +1101,10 @@ function Locked({ what }: { what: string }) {
 }
 
 function StatCard({ caption, children }: { caption: string; children: ReactNode }) {
+    const shown = useContext(TitleShown);
     return (
         <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
-            <Caption>{caption}</Caption>
+            {shown ? <Caption>{caption}</Caption> : <h2 className="sr-only">{caption}</h2>}
             {children}
         </div>
     );
@@ -1464,6 +1299,7 @@ const deployTones: Record<string, Tone> = {
 };
 
 export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] | null }) {
+    const titled = useContext(TitleShown);
     return (
         <section className="flex h-full min-h-0 flex-col">
             <WidgetHeading title="Recent deployments" />
@@ -1472,7 +1308,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
             ) : deployments.length === 0 ? (
                 <p className="text-sm text-fg-muted">Nothing deployed yet.</p>
             ) : (
-                <div className="-mx-4 -mb-4 min-h-0 flex-1 overflow-auto">
+                <div className={cn('-mx-4 -mb-4 min-h-0 flex-1 overflow-auto', !titled && '-mt-4 [&_th]:border-t-0')}>
                     <table className="w-full text-[13px]">
                         <thead>
                             <tr className="text-left text-xs text-fg-muted">
@@ -1524,9 +1360,46 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
 
 // ---------------------------------------------------------------- Everything else
 
-export function ClockWidget() {
+export type GreetingMode = 'time' | 'custom' | 'off';
+export type ClockHours = 'auto' | '12' | '24';
+
+/** What a custom greeting may name, written as `{first_name}`. */
+export const greetingFields = ['full_name', 'first_name', 'last_name', 'email'] as const;
+
+/** Fills a greeting's placeholders. A one-word name has no last name, so that part just drops out. */
+export function fillGreeting(line: string, user: { name: string; email: string } | null): string {
+    const [first = '', ...rest] = (user?.name ?? '').trim().split(/\s+/);
+    const values: Record<(typeof greetingFields)[number], string> = {
+        full_name: user?.name.trim() ?? '',
+        first_name: first,
+        last_name: rest.join(' '),
+        email: user?.email ?? '',
+    };
+    return line
+        .replace(/\{(full_name|first_name|last_name|email)\}/g, (_, field: keyof typeof values) => values[field])
+        .replace(/\s+([,.!?])/g, '$1')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+}
+
+export function ClockWidget({
+    greeting: mode,
+    greetings,
+    hours,
+    seconds,
+    date,
+}: {
+    greeting: GreetingMode;
+    /** The person's own greetings, one per line; one is picked each time the page loads. */
+    greetings: string;
+    hours: ClockHours;
+    seconds: boolean;
+    date: boolean;
+}) {
     const { auth } = usePage<SharedProps>().props;
     const [now, setNow] = useState(() => new Date());
+    // Drawn once, so the greeting doesn't change with every tick of the clock.
+    const [pick] = useState(() => Math.random());
 
     useEffect(() => {
         const timer = window.setInterval(() => setNow(new Date()), 1000);
@@ -1534,21 +1407,41 @@ export function ClockWidget() {
     }, []);
 
     const hour = now.getHours();
-    const greeting =
-        hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+    const byTime = `${hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}${auth ? `, ${auth.name}` : ''}`;
+    const own = greetings
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const custom = own.length > 0 ? fillGreeting(own[Math.floor(pick * own.length)], auth) : '';
+    const greeting = mode === 'off' ? null : mode === 'custom' && custom ? custom : byTime;
+    const time = now.toLocaleTimeString(undefined, {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: seconds ? '2-digit' : undefined,
+        hour12: hours === 'auto' ? undefined : hours === '12',
+    });
 
     return (
         <StatCard caption="Clock">
-            <div className="text-4xl font-semibold tracking-tight tabular-nums">
-                {now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+            <div className="@container">
+                <div
+                    className="leading-[1.1] font-semibold tracking-tight whitespace-nowrap tabular-nums"
+                    // As large as the card's width lets the whole time fit on one line.
+                    style={{ fontSize: `min(2.25rem, ${(100 / (time.length * 0.62)).toFixed(1)}cqw)` }}
+                >
+                    {time}
+                </div>
             </div>
-            <div className="text-sm text-fg-muted">
-                {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
-            </div>
-            <div className="truncate text-sm text-fg-muted" title={auth?.name}>
-                {greeting}
-                {auth ? `, ${auth.name}` : ''}
-            </div>
+            {date && (
+                <div className="truncate text-sm text-fg-muted">
+                    {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
+                </div>
+            )}
+            {greeting && (
+                <div className="truncate text-sm text-fg-muted" title={greeting}>
+                    {greeting}
+                </div>
+            )}
         </StatCard>
     );
 }
@@ -1644,7 +1537,42 @@ export function MachineWidget({ host }: { host: HostStats }) {
     );
 }
 
-export function ServersWidget({ servers }: { servers: ServerRow[] }) {
+export type ServerSort = 'name' | 'recent' | 'oldest' | 'custom';
+
+/** Rows in the chosen order. With the person's own order, servers it doesn't name come last, oldest first. */
+export function sortServers(servers: ServerRow[], sort: ServerSort, order: string[]): ServerRow[] {
+    const byAge = (a: ServerRow, b: ServerRow) =>
+        a.createdAt.localeCompare(b.createdAt) || a.uuid.localeCompare(b.uuid);
+    const rows = [...servers];
+    switch (sort) {
+        case 'name':
+            return rows.sort((a, b) => a.name.localeCompare(b.name));
+        case 'oldest':
+            return rows.sort(byAge);
+        case 'recent':
+            return rows.sort((a, b) => byAge(b, a));
+        case 'custom': {
+            const place = (server: ServerRow) => {
+                const index = order.indexOf(server.uuid);
+                return index === -1 ? order.length : index;
+            };
+            return rows.sort((a, b) => place(a) - place(b) || byAge(a, b));
+        }
+    }
+}
+
+export function ServersWidget({
+    servers: unsorted,
+    sort,
+    order,
+    addresses,
+}: {
+    servers: ServerRow[];
+    sort: ServerSort;
+    order: string[];
+    addresses: boolean;
+}) {
+    const servers = useMemo(() => sortServers(unsorted, sort, order), [unsorted, sort, order]);
     return (
         <section className="flex h-full min-h-0 flex-col">
             <WidgetHeading title="Servers" />
@@ -1657,12 +1585,14 @@ export function ServersWidget({ servers }: { servers: ServerRow[] }) {
                             <span className="truncate font-medium" title={server.name}>
                                 {server.name}
                             </span>
-                            <span
-                                className="hidden truncate font-code text-xs text-fg-muted sm:inline"
-                                title={server.host}
-                            >
-                                {server.host}
-                            </span>
+                            {addresses && (
+                                <span
+                                    className="hidden truncate font-code text-xs text-fg-muted sm:inline"
+                                    title={server.host}
+                                >
+                                    {server.host}
+                                </span>
+                            )}
                             <span className="ml-auto shrink-0">
                                 <ServerStatus status={server.status} />
                             </span>

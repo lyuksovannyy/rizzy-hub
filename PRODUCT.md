@@ -39,7 +39,7 @@ A two-tier privilege model in one interface: a long-lived, low-privilege startpa
 
 - Name: Rizzy Hub; the panel name and favicon can be replaced by the owner, so the product must not depend on its own wordmark.
 - Voice: plain, exact and operational. Copy names the real command, scope or risk (token scopes, what a script does as root, data-loss warnings) instead of soothing generalities.
-- The unlocked state is always visible (the amber bar and the unlock badge with its idle countdown).
+- The unlocked state is always visible (the unlock badge with its idle countdown).
 
 ## Evidence on Hand
 

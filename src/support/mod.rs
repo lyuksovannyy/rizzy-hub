@@ -8,6 +8,7 @@ pub mod database_backups;
 pub mod databases;
 pub mod deploys;
 pub mod dns;
+pub mod engine_icons;
 pub mod first_run;
 pub mod git;
 pub mod harnesses;

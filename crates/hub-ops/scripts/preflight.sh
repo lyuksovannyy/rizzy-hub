@@ -12,6 +12,16 @@ info user "$USER_NAME"
 info uid "$USER_ID"
 info hostname "$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null)"
 
+# The address the machine is known by on its own network: the source of its default route,
+# never a WireGuard or container interface.
+if command -v ip >/dev/null 2>&1; then
+    device=$(ip -4 route show default 2>/dev/null | awk '$0 !~ / dev (wg|rizzy|docker|podman|cni|veth|br-)/ { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+    if [ -n "$device" ]; then
+        address=$(ip -4 -o addr show dev "$device" scope global 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4; exit }')
+        [ -n "$address" ] && info address "$address"
+    fi
+fi
+
 if [ -r /etc/os-release ]; then
     . /etc/os-release
     info os_id "${ID:-unknown}"

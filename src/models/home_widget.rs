@@ -50,9 +50,6 @@ pub struct HomeWidget {
     /// The web engine a search widget uses; unset means the account's search address from Settings.
     #[validate(one_of("google", "duckduckgo", "bing", "brave", "startpage"))]
     pub engine: Option<String>,
-    /// Where a search widget's Images toggle searches; unset means Google Images.
-    #[validate(one_of("google", "duckduckgo", "bing", "brave", "yandex"))]
-    pub image_engine: Option<String>,
     /// Which bookmarks a bookmarks widget shows: links into this hub, other sites, or both.
     #[validate(one_of("both", "panel", "sites"))]
     pub source: Option<String>,
@@ -61,6 +58,29 @@ pub struct HomeWidget {
     pub groups: Option<String>,
     /// Off hides the widget's card, leaving only its content on the page. Unset means on.
     pub background: Option<bool>,
+    /// Off hides the widget's own title. Unset means on.
+    pub title: Option<bool>,
+    /// What a clock says under the date: a greeting for the time of day, one of the person's
+    /// own lines, or nothing.
+    #[validate(one_of("time", "custom", "off"))]
+    pub greeting: Option<String>,
+    /// The person's own greetings, one per line; `{first_name}` and the like are filled in.
+    #[validate(max_length(1000))]
+    pub greetings: Option<String>,
+    /// A clock's hours: the browser's habit, or forced.
+    #[validate(one_of("auto", "12", "24"))]
+    pub clock: Option<String>,
+    pub seconds: Option<bool>,
+    /// Off hides a clock's date. Unset means on.
+    pub date: Option<bool>,
+    /// How a servers widget orders its rows.
+    #[validate(one_of("name", "recent", "oldest", "custom"))]
+    pub sort: Option<String>,
+    /// The person's own order for `custom`; servers it doesn't name come last.
+    #[validate(max_items(500), each(uuid))]
+    pub order: Option<Vec<String>>,
+    /// Off hides a servers widget's addresses. Unset means on.
+    pub addresses: Option<bool>,
 }
 
 impl HomeWidget {
@@ -88,10 +108,18 @@ impl HomeWidget {
             lock: None,
             scope: None,
             engine: None,
-            image_engine: None,
             source: None,
             groups: None,
             background: None,
+            title: None,
+            greeting: None,
+            greetings: None,
+            clock: None,
+            seconds: None,
+            date: None,
+            sort: None,
+            order: None,
+            addresses: None,
         }
     }
 

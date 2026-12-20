@@ -5,7 +5,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerE
 import { COLUMNS, ROWS, at, freeSpot, moved, overlaps, resized, toCells, toFractions } from '@/components/home/grid';
 import type { Cells, Corner, Limits } from '@/components/home/grid';
 import WidgetMenu from '@/components/home/WidgetMenu';
-import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
+import type { MenuAnchor, MenuEntry, MenuIcon } from '@/components/home/WidgetMenu';
 import {
     BookmarksWidget,
     ClockWidget,
@@ -18,8 +18,11 @@ import {
     ProjectsWidget,
     SearchWidget,
     ServersWidget,
+    TitleShown,
     engines,
-    imageEngines,
+    fillGreeting,
+    greetingFields,
+    sortServers,
     ServiceCountsWidget,
     ServicesWidget,
     StatusWidget,
@@ -27,16 +30,19 @@ import {
 import type {
     Bookmark,
     BookmarkSource,
+    ClockHours,
     Engine,
+    GreetingMode,
     HostStats,
-    ImageEngine,
     Overview,
     Panel,
     RecentDeployment,
     SearchScope,
     ServerRow,
+    ServerSort,
 } from '@/components/home/widgets';
 import Button from '@/components/ui/Button';
+import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import AppLayout from '@/layouts/AppLayout';
@@ -73,10 +79,18 @@ type Widget = {
     lock?: boolean | null;
     scope?: SearchScope | null;
     engine?: Engine | null;
-    image_engine?: ImageEngine | null;
     source?: BookmarkSource | null;
     groups?: 'titles' | 'separators' | null;
     background?: boolean | null;
+    title?: boolean | null;
+    greeting?: GreetingMode | null;
+    greetings?: string | null;
+    clock?: ClockHours | null;
+    seconds?: boolean | null;
+    date?: boolean | null;
+    sort?: ServerSort | null;
+    order?: string[] | null;
+    addresses?: boolean | null;
 };
 
 type Placed = Cells & {
@@ -86,12 +100,23 @@ type Placed = Cells & {
     lock: boolean;
     scope: SearchScope | null;
     engine: Engine | null;
-    imageEngine: ImageEngine | null;
     source: BookmarkSource | null;
     /** Bookmarks: name each group, or only separate them. */
     separators: boolean;
     /** False hides the card; legacy 'flat' widgets read as off too. */
     background: boolean;
+    /** False hides the widget's own title. */
+    title: boolean;
+    /** Clock: what it says under the date, and the person's own lines for 'custom'. */
+    greeting: GreetingMode;
+    greetings: string;
+    hours: ClockHours;
+    seconds: boolean;
+    date: boolean;
+    /** Servers: the order of the rows, the person's own order for 'custom', and whether addresses show. */
+    sort: ServerSort;
+    order: string[];
+    addresses: boolean;
 };
 
 interface Props {
@@ -112,6 +137,10 @@ interface Props {
 type Meta = {
     title: string;
     icon: IconName;
+    /** One line on what the widget is for, shown in its menu. */
+    about: string;
+    /** Has no title of its own to show or hide. */
+    untitled?: boolean;
     /** Draws its own box (search, the bookmarks bar), so it gets no card around it. */
     bare?: boolean;
     /** Size in cells when added, then the smallest and largest it can be pulled to. */
@@ -123,27 +152,104 @@ type Meta = {
 
 // Sizes in cells of the 48 x 32 grid, after the design's customize board.
 const catalog: Record<Kind, Meta> = {
-    search: { title: 'Search', icon: 'search', bare: true, size: [24, 2], limits: { min: [14, 2], max: [48, 3] } },
-    bookmarks: { title: 'Bookmarks', icon: 'bookmark', size: [24, 18], limits: { min: [14, 10], max: [48, 24] } },
-    projects: { title: 'Projects', icon: 'projects', size: [11, 8], limits: { min: [9, 7], max: [20, 10] } },
-    service_counts: { title: 'Services', icon: 'containers', size: [11, 8], limits: { min: [10, 7], max: [20, 10] } },
-    deploys: { title: 'Deploys / 7d', icon: 'activity', size: [11, 8], limits: { min: [10, 7], max: [20, 10] } },
-    status: { title: 'Status', icon: 'activity', size: [11, 8], limits: { min: [9, 8], max: [20, 10] } },
+    search: {
+        title: 'Search',
+        icon: 'search',
+        about: 'Searches this panel, your bookmarks and the web.',
+        untitled: true,
+        bare: true,
+        size: [24, 2],
+        limits: { min: [14, 2], max: [48, 3] },
+    },
+    bookmarks: {
+        title: 'Bookmarks',
+        icon: 'bookmark',
+        about: 'Your links to panel pages and websites, in groups.',
+        size: [24, 18],
+        limits: { min: [14, 10], max: [48, 24] },
+    },
+    projects: {
+        title: 'Projects',
+        icon: 'projects',
+        about: 'How many projects and services you have.',
+        size: [11, 8],
+        limits: { min: [9, 7], max: [20, 10] },
+    },
+    service_counts: {
+        title: 'Services',
+        icon: 'containers',
+        about: 'Your services, split by where they come from.',
+        size: [11, 8],
+        limits: { min: [10, 7], max: [20, 10] },
+    },
+    deploys: {
+        title: 'Deploys / 7d',
+        icon: 'activity',
+        about: 'Deploys over the last seven days.',
+        size: [11, 8],
+        limits: { min: [10, 7], max: [20, 10] },
+    },
+    status: {
+        title: 'Status',
+        icon: 'activity',
+        about: 'Which services are running, failed or idle.',
+        size: [11, 8],
+        limits: { min: [9, 8], max: [20, 10] },
+    },
     deployments: {
         title: 'Recent deployments',
         icon: 'backups',
+        about: 'The latest deploys and how they went.',
         size: [24, 14],
         limits: { min: [18, 8], max: [48, 18] },
     },
-    clock: { title: 'Clock', icon: 'clock', size: [11, 8], limits: { min: [9, 7], max: [20, 10] } },
-    services: { title: 'Service links', icon: 'link', size: [24, 12], limits: { min: [12, 6], max: [48, 24] } },
-    machine: { title: 'This machine', icon: 'servers', size: [12, 11], limits: { min: [10, 10], max: [20, 14] } },
-    servers: { title: 'Servers', icon: 'servers', size: [16, 12], limits: { min: [12, 6], max: [48, 24] } },
-    notes: { title: 'Notes', icon: 'note', size: [16, 12], limits: { min: [8, 6], max: [48, 24] } },
-    panels: { title: 'Panels', icon: 'grid', size: [24, 16], limits: { min: [12, 8], max: [48, 32] } },
+    clock: {
+        title: 'Clock',
+        icon: 'clock',
+        about: 'The time, the date and a greeting.',
+        size: [11, 8],
+        limits: { min: [9, 7], max: [20, 10] },
+    },
+    services: {
+        title: 'Service links',
+        icon: 'link',
+        about: 'Opens the services on this machine that have a web address.',
+        size: [24, 12],
+        limits: { min: [12, 6], max: [48, 24] },
+    },
+    machine: {
+        title: 'This machine',
+        icon: 'servers',
+        about: 'Load, memory and disk of the machine the hub runs on.',
+        size: [12, 11],
+        limits: { min: [10, 10], max: [20, 14] },
+    },
+    servers: {
+        title: 'Servers',
+        icon: 'servers',
+        about: 'Your servers and whether the hub can reach them.',
+        size: [16, 12],
+        limits: { min: [12, 6], max: [48, 24] },
+    },
+    notes: {
+        title: 'Notes',
+        icon: 'note',
+        about: 'A private note that saves as you type.',
+        size: [16, 12],
+        limits: { min: [8, 6], max: [48, 24] },
+    },
+    panels: {
+        title: 'Panels',
+        icon: 'grid',
+        about: 'Other web pages, such as Grafana charts, shown here.',
+        size: [24, 16],
+        limits: { min: [12, 8], max: [48, 32] },
+    },
     overview: {
         title: 'Overview',
         icon: 'projects',
+        about: 'Projects, services and their health in one card.',
+        untitled: true,
         size: [20, 8],
         limits: { min: [16, 6], max: [48, 10] },
         retired: true,
@@ -151,7 +257,13 @@ const catalog: Record<Kind, Meta> = {
 };
 
 /** The bookmarks bar is one line high, so it has its own limits. */
-const bar: Meta = { ...catalog.bookmarks, bare: true, size: [48, 2], limits: { min: [12, 2], max: [48, 3] } };
+const bar: Meta = {
+    ...catalog.bookmarks,
+    untitled: true,
+    bare: true,
+    size: [48, 2],
+    limits: { min: [12, 2], max: [48, 3] },
+};
 
 const metaOf = (widget: Placed): Meta =>
     widget.kind === 'bookmarks' && widget.style === 'minimal' ? bar : catalog[widget.kind];
@@ -167,10 +279,18 @@ const make = (kind: Kind, x: number, y: number, w: number, h: number): Placed =>
     lock: false,
     scope: null,
     engine: null,
-    imageEngine: null,
     source: null,
     separators: false,
     background: true,
+    title: true,
+    greeting: 'time',
+    greetings: '',
+    hours: 'auto',
+    seconds: false,
+    date: true,
+    sort: 'name',
+    order: [],
+    addresses: true,
 });
 
 // Twin of HomeWidget::defaults() in src/models/home_widget.rs.
@@ -191,10 +311,18 @@ const placed = (widget: Widget): Placed => ({
     lock: widget.lock ?? false,
     scope: widget.scope ?? null,
     engine: widget.engine ?? null,
-    imageEngine: widget.image_engine ?? null,
     source: widget.source ?? null,
     separators: widget.groups === 'separators',
     background: widget.background !== false && widget.style !== 'flat',
+    title: widget.title !== false,
+    greeting: widget.greeting ?? 'time',
+    greetings: widget.greetings ?? '',
+    hours: widget.clock ?? 'auto',
+    seconds: widget.seconds === true,
+    date: widget.date !== false,
+    sort: widget.sort ?? 'name',
+    order: widget.order ?? [],
+    addresses: widget.addresses !== false,
     ...toCells(widget),
 });
 
@@ -205,10 +333,18 @@ const wire = ({
     lock,
     scope,
     engine,
-    imageEngine,
     source,
     separators,
     background,
+    title,
+    greeting,
+    greetings,
+    hours,
+    seconds,
+    date,
+    sort,
+    order,
+    addresses,
     ...cells
 }: Placed): Widget => ({
     id,
@@ -218,10 +354,18 @@ const wire = ({
     ...(lock && { lock }),
     ...(scope && { scope }),
     ...(engine && { engine }),
-    ...(imageEngine && { image_engine: imageEngine }),
     ...(source && { source }),
     ...(separators && { groups: 'separators' as const }),
     ...(!background && { background: false }),
+    ...(!title && { title: false }),
+    ...(greeting !== 'time' && { greeting }),
+    ...(greetings && { greetings }),
+    ...(hours !== 'auto' && { clock: hours }),
+    ...(seconds && { seconds }),
+    ...(!date && { date: false }),
+    ...(sort !== 'name' && { sort }),
+    ...(order.length > 0 && { order }),
+    ...(!addresses && { addresses: false }),
 });
 
 const newId = (kind: Kind) => `${kind}-${Math.random().toString(36).slice(2, 8)}`;
@@ -264,6 +408,7 @@ export default function Home(props: Props) {
     const [draft, setDraft] = useState<Placed | null>(null);
     const [selected, setSelected] = useState<string | null>(null);
     const [menu, setMenu] = useState<MenuState | null>(null);
+    const [editing, setEditing] = useState<{ widget: string; what: 'greetings' | 'order' } | null>(null);
     const canvas = useRef<HTMLDivElement>(null);
     const grid = useGridMode();
     const frame = useRef<HTMLDivElement>(null);
@@ -535,14 +680,59 @@ export default function Home(props: Props) {
         }
     };
 
-    const widgetMenu = (widget: Placed): { title: string; entries: MenuEntry[] } => {
+    const edit = (widget: string, what: 'greetings' | 'order') => {
+        setMenu(null);
+        setEditing({ widget, what });
+    };
+
+    const widgetMenu = (widget: Placed): { title: string; about: string; entries: MenuEntry[] } => {
         const meta = metaOf(widget);
-        const { min, max } = meta.limits;
         const entries: MenuEntry[] = [
-            { type: 'note', label: `Size ${widget.w}×${widget.h}` },
-            { type: 'note', label: `Min ${min[0]}×${min[1]} · Max ${max[0]}×${max[1]}` },
+            {
+                type: 'check',
+                label: 'Background',
+                icon: 'eye',
+                checked: widget.background,
+                onChange: (background) =>
+                    change(widget.id, { background, style: widget.style === 'flat' ? null : widget.style }),
+            },
+            {
+                type: 'check',
+                label: 'Lock position',
+                icon: 'lock',
+                checked: widget.lock,
+                disabled: !grid,
+                onChange: (lock) => change(widget.id, { lock }),
+            },
+            {
+                type: 'item',
+                label: 'Reset',
+                icon: 'sort',
+                hint: 'options',
+                // Everything but where it sits and how big it is; a bookmarks bar becomes a card again.
+                onSelect: () =>
+                    reshape(widget.id, { ...make(widget.kind, widget.x, widget.y, widget.w, widget.h), id: widget.id }),
+            },
+            {
+                type: 'item',
+                label: 'Remove',
+                icon: 'delete',
+                danger: true,
+                disabled: layout.length <= 1,
+                hint: layout.length <= 1 ? 'last one' : undefined,
+                onSelect: () => remove(widget.id),
+            },
             { type: 'separator' },
         ];
+        if (!meta.untitled) {
+            entries.push({
+                type: 'check',
+                label: 'Show title',
+                icon: 'tag',
+                checked: widget.title,
+                onChange: (title) => change(widget.id, { title }),
+            });
+        }
         if (widget.kind === 'search') {
             entries.push({
                 type: 'choice',
@@ -556,37 +746,20 @@ export default function Home(props: Props) {
                 onChange: (scope) => change(widget.id, { scope: scope === 'both' ? null : (scope as SearchScope) }),
             });
             if (widget.scope !== 'panel') {
-                entries.push(
-                    {
-                        type: 'choice',
-                        label: 'Web engine',
-                        value: widget.engine ?? 'account',
-                        options: [
-                            { value: 'account', label: 'From your settings', icon: 'settings' },
-                            ...(Object.keys(engines) as Engine[]).map((key) => ({
-                                value: key,
-                                label: engines[key].label,
-                                icon: 'search' as IconName,
-                            })),
-                        ],
-                        onChange: (engine) =>
-                            change(widget.id, { engine: engine === 'account' ? null : (engine as Engine) }),
-                    },
-                    {
-                        type: 'choice',
-                        label: 'Image engine',
-                        value: widget.imageEngine ?? 'google',
-                        options: (Object.keys(imageEngines) as ImageEngine[]).map((key) => ({
-                            value: key,
-                            label: imageEngines[key].label,
-                            icon: 'image' as IconName,
-                        })),
-                        onChange: (engine) =>
-                            change(widget.id, {
-                                imageEngine: engine === 'google' ? null : (engine as ImageEngine),
-                            }),
-                    },
-                );
+                const names = Object.keys(engines) as Engine[];
+                // With none picked the widget follows the account's setting, so that one shows as chosen.
+                const fromSettings = names.find((key) => engines[key].url === props.searchUrl);
+                entries.push({
+                    type: 'choice',
+                    label: 'Web engine',
+                    value: widget.engine ?? fromSettings ?? '',
+                    options: names.map((key) => ({
+                        value: key,
+                        label: engines[key].label,
+                        icon: { src: `/search-engines/${key}/icon`, fallback: 'search' } satisfies MenuIcon,
+                    })),
+                    onChange: (engine) => change(widget.id, { engine: engine as Engine }),
+                });
             }
         } else if (widget.kind === 'bookmarks') {
             entries.push(
@@ -623,57 +796,98 @@ export default function Home(props: Props) {
                     onChange: (groups) => change(widget.id, { separators: groups === 'separators' }),
                 },
             );
+        } else if (widget.kind === 'clock') {
+            entries.push(
+                {
+                    type: 'check',
+                    label: 'Show seconds',
+                    icon: 'clock',
+                    checked: widget.seconds,
+                    onChange: (seconds) => change(widget.id, { seconds }),
+                },
+                {
+                    type: 'check',
+                    label: 'Show date',
+                    icon: 'note',
+                    checked: widget.date,
+                    onChange: (date) => change(widget.id, { date }),
+                },
+                {
+                    type: 'choice',
+                    label: 'Time format',
+                    value: widget.hours,
+                    options: [
+                        { value: 'auto', label: 'From your browser', icon: 'settings' },
+                        { value: '24', label: '24-hour', icon: 'clock' },
+                        { value: '12', label: '12-hour', icon: 'clock' },
+                    ],
+                    onChange: (hours) => change(widget.id, { hours: hours as ClockHours }),
+                },
+                {
+                    type: 'choice',
+                    label: 'Greeting',
+                    value: widget.greeting,
+                    options: [
+                        { value: 'time', label: 'By time of day', icon: 'light' },
+                        { value: 'custom', label: 'Your own', icon: 'user' },
+                        { value: 'off', label: 'None', icon: 'close' },
+                    ],
+                    // "Your own" with nothing written yet opens the editor; saving it there picks the mode.
+                    onChange: (greeting) =>
+                        greeting === 'custom' && widget.greetings.trim() === ''
+                            ? edit(widget.id, 'greetings')
+                            : change(widget.id, { greeting: greeting as GreetingMode }),
+                },
+                { type: 'separator' },
+                {
+                    type: 'item',
+                    label: 'Edit greetings…',
+                    icon: 'note',
+                    onSelect: () => edit(widget.id, 'greetings'),
+                },
+            );
+        } else if (widget.kind === 'servers') {
+            entries.push(
+                {
+                    type: 'check',
+                    label: 'Show addresses',
+                    icon: 'eye',
+                    checked: widget.addresses,
+                    onChange: (addresses) => change(widget.id, { addresses }),
+                },
+                {
+                    type: 'choice',
+                    label: 'Order',
+                    value: widget.sort,
+                    options: [
+                        { value: 'name', label: 'A to Z', icon: 'sort' },
+                        { value: 'recent', label: 'Newest first', icon: 'down' },
+                        { value: 'oldest', label: 'Oldest first', icon: 'up' },
+                        { value: 'custom', label: 'Your own', icon: 'grip' },
+                    ],
+                    // "Your own" with nothing arranged yet opens the list; saving it there picks the order.
+                    onChange: (sort) =>
+                        sort === 'custom' && widget.order.length === 0 && props.servers.length > 1
+                            ? edit(widget.id, 'order')
+                            : change(widget.id, { sort: sort as ServerSort }),
+                },
+                { type: 'separator' },
+                {
+                    type: 'item',
+                    label: 'Arrange servers…',
+                    icon: 'settings',
+                    disabled: props.servers.length < 2,
+                    hint: props.servers.length < 2 ? 'needs two' : undefined,
+                    onSelect: () => edit(widget.id, 'order'),
+                },
+            );
         }
-        entries.push(
-            { type: 'separator' },
-            {
-                type: 'check',
-                label: 'Background',
-                icon: 'eye',
-                checked: widget.background,
-                onChange: (background) =>
-                    change(widget.id, { background, style: widget.style === 'flat' ? null : widget.style }),
-            },
-            {
-                type: 'check',
-                label: 'Lock position',
-                icon: 'lock',
-                checked: widget.lock,
-                disabled: !grid,
-                onChange: (lock) => change(widget.id, { lock }),
-            },
-            { type: 'separator' },
-            {
-                type: 'item',
-                label: 'Reset',
-                icon: 'sort',
-                hint: 'style, settings',
-                onSelect: () =>
-                    reshape(widget.id, {
-                        style: null,
-                        lock: false,
-                        scope: null,
-                        engine: null,
-                        imageEngine: null,
-                        source: null,
-                        separators: false,
-                        background: true,
-                    }),
-            },
-            {
-                type: 'item',
-                label: 'Remove',
-                icon: 'delete',
-                danger: true,
-                disabled: layout.length <= 1,
-                hint: layout.length <= 1 ? 'last one' : undefined,
-                onSelect: () => remove(widget.id),
-            },
-        );
-        return { title: meta.title, entries };
+        return { title: meta.title, about: meta.about, entries };
     };
 
-    const addMenu = (cell: { x: number; y: number } | null): { title: string; entries: MenuEntry[] } => {
+    const addMenu = (
+        cell: { x: number; y: number } | null,
+    ): { title: string; about?: string; entries: MenuEntry[] } => {
         const offered = (Object.keys(catalog) as Kind[]).filter((kind) => !catalog[kind].retired);
         const room = (kind: Kind) =>
             freeSpot(layout, [{ w: catalog[kind].limits.min[0], h: catalog[kind].limits.min[1] }], GAP) !== null;
@@ -693,6 +907,16 @@ export default function Home(props: Props) {
         };
     };
 
+    const edited = editing ? find(editing.widget) : null;
+    // The menu item that opened the dialog is gone by now, so focus goes back to the widget itself.
+    const closeEditing = () => {
+        const id = editing?.widget;
+        setEditing(null);
+        requestAnimationFrame(() => {
+            document.querySelector<HTMLElement>(`[data-widget="${CSS.escape(id ?? '')}"]`)?.focus();
+        });
+    };
+
     const menuTarget = menu && 'widget' in menu.target ? find(menu.target.widget) : null;
     const openMenu = menu
         ? 'widget' in menu.target
@@ -708,7 +932,6 @@ export default function Home(props: Props) {
                         searchUrl={props.searchUrl}
                         scope={widget.scope ?? 'both'}
                         engine={widget.engine}
-                        imageEngine={widget.imageEngine}
                         bookmarks={props.bookmarks}
                         services={props.services}
                         autoFocus={widget.id === firstSearch}
@@ -737,13 +960,28 @@ export default function Home(props: Props) {
             case 'deployments':
                 return <DeploymentsWidget deployments={props.deployments} />;
             case 'clock':
-                return <ClockWidget />;
+                return (
+                    <ClockWidget
+                        greeting={widget.greeting}
+                        greetings={widget.greetings}
+                        hours={widget.hours}
+                        seconds={widget.seconds}
+                        date={widget.date}
+                    />
+                );
             case 'services':
                 return <ServicesWidget services={props.services} error={props.servicesError} />;
             case 'machine':
                 return <MachineWidget host={props.host} />;
             case 'servers':
-                return <ServersWidget servers={props.servers} />;
+                return (
+                    <ServersWidget
+                        servers={props.servers}
+                        sort={widget.sort}
+                        order={widget.order}
+                        addresses={widget.addresses}
+                    />
+                );
             case 'notes':
                 return <NotesWidget note={props.note} preview={customizing} />;
             case 'panels':
@@ -885,6 +1123,7 @@ export default function Home(props: Props) {
                             return (
                                 <section
                                     key={widget.id}
+                                    data-widget={widget.id}
                                     aria-label={meta.title}
                                     aria-roledescription={customizing ? 'movable widget' : undefined}
                                     tabIndex={customizing ? 0 : undefined}
@@ -952,7 +1191,7 @@ export default function Home(props: Props) {
                                                   : undefined
                                         }
                                     >
-                                        {body(widget)}
+                                        <TitleShown value={widget.title}>{body(widget)}</TitleShown>
                                     </div>
                                     {customizing && widget.lock && (
                                         <span
@@ -1001,11 +1240,220 @@ export default function Home(props: Props) {
                 <WidgetMenu
                     anchor={menu.anchor}
                     title={openMenu.title}
+                    about={openMenu.about}
                     entries={openMenu.entries}
                     onClose={() => setMenu(null)}
                 />
             )}
+            <GreetingsDialog
+                open={editing?.what === 'greetings' && !!edited}
+                greetings={edited?.greetings ?? ''}
+                onSave={(greetings) =>
+                    edited &&
+                    change(edited.id, {
+                        greetings,
+                        // Writing some picks them; clearing them all falls back from "Your own" only.
+                        greeting: greetings ? 'custom' : edited.greeting === 'custom' ? 'time' : edited.greeting,
+                    })
+                }
+                onClose={closeEditing}
+            />
+            <OrderDialog
+                open={editing?.what === 'order' && !!edited}
+                servers={edited ? sortServers(props.servers, edited.sort, edited.order) : []}
+                onSave={(order) => edited && change(edited.id, { order, sort: 'custom' })}
+                onClose={closeEditing}
+            />
         </AppLayout>
+    );
+}
+
+// Twins of the limits on `greetings` and `order` in src/models/home_widget.rs.
+const LONGEST_GREETINGS = 1000;
+const LONGEST_ORDER = 500;
+
+function GreetingsDialog({
+    open,
+    greetings,
+    onSave,
+    onClose,
+}: {
+    open: boolean;
+    greetings: string;
+    onSave: (greetings: string) => void;
+    onClose: () => void;
+}) {
+    const [text, setText] = useState(greetings);
+    const field = useRef<HTMLTextAreaElement>(null);
+    const { auth } = usePage<SharedProps>().props;
+
+    /** Puts a placeholder where the cursor is and hands the keyboard back to the text. */
+    const insert = (placeholder: string) => {
+        const area = field.current;
+        const start = area?.selectionStart ?? text.length;
+        const end = area?.selectionEnd ?? text.length;
+        const next = (text.slice(0, start) + placeholder + text.slice(end)).slice(0, LONGEST_GREETINGS);
+        setText(next);
+        requestAnimationFrame(() => {
+            const cursor = Math.min(start + placeholder.length, next.length);
+            area?.focus();
+            area?.setSelectionRange(cursor, cursor);
+        });
+    };
+
+    useEffect(() => {
+        if (open) {
+            setText(greetings);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open]);
+
+    const lines = text
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+    return (
+        <Dialog open={open} onClose={onClose} title="Greetings">
+            <form
+                className="space-y-4"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    onSave(lines.join('\n').slice(0, LONGEST_GREETINGS));
+                    onClose();
+                }}
+            >
+                <label className="block space-y-1.5">
+                    <span className="text-sm font-medium">One greeting per line</span>
+                    <textarea
+                        ref={field}
+                        className="input min-h-32 resize-y py-2"
+                        data-autofocus
+                        rows={5}
+                        maxLength={LONGEST_GREETINGS}
+                        placeholder={'Welcome back, {first_name}\nHello, {full_name}'}
+                        value={text}
+                        onChange={(event) => setText(event.target.value)}
+                    />
+                    <span className="block text-xs text-fg-muted">
+                        The clock shows one of them, picked each time the page opens. With none it greets by time of
+                        day.
+                    </span>
+                </label>
+                <div className="space-y-1.5">
+                    <div className="text-sm font-medium">Placeholders</div>
+                    <div className="flex flex-wrap gap-1.5">
+                        {greetingFields.map((field) => (
+                            <button
+                                key={field}
+                                type="button"
+                                className="tap rounded-md border border-line px-1.5 py-0.5 font-code text-xs text-fg-muted hover:bg-hover hover:text-fg"
+                                aria-label={`Insert {${field}}`}
+                                onClick={() => insert(`{${field}}`)}
+                            >
+                                {`{${field}}`}
+                            </button>
+                        ))}
+                    </div>
+                    {lines.length > 0 && (
+                        <p className="truncate text-xs text-fg-muted">
+                            Reads as: <span className="text-fg">{fillGreeting(lines[0], auth)}</span>
+                        </p>
+                    )}
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                    <Button type="button" variant="ghost" onClick={onClose}>
+                        Cancel
+                    </Button>
+                    <Button>Done</Button>
+                </div>
+            </form>
+        </Dialog>
+    );
+}
+
+function OrderDialog({
+    open,
+    servers,
+    onSave,
+    onClose,
+}: {
+    open: boolean;
+    servers: ServerRow[];
+    onSave: (order: string[]) => void;
+    onClose: () => void;
+}) {
+    const [rows, setRows] = useState(servers);
+    const [said, setSaid] = useState('');
+
+    useEffect(() => {
+        if (open) {
+            setRows(servers);
+            setSaid('');
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open]);
+
+    const move = (index: number, by: -1 | 1) => {
+        const next = [...rows];
+        [next[index], next[index + by]] = [next[index + by], next[index]];
+        setRows(next);
+        setSaid(`${rows[index].name} is now ${index + by + 1} of ${rows.length}`);
+    };
+
+    return (
+        <Dialog open={open} onClose={onClose} title="Arrange servers">
+            <form
+                className="space-y-4"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    onSave(rows.slice(0, LONGEST_ORDER).map((server) => server.uuid));
+                    onClose();
+                }}
+            >
+                <ol className="max-h-80 space-y-1 overflow-y-auto">
+                    {rows.map((server, index) => (
+                        <li
+                            key={server.uuid}
+                            className="flex items-center gap-2 rounded-lg bg-surface-2 py-1 pr-1 pl-3"
+                        >
+                            <span className="w-5 shrink-0 text-xs text-fg-muted tabular-nums">{index + 1}</span>
+                            <span className="min-w-0 flex-1 truncate text-sm">{server.name}</span>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                icon="up"
+                                aria-label={`Move ${server.name} up`}
+                                // Stays focusable at the ends, so the keyboard doesn't lose its place after a move.
+                                reason={index === 0 ? 'Already first' : null}
+                                onClick={() => move(index, -1)}
+                            />
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                icon="down"
+                                aria-label={`Move ${server.name} down`}
+                                data-autofocus={index === 0 ? true : undefined}
+                                reason={index === rows.length - 1 ? 'Already last' : null}
+                                onClick={() => move(index, 1)}
+                            />
+                        </li>
+                    ))}
+                </ol>
+                <p className="text-xs text-fg-muted">A server you add later goes to the end.</p>
+                <p className="sr-only" aria-live="polite">
+                    {said}
+                </p>
+                <div className="flex justify-end gap-2 pt-1">
+                    <Button type="button" variant="ghost" onClick={onClose}>
+                        Cancel
+                    </Button>
+                    <Button>Done</Button>
+                </div>
+            </form>
+        </Dialog>
     );
 }
 

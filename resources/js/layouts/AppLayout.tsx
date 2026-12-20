@@ -107,7 +107,7 @@ export default function AppLayout({
     };
 
     return (
-        <div className={cn('min-h-screen lg:flex lg:gap-2 lg:p-2', unlockedUntil && 'border-t-[3px] border-privilege')}>
+        <div className="min-h-screen lg:flex lg:gap-2 lg:p-2">
             <a href="#main" className="skip-link">
                 Skip to content
             </a>

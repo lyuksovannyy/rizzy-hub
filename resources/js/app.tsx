@@ -4,9 +4,7 @@ import { createInertiaApp, router } from '@inertiajs/react';
 void createInertiaApp({
     serverHead: true,
     title: (title) => title,
-    progress: {
-        color: 'var(--accent)',
-    },
+    progress: false,
 });
 
 if (import.meta.env.DEV && typeof document !== 'undefined') {

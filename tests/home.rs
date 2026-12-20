@@ -1,4 +1,5 @@
-use app::models::{Deployment, HomeWidget, Project, Service, User};
+use app::models::{Deployment, HomeWidget, Project, Server, Service, User};
+use laravel::http::client;
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -198,7 +199,7 @@ async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::R
         .with_cookies_from(&session)
         .json(serde_json::json!({ "widgets": [
             { "id": "panel", "kind": "search", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "panel" },
-            { "id": "web", "kind": "search", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "web", "lock": true, "engine": "brave", "image_engine": "bing" },
+            { "id": "web", "kind": "search", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.125, "scope": "web", "lock": true, "engine": "brave" },
             { "id": "web", "kind": "clock", "x": 0.0, "y": 0.5, "w": 0.25, "h": 0.25 },
             { "id": "bar", "kind": "bookmarks", "x": 0.0, "y": 0.25, "w": 1.0, "h": 0.125, "style": "minimal", "source": "sites", "background": false, "groups": "separators" },
         ]}))
@@ -221,7 +222,6 @@ async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::R
     );
     assert_eq!(widgets[1].lock, Some(true));
     assert_eq!(widgets[1].engine.as_deref(), Some("brave"));
-    assert_eq!(widgets[1].image_engine.as_deref(), Some("bing"));
     assert_eq!(widgets[2].source.as_deref(), Some("sites"));
     assert_eq!(widgets[2].background, Some(false));
     assert_eq!(widgets[2].groups.as_deref(), Some("separators"));
@@ -234,6 +234,136 @@ async fn a_kind_can_repeat_and_keeps_its_options(app: Application) -> laravel::R
         ]}))
         .await
         .assert_status(422);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn widgets_keep_their_title_clock_and_server_options(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+    let first = "0195f1a2-0000-7000-8000-000000000001";
+
+    app.put("/home/widgets")
+        .with_cookies_from(&session)
+        .json(serde_json::json!({ "widgets": [
+            { "id": "c", "kind": "clock", "x": 0.0, "y": 0.0, "w": 0.25, "h": 0.25, "title": false,
+              "greeting": "custom", "greetings": "Hi, {first_name}\nWelcome back", "clock": "24", "seconds": true, "date": false },
+            { "id": "s", "kind": "servers", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5,
+              "sort": "custom", "order": [first], "addresses": false },
+        ]}))
+        .await
+        .assert_redirect();
+
+    let widgets = User::query().first().await?.expect("user").widgets();
+    assert_eq!(widgets[0].title, Some(false));
+    assert_eq!(widgets[0].greeting.as_deref(), Some("custom"));
+    assert_eq!(widgets[0].greetings.as_deref(), Some("Hi, {first_name}\nWelcome back"));
+    assert_eq!(widgets[0].clock.as_deref(), Some("24"));
+    assert_eq!((widgets[0].seconds, widgets[0].date), (Some(true), Some(false)));
+    assert_eq!(widgets[1].sort.as_deref(), Some("custom"));
+    assert_eq!(widgets[1].order, Some(vec![first.to_owned()]));
+    assert_eq!(widgets[1].addresses, Some(false));
+
+    for bad in [
+        serde_json::json!({ "clock": "13" }),
+        serde_json::json!({ "greeting": "loud" }),
+        serde_json::json!({ "sort": "random" }),
+        serde_json::json!({ "order": ["not-a-uuid"] }),
+        serde_json::json!({ "greetings": "x".repeat(1001) }),
+    ] {
+        let mut widget = serde_json::json!({ "id": "c", "kind": "clock", "x": 0.0, "y": 0.0, "w": 0.25, "h": 0.25 });
+        widget.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        app.put("/home/widgets")
+            .with_cookies_from(&session)
+            .json(serde_json::json!({ "widgets": [widget] }))
+            .await
+            .assert_status(422);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_hubs_own_machine_shows_its_network_address(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+    create!(Server {
+        name: "alpha",
+        host: "host.containers.internal",
+        username: "rizzy",
+        public_key: "",
+        local: true,
+        wg_address: Some("10.99.0.1".to_owned()),
+        preflight: Some(
+            r#"{"hostname":"hub","user":"rizzy","uid":1000,"os_id":"debian","address":"192.168.0.113","checks":[]}"#
+                .to_owned()
+        ),
+    })
+    .await?;
+    create!(Server {
+        name: "beta",
+        host: "203.0.113.9",
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+
+    app.get("/")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("servers.0.host", "192.168.0.113")
+        .equals("servers.1.host", "203.0.113.9")
+        .has("servers.0.createdAt");
+
+    Ok(())
+}
+
+fn with_data_dir() -> Application {
+    let dir = std::env::temp_dir().join(format!("rizzy-hub-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    app::testing::configure()
+        .with_env("HUB_DATA_DIR", dir.to_string_lossy().into_owned())
+        .create()
+}
+
+#[laravel::test(app = with_data_dir)]
+async fn a_search_engines_icon_is_fetched_once_and_kept(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+    let http = client::fake()
+        .with(
+            "www.google.com/*",
+            client::response().body(b"\x89PNG\r\n\x1a\nrest of the picture".to_vec()),
+        )
+        .with(
+            "www.bing.com/*",
+            client::response().body(b"<svg onload=\"alert(1)\"></svg>".to_vec()),
+        )
+        .prevent_stray_requests();
+
+    for _ in 0..2 {
+        app.get("/search-engines/google/icon")
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_header("content-type", "image/png")
+            .assert_header("x-content-type-options", "nosniff");
+    }
+    // Anything but a bitmap is refused, and the engine isn't asked again straight away.
+    for _ in 0..2 {
+        app.get("/search-engines/bing/icon")
+            .with_cookies_from(&session)
+            .await
+            .assert_not_found();
+    }
+    http.assert_sent_count(2);
+
+    app.get("/search-engines/example.com/icon")
+        .with_cookies_from(&session)
+        .await
+        .assert_not_found();
+    http.assert_sent_count(2);
 
     Ok(())
 }
