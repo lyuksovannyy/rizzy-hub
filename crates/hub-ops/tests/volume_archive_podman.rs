@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use hub_ops::{Podman, Step};
+use hub_ops::{Containers, Step};
+
+mod common;
 
 const VOLUME: &str = "rizzy-archive-test_data";
 const STACK: &str = "rizzy-archive-test";
@@ -17,7 +19,7 @@ fn step(args: &[&str]) -> Step {
     }
 }
 
-async fn in_volume(podman: &Podman, script: &str) -> String {
+async fn in_volume(podman: &Containers, script: &str) -> String {
     let mount = format!("{VOLUME}:/data");
     podman
         .step(&step(&[
@@ -37,7 +39,7 @@ async fn in_volume(podman: &Podman, script: &str) -> String {
 #[tokio::test]
 #[ignore = "needs Podman and network access"]
 async fn a_volume_survives_export_and_import() {
-    let podman = Podman::local();
+    let podman = common::engine();
     let dir = std::env::temp_dir().join("rizzy-archive-test");
     tokio::fs::create_dir_all(&dir).await.unwrap();
     let archive = dir.join("data.tar.gz");

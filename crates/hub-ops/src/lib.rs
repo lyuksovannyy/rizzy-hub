@@ -8,12 +8,13 @@ pub mod archive;
 pub mod bundle;
 pub mod compose;
 pub mod compose_database;
+pub mod containers;
 pub mod database;
 mod error;
 pub mod garage;
 pub mod host;
-pub mod podman;
 pub mod proxy;
+mod runtime;
 pub mod setup;
 pub mod ssh;
 pub mod terminal;
@@ -22,13 +23,14 @@ pub mod wireguard;
 pub use ssh::{forget_host, generate_key};
 
 pub use compose::{Build, Stack, Step, Volume, VolumeKind};
+pub use containers::{Action, Container, Containers, RunSpec, Service};
 pub use database::{Engine, ManagedDatabase};
 pub use error::{OpsError, Result};
-pub use podman::{Action, Container, Podman, RunSpec, Service};
+pub use runtime::Runtime;
 pub use setup::{Check, CheckStatus, Preflight};
 pub use ssh::SshTarget;
 
-/// Where a Podman command runs: on this machine, or on a remote server over SSH.
+/// Where a container command runs: on this machine, or on a remote server over SSH.
 #[derive(Debug, Clone)]
 pub enum Target {
     Local,

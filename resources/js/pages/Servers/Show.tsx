@@ -122,9 +122,9 @@ export default function ServerShow({
                     </div>
                 </div>
                 <p className="text-sm text-fg-muted">
-                    The check is read-only. Set up only enables the Podman socket, restart on boot, lingering and the
-                    Quadlet folder for this user. It never installs packages, touches sshd or firewalls, or uses sudo;
-                    anything that needs root shows the exact command for you to run.
+                    {server.runtime === 'docker'
+                        ? 'The check is read-only. The hub drives Docker as this user and never installs packages, touches sshd or firewalls, or uses sudo; anything that needs root shows the exact command for you to run.'
+                        : 'The check is read-only. Set up only enables the Podman socket, restart on boot, lingering and the Quadlet folder for this user. It never installs packages, touches sshd or firewalls, or uses sudo; anything that needs root shows the exact command for you to run.'}
                 </p>
                 {preflight ? (
                     <div className="space-y-2">
@@ -235,7 +235,7 @@ export default function ServerShow({
             <Form
                 action={`/servers/${server.uuid}`}
                 method="put"
-                className="card grid gap-2 sm:grid-cols-[1fr_1fr_8rem_6rem_auto] sm:items-end"
+                className="card grid gap-2 sm:grid-cols-[1fr_1fr_8rem_6rem_8rem_auto] sm:items-end"
             >
                 {({ errors, processing }) => (
                     <>
@@ -254,10 +254,23 @@ export default function ServerShow({
                             error={errors.username}
                         />
                         <Field label="Port" name="port" type="number" defaultValue={server.port} error={errors.port} />
+                        <label className="block">
+                            <span className="label">Runtime</span>
+                            <select
+                                name="runtime"
+                                className="input"
+                                defaultValue={server.runtime}
+                                disabled={server.local}
+                            >
+                                <option value="podman">Podman</option>
+                                <option value="docker">Docker</option>
+                            </select>
+                            {errors.runtime && <p className="error">{errors.runtime}</p>}
+                        </label>
                         <button className="btn-ghost" disabled={processing}>
                             Save
                         </button>
-                        <p className="text-xs text-fg-subtle sm:col-span-5">
+                        <p className="text-xs text-fg-subtle sm:col-span-6">
                             Replacing the machine? Change the real address here. The WireGuard address and keys stay, so
                             nothing that talks to {server.wg_address} changes; authorize the hub&apos;s key on the new
                             machine, check it, and connect WireGuard again.

@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_norway::{Mapping, Value};
 
-use crate::{OpsError, Result, is_valid_name};
+use crate::{OpsError, Result, Runtime, is_valid_name};
 
 pub const STACK_LABEL: &str = "rizzy.stack";
 pub const SERVICE_LABEL: &str = "rizzy.service";
@@ -51,6 +51,8 @@ pub struct Stack {
     /// Names every container resolves without DNS, as `(name, address)`: the hub's
     /// WireGuard-only domains, which no server's own resolver knows.
     pub extra_hosts: Vec<(String, String)>,
+    /// The engine on the machine the stack is deployed to, which shapes a few of the commands.
+    pub runtime: Runtime,
 }
 
 /// How a service's image is built from the repository its Compose file came from. Paths are
@@ -169,6 +171,7 @@ impl Stack {
             warnings,
             shared_networks: Vec::new(),
             extra_hosts: Vec::new(),
+            runtime: Runtime::default(),
         };
 
         for (key, body) in services {
@@ -449,19 +452,10 @@ impl Stack {
     /// `existing` are the stack's containers as they are now; ones the file no longer
     /// lists are removed at the end.
     pub fn deploy_steps(&self, existing: &[String]) -> Vec<Step> {
-        let mut steps = vec![Step::new(
-            format!("Network {}", self.name),
-            [
-                args(["network", "create", "--ignore", "--label"]),
-                vec![format!("{STACK_LABEL}={}", self.name), self.name.clone()],
-            ]
-            .concat(),
-        )];
+        let label = format!("{STACK_LABEL}={}", self.name);
+        let mut steps = vec![self.runtime.create_network(&self.name, Some(&label))];
         for network in &self.shared_networks {
-            steps.push(Step::new(
-                format!("Network {network}"),
-                args(["network", "create", "--ignore", network]),
-            ));
+            steps.push(self.runtime.create_network(network, None));
         }
 
         let owned: BTreeSet<&str> = self
@@ -471,14 +465,7 @@ impl Stack {
             .map(|v| v.source.as_str())
             .collect();
         for volume in owned {
-            steps.push(Step::new(
-                format!("Volume {volume}"),
-                [
-                    args(["volume", "create", "--ignore", "--label"]),
-                    vec![format!("{STACK_LABEL}={}", self.name), volume.to_owned()],
-                ]
-                .concat(),
-            ));
+            steps.push(self.runtime.create_volume(volume, &label));
         }
 
         let built: BTreeSet<&str> = self
@@ -554,17 +541,19 @@ impl Stack {
     }
 
     fn run_args(&self, service: &StackService) -> Vec<String> {
-        let mut run = args(["run", "--detach", "--replace", "--name"]);
-        run.push(self.container_name(&service.name));
-        run.extend(["--network".into(), self.name.clone()]);
-        for network in &self.shared_networks {
-            run.extend(["--network".into(), network.clone()]);
-        }
-        run.extend(["--network-alias".into(), service.name.clone()]);
+        let mut run = self.runtime.run_detached();
+        run.extend(["--name".into(), self.container_name(&service.name)]);
+        let networks: Vec<&str> = std::iter::once(self.name.as_str())
+            .chain(self.shared_networks.iter().map(String::as_str))
+            .collect();
+        run.extend(self.runtime.networks(&networks, &service.name));
         for (name, address) in &self.extra_hosts {
             run.extend(["--add-host".into(), format!("{name}:{address}")]);
         }
-        run.extend(["--restart".into(), boot_policy(&service.restart).to_owned()]);
+        run.extend([
+            "--restart".into(),
+            self.runtime.restart_policy(&service.restart).to_owned(),
+        ]);
         run.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
         run.extend(["--label".into(), format!("{SERVICE_LABEL}={}", service.name)]);
         for (key, value) in &service.labels {
@@ -585,13 +574,14 @@ impl Stack {
         if let Some(user) = &service.user {
             run.extend(["--user".into(), user.clone()]);
         }
+        let mut command_prefix = Vec::new();
         if let Some(entrypoint) = &service.entrypoint {
-            run.extend([
-                "--entrypoint".into(),
-                serde_json::to_string(entrypoint).unwrap_or_default(),
-            ]);
+            let (flag, rest) = self.runtime.entrypoint(entrypoint);
+            run.extend(flag);
+            command_prefix = rest;
         }
         run.push(service.image.clone());
+        run.extend(command_prefix);
         run.extend(service.command.iter().cloned());
         run
     }
@@ -613,16 +603,6 @@ pub fn stop_steps(containers: &[String]) -> Vec<Step> {
             ]
         })
         .collect()
-}
-
-/// Podman has no daemon, so after a reboot only podman-restart.service starts containers, and
-/// it starts only `always` ones. `unless-stopped` would leave the service down; a Stop from the
-/// hub sets the policy to `no` instead.
-fn boot_policy(restart: &str) -> &str {
-    match restart {
-        "unless-stopped" => "always",
-        other => other,
-    }
 }
 
 /// Removes a stack's containers and network. Its volumes go only when `volumes` names them.
@@ -1074,6 +1054,28 @@ volumes:
         let web = &steps.last().unwrap().args;
         assert!(web.windows(2).any(|w| w == ["--network", "blog-x1y2z3"]));
         assert!(web.windows(2).any(|w| w == ["--network", "rizzy-project-1"]));
+    }
+
+    #[test]
+    fn docker_gets_the_same_stack_in_its_own_words() {
+        let yaml =
+            "services: {web: {image: nginx, restart: unless-stopped, entrypoint: [sh, -c], command: [\"nginx\"]}}";
+        let mut stack = Stack::parse("blog", yaml, &BTreeMap::new()).unwrap();
+        stack.shared_networks = vec!["rizzy-project-1".into()];
+        stack.runtime = Runtime::Docker;
+        let steps = stack.deploy_steps(&[]);
+
+        assert_eq!(
+            steps[0].args,
+            ["network", "create", "--label", "rizzy.stack=blog", "blog"]
+        );
+        assert!(steps[0].may_fail && steps[1].may_fail);
+        let run = steps.last().unwrap().args.join(" ");
+        assert!(run.starts_with("run --detach --name blog-web --network name=blog,alias=web"));
+        assert!(run.contains("--network name=rizzy-project-1,alias=web"));
+        assert!(run.contains("--restart unless-stopped"));
+        assert!(run.ends_with("--entrypoint sh nginx -c nginx"));
+        assert!(!run.contains("--replace") && !run.contains("--network-alias"));
     }
 
     #[test]

@@ -8,18 +8,19 @@ use tokio::process::Command;
 
 use crate::compose::Step;
 use crate::database::Engine;
-use crate::{OpsError, Result, Target, is_valid_name};
+use crate::{OpsError, Result, Runtime, Target, is_valid_name};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// `t3 environment link` probes the peer and signs in to it, which can take a while.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-/// A Podman client for one machine. Locally it runs the `podman` binary; remotely it runs the
-/// same binary on the server over SSH.
+/// The container engine of one machine. Locally it runs the `podman` binary; remotely it runs
+/// the server's `podman` or `docker` over SSH.
 #[derive(Debug, Clone)]
-pub struct Podman {
+pub struct Containers {
     target: Target,
+    runtime: Runtime,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,7 +95,7 @@ impl Action {
     }
 }
 
-/// What `podman run` needs to start a long-lived container.
+/// What `run` needs to start a long-lived container.
 #[derive(Debug, Clone, Default)]
 pub struct RunSpec {
     pub name: String,
@@ -107,13 +108,18 @@ pub struct RunSpec {
     pub command: Vec<String>,
 }
 
-impl Podman {
-    pub fn new(target: Target) -> Self {
-        Self { target }
+impl Containers {
+    pub fn new(target: Target, runtime: Runtime) -> Self {
+        Self { target, runtime }
     }
 
+    /// The hub's own machine, which the installer sets up with Podman.
     pub fn local() -> Self {
-        Self::new(Target::Local)
+        Self::new(Target::Local, Runtime::Podman)
+    }
+
+    pub fn runtime(&self) -> Runtime {
+        self.runtime
     }
 
     pub async fn version(&self) -> Result<String> {
@@ -123,9 +129,40 @@ impl Podman {
     }
 
     pub async fn containers(&self) -> Result<Vec<Container>> {
-        let out = self.run(&["ps", "--all", "--format", "json"]).await?;
+        self.list(None).await
+    }
 
-        parse_containers(&out)
+    async fn list(&self, filter: Option<&str>) -> Result<Vec<Container>> {
+        let filter: Vec<&str> = filter.map(|filter| vec!["--filter", filter]).unwrap_or_default();
+        if self.runtime == Runtime::Podman {
+            let out = self
+                .run(&[&["ps", "--all"], filter.as_slice(), &["--format", "json"]].concat())
+                .await?;
+            return parse_containers(&out);
+        }
+
+        // Docker's `ps` prints labels as one comma-joined string, which a comma in a value
+        // breaks; `inspect` has them as a map, and `ps` has the status line `inspect` lacks.
+        let listed = self
+            .run(
+                &[
+                    &["ps", "--all", "--no-trunc"],
+                    filter.as_slice(),
+                    &["--format", DOCKER_PS],
+                ]
+                .concat(),
+            )
+            .await?;
+        let statuses: BTreeMap<&str, &str> = listed.lines().filter_map(|line| line.split_once('|')).collect();
+        if statuses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<&str> = statuses.keys().copied().collect();
+        let inspected = self
+            .run(&[&["inspect", "--type", "container"], ids.as_slice()].concat())
+            .await?;
+
+        parse_docker_containers(&inspected, &statuses)
     }
 
     pub async fn logs(&self, name: &str, tail: u32) -> Result<String> {
@@ -146,12 +183,12 @@ impl Podman {
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
         check_name(&spec.name)?;
 
+        if self.runtime == Runtime::Docker {
+            let _ = self.exec(&["rm", "--force", &spec.name]).await;
+        }
         // `always`, not `unless-stopped`: after a reboot podman-restart.service starts only `always`.
-        let mut args: Vec<String> = ["run", "--detach", "--replace", "--restart", "always", "--name"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        args.push(spec.name.clone());
+        let mut args = self.runtime.run_detached();
+        args.extend(["--restart", "always", "--name", &spec.name].map(String::from));
         for port in &spec.publish {
             args.extend(["--publish".into(), port.clone()]);
         }
@@ -197,7 +234,7 @@ impl Podman {
             let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
             text.push_str(&String::from_utf8_lossy(&output.stdout));
             return Err(OpsError::Failed {
-                program: "podman".into(),
+                program: self.runtime.program().into(),
                 stderr: text.trim().to_owned(),
             });
         }
@@ -209,11 +246,8 @@ impl Podman {
     pub async fn stack_containers(&self, stack: &str) -> Result<Vec<Container>> {
         check_name(stack)?;
         let filter = format!("label={}={stack}", crate::compose::STACK_LABEL);
-        let out = self
-            .run(&["ps", "--all", "--filter", &filter, "--format", "json"])
-            .await?;
 
-        parse_containers(&out)
+        self.list(Some(&filter)).await
     }
 
     /// Runs one step of a deploy, stop or removal and returns what it printed.
@@ -227,7 +261,7 @@ impl Podman {
             Ok(text)
         } else {
             Err(OpsError::Failed {
-                program: "podman".into(),
+                program: self.runtime.program().into(),
                 stderr: text.trim().to_owned(),
             })
         }
@@ -250,7 +284,7 @@ impl Podman {
         let result = match self.spawned_output(command, DUMP_TIMEOUT).await {
             Ok(output) if output.status.success() => Ok(()),
             Ok(output) => Err(OpsError::Failed {
-                program: "podman exec".into(),
+                program: format!("{} exec", self.runtime.program()),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             }),
             Err(error) => Err(error),
@@ -275,7 +309,7 @@ impl Podman {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if !output.status.success() {
             return Err(OpsError::Failed {
-                program: "podman exec".into(),
+                program: format!("{} exec", self.runtime.program()),
                 stderr,
             });
         }
@@ -310,7 +344,7 @@ impl Podman {
 
         if !output.status.success() {
             return Err(OpsError::Failed {
-                program: "podman".into(),
+                program: self.runtime.program().into(),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             });
         }
@@ -325,7 +359,7 @@ impl Podman {
 
         if !output.status.success() {
             return Err(OpsError::Failed {
-                program: "podman".into(),
+                program: self.runtime.program().into(),
                 stderr: text.trim().to_owned(),
             });
         }
@@ -350,12 +384,12 @@ impl Podman {
     pub(crate) fn command(&self, args: &[&str]) -> Result<Command> {
         Ok(match &self.target {
             Target::Local => {
-                let mut command = Command::new("podman");
+                let mut command = Command::new(self.runtime.program());
                 command.args(args).kill_on_drop(true);
                 command
             }
             Target::Remote(ssh) => {
-                let mut remote = vec!["podman"];
+                let mut remote = vec![self.runtime.program()];
                 remote.extend_from_slice(args);
                 ssh.command(&remote)?
             }
@@ -386,7 +420,7 @@ impl Podman {
 
     fn program(&self) -> &'static str {
         if matches!(self.target, Target::Local) {
-            "podman"
+            self.runtime.program()
         } else {
             "ssh"
         }
@@ -475,6 +509,100 @@ impl RawPort {
     }
 }
 
+/// Full ID and status line of each container, one per line.
+const DOCKER_PS: &str = "{{.ID}}|{{.Status}}";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DockerContainer {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    config: DockerConfig,
+    #[serde(default)]
+    state: DockerState,
+    #[serde(default)]
+    network_settings: DockerNetwork,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct DockerConfig {
+    #[serde(default)]
+    image: String,
+    #[serde(default)]
+    labels: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct DockerState {
+    #[serde(default)]
+    status: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct DockerNetwork {
+    /// `80/tcp` to where it is published; `null` for a port that is only exposed.
+    #[serde(default)]
+    ports: Option<BTreeMap<String, Option<Vec<DockerBinding>>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DockerBinding {
+    #[serde(default)]
+    host_ip: String,
+    #[serde(default)]
+    host_port: String,
+}
+
+fn parse_docker_containers(json: &str, statuses: &BTreeMap<&str, &str>) -> Result<Vec<Container>> {
+    let raw: Vec<DockerContainer> = serde_json::from_str(json).map_err(|error| OpsError::Parse {
+        program: "docker inspect".into(),
+        message: error.to_string(),
+    })?;
+
+    Ok(raw
+        .into_iter()
+        .map(|c| {
+            let ports = c
+                .network_settings
+                .ports
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|(port, bindings)| {
+                    bindings
+                        .unwrap_or_default()
+                        .into_iter()
+                        // Docker publishes on IPv6 as well; the IPv4 line says the same.
+                        .filter(|binding| !binding.host_ip.contains(':'))
+                        .map(move |binding| {
+                            let ip = match binding.host_ip.as_str() {
+                                "" => "0.0.0.0",
+                                ip => ip,
+                            };
+                            let (inside, protocol) = port.split_once('/').unwrap_or((&port, "tcp"));
+                            format!("{ip}:{}->{inside}/{protocol}", binding.host_port)
+                        })
+                })
+                .collect();
+
+            Container {
+                name: c.name.trim_start_matches('/').to_owned(),
+                status: statuses.get(c.id.as_str()).copied().unwrap_or_default().to_owned(),
+                id: c.id,
+                image: c.config.image,
+                state: c.state.status,
+                labels: c.config.labels.unwrap_or_default(),
+                ports,
+            }
+        })
+        .collect())
+}
+
 fn parse_containers(json: &str) -> Result<Vec<Container>> {
     if json.trim().is_empty() {
         return Ok(Vec::new());
@@ -537,6 +665,28 @@ mod tests {
         assert_eq!(service.name, "Grafana");
         assert_eq!(service.url, "http://grafana.lan");
         assert!(containers[1].service().is_none());
+    }
+
+    #[test]
+    fn parses_docker_inspect_json() {
+        let inspected = r#"[
+          {"Id":"abc123","Name":"/blog-web","Config":{"Image":"nginx:1.27","Labels":{"rizzy.name":"Blog, mine"}},
+           "State":{"Status":"running"},
+           "NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"10.213.7.2","HostPort":"8080"},{"HostIp":"::","HostPort":"8080"}],
+                                       "443/tcp":null}}},
+          {"Id":"def456","Name":"/db","Config":{"Image":"postgres","Labels":null},"State":{"Status":"exited"},
+           "NetworkSettings":{"Ports":{}}}
+        ]"#;
+        let statuses = BTreeMap::from([("abc123", "Up 2 hours"), ("def456", "Exited (0) 3 days ago")]);
+        let containers = parse_docker_containers(inspected, &statuses).unwrap();
+
+        assert_eq!(containers[0].name, "blog-web");
+        assert!(containers[0].is_running());
+        assert_eq!(containers[0].status, "Up 2 hours");
+        assert_eq!(containers[0].labels["rizzy.name"], "Blog, mine");
+        assert_eq!(containers[0].ports, vec!["10.213.7.2:8080->80/tcp"]);
+        assert_eq!(containers[1].state, "exited");
+        assert!(containers[1].ports.is_empty());
     }
 
     #[test]

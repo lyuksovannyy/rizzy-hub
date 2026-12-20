@@ -70,6 +70,11 @@ export default function ServersIndex({
                                 <span className="min-w-0 text-sm break-all text-fg-subtle">
                                     {server.username}@{server.host}:{server.port}
                                 </span>
+                                {server.runtime === 'docker' && (
+                                    <span className="rounded border border-line-strong px-1.5 text-xs text-fg">
+                                        Docker
+                                    </span>
+                                )}
                                 {server.local && (
                                     <span className="rounded border border-line-strong px-1.5 text-xs text-fg">
                                         this machine
@@ -140,7 +145,7 @@ export default function ServersIndex({
                                     <Field
                                         label="SSH user"
                                         name="username"
-                                        placeholder="podman"
+                                        placeholder="rizzy"
                                         error={errors.username}
                                     />
                                     <Field
@@ -151,6 +156,19 @@ export default function ServersIndex({
                                         error={errors.port}
                                     />
                                 </div>
+                                <label className="block">
+                                    <span className="label">Container runtime</span>
+                                    <select name="runtime" className="input" defaultValue="podman">
+                                        <option value="podman">Podman (rootless)</option>
+                                        <option value="docker">Docker</option>
+                                    </select>
+                                    {errors.runtime && <p className="error">{errors.runtime}</p>}
+                                </label>
+                                <p className="text-xs text-fg-subtle">
+                                    Podman runs everything as the SSH user, without root. With Docker that user controls
+                                    the whole machine, and the proxy, one-click S3 and image builds aren&apos;t
+                                    available on the server yet.
+                                </p>
                                 <button className="btn w-full" disabled={processing}>
                                     Add and create keys
                                 </button>

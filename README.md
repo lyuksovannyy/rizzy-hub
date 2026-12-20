@@ -42,6 +42,10 @@ There is one connection method: SSH, as a non-root user that runs rootless Podma
 
 The host key is pinned on first connect (`StrictHostKeyChecking=accept-new`), and a changed key is refused.
 
+**Docker servers.** A remote server can run Docker instead of Podman; pick it under *Container runtime* when you add the server. This is the way onto machines where rootless Podman is awkward, such as a Proxmox LXC guest. The hub runs `docker` as the SSH user and still never uses sudo, so that user has to reach the daemon: put it in the `docker` group (which amounts to root on that machine) or run rootless Docker. Docker 25 or newer is needed; Debian 13 ships 26. The check lists what is missing with the command to fix it.
+
+Deploys, managed databases, backups and restores, logs and the container list work as on Podman. Not on Docker servers yet: the reverse proxy and its DNS, the one-click S3, and `build`. Services there can still get domains through a proxy on another server. Docker publishes ports past `ufw`; the hub binds them to the server's WireGuard address, so they are reachable over WireGuard only. The runtime of a server can be changed while nothing is deployed on it, and the hub's own machine always runs Podman.
+
 ### Projects and deploys
 
 A **project** groups **services**. A service is one Compose file, deployed with Podman on one machine: this one, or a remote server you added. Deploy, redeploy, stop and remove each run in the background and write a step-by-step log you can watch on the service page. Container logs are one click away.

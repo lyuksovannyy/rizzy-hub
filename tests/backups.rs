@@ -385,12 +385,12 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
     .await?;
     let compose = "services:\n  app:\n    image: docker.io/library/alpine:3\n    command: ['sleep', '600']\n    volumes: ['data:/data']\nvolumes:\n  data:\n";
     let service = service(compose, "running").await?;
-    let podman = hub_ops::Podman::local();
+    let containers = hub_ops::Containers::local();
     let stack = service.stack().unwrap();
     let container = stack.container_name("app");
     // Pulls are skipped: a registry's rate limit isn't what this test is about...
     for step in stack.deploy_steps(&[]).iter().filter(|s| !s.title.starts_with("Pull")) {
-        podman.step(step).await.unwrap();
+        containers.step(step).await.unwrap();
     }
     let exec = |script: &'static str| {
         let step = hub_ops::Step {
@@ -399,8 +399,8 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
         };
-        let podman = podman.clone();
-        async move { podman.step(&step).await.unwrap() }
+        let containers = containers.clone();
+        async move { containers.step(&step).await.unwrap() }
     };
     exec("head -c 40000000 /dev/urandom > /data/big && echo original > /data/note").await;
     let checksum = exec("md5sum /data/big").await;
@@ -448,8 +448,8 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
         };
-        let podman = podman.clone();
-        async move { podman.step(&step).await.unwrap() }
+        let containers = containers.clone();
+        async move { containers.step(&step).await.unwrap() }
     };
     assert_eq!(read("cat /data/note").await.trim(), "original");
     assert_eq!(
@@ -462,7 +462,7 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
         std::slice::from_ref(&container),
         &stack.backed_up_volumes(),
     ) {
-        let _ = podman.step(&step).await;
+        let _ = containers.step(&step).await;
     }
 
     Ok(())

@@ -17,9 +17,9 @@ pub async fn show(
     Params((server, name)): Params<(String, String)>,
     Query(filters): Query<LogFilters>,
 ) -> laravel::Result<Page> {
-    let (podman, _) = targets::podman(&server, &hub).await?;
+    let (containers, _) = targets::containers(&server, &hub).await?;
 
-    let (logs, error) = match podman.logs(&name, filters.tail).await {
+    let (logs, error) = match containers.logs(&name, filters.tail).await {
         Ok(logs) => (logs, None),
         Err(error) => (String::new(), Some(error.to_string())),
     };

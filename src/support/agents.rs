@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use hub_ops::Podman;
+use hub_ops::Containers;
 use laravel::model::{create, update};
 use laravel::task;
 use serde::Deserialize;
@@ -290,8 +290,8 @@ pub async fn sign_in_link(hub: &Hub, service: &Service) -> laravel::Result<Resul
             "It has no HTTPS address yet. Add a proxy on the Proxy page, then deploy it again.".into(),
         ));
     };
-    let podman = deploys::podman(service, hub).await?;
-    let issued = podman
+    let containers = deploys::containers(service, hub).await?;
+    let issued = containers
         .exec_in(
             &container(service),
             &[
@@ -349,13 +349,13 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
     {
         return Ok(None);
     }
-    let podman = deploys::podman(service, hub).await?;
-    if let Err(error) = wait_ready(&podman, &container(service)).await {
+    let containers = deploys::containers(service, hub).await?;
+    if let Err(error) = wait_ready(&containers, &container(service)).await {
         return Ok(Some(format!("! T3 Code: {error}")));
     }
     // Inside a container the machine name is the container's id; name it after its server.
     if let Some(server) = Server::machine(service.server_id).await? {
-        let _ = podman
+        let _ = containers
             .exec_in(&container(service), &["t3", "environment", "name", &server.name])
             .await;
     }
@@ -379,7 +379,7 @@ pub async fn pair(hub: &Hub) -> laravel::Result<()> {
         return Ok(());
     };
     let main_service = Service::find_or_fail(main.service_id).await?;
-    let main_podman = deploys::podman(&main_service, hub).await?;
+    let main_containers = deploys::containers(&main_service, hub).await?;
     let main_container = container(&main_service);
     let others = AgentInstance::query()
         .filter(AgentInstance::id.ne(main.id))
@@ -405,7 +405,7 @@ pub async fn pair(hub: &Hub) -> laravel::Result<()> {
             && let Some((ip, _)) = hosts.iter().find(|(_, name)| name == host)
         {
             let ip = ip.to_string();
-            let _ = main_podman
+            let _ = main_containers
                 .exec_in(
                     &main_container,
                     &[
@@ -420,7 +420,7 @@ pub async fn pair(hub: &Hub) -> laravel::Result<()> {
         }
     }
 
-    let linked: Vec<Linked> = match main_podman
+    let linked: Vec<Linked> = match main_containers
         .exec_in(&main_container, &["t3", "environment", "list", "--json"])
         .await
     {
@@ -434,7 +434,7 @@ pub async fn pair(hub: &Hub) -> laravel::Result<()> {
     let mut done = 0;
     for mut other in others.iter().cloned() {
         let service = Service::find_or_fail(other.service_id).await?;
-        let outcome = link(hub, &main_podman, &main_container, &service, &linked).await?;
+        let outcome = link(hub, &main_containers, &main_container, &service, &linked).await?;
         if outcome.is_ok() {
             done += 1;
         }
@@ -450,7 +450,7 @@ pub async fn pair(hub: &Hub) -> laravel::Result<()> {
 
 async fn link(
     hub: &Hub,
-    main: &Podman,
+    main: &Containers,
     main_container: &str,
     service: &Service,
     linked: &[Linked],
@@ -474,8 +474,8 @@ async fn link(
         });
     }
 
-    let podman = deploys::podman(service, hub).await?;
-    let code = match podman
+    let containers = deploys::containers(service, hub).await?;
+    let code = match containers
         .exec_in(
             &container(service),
             &[
@@ -541,12 +541,12 @@ async fn record(instance: &mut AgentInstance, pairing: String) -> laravel::Resul
 
 /// Waits until T3 Code answers on its port inside the container. The first start installs it
 /// and downloads its runtime, which takes a few minutes.
-async fn wait_ready(podman: &Podman, container: &str) -> Result<(), String> {
+async fn wait_ready(containers: &Containers, container: &str) -> Result<(), String> {
     let probe =
         "fetch('http://127.0.0.1:3773/').then(r => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))";
     let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
     loop {
-        if podman.exec_in(container, &["node", "-e", probe]).await.is_ok() {
+        if containers.exec_in(container, &["node", "-e", probe]).await.is_ok() {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {

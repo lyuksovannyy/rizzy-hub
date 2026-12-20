@@ -229,8 +229,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             git,
             git_providers,
             containers => inertia::lazy(async move || {
-                let listed = match deploys::podman(&lookup, &hub).await {
-                    Ok(podman) => podman.stack_containers(&app_name).await.map_err(|e| e.to_string()),
+                let listed = match deploys::containers(&lookup, &hub).await {
+                    Ok(containers) => containers.stack_containers(&app_name).await.map_err(|e| e.to_string()),
                     Err(error) => Err(error.to_string()),
                 };
                 match listed {

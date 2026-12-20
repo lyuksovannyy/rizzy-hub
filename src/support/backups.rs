@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hub_ops::{Action as ContainerAction, Podman};
+use hub_ops::{Action as ContainerAction, Containers};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::task;
@@ -268,8 +268,8 @@ async fn archive_and_upload(
         .await
         .map_err(|e| e.to_string())?;
     let (dumps, dumped) = dump_databases(service, hub, workdir, log).await?;
-    let podman = deploys::podman(service, hub).await.map_err(|e| e.to_string())?;
-    let size = archive(&podman, service, &volumes, workdir, log).await?;
+    let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
+    let size = archive(&containers, service, &volumes, workdir, log).await?;
 
     update!(backup {
         volumes: Some(volumes.join("\n")),
@@ -315,13 +315,13 @@ async fn dump_databases(
 
 /// Stops what runs, exports every volume, and starts the same containers again whatever happened.
 async fn archive(
-    podman: &Podman,
+    containers: &Containers,
     service: &Service,
     volumes: &[String],
     workdir: &Path,
     log: &mut String,
 ) -> Result<u64, String> {
-    let running: Vec<String> = podman
+    let running: Vec<String> = containers
         .stack_containers(&service.app_name)
         .await
         .map_err(|e| e.to_string())?
@@ -332,7 +332,7 @@ async fn archive(
 
     for name in &running {
         log.push_str(&format!("▸ Stop {name}\n"));
-        podman
+        containers
             .act(name, ContainerAction::Stop)
             .await
             .map_err(|e| e.to_string())?;
@@ -341,7 +341,7 @@ async fn archive(
     let mut exported = Ok(0);
     for volume in volumes {
         log.push_str(&format!("▸ Archive {volume}\n"));
-        match podman.export_volume(volume, &archive_path(workdir, volume)).await {
+        match containers.export_volume(volume, &archive_path(workdir, volume)).await {
             Ok(size) => {
                 log.push_str(&format!("  {}\n", human_size(size)));
                 exported = exported.map(|total| total + size);
@@ -355,7 +355,7 @@ async fn archive(
 
     for name in running.iter().rev() {
         log.push_str(&format!("▸ Start {name}\n"));
-        if let Err(error) = podman.act(name, ContainerAction::Start).await {
+        if let Err(error) = containers.act(name, ContainerAction::Start).await {
             log.push_str(&format!("  ! {error}\n"));
         }
     }
@@ -566,14 +566,14 @@ async fn download_and_import(
     // service as it was...
     download(backup, &volumes, workdir, log).await?;
 
-    let podman = deploys::podman(service, hub).await.map_err(|e| e.to_string())?;
-    let containers = podman
+    let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
+    let existing = containers
         .stack_containers(&service.app_name)
         .await
         .map_err(|e| e.to_string())?;
-    for container in containers {
+    for container in existing {
         log.push_str(&format!("▸ Remove {}\n", container.name));
-        podman
+        containers
             .act(&container.name, ContainerAction::Remove)
             .await
             .map_err(|e| e.to_string())?;
@@ -581,7 +581,7 @@ async fn download_and_import(
 
     for volume in &volumes {
         log.push_str(&format!("▸ Restore {volume}\n"));
-        podman
+        containers
             .import_volume(volume, &service.app_name, &archive_path(workdir, volume))
             .await
             .map_err(|e| e.to_string())?;
