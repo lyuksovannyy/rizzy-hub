@@ -101,12 +101,12 @@ impl Server {
         Runtime::parse(&self.runtime).unwrap_or_default()
     }
 
-    /// What to tell the person when `feature` is asked of a server that runs Docker: the hub
-    /// installs it as a Podman Quadlet, which Docker has no counterpart for yet.
+    /// What to tell the person when `feature` is asked of a server that runs Docker. The hub's
+    /// own parts run on Podman only; Docker servers host the person's projects.
     pub fn podman_only(&self, feature: &str) -> Option<String> {
         (self.runtime_kind() == Runtime::Docker).then(|| {
             format!(
-                "{feature} needs Podman for now, and {} runs Docker. Pick a server that runs Podman.",
+                "{feature} runs on Podman only, and {} runs Docker. Pick a server that runs Podman.",
                 self.name
             )
         })
