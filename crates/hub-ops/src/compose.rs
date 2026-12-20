@@ -1539,9 +1539,10 @@ services:
         assert_eq!(wait("migrate: waiting to finish").limit, WAIT_CAP);
 
         let run = |title: &str| steps.iter().find(|s| s.title == title).unwrap().args.join(" ");
-        assert!(run("Start db").contains(
-            r#"--health-cmd ["CMD","pg_isready"] --health-interval 1s --health-timeout 1s --health-retries 2 x"#
-        ));
+        assert!(
+            run("Start db")
+                .contains("--health-cmd pg_isready --health-interval 1s --health-timeout 1s --health-retries 2 x")
+        );
         assert!(run("Start plain").contains("--no-healthcheck"));
         assert!(!run("Start web").contains("--health"));
     }

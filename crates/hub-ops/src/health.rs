@@ -143,7 +143,10 @@ impl Health {
             ("--health-interval", check.interval),
             ("--health-timeout", check.timeout),
             ("--health-start-period", check.start_period),
-            ("--health-start-interval", check.start_interval),
+            (
+                "--health-start-interval",
+                check.start_interval.filter(|_| runtime.has_health_start_interval()),
+            ),
         ];
         for (flag, value) in timings {
             if let Some(value) = value {
@@ -516,12 +519,10 @@ mod tests {
         assert_eq!(warnings, ["db: ignored unknown healthcheck keys: retry"]);
         assert_eq!(check.retries, Some(5));
         assert_eq!(check.start_interval, Some(Duration::from_secs(1)));
-        assert!(
-            Health::Check(check)
-                .run_args(Runtime::Docker)
-                .windows(2)
-                .any(|w| w == ["--health-start-interval", "1s"])
-        );
+        let check = Health::Check(check);
+        let passes = |runtime| check.run_args(runtime).contains(&"--health-start-interval".to_owned());
+        assert!(passes(Runtime::Docker));
+        assert!(!passes(Runtime::Podman), "Podman 5.4 has no such flag");
         assert!(parse("{test: [CMD, x], interval: [5s]}").is_err());
         assert!(parse("{test: [CMD, x], retries: five}").is_err());
         assert!(parse("{test: [CMD, \"a\\0b\"]}").is_err());
@@ -529,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn each_engine_gets_the_test_in_a_form_it_runs_as_written() {
+    fn both_engines_get_the_test_as_one_shell_line() {
         let exec = Health::Check(check(
             "{test: [CMD, sh, -c, 'echo \"it''s up\"'], interval: 2s, timeout: 1500ms, retries: 4, start_period: 0s}",
         ));
@@ -538,7 +539,7 @@ mod tests {
             exec.run_args(Runtime::Podman),
             [
                 "--health-cmd",
-                r#"["CMD","sh","-c","echo \"it's up\""]"#,
+                r#"sh -c "echo \"it's up\"""#,
                 "--health-interval",
                 "2s",
                 "--health-timeout",
@@ -554,10 +555,11 @@ mod tests {
         assert_eq!(shlex::split(&docker[1]).unwrap(), ["sh", "-c", "echo \"it's up\""]);
 
         let shell = Health::Check(check("{test: '[ -f /ready ]'}"));
-        assert_eq!(
-            shell.run_args(Runtime::Podman),
-            ["--health-cmd", r#"["CMD-SHELL","[ -f /ready ]"]"#]
-        );
+        assert_eq!(shell.run_args(Runtime::Podman), ["--health-cmd", "[ -f /ready ]"]);
+        // Podman would read a line that is a JSON list as the exec form.
+        let listy = Health::Check(check(r#"{test: '["true"]'}"#));
+        assert_eq!(listy.run_args(Runtime::Podman), ["--health-cmd", r#"eval '["true"]'"#]);
+        assert_eq!(listy.run_args(Runtime::Docker), ["--health-cmd", r#"["true"]"#]);
         assert_eq!(shell.run_args(Runtime::Docker), ["--health-cmd", "[ -f /ready ]"]);
         assert_eq!(Health::Disabled.run_args(Runtime::Docker), ["--no-healthcheck"]);
     }
