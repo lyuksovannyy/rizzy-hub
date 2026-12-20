@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::compose::Step;
+use crate::health::HealthTest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -111,6 +112,24 @@ impl Runtime {
                 vec!["--entrypoint".into(), entrypoint.first().cloned().unwrap_or_default()],
                 entrypoint.iter().skip(1).cloned().collect(),
             ),
+        }
+    }
+
+    /// The `--health-cmd` value that runs `test` exactly as Compose means it. Podman takes the
+    /// Compose form itself as JSON. Docker's flag is always run by the container's
+    /// `/bin/sh -c`, so there an exec-form test is quoted into one line the shell splits back
+    /// into the same arguments; that needs a shell in the image, as Docker's own CLI does.
+    pub(crate) fn health_cmd(self, test: &HealthTest) -> String {
+        match (self, test) {
+            (Self::Podman, HealthTest::Exec(args)) => {
+                let form: Vec<&str> = std::iter::once("CMD").chain(args.iter().map(String::as_str)).collect();
+                serde_json::to_string(&form).unwrap_or_default()
+            }
+            (Self::Podman, HealthTest::Shell(line)) => serde_json::to_string(&["CMD-SHELL", line]).unwrap_or_default(),
+            (Self::Docker, HealthTest::Exec(args)) => {
+                shlex::try_join(args.iter().map(String::as_str)).unwrap_or_default()
+            }
+            (Self::Docker, HealthTest::Shell(line)) => line.clone(),
         }
     }
 

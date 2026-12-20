@@ -8,12 +8,14 @@ use tokio::process::Command;
 
 use crate::compose::Step;
 use crate::database::Engine;
+use crate::health::{State, Verdict, Wait};
 use crate::{OpsError, Result, Runtime, Target, is_valid_name};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// `t3 environment link` probes the peer and signs in to it, which can take a while.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+const HEALTH_POLL: Duration = Duration::from_secs(1);
 
 /// The container engine of one machine. Locally it runs the `podman` binary; remotely it runs
 /// the server's `podman` or `docker` over SSH.
@@ -252,6 +254,9 @@ impl Containers {
 
     /// Runs one step of a deploy, stop or removal and returns what it printed.
     pub async fn step(&self, step: &Step) -> Result<String> {
+        if let Some(wait) = &step.wait {
+            return self.wait(wait).await;
+        }
         let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
         let output = self.exec_for(&args, step.timeout).await?;
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -315,6 +320,39 @@ impl Containers {
         }
 
         Ok(stderr)
+    }
+
+    /// Polls a container until it is healthy or has finished, as `wait` asks, and fails as
+    /// soon as it can't get there.
+    async fn wait(&self, wait: &Wait) -> Result<String> {
+        check_name(&wait.container)?;
+        let started = tokio::time::Instant::now();
+        let failed = |reason: String| OpsError::Unhealthy {
+            service: wait.service.clone(),
+            reason,
+        };
+
+        loop {
+            let inspected = self.run(&["inspect", "--type", "container", &wait.container]).await?;
+            let state = State::parse(&inspected).map_err(|message| OpsError::Parse {
+                program: format!("{} inspect", self.runtime.program()),
+                message,
+            })?;
+            let waited = started.elapsed().as_secs();
+
+            match wait.until.verdict(&state) {
+                Verdict::Done => return Ok(format!("{}: {} after {waited}s", wait.service, wait.until.done())),
+                Verdict::Failed(reason) => return Err(failed(reason)),
+                Verdict::Waiting if started.elapsed() >= wait.limit => {
+                    return Err(failed(format!(
+                        "was not {} within {waited}s{}",
+                        wait.until.done(),
+                        state.last_check()
+                    )));
+                }
+                Verdict::Waiting => tokio::time::sleep(HEALTH_POLL).await,
+            }
+        }
     }
 
     /// Waits until the engine's ready script succeeds in the container, or `timeout` passes.

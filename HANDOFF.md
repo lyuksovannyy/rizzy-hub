@@ -77,7 +77,7 @@ Nothing is in progress right now. In rough priority:
    - Search auto-routing to the web can leak internal hostnames or tokens to a search engine. The owner hasn't decided whether to make web search explicit only.
 3. **Design audit leftovers** (audit 2 scored 7/10; full report and screenshots are in the project files, not the repo). Still open after PR 60: N6, N7 (project card name crushed on phone), N10, N13, N14, M12, and the "Low" list.
 4. **Known functional gaps,** from the build notes:
-   - Deploys: no health checks or `depends_on: condition`. (A Git push that arrives mid-deploy now waits and deploys after it: status `waiting`, one per service.)
+   - Deploys: `healthcheck` and `depends_on` conditions work (`hub_ops::health`; a deploy waits for every checked service to be healthy), but a failed check has no rollback: the replaced containers are gone and the unhealthy one keeps running. (A Git push that arrives mid-deploy now waits and deploys after it: status `waiting`, one per service.)
    - Docker servers: the proxy, its DNS and the one-click S3 stay Podman-only on purpose, see the decisions above. `build:` works there by streaming each context to the daemon (`Containers::prepare_builds`), so a dockerfile outside its context is refused.
    - A redeploy that pulls a newer image leaves the replaced one behind untagged; nothing removes it, and the test VM filled up from that.
    - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; adopted DBs restore only via the service volume; restoring to another server leaves old containers behind.
