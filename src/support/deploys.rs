@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use hub_ops::compose::{self, Step};
-use hub_ops::{Containers, Runtime, Stack, VolumeKind};
+use hub_ops::{Containers, Stack, VolumeKind};
 use laravel::model::{create, update};
 use laravel::task;
 
@@ -300,28 +300,29 @@ async fn upload_source(
     };
     let provider = provider(service).await?;
 
+    let compose_dir = source.path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let workdir = hub.data_dir().join("builds").join(&service.app_name);
     tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
     let archive = workdir.join("source.tar.gz");
 
     log.push_str(&format!("▸ Download {} at {}\n", source.repository, short(commit)));
-    let copied = match provider.api().archive(&source, commit, &archive).await {
+    let built = match provider.api().archive(&source, commit, &archive).await {
         Ok(size) => {
             log.push_str(&format!(
                 "  {:.1} MB\n▸ Copy it to the build machine\n",
                 size as f64 / 1e6
             ));
             containers
-                .import_source(&stack.source_volume(), &stack.name, &archive)
+                .prepare_builds(stack, compose_dir, &archive)
                 .await
                 .map_err(|e| e.to_string())
         }
         Err(error) => Err(error.to_string()),
     };
     let _ = tokio::fs::remove_dir_all(&workdir).await;
+    log.push_str(&built?);
 
-    let compose_dir = source.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    stack.locate_builds(&copied?, compose_dir).map_err(|e| e.to_string())
+    Ok(())
 }
 
 fn short(commit: &str) -> &str {
@@ -364,12 +365,6 @@ async fn execute(
             }
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
-            }
-            if stack.builds() && stack.runtime == Runtime::Docker {
-                return Err(
-                    "Building images works only on servers that run Podman for now. Use a prebuilt image, or move the service to a Podman server."
-                        .into(),
-                );
             }
             if stack.builds() {
                 upload_source(service, &containers, &mut stack, hub, log).await?;

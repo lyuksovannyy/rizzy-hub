@@ -79,7 +79,7 @@ Nothing is in progress right now. In rough priority:
 3. **Design audit leftovers** (audit 2 scored 7/10; full report and screenshots are in the project files, not the repo). Still open after PR 60: N6, N7 (project card name crushed on phone), N10, N13, N14, M12, and the "Low" list.
 4. **Known functional gaps,** from the build notes:
    - Deploys: no health checks or `depends_on: condition`. (A Git push that arrives mid-deploy now waits and deploys after it: status `waiting`, one per service.)
-   - Docker servers: `build:` isn't supported yet (the daemon can't read a rootless volume path; build from a tar on stdin instead). The proxy, its DNS and the one-click S3 stay Podman-only on purpose, see the decisions above.
+   - Docker servers: the proxy, its DNS and the one-click S3 stay Podman-only on purpose, see the decisions above. `build:` works there by streaming each context to the daemon (`Containers::prepare_builds`), so a dockerfile outside its context is refused.
    - A redeploy that pulls a newer image leaves the replaced one behind untagged; nothing removes it, and the test VM filled up from that.
    - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; adopted DBs restore only via the service volume; restoring to another server leaves old containers behind.
    - Databases: `_FILE` secret env vars aren't read by dumps; credentials passed as `--env` (visible in `podman inspect`).
