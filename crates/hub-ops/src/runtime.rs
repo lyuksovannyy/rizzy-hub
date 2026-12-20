@@ -115,23 +115,29 @@ impl Runtime {
         }
     }
 
-    /// The `--health-cmd` value that runs `test` exactly as Compose means it. Podman takes the
-    /// Compose form itself as JSON. Docker's flag is always run by the container's
-    /// `/bin/sh -c`, so there an exec-form test is quoted into one line the shell splits back
-    /// into the same arguments; that needs a shell in the image, as Docker's own CLI does.
+    /// The `--health-cmd` value for `test`, always as one shell line. Both engines run a plain
+    /// string through the container's `/bin/sh -c`, so an exec-form test is quoted into a line
+    /// the shell splits back into the same arguments. The JSON form would spare the shell, but
+    /// Docker's flag has none and Podman 5.4 stores `["CMD", ...]` as one unrunnable word.
     pub(crate) fn health_cmd(self, test: &HealthTest) -> String {
-        match (self, test) {
-            (Self::Podman, HealthTest::Exec(args)) => {
-                let form: Vec<&str> = std::iter::once("CMD").chain(args.iter().map(String::as_str)).collect();
-                serde_json::to_string(&form).unwrap_or_default()
-            }
-            (Self::Podman, HealthTest::Shell(line)) => serde_json::to_string(&["CMD-SHELL", line]).unwrap_or_default(),
+        let line = match test {
             // A NUL byte is all `try_join` refuses, and `Health::parse` refuses it first.
-            (Self::Docker, HealthTest::Exec(args)) => {
-                shlex::try_join(args.iter().map(String::as_str)).unwrap_or_default()
-            }
-            (Self::Docker, HealthTest::Shell(line)) => line.clone(),
+            HealthTest::Exec(args) => shlex::try_join(args.iter().map(String::as_str)).unwrap_or_default(),
+            HealthTest::Shell(line) => line.clone(),
+        };
+        // Podman reads a value that parses as a JSON list as the exec form; a shell line that
+        // happens to be one is kept a shell line.
+        let json_list = serde_json::from_str::<Vec<String>>(&line).is_ok();
+        match self {
+            Self::Podman if json_list => format!("eval {}", shlex::try_quote(&line).unwrap_or_default()),
+            _ => line,
         }
+    }
+
+    /// Podman 5.4, which Debian 13 ships, has no `--health-start-interval` and refuses to run
+    /// with it, so only Docker gets Compose's `start_interval`.
+    pub(crate) fn has_health_start_interval(self) -> bool {
+        self == Self::Docker
     }
 
     /// Podman has no daemon, so after a reboot only podman-restart.service starts containers,
