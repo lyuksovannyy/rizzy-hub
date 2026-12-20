@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use hub_ops::compose::{self, Step};
-use hub_ops::{Podman, Stack, Target, VolumeKind};
+use hub_ops::{Containers, Runtime, Stack, VolumeKind};
 use laravel::model::{create, update};
 use laravel::task;
 
@@ -46,11 +46,8 @@ impl Action {
     }
 }
 
-pub async fn podman(service: &Service, hub: &Hub) -> laravel::Result<Podman> {
-    Ok(match service.server_id {
-        None => Podman::local(),
-        Some(id) => Podman::new(Target::Remote(Server::find_or_fail(id).await?.ssh(hub))),
-    })
+pub async fn containers(service: &Service, hub: &Hub) -> laravel::Result<Containers> {
+    Server::containers_for(service.server_id, hub).await
 }
 
 /// This hub process. Every deploy runs inside the process that started it.
@@ -293,7 +290,7 @@ async fn provider(service: &Service) -> Result<GitProvider, String> {
 /// The hub downloads it with its token and hands the server only the files.
 async fn upload_source(
     service: &Service,
-    podman: &Podman,
+    containers: &Containers,
     stack: &mut Stack,
     hub: &Hub,
     log: &mut String,
@@ -314,7 +311,7 @@ async fn upload_source(
                 "  {:.1} MB\n▸ Copy it to the build machine\n",
                 size as f64 / 1e6
             ));
-            podman
+            containers
                 .import_source(&stack.source_volume(), &stack.name, &archive)
                 .await
                 .map_err(|e| e.to_string())
@@ -338,8 +335,8 @@ async fn execute(
     deployment: &mut Deployment,
     log: &mut String,
 ) -> Result<(), String> {
-    let podman = podman(service, hub).await.map_err(|e| e.to_string())?;
-    let existing: Vec<String> = podman
+    let containers = containers(service, hub).await.map_err(|e| e.to_string())?;
+    let existing: Vec<String> = containers
         .stack_containers(&service.app_name)
         .await
         .map_err(|e| e.to_string())?
@@ -351,6 +348,7 @@ async fn execute(
         Action::Deploy => {
             let links = databases::links(service).await.map_err(|e| e.to_string())?;
             let mut stack = links.stack(service).map_err(|e| e.to_string())?;
+            stack.runtime = containers.runtime();
             stack.extra_hosts = proxies::internal_hosts()
                 .await
                 .map_err(|e| e.to_string())?
@@ -367,8 +365,14 @@ async fn execute(
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
             }
+            if stack.builds() && stack.runtime == Runtime::Docker {
+                return Err(
+                    "Building images works only on servers that run Podman for now. Use a prebuilt image, or move the service to a Podman server."
+                        .into(),
+                );
+            }
             if stack.builds() {
-                upload_source(service, &podman, &mut stack, hub, log).await?;
+                upload_source(service, &containers, &mut stack, hub, log).await?;
             }
             stack.deploy_steps(&existing)
         }
@@ -388,7 +392,7 @@ async fn execute(
     };
 
     for step in steps {
-        run_step(&podman, &step, log).await?;
+        run_step(&containers, &step, log).await?;
         update!(deployment { log: Some(tail(log)) })
             .await
             .map_err(|e| e.to_string())?;
@@ -397,10 +401,10 @@ async fn execute(
     Ok(())
 }
 
-async fn run_step(podman: &Podman, step: &Step, log: &mut String) -> Result<(), String> {
+async fn run_step(containers: &Containers, step: &Step, log: &mut String) -> Result<(), String> {
     log.push_str(&format!("▸ {}\n", step.title));
 
-    match podman.step(step).await {
+    match containers.step(step).await {
         Ok(output) => {
             push_output(log, &output);
             Ok(())

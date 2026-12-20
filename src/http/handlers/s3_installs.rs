@@ -23,6 +23,10 @@ pub struct NewInstall {
 /// listens on the server's WireGuard address only, so it is never exposed on the server's LAN
 /// or the internet.
 pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInstall>) -> laravel::Result<Redirect> {
+    if let Some(refusal) = server.podman_only("The one-click S3") {
+        inertia::flash("error", refusal)?;
+        return Ok(Redirect::back());
+    }
     let port = u16::try_from(form.port).map_err(|_| laravel::abort(422))?;
     let bind = server.wireguard_ip();
     let garage =

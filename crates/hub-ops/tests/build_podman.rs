@@ -7,7 +7,7 @@ use std::fs::File;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use hub_ops::compose::remove_steps;
-use hub_ops::{Podman, Stack};
+use hub_ops::{Containers, Stack};
 
 const COMPOSE: &str = "
 services:
@@ -44,7 +44,7 @@ fn repository_archive(path: &std::path::Path) {
 #[tokio::test]
 #[ignore]
 async fn a_service_is_built_from_its_repository_and_started() {
-    let podman = Podman::local();
+    let podman = Containers::local();
     let env = BTreeMap::from([("GREETING".to_owned(), "and the build arg".to_owned())]);
     let mut stack = Stack::parse("rizzy-it-build", COMPOSE, &env).unwrap();
     let dir = std::env::temp_dir().join(format!("rizzy-it-build-{}", hub_ops::hex(4)));

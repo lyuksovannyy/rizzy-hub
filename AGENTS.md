@@ -53,7 +53,7 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 
 - Three route tiers in `src/routes/web.rs`: guest, signed in (startpage), unlocked (`unlocked()` group). Anything that touches a server, an agent or another account goes in the unlocked tier, and `tests/route_tiers.rs` must list its GET/POST paths.
 - Podman, SSH and host code lives in `crates/hub-ops` and must never import `laravel`. Spawn commands with argument vectors; never build shell strings from user input.
-- Podman is the only container runtime. Remote servers use one method: SSH to a non-root user. A server's address lives only on its `servers` row.
+- The hub's own machine runs rootless Podman. A remote server runs Podman or Docker (`servers.runtime`); every difference between their command lines belongs in `hub_ops::Runtime`, nowhere else. Remote servers use one method: SSH to a non-root user. A server's address lives only on its `servers` row.
 - Every remote server joins the hub's WireGuard network (one gateway, everyone else dials it) and keeps its `wg_address` for life; apps address servers by that, never by the real IP. The only root access the hub has is `sudo -n /usr/local/sbin/rizzy-wg`, and that helper must keep refusing config keys that run commands.
 - `laravel-rust` is pinned with `=`; upgrade deliberately with the `upgrading-laravel-rust` skill.
 - Run `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `npm run check` and `npm run types:check` before pushing.

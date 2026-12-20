@@ -52,6 +52,9 @@ pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String
 /// change, which the WireGuard helper makes; older helpers are reinstalled first. `Err` says
 /// what the person has to do.
 pub async fn install(hub: &Hub, server: &Server, acme_email: Option<&str>) -> laravel::Result<Result<String, String>> {
+    if let Some(refusal) = server.podman_only("The proxy") {
+        return Ok(Err(refusal));
+    }
     let ssh = server.ssh(hub);
     if !wireguard::helper_opens_ports(&ssh).await {
         match wireguard::install(&ssh).await {

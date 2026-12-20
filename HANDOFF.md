@@ -20,8 +20,8 @@ The owner's previous attempt (`rizzy-harness`, archived) died of scope creep. Ke
 - **Accounts:** a fresh install has one account; any account can register more. **No roles or permissions.**
 - **Auth tiers:** guest → signed in (startpage, 30-day session) → unlocked (everything else). Unlock is password, TOTP or passkey. It expires after 1 h idle, 12 h max, on Lock now, or when the session-only cookie goes. Keep it simple; "not Google-level security" was his explicit ask.
 - **AI:** only through vendors' native, unmodified harnesses (T3 Code driving Codex / Claude Code etc.), so no provider ToS is broken. No hub-side chat layer. An API-key gateway is optional and not built.
-- **Podman only.** Docker support was dropped.
-- **Remote servers:** one method, SSH to a non-root user with rootless Podman. A server's address lives only on its `servers` row.
+- **Podman first, Docker per server.** The hub's own machine is always rootless Podman. Since 2026-12-20 a remote server may run Docker instead (the owner asked for it, mainly for Proxmox LXC guests): `servers.runtime` is `podman` or `docker`, and `hub_ops::Runtime` holds every difference between the two command lines.
+- **Remote servers:** one method, SSH to a non-root user that runs rootless Podman, or that may run `docker`. A server's address lives only on its `servers` row.
 - **WireGuard is mandatory for remote servers.** Hub-and-spoke: one gateway with an open UDP port, everyone else dials it. Each server keeps its `wg_address` (10.213.7.0/24) for life; apps address servers by it, never by the real IP. Node replacement = repoint the row's real address, the hub redoes setup and restores backups, the WG address stays.
 - **The only root access** is `sudo -n /usr/local/sbin/rizzy-wg` (installed once by a bootstrap command the user runs). The helper must keep refusing config keys that run commands (`PostUp` etc.).
 - **Reverse proxy:** Traefik only (OpenResty dropped). Reach is decided by the name, with no override: `.lan`/`.home` = LAN, `.internal` = WireGuard only, anything else = internet.
@@ -79,11 +79,11 @@ Nothing is in progress right now. In rough priority:
 3. **Design audit leftovers** (audit 2 scored 7/10; full report and screenshots are in the project files, not the repo). Still open after PR 60: N6, N7 (project card name crushed on phone), N10, N13, N14, M12, and the "Low" list.
 4. **Known functional gaps,** from the build notes:
    - Deploys: no health checks or `depends_on: condition`. (A Git push that arrives mid-deploy now waits and deploys after it: status `waiting`, one per service.)
-   - S3 `put` buffers whole files in memory: needs multipart/streaming before big volumes.
+   - Docker servers: no proxy, one-click S3 (both are Podman Quadlets) or `build:` yet; each refuses with a message. Next: run Traefik, CoreDNS and Garage with `docker run --restart always`, and build from a tar on stdin (the daemon can't read a rootless volume path).
    - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; adopted DBs restore only via the service volume; restoring to another server leaves old containers behind.
    - Databases: `_FILE` secret env vars aren't read by dumps; credentials passed as `--env` (visible in `podman inspect`).
    - Proxy: no PROXY protocol on raw TCP (backends see the proxy's IP); IPv4 targets only; firewalld and ip6tables not handled.
-   - Local DNS: servers don't resolve `.internal` names themselves; a removed auto `.internal` domain comes back on the next deploy.
+   - Local DNS: servers don't resolve `.internal` names themselves.
    - T3 Code: Claude/ChatGPT sign-in is still manual per server; the main instance needs a public or LAN domain to open from a device outside WireGuard; no uninstall button (remove the service).
    - Authentik: `ROOT_URL` must be reachable from the browser and from app servers (a public domain; `.internal` fails because of the hub CA). Removing Authentik leaves the apps' `SSO_*` vars.
    - Loki has no auth (WireGuard only) and no provisioned dashboard.

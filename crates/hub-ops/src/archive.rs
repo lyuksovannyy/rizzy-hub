@@ -14,23 +14,24 @@ use flate2::Compression;
 use flate2::write::{GzDecoder, GzEncoder};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::podman::check_name;
-use crate::{OpsError, Podman, Result};
+use crate::containers::check_name;
+use crate::{Containers, OpsError, Result, Runtime};
 
 const CHUNK: usize = 1024 * 1024;
 
 /// Copying a large volume over a slow link is the long part...
 const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
-/// Runs `tar` against a volume on the hub's own machine, where `podman` is the remote client
-/// and has no `volume export` or `volume import`. It is the hub image's own base, so it is quick to pull.
+/// Runs `tar` against a volume where there is no `volume export` or `volume import`: with
+/// Docker, and on the hub's own machine, where `podman` is the remote client. It is the hub
+/// image's own base, so it is quick to pull.
 const TAR_IMAGE: &str = "docker.io/library/debian:trixie-slim";
 
-impl Podman {
-    /// `podman volume export|import` on a server; a throwaway `tar` container on the hub's own
-    /// machine. Either way the tar streams over stdout or stdin.
+impl Containers {
+    /// `podman volume export|import` on a Podman server; a throwaway `tar` container with
+    /// Docker and on the hub's own machine. Either way the tar streams over stdout or stdin.
     fn volume_tar(&self, volume: &str, export: bool) -> Result<tokio::process::Command> {
-        if !self.is_local() {
+        if !self.is_local() && self.runtime() == Runtime::Podman {
             return match export {
                 true => self.command(&["volume", "export", volume]),
                 false => self.command(&["volume", "import", volume, "-"]),
@@ -130,7 +131,7 @@ impl Podman {
     }
 }
 
-impl Podman {
+impl Containers {
     /// Copies a repository archive from GitHub or Forgejo into `volume`, without the single
     /// top folder those archives wrap everything in, and returns where the volume's files are
     /// on the machine, for `podman build` to use as its context.

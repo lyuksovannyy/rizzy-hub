@@ -8,7 +8,7 @@ use crate::models::Server;
 
 /// Runs the read-only preflight over SSH and stores the result.
 pub async fn store(hub: Section<Hub>, mut server: Server) -> laravel::Result<Redirect> {
-    match hub_ops::setup::preflight(&server.ssh(&hub)).await {
+    match hub_ops::setup::preflight(&server.ssh(&hub), server.runtime_kind()).await {
         Ok(preflight) => {
             let status = if preflight.is_ready() {
                 "ready"

@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
-use hub_ops::{Preflight, SshTarget};
+use hub_ops::{Containers, Preflight, Runtime, SshTarget, Target};
 use laravel::model::model;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
@@ -38,6 +38,10 @@ pub struct Server {
     /// this row gives that machine its SSH access and WireGuard address.
     #[default]
     pub local: bool,
+    /// `podman` or `docker`: the container engine the hub drives here. The hub's own machine
+    /// is always Podman.
+    #[default]
+    pub runtime: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -91,6 +95,34 @@ impl Server {
             key_path: Self::key_path(hub, self.id),
             known_hosts: Self::known_hosts(hub),
         }
+    }
+
+    pub fn runtime_kind(&self) -> Runtime {
+        Runtime::parse(&self.runtime).unwrap_or_default()
+    }
+
+    /// What to tell the person when `feature` is asked of a server that runs Docker: the hub
+    /// installs it as a Podman Quadlet, which Docker has no counterpart for yet.
+    pub fn podman_only(&self, feature: &str) -> Option<String> {
+        (self.runtime_kind() == Runtime::Docker).then(|| {
+            format!(
+                "{feature} needs Podman for now, and {} runs Docker. Pick a server that runs Podman.",
+                self.name
+            )
+        })
+    }
+
+    /// The server's container engine, reached over SSH.
+    pub fn containers(&self, hub: &Hub) -> Containers {
+        Containers::new(Target::Remote(self.ssh(hub)), self.runtime_kind())
+    }
+
+    /// The engine behind a `server_id`: that server's, or the local Podman for `None`.
+    pub async fn containers_for(server_id: Option<u64>, hub: &Hub) -> laravel::Result<Containers> {
+        Ok(match server_id {
+            None => Containers::local(),
+            Some(id) => Self::find_or_fail(id).await?.containers(hub),
+        })
     }
 
     pub fn ssh_port(&self) -> u16 {

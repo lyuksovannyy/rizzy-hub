@@ -79,7 +79,7 @@ export default function ContainersIndex({ server, servers, containers, error }: 
             <PageHeader
                 icon="containers"
                 title="Containers"
-                description="Everything Podman runs on a machine, including containers the hub didn't start."
+                description="Everything Podman or Docker runs on a machine, including containers the hub didn't start."
             />
             <nav aria-label="Machine" className="flex flex-wrap items-center gap-2">
                 {targets.map((target) => (

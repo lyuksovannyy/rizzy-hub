@@ -1,0 +1,165 @@
+//! The two container engines a server may run. Their command lines agree on most things; the
+//! places where they don't are spelled out here, so everything else can build one set of steps.
+
+use serde::{Deserialize, Serialize};
+
+use crate::compose::Step;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    /// Rootless, for the server's SSH user. The hub's own machine always runs this one.
+    #[default]
+    Podman,
+    /// Whatever `docker` reaches for the server's SSH user: the system daemon or a rootless one.
+    Docker,
+}
+
+impl Runtime {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "podman" => Some(Self::Podman),
+            "docker" => Some(Self::Docker),
+            _ => None,
+        }
+    }
+
+    pub fn program(self) -> &'static str {
+        match self {
+            Self::Podman => "podman",
+            Self::Docker => "docker",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Podman => "Podman",
+            Self::Docker => "Docker",
+        }
+    }
+
+    /// Creates a network unless it is there already. Docker can't be told to skip an existing
+    /// one, so there the step is allowed to fail.
+    pub(crate) fn create_network(self, name: &str, label: Option<&str>) -> Step {
+        let mut args = vec!["network".to_owned(), "create".to_owned()];
+        if self == Self::Podman {
+            args.push("--ignore".into());
+        }
+        if let Some(label) = label {
+            args.extend(["--label".into(), label.to_owned()]);
+        }
+        args.push(name.to_owned());
+
+        let step = Step::new(format!("Network {name}"), args);
+        match self {
+            Self::Podman => step,
+            Self::Docker => step.tolerant(),
+        }
+    }
+
+    /// Creates a volume unless it is there already, which Docker does without being asked.
+    pub(crate) fn create_volume(self, name: &str, label: &str) -> Step {
+        let mut args = vec!["volume".to_owned(), "create".to_owned()];
+        if self == Self::Podman {
+            args.push("--ignore".into());
+        }
+        args.extend(["--label".into(), label.to_owned(), name.to_owned()]);
+
+        Step::new(format!("Volume {name}"), args)
+    }
+
+    /// The start of a `run` for a long-lived container. Docker has no `--replace`, so a
+    /// container of the same name has to be removed first.
+    pub(crate) fn run_detached(self) -> Vec<String> {
+        let flags: &[&str] = match self {
+            Self::Podman => &["run", "--detach", "--replace"],
+            Self::Docker => &["run", "--detach"],
+        };
+
+        flags.iter().map(|flag| (*flag).to_owned()).collect()
+    }
+
+    /// Joins every network under one alias. Docker takes `--network-alias` for a single
+    /// network only, so there each network carries its own; several `--network` on one `run`
+    /// is why the preflight asks for Docker 25.
+    pub(crate) fn networks(self, networks: &[&str], alias: &str) -> Vec<String> {
+        match self {
+            Self::Podman => networks
+                .iter()
+                .flat_map(|network| ["--network".to_owned(), (*network).to_owned()])
+                .chain(["--network-alias".to_owned(), alias.to_owned()])
+                .collect(),
+            Self::Docker => networks
+                .iter()
+                .flat_map(|network| ["--network".to_owned(), format!("name={network},alias={alias}")])
+                .collect(),
+        }
+    }
+
+    /// The `--entrypoint` flag, and what of the entrypoint has to go in front of the command
+    /// instead: Docker's flag takes the program alone, Podman's a whole JSON list.
+    pub(crate) fn entrypoint(self, entrypoint: &[String]) -> (Vec<String>, Vec<String>) {
+        match self {
+            Self::Podman => (
+                vec![
+                    "--entrypoint".into(),
+                    serde_json::to_string(entrypoint).unwrap_or_default(),
+                ],
+                Vec::new(),
+            ),
+            Self::Docker => (
+                vec!["--entrypoint".into(), entrypoint.first().cloned().unwrap_or_default()],
+                entrypoint.iter().skip(1).cloned().collect(),
+            ),
+        }
+    }
+
+    /// Podman has no daemon, so after a reboot only podman-restart.service starts containers,
+    /// and it starts only `always` ones. `unless-stopped` would leave the service down; a Stop
+    /// from the hub sets the policy to `no` instead. Docker's daemon honours both.
+    pub(crate) fn restart_policy(self, restart: &str) -> &str {
+        match (self, restart) {
+            (Self::Podman, "unless-stopped") => "always",
+            (_, other) => other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_gets_an_alias_per_network_and_a_bare_entrypoint() {
+        assert_eq!(
+            Runtime::Docker.networks(&["blog", "project"], "web"),
+            [
+                "--network",
+                "name=blog,alias=web",
+                "--network",
+                "name=project,alias=web"
+            ]
+        );
+        assert_eq!(
+            Runtime::Podman.networks(&["blog"], "web"),
+            ["--network", "blog", "--network-alias", "web"]
+        );
+
+        let entrypoint = ["sh".to_owned(), "-c".to_owned()];
+        assert_eq!(
+            Runtime::Docker.entrypoint(&entrypoint),
+            (vec!["--entrypoint".to_owned(), "sh".to_owned()], vec!["-c".to_owned()])
+        );
+        assert_eq!(Runtime::Podman.entrypoint(&entrypoint).0[1], r#"["sh","-c"]"#);
+    }
+
+    #[test]
+    fn only_docker_has_to_tolerate_a_network_that_exists() {
+        assert!(Runtime::Docker.create_network("blog", None).may_fail);
+        assert!(!Runtime::Podman.create_network("blog", None).may_fail);
+        assert_eq!(
+            Runtime::Docker.create_volume("data", "a=b").args,
+            ["volume", "create", "--label", "a=b", "data"]
+        );
+    }
+}

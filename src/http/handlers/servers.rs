@@ -2,6 +2,7 @@ use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, Database, DatabaseBackup, Proxy, Server, Service, ServiceDomain};
@@ -18,6 +19,9 @@ pub struct ServerForm {
     pub port: Option<i64>,
     #[validate(required, max_length(32), regex("^[a-z_][a-z0-9_-]*$"))]
     pub username: String,
+    /// `podman` when left out.
+    #[validate(one_of("podman", "docker"))]
+    pub runtime: Option<String>,
 }
 
 pub async fn index() -> laravel::Result<Page> {
@@ -42,6 +46,7 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<ServerForm>) -> laravel
         port: form.port.unwrap_or(22),
         username: &form.username,
         public_key: "",
+        runtime: form.runtime.as_deref().unwrap_or("podman"),
     })
     .await?;
 
@@ -99,6 +104,15 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let port = form.port.unwrap_or(22);
     let moved = server.host != form.host || server.port != port;
+    let runtime = form.runtime.as_deref().unwrap_or(&server.runtime).to_owned();
+    let switched = runtime != server.runtime;
+
+    if switched && server.local {
+        invalid!(runtime => "The hub's own machine runs Podman; the installer set it up that way.");
+    }
+    if switched && (in_use(&server).await? || Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await?) {
+        invalid!(runtime => "Remove the services, databases and proxy on this server first. What one runtime started, the other can't see.");
+    }
 
     if moved {
         hub_ops::forget_host(&Server::known_hosts(&hub), &server.host, server.ssh_port())
@@ -111,9 +125,18 @@ pub async fn update(
         host: &form.host,
         port,
         username: &form.username,
+        runtime: &runtime,
     })
     .await?;
 
+    if switched {
+        update!(server {
+            status: "new",
+            preflight: None::<String>,
+        })
+        .await?;
+        inertia::flash("toast", "Runtime changed. Check the server again.")?;
+    }
     if moved {
         update!(server { status: "new" }).await?;
         inertia::flash(
@@ -126,14 +149,7 @@ pub async fn update(
 }
 
 pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redirect> {
-    let in_use = Service::query()
-        .filter(Service::server_id.eq(server.id))
-        .exists()
-        .await?
-        || Database::query()
-            .filter(Database::server_id.eq(server.id))
-            .exists()
-            .await?;
+    let in_use = in_use(&server).await?;
     if in_use {
         inertia::flash(
             "error",
@@ -186,6 +202,17 @@ async fn local_services_have_domains() -> laravel::Result<bool> {
     Ok(!local.is_empty()
         && ServiceDomain::query()
             .filter(ServiceDomain::service_id.is_in(local))
+            .exists()
+            .await?)
+}
+
+async fn in_use(server: &Server) -> laravel::Result<bool> {
+    Ok(Service::query()
+        .filter(Service::server_id.eq(server.id))
+        .exists()
+        .await?
+        || Database::query()
+            .filter(Database::server_id.eq(server.id))
             .exists()
             .await?)
 }

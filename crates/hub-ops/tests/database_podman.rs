@@ -4,9 +4,11 @@
 use std::time::Duration;
 
 use hub_ops::database::generate_secret;
-use hub_ops::{Engine, ManagedDatabase, Podman, Step};
+use hub_ops::{Containers, Engine, ManagedDatabase, Step};
 
-async fn run(podman: &Podman, steps: &[Step]) {
+mod common;
+
+async fn run(podman: &Containers, steps: &[Step]) {
     for step in steps {
         if let Err(error) = podman.step(step).await
             && !step.may_fail
@@ -25,7 +27,7 @@ fn shell(container: &str, script: &str) -> Step {
     }
 }
 
-async fn wait_for(podman: &Podman, container: &str, script: &str) {
+async fn wait_for(podman: &Containers, container: &str, script: &str) {
     let mut last = String::new();
     for _ in 0..90 {
         match podman.step(&shell(container, script)).await {
@@ -38,7 +40,7 @@ async fn wait_for(podman: &Podman, container: &str, script: &str) {
 }
 
 async fn round_trip(engine: Engine, seed: &str) -> Vec<u8> {
-    let podman = Podman::local();
+    let podman = common::engine();
     let database = ManagedDatabase {
         container: format!("rizzy-test-{}", engine.key()),
         engine,
@@ -49,12 +51,13 @@ async fn round_trip(engine: Engine, seed: &str) -> Vec<u8> {
         username: "app".into(),
         password: generate_secret(),
         root_password: generate_secret(),
+        runtime: podman.runtime(),
     };
 
     run(&podman, &database.deploy_steps().unwrap()).await;
     wait_for(&podman, &database.container, seed).await;
 
-    let path = std::env::temp_dir().join(format!("rizzy-dump.{}", engine.dump_extension()));
+    let path = std::env::temp_dir().join(format!("rizzy-dump-{}.{}", engine.key(), engine.dump_extension()));
     let size = podman.dump(&database.container, engine, &path).await.unwrap();
     let dump = std::fs::read(&path).unwrap();
 
@@ -162,7 +165,7 @@ fn probes(engine: Engine) -> (Probe, Probe) {
 /// Dumps, writes more, then restores the dump the way the hub does: an empty volume, the engine
 /// initialising it again, the dump loaded. What was written after the dump must be gone.
 async fn restore_round_trip(engine: Engine) {
-    let podman = Podman::local();
+    let podman = common::engine();
     let (create, exists) = probes(engine);
     let database = ManagedDatabase {
         container: format!("rizzy-restore-{}", engine.key()),
@@ -174,12 +177,13 @@ async fn restore_round_trip(engine: Engine) {
         username: "app".into(),
         password: generate_secret(),
         root_password: generate_secret(),
+        runtime: podman.runtime(),
     };
     run(&podman, &database.remove_steps(true)).await;
     run(&podman, &database.deploy_steps().unwrap()).await;
     wait_for(&podman, &database.container, &create("before_dump")).await;
 
-    let path = std::env::temp_dir().join(format!("rizzy-restore.{}", engine.dump_extension()));
+    let path = std::env::temp_dir().join(format!("rizzy-restore-{}.{}", engine.key(), engine.dump_extension()));
     podman.dump(&database.container, engine, &path).await.unwrap();
     podman
         .step(&shell(&database.container, &create("after_dump")))
@@ -236,14 +240,13 @@ async fn mongodb_restores_a_dump_into_a_fresh_container() {
 #[tokio::test]
 #[ignore = "needs podman and network access"]
 async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
-    let podman = Podman::local();
+    let podman = common::engine();
     let name = "rizzy-test-hub-mariadb";
     let start = |password: &str| Step {
         title: "start".into(),
         args: [
             "run",
             "--detach",
-            "--replace",
             "--name",
             name,
             "--env",
@@ -268,6 +271,7 @@ async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
         )
     };
 
+    let _ = podman.act(name, hub_ops::Action::Remove).await;
     podman.step(&start("old-password-123")).await.unwrap();
     wait_for(&podman, name, r#"mariadb -urizzy -p"$MARIADB_PASSWORD" rizzy -e "create table servers (id int); insert into servers values (7)""#).await;
     let path = std::env::temp_dir().join("rizzy-hub-db.sql");

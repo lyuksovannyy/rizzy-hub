@@ -1,4 +1,4 @@
-use hub_ops::{Podman, Service, host};
+use hub_ops::{Containers, Service, host};
 use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
@@ -38,7 +38,7 @@ pub async fn show(
         .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": s.host, "status": s.status, "checkedAt": s.checked_at }))
         .collect();
 
-    let (services, services_error) = match Podman::local().containers().await {
+    let (services, services_error) = match Containers::local().containers().await {
         Ok(containers) => (
             containers.iter().filter_map(|c| c.service()).collect::<Vec<Service>>(),
             None,

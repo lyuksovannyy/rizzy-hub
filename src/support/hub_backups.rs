@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hub_ops::Podman;
+use hub_ops::Containers;
 use hub_ops::bundle::{self, Entry};
 use hub_ops::database::{HUB_MARIADB_DUMP, HUB_MARIADB_LOAD};
 use laravel::db::{self, Driver};
@@ -218,7 +218,7 @@ async fn dump_database(hub: &Hub, stage: &Path, log: &mut String) -> Result<Stri
         }
         Driver::MariaDb | Driver::MySql => {
             let file = "database.sql";
-            Podman::local()
+            Containers::local()
                 .dump_with(&hub.db_container, HUB_MARIADB_DUMP, &stage.join(file))
                 .await
                 .map_err(|e| format!("{e} (is HUB_DB_CONTAINER={} right?)", hub.db_container))?;
@@ -406,7 +406,7 @@ pub async fn restore_database(manifest: &Manifest, opened: &Path, hub: &Hub) -> 
             std::fs::copy(opened.join("database.sqlite"), &staged).map_err(|e| e.to_string())?;
             std::fs::rename(&staged, &target).map_err(|e| e.to_string())
         }
-        "mariadb" => Podman::local()
+        "mariadb" => Containers::local()
             .load(&hub.db_container, HUB_MARIADB_LOAD, &opened.join("database.sql"))
             .await
             .map(drop)

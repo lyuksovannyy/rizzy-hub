@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::models::{Server, User};
-use laravel::model::create;
+use app::models::{Project, Server, Service, User};
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -263,6 +263,85 @@ async fn the_containers_page_lists_the_hub_machine_once(app: Application) -> lar
         .component("Containers/Index")
         .has_count("servers", 1)
         .equals("servers.0.id", nas.uuid.to_string());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_server_runs_podman_unless_docker_is_picked(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+    assert_eq!(nas.runtime, "podman");
+
+    app.post("/servers")
+        .with_cookies_from(&session)
+        .form([
+            ("name", "ct"),
+            ("host", "192.168.1.30"),
+            ("username", "rizzy"),
+            ("runtime", "docker"),
+        ])
+        .await
+        .assert_redirect();
+    let ct = Server::query().filter(Server::name.eq("ct")).first_or_fail().await?;
+    assert_eq!(ct.runtime_kind(), hub_ops::Runtime::Docker);
+
+    app.post("/servers")
+        .with_cookies_from(&session)
+        .form([
+            ("name", "x"),
+            ("host", "192.168.1.31"),
+            ("username", "rizzy"),
+            ("runtime", "lxc"),
+        ])
+        .await
+        .assert_invalid(&["runtime"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_runtime_changes_only_on_an_empty_remote_server(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut nas = add(&app, &session, "nas", "192.168.1.20").await?;
+    update!(nas {
+        status: "ready",
+        preflight: "{}"
+    })
+    .await?;
+    let switch = |server: &Server, runtime: &'static str| {
+        app.put(format!("/servers/{}", server.uuid))
+            .with_cookies_from(&session)
+            .form([
+                ("name", server.name.as_str()),
+                ("host", server.host.as_str()),
+                ("username", server.username.as_str()),
+                ("runtime", runtime),
+            ])
+    };
+
+    switch(&nas, "docker").await.assert_redirect();
+    let nas = Server::find_or_fail(nas.id).await?;
+    assert_eq!((nas.runtime.as_str(), nas.status.as_str()), ("docker", "new"));
+    assert!(nas.preflight.is_none());
+
+    let project = create!(Project { name: "Blog" }).await?;
+    create!(Service {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "web",
+        app_name: "blog-web",
+        compose: "services: {web: {image: nginx}}",
+    })
+    .await?;
+    switch(&nas, "podman").await.assert_invalid(&["runtime"]);
+
+    app.post("/servers/local")
+        .with_cookies_from(&session)
+        .form([("username", "egor")])
+        .await;
+    let local = Server::this_machine().await?.unwrap();
+    switch(&local, "docker").await.assert_invalid(&["runtime"]);
 
     Ok(())
 }

@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use hub_ops::compose::{remove_steps, stop_steps};
-use hub_ops::{Podman, Stack, Step};
+use hub_ops::{Containers, Stack, Step};
+
+mod common;
 
 const COMPOSE: &str = r#"
 services:
@@ -22,7 +24,7 @@ volumes:
   data:
 "#;
 
-async fn run(podman: &Podman, steps: &[Step]) {
+async fn run(podman: &Containers, steps: &[Step]) {
     for step in steps {
         if let Err(error) = podman.step(step).await
             && !step.may_fail
@@ -32,7 +34,7 @@ async fn run(podman: &Podman, steps: &[Step]) {
     }
 }
 
-async fn names(podman: &Podman, stack: &str) -> Vec<String> {
+async fn names(podman: &Containers, stack: &str) -> Vec<String> {
     let mut names: Vec<_> = podman
         .stack_containers(stack)
         .await
@@ -47,9 +49,10 @@ async fn names(podman: &Podman, stack: &str) -> Vec<String> {
 #[tokio::test]
 #[ignore]
 async fn a_stack_deploys_redeploys_stops_and_goes_away() {
-    let podman = Podman::local();
+    let podman = common::engine();
     let env = BTreeMap::from([("GREETING".to_owned(), "hi there".to_owned())]);
-    let stack = Stack::parse("rizzy-it-stack", COMPOSE, &env).unwrap();
+    let mut stack = Stack::parse("rizzy-it-stack", COMPOSE, &env).unwrap();
+    stack.runtime = podman.runtime();
 
     run(&podman, &stack.deploy_steps(&[])).await;
     assert_eq!(
@@ -65,12 +68,13 @@ async fn a_stack_deploys_redeploys_stops_and_goes_away() {
     );
 
     let existing = names(&podman, &stack.name).await;
-    let smaller = Stack::parse(
+    let mut smaller = Stack::parse(
         "rizzy-it-stack",
         "services: {db: {image: docker.io/library/alpine:3, command: sleep 600}}",
         &env,
     )
     .unwrap();
+    smaller.runtime = podman.runtime();
     run(&podman, &smaller.deploy_steps(&existing)).await;
     assert_eq!(
         names(&podman, &stack.name).await,

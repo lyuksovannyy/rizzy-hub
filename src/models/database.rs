@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use hub_ops::{Engine, ManagedDatabase, Podman, Target};
+use hub_ops::{Containers, Engine, ManagedDatabase};
 use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, model};
 use laravel::str::Uuid;
@@ -138,7 +138,7 @@ impl Database {
         .collect()
     }
 
-    /// What Podman needs to run a managed database. `None` for one found in a Compose file.
+    /// What the server needs to run a managed database. `None` for one found in a Compose file.
     pub fn managed(&self, server: Option<&Server>) -> Option<ManagedDatabase> {
         if !self.is_managed() {
             return None;
@@ -161,23 +161,21 @@ impl Database {
             username: self.username.clone().unwrap_or_default(),
             password: self.password.as_deref().cloned().unwrap_or_default(),
             root_password: self.root_password.as_deref().cloned().unwrap_or_default(),
+            runtime: server.map(Server::runtime_kind).unwrap_or_default(),
         })
     }
 
-    pub async fn podman(&self, hub: &Hub) -> laravel::Result<Podman> {
-        Ok(match self.server_id {
-            None => Podman::local(),
-            Some(id) => Podman::new(Target::Remote(Server::find_or_fail(id).await?.ssh(hub))),
-        })
+    pub async fn containers(&self, hub: &Hub) -> laravel::Result<Containers> {
+        Server::containers_for(self.server_id, hub).await
     }
 
     /// Writes a consistent dump to `path` (on the hub's machine) and returns its size in
     /// bytes. This is the call backups make; the file name should end in
     /// `.{kind().dump_extension()}`.
     pub async fn dump(&self, hub: &Hub, path: &Path) -> laravel::Result<u64> {
-        let podman = self.podman(hub).await?;
+        let containers = self.containers(hub).await?;
 
-        podman
+        containers
             .dump(&self.container, self.kind(), path)
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))

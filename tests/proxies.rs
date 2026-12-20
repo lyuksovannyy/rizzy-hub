@@ -269,6 +269,23 @@ async fn an_unreachable_server_gets_no_proxy(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
+async fn a_docker_server_gets_no_proxy_yet(app: Application) -> laravel::Result<()> {
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    let mut ct = server("ct", "10.213.7.4", None).await?;
+    update!(ct { runtime: "docker" }).await?;
+
+    let refusal = proxies::install(&hub, &ct, None).await?.unwrap_err();
+
+    assert_eq!(
+        refusal,
+        "The proxy needs Podman for now, and ct runs Docker. Pick a server that runs Podman."
+    );
+    app.assert_database_count("proxies", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn services_on_the_hub_machine_route_to_its_wireguard_address(_app: Application) -> laravel::Result<()> {
     let Setup { service, .. } = setup(None).await?;
     assert_eq!(proxies::upstream(&service).await?, None);

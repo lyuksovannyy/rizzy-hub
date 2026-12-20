@@ -182,7 +182,7 @@ async fn execute(database: &Database, action: Action, hub: &Hub, log: &mut Strin
     let managed = database
         .managed(server.as_ref())
         .ok_or("only databases the hub started can be deployed or removed here")?;
-    let podman = database.podman(hub).await.map_err(|e| e.to_string())?;
+    let containers = database.containers(hub).await.map_err(|e| e.to_string())?;
 
     let steps: Vec<Step> = match action {
         Action::Deploy => managed.deploy_steps().map_err(|e| e.to_string())?,
@@ -190,7 +190,7 @@ async fn execute(database: &Database, action: Action, hub: &Hub, log: &mut Strin
         Action::Restore { backup_id } => return restore(database, &managed, backup_id, hub, log).await,
     };
 
-    run_steps(&podman, steps, log).await
+    run_steps(&containers, steps, log).await
 }
 
 /// Downloads first, so a dead destination leaves the database as it was, then rebuilds it
@@ -212,19 +212,19 @@ async fn restore(
     let outcome = async {
         backups::fetch(&[(backup.key.clone(), dump.clone())], log).await?;
 
-        let podman = database.podman(hub).await.map_err(|e| e.to_string())?;
+        let containers = database.containers(hub).await.map_err(|e| e.to_string())?;
         let mut steps = managed.remove_steps(true);
         steps.extend(managed.deploy_steps().map_err(|e| e.to_string())?);
-        run_steps(&podman, steps, log).await?;
+        run_steps(&containers, steps, log).await?;
 
         log.push_str(&format!("▸ Wait for {} to initialise\n", database.kind().label()));
-        podman
+        containers
             .wait_ready(&managed.container, database.kind(), START_TIMEOUT)
             .await
             .map_err(|e| e.to_string())?;
 
         log.push_str("▸ Load the dump\n");
-        let complaints = podman
+        let complaints = containers
             .load(&managed.container, database.kind().load_script(), &dump)
             .await
             .map_err(|e| e.to_string())?;
@@ -242,10 +242,10 @@ async fn restore(
     outcome
 }
 
-async fn run_steps(podman: &hub_ops::Podman, steps: Vec<Step>, log: &mut String) -> Result<(), String> {
+async fn run_steps(containers: &hub_ops::Containers, steps: Vec<Step>, log: &mut String) -> Result<(), String> {
     for step in steps {
         log.push_str(&format!("▸ {}\n", step.title));
-        match podman.step(&step).await {
+        match containers.step(&step).await {
             Ok(_) => {}
             Err(error) if step.may_fail => log.push_str(&format!("  (skipped: {error})\n")),
             Err(error) => return Err(error.to_string()),

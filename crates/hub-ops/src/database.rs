@@ -9,7 +9,7 @@ use std::net::Ipv4Addr;
 use serde::Serialize;
 
 use crate::compose::{PULL_TIMEOUT, Step};
-use crate::{OpsError, Result, hex, is_valid_name};
+use crate::{OpsError, Result, Runtime, hex, is_valid_name};
 
 pub const DATABASE_LABEL: &str = "rizzy.database";
 
@@ -250,6 +250,8 @@ pub struct ManagedDatabase {
     pub username: String,
     pub password: String,
     pub root_password: String,
+    /// The engine on the machine the database runs on.
+    pub runtime: Runtime,
 }
 
 impl ManagedDatabase {
@@ -267,18 +269,26 @@ impl ManagedDatabase {
         let mut pull = Step::new(format!("Pull {image}"), vec!["pull".into(), image.clone()]);
         pull.timeout = PULL_TIMEOUT;
 
-        Ok(vec![
-            Step::new(
-                format!("Network {}", self.network),
-                strings(&["network", "create", "--ignore", &self.network]),
-            ),
-            Step::new(
-                format!("Volume {}", self.volume()),
-                strings(&["volume", "create", "--ignore", "--label", &label, &self.volume()]),
-            ),
+        let mut steps = vec![
+            self.runtime.create_network(&self.network, None),
+            self.runtime.create_volume(&self.volume(), &label),
             pull,
-            Step::new(format!("Start {}", self.container), self.run_args(&label, &image)),
-        ])
+        ];
+        if self.runtime == Runtime::Docker {
+            steps.push(
+                Step::new(
+                    format!("Replace {}", self.container),
+                    strings(&["rm", "--force", "--volumes", &self.container]),
+                )
+                .tolerant(),
+            );
+        }
+        steps.push(Step::new(
+            format!("Start {}", self.container),
+            self.run_args(&label, &image),
+        ));
+
+        Ok(steps)
     }
 
     /// Removes the container, and the data with it only when `volume` is set.
@@ -300,15 +310,8 @@ impl ManagedDatabase {
     }
 
     fn run_args(&self, label: &str, image: &str) -> Vec<String> {
-        let mut run = strings(&[
-            "run",
-            "--detach",
-            "--replace",
-            "--restart",
-            "always",
-            "--name",
-            &self.container,
-        ]);
+        let mut run = self.runtime.run_detached();
+        run.extend(strings(&["--restart", "always", "--name", &self.container]));
         run.extend(["--network".into(), self.network.clone()]);
         run.extend(["--label".into(), label.to_owned()]);
         for (key, value) in self.env() {
@@ -426,6 +429,7 @@ mod tests {
             username: "app".into(),
             password: generate_secret(),
             root_password: generate_secret(),
+            runtime: Runtime::Podman,
         }
     }
 

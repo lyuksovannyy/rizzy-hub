@@ -27,9 +27,9 @@ pub async fn store(
     Params((server, name)): Params<(String, String)>,
     Valid(form): Valid<ContainerAction>,
 ) -> laravel::Result<Redirect> {
-    let (podman, _) = targets::podman(&server, &hub).await?;
+    let (containers, _) = targets::containers(&server, &hub).await?;
 
-    match podman.act(&name, parse(&form.action)).await {
+    match containers.act(&name, parse(&form.action)).await {
         Ok(()) => inertia::flash("toast", format!("{name}: {} done.", form.action))?,
         Err(error) => inertia::flash("error", error.to_string())?,
     }

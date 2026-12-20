@@ -10,7 +10,7 @@
 use std::net::SocketAddrV4;
 use std::time::Duration;
 
-use hub_ops::Podman;
+use hub_ops::Containers;
 use laravel::model::update;
 use laravel::str::random;
 
@@ -448,12 +448,12 @@ pub async fn outpost_address(authentik: &Service) -> laravel::Result<Option<Sock
 /// Runs a Python script in Authentik's server container, retrying while Authentik is still
 /// starting.
 async fn run_in_authentik(hub: &Hub, authentik: &Service, script: &str) -> Result<(), String> {
-    let podman = deploys::podman(authentik, hub).await.map_err(|e| e.to_string())?;
+    let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
     let container = authentik.stack().map_err(|e| e.to_string())?.container_name("server");
 
-    let (podman, container) = (&podman, container.as_str());
+    let (containers, container) = (&containers, container.as_str());
     retry(|| async move {
-        podman
+        containers
             .exec_in(container, &["ak", "shell", "-c", script])
             .await
             .map(drop)
@@ -465,14 +465,14 @@ async fn run_in_authentik(hub: &Hub, authentik: &Service, script: &str) -> Resul
 /// Adds, updates (`Some`) or deletes (`None`) Forgejo's Authentik login source. Authentik's
 /// admins become Forgejo admins.
 async fn forgejo_source(hub: &Hub, forgejo: &Service, credentials: Option<(&str, &str, &str)>) -> Result<(), String> {
-    let podman = deploys::podman(forgejo, hub).await.map_err(|e| e.to_string())?;
+    let containers = deploys::containers(forgejo, hub).await.map_err(|e| e.to_string())?;
     let container = forgejo.stack().map_err(|e| e.to_string())?.container_name("forgejo");
     let cli = |args: Vec<String>| {
-        let podman: &Podman = &podman;
+        let containers: &Containers = &containers;
         let container = container.clone();
         async move {
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            podman
+            containers
                 .exec_in_as(&container, Some("git"), &refs)
                 .await
                 .map_err(|e| e.to_string())

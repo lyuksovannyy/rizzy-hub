@@ -26,7 +26,7 @@ else
 fi
 
 if [ "$USER_ID" = "0" ]; then
-    say user warn "connected as root; use a dedicated non-root user for rootless Podman"
+    say user warn "connected as root; use a dedicated non-root user"
 else
     say user ok "$USER_NAME (uid $USER_ID)"
 fi
@@ -65,6 +65,31 @@ elif systemctl --user is-enabled podman-restart.service >/dev/null 2>&1; then
     say restart ok "deployed services start after a reboot"
 else
     say restart warn "podman-restart.service is off; deployed services stay down after a reboot"
+fi
+
+# The hub keeps only the checks of the runtime the server is set to.
+if ! command -v docker >/dev/null 2>&1; then
+    say docker fail "Docker is not installed"
+elif ! docker_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null); then
+    say docker ok "$(docker --version 2>/dev/null)"
+    say access fail "$USER_NAME can't reach the Docker daemon"
+else
+    if [ "${docker_version%%.*}" -ge 25 ] 2>/dev/null; then
+        say docker ok "Docker $docker_version"
+    else
+        say docker fail "Docker $docker_version is too old; 25 or newer is needed"
+    fi
+    say access ok "$USER_NAME can run docker"
+    if ! command -v systemctl >/dev/null 2>&1; then
+        say boot warn "no systemd; check that Docker starts after a reboot"
+    elif systemctl is-enabled docker.service >/dev/null 2>&1; then
+        say boot ok "Docker and its containers start after a reboot"
+    elif systemctl --user is-enabled docker.service >/dev/null 2>&1 \
+        && [ "$(loginctl show-user "$USER_NAME" --property=Linger --value 2>/dev/null)" = "yes" ]; then
+        say boot ok "rootless Docker and its containers start after a reboot"
+    else
+        say boot warn "Docker isn't enabled on boot; deployed services stay down after a reboot"
+    fi
 fi
 
 if command -v tmux >/dev/null 2>&1; then

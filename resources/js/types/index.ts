@@ -78,6 +78,7 @@ export interface Server {
     wg_gateway: boolean;
     wg_endpoint: string | null;
     local: boolean;
+    runtime: 'podman' | 'docker';
 }
 
 export interface Project {
