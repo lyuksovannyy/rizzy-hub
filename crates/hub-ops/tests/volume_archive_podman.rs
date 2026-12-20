@@ -16,6 +16,7 @@ fn step(args: &[&str]) -> Step {
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         timeout: Duration::from_secs(300),
         may_fail: false,
+        wait: None,
     }
 }
 

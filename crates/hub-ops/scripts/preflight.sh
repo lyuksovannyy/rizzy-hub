@@ -77,6 +77,18 @@ else
     say restart warn "podman-restart.service is off; deployed services stay down after a reboot"
 fi
 
+# Rootless Podman runs container health checks from timers in the user's systemd session.
+session=""
+if [ -S "/run/user/$USER_ID/bus" ] && command -v systemctl >/dev/null 2>&1; then
+    session=$(XDG_RUNTIME_DIR="/run/user/$USER_ID" systemctl --user is-system-running 2>/dev/null)
+fi
+case "$session" in
+    running|degraded|starting|initializing|maintenance)
+        say health ok "the user's systemd session runs container health checks" ;;
+    *)
+        say health warn "no systemd session for $USER_NAME; container health checks never run, so deploys that have one time out" ;;
+esac
+
 # The hub keeps only the checks of the runtime the server is set to.
 if ! command -v docker >/dev/null 2>&1; then
     say docker fail "Docker is not installed"

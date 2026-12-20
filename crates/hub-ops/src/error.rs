@@ -12,6 +12,8 @@ pub enum OpsError {
     TimedOut { program: String },
     #[error("unexpected output from `{program}`: {message}")]
     Parse { program: String, message: String },
+    #[error("{service} {reason}")]
+    Unhealthy { service: String, reason: String },
     #[error("invalid {what}: {value}")]
     Invalid { what: &'static str, value: String },
     #[error(transparent)]
