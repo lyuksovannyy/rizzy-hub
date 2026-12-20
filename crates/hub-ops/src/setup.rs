@@ -103,7 +103,7 @@ pub async fn preflight(ssh: &SshTarget, runtime: Runtime) -> Result<Preflight> {
 /// The script reports on both runtimes; a server answers only for the one it is set to.
 fn concerns(key: &str, runtime: Runtime) -> bool {
     match key {
-        "podman" | "subids" | "linger" | "socket" | "restart" | "quadlet" => runtime == Runtime::Podman,
+        "podman" | "subids" | "linger" | "socket" | "restart" | "quadlet" | "health" => runtime == Runtime::Podman,
         "docker" | "access" | "boot" => runtime == Runtime::Docker,
         _ => true,
     }
@@ -140,6 +140,13 @@ fn hint(key: &str, os_id: Option<&str>, user: &str, detail: &str) -> Option<Stri
         "user" => "Create a non-root user for containers and connect as that user.".into(),
         "linger" => "Click Set up, or run once: sudo loginctl enable-linger ".to_owned() + user,
         "socket" | "restart" | "quadlet" => "Click Set up.".into(),
+        "health" => format!(
+            "Run once on the server: sudo loginctl enable-linger {user}{}, then log in again.",
+            match os_id {
+                Some("debian" | "ubuntu" | "raspbian") => ", and sudo apt-get install -y dbus-user-session",
+                _ => ", and install your distribution's dbus-user-session (the user D-Bus)",
+            }
+        ),
         "wireguard" => "Click Connect WireGuard.".into(),
         "tmux" => format!("Run once on the server: {}", tmux_install(os_id)),
         _ => return None,
@@ -228,6 +235,28 @@ check\tlinger\twarn\tlinger is off\ncheck\tquadlet\tok\t/home/podman/.config/con
                 .contains("sudo usermod -aG docker podman")
         );
         assert_eq!(Preflight::parse(&output, Runtime::Podman).checks.len(), 4);
+    }
+
+    #[test]
+    fn a_missing_user_session_warns_podman_servers_only() {
+        let output = format!("{OUTPUT}check\thealth\twarn\tno systemd session for podman\n");
+        let podman = Preflight::parse(&output, Runtime::Podman);
+        let check = podman.checks.iter().find(|c| c.key == "health").unwrap();
+
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert_eq!(
+            check.hint.as_deref(),
+            Some(
+                "Run once on the server: sudo loginctl enable-linger podman, and sudo apt-get install -y \
+                 dbus-user-session, then log in again."
+            )
+        );
+        assert!(
+            !Preflight::parse(&output, Runtime::Docker)
+                .checks
+                .iter()
+                .any(|c| c.key == "health")
+        );
     }
 
     #[test]

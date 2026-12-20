@@ -16,6 +16,8 @@ const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// `t3 environment link` probes the peer and signs in to it, which can take a while.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const HEALTH_POLL: Duration = Duration::from_secs(1);
+/// Inspects of a waited-on container that may fail in a row before the wait gives up.
+const INSPECT_ATTEMPTS: u32 = 5;
 
 /// The container engine of one machine. Locally it runs the `podman` binary; remotely it runs
 /// the server's `podman` or `docker` over SSH.
@@ -352,32 +354,56 @@ impl Containers {
     async fn wait(&self, wait: &Wait) -> Result<String> {
         check_name(&wait.container)?;
         let started = tokio::time::Instant::now();
-        let failed = |reason: String| OpsError::Unhealthy {
-            service: wait.service.clone(),
-            reason,
-        };
+        let deadline = started + wait.limit;
+        let mut last: Option<State> = None;
+        let mut failures = 0;
 
         loop {
-            let inspected = self.run(&["inspect", "--type", "container", &wait.container]).await?;
-            let state = State::parse(&inspected).map_err(|message| OpsError::Parse {
-                program: format!("{} inspect", self.runtime.program()),
-                message,
-            })?;
-            let waited = started.elapsed().as_secs();
-
-            match wait.until.verdict(&state) {
-                Verdict::Done => return Ok(format!("{}: {} after {waited}s", wait.service, wait.until.done())),
-                Verdict::Failed(reason) => return Err(failed(reason)),
-                Verdict::Waiting if started.elapsed() >= wait.limit => {
-                    return Err(failed(format!(
-                        "was not {} within {waited}s{}",
-                        wait.until.done(),
-                        state.last_check()
-                    )));
-                }
-                Verdict::Waiting => tokio::time::sleep(HEALTH_POLL).await,
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return Err(wait.timed_out(last.as_ref(), self.runtime));
             }
+
+            // Bounded by the time left, so a slow call can't let a deploy through late.
+            match self.inspect_state(&wait.container, left.min(TIMEOUT)).await {
+                Ok(state) => {
+                    failures = 0;
+                    match wait.until.verdict(&state) {
+                        Verdict::Done => {
+                            let waited = started.elapsed().as_secs();
+                            return Ok(format!("{}: {} after {waited}s", wait.service, wait.until.done()));
+                        }
+                        Verdict::Failed(reason) => return Err(wait.failed(&reason)),
+                        Verdict::Waiting => last = Some(state),
+                    }
+                }
+                // A dropped SSH connection or a busy engine is no verdict on the container.
+                Err(error) => {
+                    failures += 1;
+                    if failures >= INSPECT_ATTEMPTS {
+                        return Err(wait.failed(&format!("could not be inspected {failures} times in a row: {error}")));
+                    }
+                }
+            }
+            tokio::time::sleep(HEALTH_POLL.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
         }
+    }
+
+    async fn inspect_state(&self, container: &str, timeout: Duration) -> Result<State> {
+        let output = self
+            .exec_for(&["inspect", "--type", "container", container], timeout)
+            .await?;
+        if !output.status.success() {
+            return Err(OpsError::Failed {
+                program: self.runtime.program().into(),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+
+        State::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|message| OpsError::Parse {
+            program: format!("{} inspect", self.runtime.program()),
+            message,
+        })
     }
 
     /// Waits until the engine's ready script succeeds in the container, or `timeout` passes.

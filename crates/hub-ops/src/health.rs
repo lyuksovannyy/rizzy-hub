@@ -16,6 +16,17 @@ const DEFAULT_RETRIES: u32 = 3;
 const SLACK: Duration = Duration::from_secs(30);
 /// The longest any one wait may take, whatever a check's own numbers add up to.
 pub(crate) const WAIT_CAP: Duration = Duration::from_secs(10 * 60);
+/// Longer than any check could sensibly be set to; beyond it a duration is a typo.
+const LONGEST_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+const KEYS: &[&str] = &[
+    "test",
+    "interval",
+    "timeout",
+    "retries",
+    "start_period",
+    "start_interval",
+    "disable",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -32,6 +43,7 @@ pub struct Healthcheck {
     pub timeout: Option<Duration>,
     pub retries: Option<u32>,
     pub start_period: Option<Duration>,
+    pub start_interval: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -46,10 +58,21 @@ pub enum HealthTest {
 impl Health {
     /// Parses a service's `healthcheck:`. `None` when it names no test: tuning only the
     /// image's own check is not supported.
-    pub(crate) fn parse(service: &str, value: &Value) -> Result<Option<Self>> {
+    pub(crate) fn parse(service: &str, value: &Value, warnings: &mut Vec<String>) -> Result<Option<Self>> {
         let map = value
             .as_mapping()
             .ok_or_else(|| invalid(service, "it is not a mapping"))?;
+        let unknown: Vec<String> = map
+            .keys()
+            .map(|key| scalar(key).unwrap_or_default())
+            .filter(|key| !KEYS.contains(&key.as_str()))
+            .collect();
+        if !unknown.is_empty() {
+            warnings.push(format!(
+                "{service}: ignored unknown healthcheck keys: {}",
+                unknown.join(", ")
+            ));
+        }
         if map.get("disable").and_then(Value::as_bool) == Some(true) {
             return Ok(Some(Self::Disabled));
         }
@@ -68,21 +91,32 @@ impl Health {
             }
             Some(_) => return Err(invalid(service, "test must be a command line or a list")),
         };
+        let words = match &test {
+            HealthTest::Exec(args) => args.as_slice(),
+            HealthTest::Shell(line) => std::slice::from_ref(line),
+        };
+        if words.iter().any(|word| word.contains('\0')) {
+            return Err(invalid(service, "test contains a NUL byte"));
+        }
 
-        let duration = |key: &str| {
-            map.get(key)
-                .and_then(scalar)
-                .map(|text| {
-                    parse_duration(&text).ok_or_else(|| invalid(service, &format!("{key}: `{text}` is not a duration")))
+        let duration = |key: &str| match map.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => {
+                let text =
+                    scalar(value).ok_or_else(|| invalid(service, &format!("{key} must be a duration such as 10s")))?;
+                parse_duration(&text).map(Some).ok_or_else(|| {
+                    invalid(
+                        service,
+                        &format!("{key}: `{text}` is not a duration of at most a day, such as 1m30s"),
+                    )
                 })
-                .transpose()
+            }
         };
         let retries = match map.get("retries") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(value) => Some(
-                value
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
+                scalar(value)
+                    .and_then(|n| n.parse::<u32>().ok())
                     .ok_or_else(|| invalid(service, "retries must be a whole number"))?,
             ),
         };
@@ -93,6 +127,7 @@ impl Health {
             timeout: duration("timeout")?,
             retries,
             start_period: duration("start_period")?,
+            start_interval: duration("start_interval")?,
         })))
     }
 
@@ -108,6 +143,7 @@ impl Health {
             ("--health-interval", check.interval),
             ("--health-timeout", check.timeout),
             ("--health-start-period", check.start_period),
+            ("--health-start-interval", check.start_interval),
         ];
         for (flag, value) in timings {
             if let Some(value) = value {
@@ -129,19 +165,11 @@ impl Healthcheck {
         let timeout = self.timeout.unwrap_or(DEFAULT_TIMEOUT);
         let tries = self.retries.unwrap_or(DEFAULT_RETRIES).saturating_add(1);
 
-        (self.start_period.unwrap_or_default() + (interval + timeout).saturating_mul(tries) + SLACK).min(WAIT_CAP)
-    }
-
-    /// The limit for a check the image brings, whose numbers the Compose file doesn't know.
-    pub(crate) fn image_default_limit() -> Duration {
-        Self {
-            test: HealthTest::Shell(String::new()),
-            interval: None,
-            timeout: None,
-            retries: None,
-            start_period: None,
-        }
-        .limit()
+        self.start_period
+            .unwrap_or_default()
+            .saturating_add(interval.saturating_add(timeout).saturating_mul(tries))
+            .saturating_add(SLACK)
+            .min(WAIT_CAP)
     }
 }
 
@@ -152,9 +180,49 @@ pub struct Wait {
     pub container: String,
     pub until: Until,
     pub limit: Duration,
+    /// The services this deploy has started by the time of the wait, which a failure leaves
+    /// running: nothing is rolled back.
+    pub left_running: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl Wait {
+    /// The error for a wait that can't succeed, saying what the deploy leaves behind.
+    pub(crate) fn failed(&self, reason: &str) -> OpsError {
+        OpsError::Unhealthy {
+            service: self.service.clone(),
+            reason: format!(
+                "{reason}. Nothing was rolled back: the containers this deploy started stay as they are ({})",
+                self.left_running.join(", ")
+            ),
+        }
+    }
+
+    /// Why a wait that ran out of time did: how long it was given and, when the engine never
+    /// ran a check, the likely reason.
+    pub(crate) fn timed_out(&self, state: Option<&State>, runtime: Runtime) -> OpsError {
+        let mut reason = format!("was not {} within {}s", self.until.done(), self.limit.as_secs());
+        if self.limit >= WAIT_CAP {
+            reason.push_str(", the hub's cap on any one wait");
+        }
+        match state {
+            Some(state) if self.until == Until::Healthy && !state.has_checked() => {
+                reason.push_str("; no health check ever ran");
+                if runtime == Runtime::Podman {
+                    reason.push_str(
+                        ". Rootless Podman runs checks from the user's systemd session, so it is missing \
+                         (linger off or no user D-Bus): click Check server on its page",
+                    );
+                }
+            }
+            Some(state) => reason.push_str(&state.last_check()),
+            None => {}
+        }
+
+        self.failed(&reason)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Until {
     Healthy,
     /// Exited with code 0, for `service_completed_successfully`.
@@ -178,17 +246,22 @@ impl Until {
 
     pub(crate) fn verdict(self, state: &State) -> Verdict {
         let stopped = || Verdict::Failed(format!("exited with code {}{}", state.exit_code, state.last_check()));
+        // Not yet started, or being started again by its restart policy.
+        let starting = matches!(
+            state.status.as_str(),
+            "created" | "configured" | "initialized" | "restarting"
+        );
         match self {
-            Self::Finished
-                if state.running || matches!(state.status.as_str(), "created" | "configured" | "initialized") =>
-            {
-                Verdict::Waiting
-            }
+            Self::Finished if state.running || starting => Verdict::Waiting,
             Self::Finished if state.exit_code == 0 => Verdict::Done,
             Self::Finished => stopped(),
+            Self::Healthy if starting => Verdict::Waiting,
             Self::Healthy if !state.running => stopped(),
             Self::Healthy => match state.health() {
                 None => Verdict::Failed("has no health check, so it can't be waited on to be healthy".into()),
+                Some(health) if matches!(health.status.as_str(), "" | "none") => {
+                    Verdict::Failed("has no health check, so it can't be waited on to be healthy".into())
+                }
                 Some(health) if health.status == "healthy" => Verdict::Done,
                 Some(health) if health.status == "unhealthy" => {
                     Verdict::Failed(format!("turned unhealthy{}", state.last_check()))
@@ -260,6 +333,13 @@ impl State {
         self.health.as_ref().or(self.healthcheck.as_ref())
     }
 
+    /// Whether the engine has run the check at least once.
+    fn has_checked(&self) -> bool {
+        self.health()
+            .and_then(|h| h.log.as_ref())
+            .is_some_and(|log| !log.is_empty())
+    }
+
     /// `; last check (exit 1): <output>`, or nothing when no check has run yet.
     pub(crate) fn last_check(&self) -> String {
         let Some(probe) = self.health().and_then(|h| h.log.as_ref()).and_then(|log| log.last()) else {
@@ -303,11 +383,12 @@ fn parse_duration(text: &str) -> Option<Duration> {
             "h" => 3600.0,
             _ => return None,
         };
-        total += Duration::try_from_secs_f64(number.parse::<f64>().ok()? * scale).ok()?;
+        let part = Duration::try_from_secs_f64(number.parse::<f64>().ok()? * scale).ok()?;
+        total = total.checked_add(part)?;
         rest = after;
     }
 
-    Some(total)
+    (total <= LONGEST_DURATION).then_some(total)
 }
 
 /// A duration as both engines' Go-style flags take it.
@@ -340,7 +421,7 @@ mod tests {
     use super::*;
 
     fn parse(yaml: &str) -> Result<Option<Health>> {
-        Health::parse("db", &serde_norway::from_str(yaml).unwrap())
+        Health::parse("db", &serde_norway::from_str(yaml).unwrap(), &mut Vec::new())
     }
 
     fn check(yaml: &str) -> Healthcheck {
@@ -406,7 +487,45 @@ mod tests {
 
         let slow = check("{test: [CMD, x], interval: 10m}");
         assert_eq!(slow.limit(), WAIT_CAP);
-        assert_eq!(Healthcheck::image_default_limit(), Duration::from_secs(60 * 4 + 30));
+
+        let most = check("{test: [CMD, x], interval: 24h, timeout: 24h, start_period: 24h, retries: 4294967295}");
+        assert_eq!(most.limit(), WAIT_CAP);
+    }
+
+    #[test]
+    fn absurd_durations_are_refused_instead_of_overflowing() {
+        for yaml in [
+            "{test: [CMD, x], interval: 10000000000000000000s10000000000000000000s}",
+            "{test: [CMD, x], interval: 5000000000000000h}",
+            "{test: [CMD, x], timeout: 25h}",
+        ] {
+            let error = parse(yaml).unwrap_err().to_string();
+            assert!(error.contains("at most a day"), "{yaml}: {error}");
+        }
+        assert_eq!(parse_duration("18446744073709551615s1s"), None);
+    }
+
+    #[test]
+    fn parsing_is_strict_about_what_it_cannot_honour() {
+        let mut warnings = Vec::new();
+        let value = serde_norway::from_str("{test: [CMD, x], retry: 3, start_interval: 1s, retries: '5'}").unwrap();
+        let Some(Health::Check(check)) = Health::parse("db", &value, &mut warnings).unwrap() else {
+            panic!()
+        };
+
+        assert_eq!(warnings, ["db: ignored unknown healthcheck keys: retry"]);
+        assert_eq!(check.retries, Some(5));
+        assert_eq!(check.start_interval, Some(Duration::from_secs(1)));
+        assert!(
+            Health::Check(check)
+                .run_args(Runtime::Docker)
+                .windows(2)
+                .any(|w| w == ["--health-start-interval", "1s"])
+        );
+        assert!(parse("{test: [CMD, x], interval: [5s]}").is_err());
+        assert!(parse("{test: [CMD, x], retries: five}").is_err());
+        assert!(parse("{test: [CMD, \"a\\0b\"]}").is_err());
+        assert!(parse("{test: \"true\\0\"}").is_err());
     }
 
     #[test]
@@ -458,6 +577,10 @@ mod tests {
         );
         let unchecked = state(r#"{"Status": "running", "Running": true}"#);
         let finished = state(r#"{"Status": "exited", "Running": false, "ExitCode": 0}"#);
+        let created = state(r#"{"Status": "created", "Running": false, "Health": {"Status": "starting"}}"#);
+        let restarting = state(r#"{"Status": "restarting", "Running": false, "ExitCode": 1}"#);
+        let podman4 = state(r#"{"Status": "running", "Running": true, "Health": {"Status": ""}}"#);
+        let disabled = state(r#"{"Status": "running", "Running": true, "Health": {"Status": "none"}}"#);
         let crashed = state(r#"{"Status": "exited", "Running": false, "ExitCode": 3}"#);
 
         assert_eq!(Until::Healthy.verdict(&starting), Verdict::Waiting);
@@ -471,9 +594,42 @@ mod tests {
             Until::Healthy.verdict(&crashed),
             Verdict::Failed("exited with code 3".into())
         );
+        assert_eq!(Until::Healthy.verdict(&created), Verdict::Waiting);
+        assert_eq!(Until::Healthy.verdict(&restarting), Verdict::Waiting);
+        assert_eq!(Until::Finished.verdict(&restarting), Verdict::Waiting);
+        for no_check in [&podman4, &disabled] {
+            assert!(matches!(Until::Healthy.verdict(no_check), Verdict::Failed(m) if m.contains("no health check")));
+        }
         assert_eq!(Until::Finished.verdict(&unchecked), Verdict::Waiting);
         assert_eq!(Until::Finished.verdict(&finished), Verdict::Done);
         assert!(matches!(Until::Finished.verdict(&crashed), Verdict::Failed(_)));
         assert!(State::parse("[]").is_err());
+    }
+
+    #[test]
+    fn a_failed_wait_says_what_is_left_and_why_it_ran_out() {
+        let wait = Wait {
+            service: "db".into(),
+            container: "s-db".into(),
+            until: Until::Healthy,
+            limit: WAIT_CAP,
+            left_running: vec!["db".into(), "cache".into()],
+        };
+        let never_checked =
+            state(r#"{"Status": "running", "Running": true, "Health": {"Status": "starting", "Log": []}}"#);
+
+        let podman = wait.timed_out(Some(&never_checked), Runtime::Podman).to_string();
+        assert!(
+            podman.starts_with("db was not healthy within 600s, the hub's cap"),
+            "{podman}"
+        );
+        assert!(podman.contains("no health check ever ran") && podman.contains("click Check server on its page"));
+        assert!(podman.ends_with("stay as they are (db, cache)"), "{podman}");
+        assert!(
+            !wait
+                .timed_out(Some(&never_checked), Runtime::Docker)
+                .to_string()
+                .contains("systemd")
+        );
     }
 }

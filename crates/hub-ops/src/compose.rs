@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_norway::{Mapping, Value};
 
-use crate::health::{Health, Healthcheck, Until, WAIT_CAP, Wait};
+use crate::health::{Health, Until, WAIT_CAP, Wait};
 use crate::{OpsError, Result, Runtime, is_valid_name};
 
 pub const STACK_LABEL: &str = "rizzy.stack";
@@ -230,6 +230,7 @@ impl Stack {
         }
 
         stack.services = in_start_order(std::mem::take(&mut stack.services))?;
+        stack.refuse_waits_on_disabled_checks()?;
         stack.warn_about_restarting_one_offs();
 
         Ok(stack)
@@ -249,6 +250,28 @@ impl Stack {
 
     pub fn container_name(&self, service: &str) -> String {
         format!("{}-{service}", self.name)
+    }
+
+    fn refuse_waits_on_disabled_checks(&self) -> Result<()> {
+        for service in &self.services {
+            for dependency in &service.depends_on {
+                let disabled = self
+                    .services
+                    .iter()
+                    .any(|s| s.name == dependency.service && s.health == Some(Health::Disabled));
+                if dependency.condition == Condition::ServiceHealthy && disabled {
+                    return Err(invalid(
+                        "depends_on",
+                        &format!(
+                            "{} waits for {} to be healthy, but its health check is disabled",
+                            service.name, dependency.service
+                        ),
+                    ));
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// A service others wait on to finish would be started again once it has, unless it is
@@ -348,7 +371,7 @@ impl Stack {
 
     fn health(&mut self, service: &str, value: Option<&Value>) -> Result<Option<Health>> {
         let Some(value) = value else { return Ok(None) };
-        let health = Health::parse(service, value)?;
+        let health = Health::parse(service, value, &mut self.warnings)?;
         if health.is_none() {
             self.warnings.push(format!(
                 "{service}: a healthcheck without a test only tunes the image's own check, which isn't supported; ignored"
@@ -626,7 +649,8 @@ impl Stack {
             );
         }
 
-        let mut waited: BTreeSet<&str> = BTreeSet::new();
+        let mut waited: BTreeSet<(&str, Until)> = BTreeSet::new();
+        let mut started: Vec<String> = Vec::new();
         for service in &self.services {
             for dependency in &service.depends_on {
                 let until = match dependency.condition {
@@ -634,8 +658,8 @@ impl Stack {
                     Condition::ServiceHealthy => Until::Healthy,
                     Condition::ServiceCompletedSuccessfully => Until::Finished,
                 };
-                if waited.insert(&dependency.service) {
-                    steps.push(Step::wait(self.wait_for(&dependency.service, until)));
+                if waited.insert((&dependency.service, until)) {
+                    steps.push(Step::wait(self.wait_for(&dependency.service, until, &started)));
                 }
             }
 
@@ -645,12 +669,14 @@ impl Stack {
                 steps.push(Step::new(format!("Replace {}", service.name), remove_args(&name)));
             }
             steps.push(Step::new(format!("Start {}", service.name), self.run_args(service)));
+            started.push(service.name.clone());
         }
 
-        // A deploy has succeeded only once every service with a check of its own is healthy.
+        // A deploy has succeeded only once every service with a check of its own is healthy,
+        // including one already waited for: it may have turned unhealthy since.
         for service in &self.services {
-            if matches!(service.health, Some(Health::Check(_))) && !waited.contains(service.name.as_str()) {
-                steps.push(Step::wait(self.wait_for(&service.name, Until::Healthy)));
+            if matches!(service.health, Some(Health::Check(_))) {
+                steps.push(Step::wait(self.wait_for(&service.name, Until::Healthy, &started)));
             }
         }
 
@@ -665,7 +691,7 @@ impl Stack {
         steps
     }
 
-    fn wait_for(&self, service: &str, until: Until) -> Wait {
+    fn wait_for(&self, service: &str, until: Until, started: &[String]) -> Wait {
         let check = self
             .services
             .iter()
@@ -674,10 +700,10 @@ impl Stack {
                 Some(Health::Check(check)) => Some(check),
                 _ => None,
             });
+        // An image's own check has numbers the Compose file doesn't know.
         let limit = match (until, check) {
             (Until::Healthy, Some(check)) => check.limit(),
-            (Until::Healthy, None) => Healthcheck::image_default_limit(),
-            (Until::Finished, _) => WAIT_CAP,
+            _ => WAIT_CAP,
         };
 
         Wait {
@@ -685,6 +711,7 @@ impl Stack {
             container: self.container_name(service),
             until,
             limit,
+            left_running: started.to_vec(),
         }
     }
 
@@ -919,6 +946,12 @@ fn depends_on(service: &str, value: Option<&Value>) -> Result<Vec<Dependency>> {
     map.iter()
         .filter_map(|(name, body)| Some((scalar(name)?, body)))
         .map(|(name, body)| {
+            if !matches!(body, Value::Mapping(_) | Value::Null) {
+                return Err(invalid(
+                    "depends_on",
+                    &format!("{service}: {name} must be a mapping such as `{name}: {{condition: service_healthy}}`"),
+                ));
+            }
             let condition = match body.get("condition").and_then(scalar).as_deref() {
                 None | Some("service_started") => Condition::ServiceStarted,
                 Some("service_healthy") => Condition::ServiceHealthy,
@@ -1490,6 +1523,7 @@ services:
                 "Start migrate",
                 "migrate: waiting to finish",
                 "Start web",
+                "db: waiting to be healthy",
                 "cache: waiting to be healthy",
             ]
         );
@@ -1499,6 +1533,9 @@ services:
         let db = wait("db: waiting to be healthy");
         assert_eq!((db.container.as_str(), db.until), ("s-db", Until::Healthy));
         assert_eq!(db.limit, Duration::from_secs(2 * 3 + 30));
+        assert_eq!(db.left_running, ["db", "cache", "plain"]);
+        let last = steps.last().unwrap().wait.as_ref().unwrap();
+        assert_eq!(last.left_running.len(), 6);
         assert_eq!(wait("migrate: waiting to finish").limit, WAIT_CAP);
 
         let run = |title: &str| steps.iter().find(|s| s.title == title).unwrap().args.join(" ");
@@ -1517,6 +1554,45 @@ services:
         let db = &steps.iter().find(|s| s.title == "Start db").unwrap().args;
 
         assert!(db.windows(2).any(|w| w == ["--health-cmd", "pg_isready"]));
+    }
+
+    #[test]
+    fn a_service_waited_on_for_two_conditions_gets_both_waits() {
+        let yaml = "
+services:
+  job:
+    image: x
+    restart: 'no'
+    healthcheck: {test: [CMD, x], interval: 1s}
+  a: {image: x, depends_on: {job: {condition: service_healthy}}}
+  b: {image: x, depends_on: {job: {condition: service_completed_successfully}}}
+";
+        let stack = Stack::parse("s", yaml, &BTreeMap::new()).unwrap();
+        let titles: Vec<String> = stack.deploy_steps(&[]).into_iter().map(|s| s.title).collect();
+
+        assert_eq!(
+            titles,
+            [
+                "Network s",
+                "Pull x",
+                "Start job",
+                "job: waiting to be healthy",
+                "Start a",
+                "job: waiting to finish",
+                "Start b",
+                "job: waiting to be healthy",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_images_own_check_gets_the_hubs_cap() {
+        let yaml = "services: {db: {image: x}, web: {image: x, depends_on: {db: {condition: service_healthy}}}}";
+        let stack = Stack::parse("s", yaml, &BTreeMap::new()).unwrap();
+        let steps = stack.deploy_steps(&[]);
+
+        assert_eq!(steps[3].wait.as_ref().unwrap().limit, WAIT_CAP);
+        assert_eq!(steps.len(), 5, "no final wait for a check the file doesn't name");
     }
 
     #[test]
@@ -1545,6 +1621,9 @@ services:
             "services: {a: {image: x, depends_on: [a]}}",
             "services: {a: {image: x, healthcheck: {test: [CURL, x]}}}",
             "services: {a: {image: x, healthcheck: {test: [CMD, x], interval: 5}}}",
+            "services: {a: {image: x, depends_on: {b: service_healthy}}, b: {image: x}}",
+            "services: {a: {image: x, depends_on: {b: {condition: service_healthy}}}, b: {image: x, healthcheck: {disable: true}}}",
+            "services: {a: {image: x, depends_on: {b: {condition: service_healthy}}}, b: {image: x, healthcheck: {test: [NONE]}}}",
         ];
 
         for yaml in refused {

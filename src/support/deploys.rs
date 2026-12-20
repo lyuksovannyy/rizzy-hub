@@ -386,6 +386,13 @@ async fn execute(
     };
 
     for step in steps {
+        log.push_str(&format!("▸ {}\n", step.title));
+        // A wait can take minutes; show what it is waiting for while it does.
+        if step.wait.is_some() {
+            update!(deployment { log: Some(tail(log)) })
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         run_step(&containers, &step, log).await?;
         update!(deployment { log: Some(tail(log)) })
             .await
@@ -425,8 +432,6 @@ async fn remove_replaced_images(containers: &Containers, service: &Service, befo
 }
 
 async fn run_step(containers: &Containers, step: &Step, log: &mut String) -> Result<(), String> {
-    log.push_str(&format!("▸ {}\n", step.title));
-
     match containers.step(step).await {
         Ok(output) => {
             push_output(log, &output);

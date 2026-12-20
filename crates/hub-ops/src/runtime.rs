@@ -126,6 +126,7 @@ impl Runtime {
                 serde_json::to_string(&form).unwrap_or_default()
             }
             (Self::Podman, HealthTest::Shell(line)) => serde_json::to_string(&["CMD-SHELL", line]).unwrap_or_default(),
+            // A NUL byte is all `try_join` refuses, and `Health::parse` refuses it first.
             (Self::Docker, HealthTest::Exec(args)) => {
                 shlex::try_join(args.iter().map(String::as_str)).unwrap_or_default()
             }
