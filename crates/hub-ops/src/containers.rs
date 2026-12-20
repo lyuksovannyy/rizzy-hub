@@ -28,6 +28,8 @@ pub struct Container {
     pub id: String,
     pub name: String,
     pub image: String,
+    /// The image's full ID, without Docker's `sha256:`.
+    pub image_id: String,
     pub state: String,
     pub status: String,
     pub labels: BTreeMap<String, String>,
@@ -73,6 +75,16 @@ pub struct Service {
     pub group: String,
     pub icon: Option<String>,
     pub running: bool,
+}
+
+/// What a plain `rmi` did to an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageRemoval {
+    Removed,
+    /// Gone already.
+    Missing,
+    /// The engine refused: a container still uses it, or it carries more than one name.
+    Kept(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -248,6 +260,19 @@ impl Containers {
         let filter = format!("label={}={stack}", crate::compose::STACK_LABEL);
 
         self.list(Some(&filter)).await
+    }
+
+    /// Removes an image unless anything still uses it. Never forced, so the engine refuses an
+    /// image that any container, of any stack, was created from.
+    pub async fn remove_image(&self, id: &str) -> Result<ImageRemoval> {
+        check_name(id)?;
+
+        match self.run_merged(&["rmi", id]).await {
+            Ok(_) => Ok(ImageRemoval::Removed),
+            Err(OpsError::Failed { stderr, .. }) if self.runtime.no_such_image(&stderr) => Ok(ImageRemoval::Missing),
+            Err(OpsError::Failed { stderr, .. }) => Ok(ImageRemoval::Kept(stderr)),
+            Err(error) => Err(error),
+        }
     }
 
     /// Runs one step of a deploy, stop or removal and returns what it printed.
@@ -460,6 +485,8 @@ struct RawContainer {
     names: Vec<String>,
     #[serde(default)]
     image: String,
+    #[serde(default, rename = "ImageID")]
+    image_id: String,
     #[serde(default)]
     state: String,
     #[serde(default)]
@@ -518,6 +545,9 @@ struct DockerContainer {
     id: String,
     #[serde(default)]
     name: String,
+    /// The image's ID; `Config.Image` is the name it was run as.
+    #[serde(default)]
+    image: String,
     #[serde(default)]
     config: DockerConfig,
     #[serde(default)]
@@ -595,12 +625,31 @@ fn parse_docker_containers(json: &str, statuses: &BTreeMap<&str, &str>) -> Resul
                 status: statuses.get(c.id.as_str()).copied().unwrap_or_default().to_owned(),
                 id: c.id,
                 image: c.config.image,
+                image_id: bare_id(&c.image),
                 state: c.state.status,
                 labels: c.config.labels.unwrap_or_default(),
                 ports,
             }
         })
         .collect())
+}
+
+fn bare_id(id: &str) -> String {
+    id.trim_start_matches("sha256:").to_owned()
+}
+
+/// The images the `before` containers ran that none of the `after` ones do: what a deploy
+/// replaced.
+pub fn replaced_images(before: &[Container], after: &[Container]) -> Vec<String> {
+    let kept: std::collections::BTreeSet<&str> = after.iter().map(|c| c.image_id.as_str()).collect();
+    let mut replaced: Vec<String> = before
+        .iter()
+        .map(|c| c.image_id.clone())
+        .filter(|id| !id.is_empty() && !kept.contains(id.as_str()))
+        .collect();
+    replaced.sort();
+    replaced.dedup();
+    replaced
 }
 
 fn parse_containers(json: &str) -> Result<Vec<Container>> {
@@ -623,6 +672,7 @@ fn parse_containers(json: &str) -> Result<Vec<Container>> {
                 .unwrap_or_else(|| c.id.chars().take(12).collect()),
             id: c.id,
             image: c.image,
+            image_id: bare_id(&c.image_id),
             state: c.state,
             status: c.status,
             labels: c.labels.unwrap_or_default(),
@@ -636,7 +686,7 @@ mod tests {
     use super::*;
 
     const PS: &str = r#"[
-      {"Id":"abc123","Names":["grafana"],"Image":"docker.io/grafana/grafana:latest","State":"running",
+      {"Id":"abc123","Names":["grafana"],"Image":"docker.io/grafana/grafana:latest","ImageID":"5f1e","State":"running",
        "Status":"Up 2 hours","Labels":{"rizzy.url":"http://grafana.lan","rizzy.name":"Grafana"},
        "Ports":[{"host_ip":"","container_port":3000,"host_port":3000,"range":1,"protocol":"tcp"},
                 {"host_ip":"10.213.7.1","container_port":25565,"host_port":25565,"range":3,"protocol":"udp"}]},
@@ -649,6 +699,7 @@ mod tests {
 
         assert_eq!(containers.len(), 2);
         assert_eq!(containers[0].name, "grafana");
+        assert_eq!(containers[0].image_id, "5f1e");
         assert!(containers[0].is_running());
         assert_eq!(
             containers[0].ports,
@@ -670,7 +721,7 @@ mod tests {
     #[test]
     fn parses_docker_inspect_json() {
         let inspected = r#"[
-          {"Id":"abc123","Name":"/blog-web","Config":{"Image":"nginx:1.27","Labels":{"rizzy.name":"Blog, mine"}},
+          {"Id":"abc123","Name":"/blog-web","Image":"sha256:9e8d","Config":{"Image":"nginx:1.27","Labels":{"rizzy.name":"Blog, mine"}},
            "State":{"Status":"running"},
            "NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"10.213.7.2","HostPort":"8080"},{"HostIp":"::","HostPort":"8080"}],
                                        "443/tcp":null}}},
@@ -681,12 +732,39 @@ mod tests {
         let containers = parse_docker_containers(inspected, &statuses).unwrap();
 
         assert_eq!(containers[0].name, "blog-web");
+        assert_eq!(containers[0].image, "nginx:1.27");
+        assert_eq!(containers[0].image_id, "9e8d");
         assert!(containers[0].is_running());
         assert_eq!(containers[0].status, "Up 2 hours");
         assert_eq!(containers[0].labels["rizzy.name"], "Blog, mine");
         assert_eq!(containers[0].ports, vec!["10.213.7.2:8080->80/tcp"]);
         assert_eq!(containers[1].state, "exited");
         assert!(containers[1].ports.is_empty());
+    }
+
+    #[test]
+    fn a_deploy_replaced_the_images_its_containers_no_longer_run() {
+        let running = |name: &str, image_id: &str| Container {
+            id: name.into(),
+            name: name.into(),
+            image: String::new(),
+            image_id: image_id.into(),
+            state: "running".into(),
+            status: String::new(),
+            labels: BTreeMap::new(),
+            ports: Vec::new(),
+        };
+        let before = [
+            running("web", "old"),
+            running("worker", "old"),
+            running("db", "same"),
+            running("x", ""),
+        ];
+        let after = [running("web", "new"), running("worker", "new"), running("db", "same")];
+
+        assert_eq!(replaced_images(&before, &after), ["old"]);
+        assert!(replaced_images(&after, &after).is_empty());
+        assert!(replaced_images(&[], &after).is_empty());
     }
 
     #[test]

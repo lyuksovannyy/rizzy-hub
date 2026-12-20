@@ -123,6 +123,15 @@ impl Runtime {
             (_, other) => other,
         }
     }
+
+    /// Whether a failed `rmi` failed only because the image is gone already.
+    pub(crate) fn no_such_image(self, stderr: &str) -> bool {
+        let stderr = stderr.to_ascii_lowercase();
+        match self {
+            Self::Podman => stderr.contains("image not known"),
+            Self::Docker => stderr.contains("no such image"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +160,16 @@ mod tests {
             (vec!["--entrypoint".to_owned(), "sh".to_owned()], vec!["-c".to_owned()])
         );
         assert_eq!(Runtime::Podman.entrypoint(&entrypoint).0[1], r#"["sh","-c"]"#);
+    }
+
+    #[test]
+    fn each_engine_says_an_image_is_gone_its_own_way() {
+        assert!(Runtime::Podman.no_such_image("Error: 3f2a: image not known"));
+        assert!(Runtime::Docker.no_such_image("Error response from daemon: No such image: 3f2a"));
+        assert!(!Runtime::Docker.no_such_image(
+            "Error response from daemon: conflict: unable to delete 3f2a (must be forced) - image is being used by stopped container 9e8d"
+        ));
+        assert!(!Runtime::Podman.no_such_image("Error: image used by 9e8d: image is in use by a container"));
     }
 
     #[test]
