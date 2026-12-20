@@ -162,15 +162,88 @@ impl Containers {
     }
 }
 
+impl Containers {
+    /// Gets a service's images built on its machine from the repository archive the hub
+    /// downloaded, and returns what the builds printed. Podman builds later, as steps of the
+    /// deploy, from a copy of the repository in a volume; Docker builds here, each context
+    /// streamed to its daemon.
+    pub async fn prepare_builds(&self, stack: &mut crate::Stack, compose_dir: &str, archive: &Path) -> Result<String> {
+        if self.runtime() == Runtime::Podman {
+            let root = self.import_source(&stack.source_volume(), &stack.name, archive).await?;
+            stack.locate_builds(&root, compose_dir)?;
+            return Ok(String::new());
+        }
+
+        let mut output = String::new();
+        for build in stack.streamed_builds(compose_dir)? {
+            output.push_str(&format!("▸ Build {}\n", build.service));
+            output.push_str(&self.build_streamed(&build, archive).await?);
+        }
+
+        Ok(output)
+    }
+
+    async fn build_streamed(&self, build: &crate::StreamedBuild, archive: &Path) -> Result<String> {
+        let context = archive.with_extension(format!("{}.context.tar.gz", build.service));
+        let (from, to, folder) = (archive.to_owned(), context.clone(), PathBuf::from(&build.context));
+        tokio::task::spawn_blocking(move || keep_folder(&from, &to, &folder))
+            .await
+            .map_err(|error| OpsError::Io(std::io::Error::other(error)))??;
+
+        let args: Vec<&str> = build.args.iter().map(String::as_str).collect();
+        let built = async {
+            let mut command = self.command(&args)?;
+            command
+                .stdin(File::open(&context)?)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let child = command.spawn().map_err(|source| self.spawn_error(source))?;
+            let output = tokio::time::timeout(crate::compose::BUILD_TIMEOUT, child.wait_with_output())
+                .await
+                .map_err(|_| OpsError::TimedOut {
+                    program: "docker build".into(),
+                })??;
+
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            if output.status.success() {
+                Ok(text)
+            } else {
+                Err(OpsError::Failed {
+                    program: "docker build".into(),
+                    stderr: text.trim().to_owned(),
+                })
+            }
+        }
+        .await;
+        let _ = tokio::fs::remove_file(&context).await;
+
+        built
+    }
+}
+
 /// Rewrites a gzipped tar without its first path component. Only files, folders and symlinks
 /// are kept; anything that would land outside the archive's root is dropped.
 pub fn strip_top_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    keep_folder(from, to, Path::new("."))
+}
+
+/// Like `strip_top_folder`, keeping only what is under `folder` of the repository and
+/// putting that at the root. `.` keeps everything.
+pub fn keep_folder(from: &Path, to: &Path, folder: &Path) -> std::io::Result<()> {
+    let folder: PathBuf = folder
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .collect();
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(from)?));
     let mut builder = tar::Builder::new(GzEncoder::new(File::create(to)?, Compression::fast()));
 
     for entry in archive.entries()? {
         let mut entry = entry?;
         let path: PathBuf = entry.path()?.components().skip(1).collect();
+        let Ok(path) = path.strip_prefix(&folder).map(Path::to_owned) else {
+            continue;
+        };
         if path.as_os_str().is_empty() || path.components().any(|c| !matches!(c, Component::Normal(_))) {
             continue;
         }
@@ -305,6 +378,15 @@ mod tests {
             .map(|e| e.unwrap().path().unwrap().display().to_string())
             .collect();
         assert_eq!(paths, ["Containerfile", "web/index.html"]);
+
+        keep_folder(&from, &to, Path::new("web")).unwrap();
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(&to).unwrap()));
+        let paths: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().display().to_string())
+            .collect();
+        assert_eq!(paths, ["index.html"], "a build context is one folder of the repository");
 
         std::fs::remove_dir_all(dir).unwrap();
     }

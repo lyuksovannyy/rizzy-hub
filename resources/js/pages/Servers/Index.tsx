@@ -167,7 +167,7 @@ export default function ServersIndex({
                                 <p className="text-xs text-fg-subtle">
                                     Podman runs everything as the SSH user, without root. With Docker that user controls
                                     the whole machine. Docker servers host your projects; the proxy and one-click S3 run
-                                    on Podman servers, and image builds aren&apos;t available on Docker yet.
+                                    on Podman servers.
                                 </p>
                                 <button className="btn w-full" disabled={processing}>
                                     Add and create keys

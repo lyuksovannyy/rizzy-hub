@@ -19,7 +19,7 @@ pub const SERVICE_LABEL: &str = "rizzy.service";
 
 pub(crate) const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Keys that are understood, or deliberately and harmlessly dropped.
 const SUPPORTED: &[&str] = &[
@@ -100,6 +100,16 @@ pub struct Volume {
     /// The Podman volume name, or the host path for a bind mount.
     pub source: String,
     pub target: String,
+}
+
+/// One image a Docker server builds from a context sent over stdin: its daemon can't read a
+/// folder the hub prepared, as Podman's `build` does.
+#[derive(Debug, Clone)]
+pub struct StreamedBuild {
+    pub service: String,
+    /// The folder of the repository that is the build context, `.` for all of it.
+    pub context: String,
+    pub args: Vec<String>,
 }
 
 /// One `podman` invocation of a deploy, stop or removal, run and logged one at a time.
@@ -448,6 +458,42 @@ impl Stack {
         Ok((with_options(&podman_source), Some(volume)))
     }
 
+    /// The builds of a Docker server, with every path resolved inside the repository.
+    /// `compose_dir` is the Compose file's folder there.
+    pub fn streamed_builds(&self, compose_dir: &str) -> Result<Vec<StreamedBuild>> {
+        let mut builds = Vec::new();
+        for service in &self.services {
+            let Some(build) = &service.build else { continue };
+            let refuse = |what: &str| invalid("build", &format!("{}: {what}", service.name));
+
+            let context = inside(&format!("{compose_dir}/{}", build.context))
+                .ok_or_else(|| refuse("the context points outside the repository"))?;
+            let mut args = args(["build", "--pull", "--tag"]);
+            args.push(service.image.clone());
+            args.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
+            if let Some(dockerfile) = &build.dockerfile {
+                let file = inside(dockerfile)
+                    .ok_or_else(|| refuse("on a Docker server the dockerfile has to be inside its build context"))?;
+                args.extend(["--file".into(), file]);
+            }
+            for (key, value) in &build.args {
+                args.extend(["--build-arg".into(), format!("{key}={value}")]);
+            }
+            if let Some(target) = &build.target {
+                args.extend(["--target".into(), target.clone()]);
+            }
+            args.push("-".into());
+
+            builds.push(StreamedBuild {
+                service: service.name.clone(),
+                context,
+                args,
+            });
+        }
+
+        Ok(builds)
+    }
+
     /// The commands that bring the stack up, replacing whatever runs under the same names.
     /// `existing` are the stack's containers as they are now; ones the file no longer
     /// lists are removed at the end.
@@ -486,14 +532,18 @@ impl Stack {
             steps.push(pull);
         }
 
+        // A Docker server has built its images already, from contexts streamed to it.
+        let builds_here = self.builds() && self.runtime == Runtime::Podman;
         for service in &self.services {
-            if let Some(build) = &service.build {
+            if let Some(build) = &service.build
+                && builds_here
+            {
                 let mut step = Step::new(format!("Build {}", service.name), self.build_args(service, build));
                 step.timeout = BUILD_TIMEOUT;
                 steps.push(step);
             }
         }
-        if self.builds() {
+        if builds_here {
             steps.push(
                 Step::new(
                     "Remove the repository copy",
@@ -1181,6 +1231,30 @@ services:
         let removed = titles.iter().position(|t| *t == "Remove the repository copy").unwrap();
         assert!(removed < titles.iter().position(|t| *t == "Start web").unwrap());
         assert!(steps[removed].args.contains(&"blog-source".to_owned()));
+    }
+
+    #[test]
+    fn a_docker_server_builds_from_a_streamed_context() {
+        let yaml = "services: {web: {build: {context: ../app, dockerfile: docker/Dockerfile, target: prod}}}";
+        let mut stack = Stack::parse("blog", yaml, &BTreeMap::new()).unwrap();
+        stack.runtime = Runtime::Docker;
+
+        let builds = stack.streamed_builds("deploy").unwrap();
+        assert_eq!(builds[0].context, "app");
+        assert_eq!(
+            builds[0].args.join(" "),
+            "build --pull --tag localhost/blog-web:latest --label rizzy.stack=blog --file docker/Dockerfile --target prod -"
+        );
+        assert!(
+            stack
+                .deploy_steps(&[])
+                .iter()
+                .all(|step| step.args[0] != "build" && step.args[0] != "pull")
+        );
+
+        let outside = "services: {web: {build: {context: ., dockerfile: ../Dockerfile}}}";
+        let stack = Stack::parse("blog", outside, &BTreeMap::new()).unwrap();
+        assert!(stack.streamed_builds("deploy").is_err());
     }
 
     #[test]
