@@ -51,6 +51,7 @@ pub mod s3_destination_checks;
 pub mod s3_destination_priorities;
 pub mod s3_destinations;
 pub mod s3_installs;
+pub mod search_engine_icons;
 pub mod server_checks;
 pub mod server_gateways;
 pub mod server_restores;

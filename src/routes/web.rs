@@ -11,7 +11,7 @@ use crate::http::handlers::{
     domains, first_run, git_providers, git_repositories, home, home_notes, home_widgets, hub_backups, local_dns,
     local_servers, network_syncs, panels, passkey_unlocks, passkeys, projects, proxies, proxy_routes, proxy_syncs,
     recovery_keys, recovery_sheets, s3_destination_checks, s3_destination_priorities, s3_destinations, s3_installs,
-    server_checks, server_gateways, server_restores, server_setups, server_wireguards, servers,
+    search_engine_icons, server_checks, server_gateways, server_restores, server_setups, server_wireguards, servers,
     service_backup_schedules, service_backups, service_database_drafts, service_databases, service_deployments,
     service_domain_guards, service_domains, service_git_sources, service_sign_ins, service_stops, services, sessions,
     settings, sso, sso_admins, totp, unlocks, zones,
@@ -47,6 +47,7 @@ fn signed_in(route: &mut Router) {
     route.get("/", home::show);
     route.put("/home/widgets", home_widgets::update);
     route.put("/home/note", home_notes::update);
+    route.get("/search-engines/{engine}/icon", search_engine_icons::show);
     route.post("/bookmarks", bookmarks::store);
     route.put("/bookmarks/{bookmark}", bookmarks::update);
     route.delete("/bookmarks/{bookmark}", bookmarks::destroy);

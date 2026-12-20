@@ -35,7 +35,7 @@ pub async fn show(
         .get()
         .await?
         .into_iter()
-        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": s.host, "status": s.status, "checkedAt": s.checked_at }))
+        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": shown_address(&s), "status": s.status, "checkedAt": s.checked_at, "createdAt": s.created_at }))
         .collect();
 
     let (services, services_error) = match Containers::local().containers().await {
@@ -70,6 +70,20 @@ pub async fn show(
             deployments,
         },
     ))
+}
+
+/// The address to show for a server. The hub reaches its own machine by a name that only
+/// means something inside its container, so that row shows what the last check found instead.
+fn shown_address(server: &Server) -> String {
+    if !server.local {
+        return server.host.clone();
+    }
+
+    server
+        .preflight_report()
+        .and_then(|report| report.address)
+        .filter(|address| Some(address) != server.wg_address.as_ref())
+        .unwrap_or_else(|| "this machine".to_owned())
 }
 
 async fn overview() -> laravel::Result<serde_json::Value> {

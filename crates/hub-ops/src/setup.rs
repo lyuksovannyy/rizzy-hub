@@ -31,6 +31,10 @@ pub struct Preflight {
     pub user: Option<String>,
     pub uid: Option<u32>,
     pub os_id: Option<String>,
+    /// The machine's own address on its network, for showing the hub's machine by something
+    /// better than the name its container reaches it by.
+    #[serde(default)]
+    pub address: Option<String>,
     pub checks: Vec<Check>,
 }
 
@@ -57,6 +61,9 @@ impl Preflight {
                 ["info", "user", value] => preflight.user = Some(value.to_string()),
                 ["info", "uid", value] => preflight.uid = value.parse().ok(),
                 ["info", "os_id", value] => preflight.os_id = Some(value.to_string()),
+                ["info", "address", value] => {
+                    preflight.address = value.parse::<std::net::Ipv4Addr>().ok().map(|a| a.to_string())
+                }
                 ["check", key, _, _] if !concerns(key, runtime) => {}
                 ["check", key, status, detail] => {
                     let status = match *status {

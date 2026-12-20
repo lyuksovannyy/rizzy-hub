@@ -1,5 +1,5 @@
 import { Menu } from '@base-ui/react/menu';
-import { Fragment } from 'react';
+import { Fragment, useId, useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
@@ -29,9 +29,12 @@ export type MenuEntry =
           type: 'choice';
           label: string;
           value: string;
-          options: { value: string; label: string; icon: IconName }[];
+          options: { value: string; label: string; icon: MenuIcon }[];
           onChange: (value: string) => void;
       };
+
+/** A glyph from the icon set, or a picture that falls back to a glyph when it can't be loaded. */
+export type MenuIcon = IconName | { src: string; fallback: IconName };
 
 /** Where the menu opens: the pointer for a right-click, or an element for the keyboard and buttons. */
 export type MenuAnchor = { x: number; y: number } | HTMLElement;
@@ -43,14 +46,26 @@ const row =
 export default function WidgetMenu({
     anchor,
     title,
-    entries,
+    about,
+    entries: given,
     onClose,
 }: {
     anchor: MenuAnchor | null;
     title: string;
+    /** One line under the title on what the menu's subject is for. */
+    about?: string;
     entries: MenuEntry[];
     onClose: () => void;
 }) {
+    const aboutId = useId();
+    // A group that came out empty leaves its separator behind; none may lead, trail or double up.
+    const entries = given.filter(
+        (entry, index) =>
+            entry.type !== 'separator' ||
+            (index > 0 &&
+                given[index - 1].type !== 'separator' &&
+                given.slice(index + 1).some((later) => later.type !== 'separator')),
+    );
     const virtual =
         anchor && !(anchor instanceof HTMLElement)
             ? { getBoundingClientRect: () => DOMRect.fromRect({ x: anchor.x, y: anchor.y, width: 0, height: 0 }) }
@@ -69,9 +84,15 @@ export default function WidgetMenu({
                 >
                     <Menu.Popup
                         aria-label={title}
-                        className="popover max-h-[min(30rem,var(--available-height))] w-56 overflow-y-auto overscroll-contain rounded-xl p-1 text-[13px]/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0"
+                        aria-describedby={about ? aboutId : undefined}
+                        className="popover max-h-[min(40rem,var(--available-height))] w-56 overflow-y-auto overscroll-contain rounded-xl p-1 text-[13px]/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0"
                     >
-                        <div className="truncate px-2.5 pt-1.5 pb-1 font-semibold">{title}</div>
+                        <div className={cn('truncate px-2.5 pt-1.5 font-semibold', !about && 'pb-1')}>{title}</div>
+                        {about && (
+                            <p id={aboutId} className="px-2.5 pb-1.5 text-xs/[1.35] text-fg-muted">
+                                {about}
+                            </p>
+                        )}
                         {entries.map((entry, index) => (
                             <Fragment key={index}>{render(entry)}</Fragment>
                         ))}
@@ -86,6 +107,26 @@ const labelClass = 'px-2.5 pt-1.5 pb-0.5 text-[11px] font-medium tracking-wider 
 
 function Label({ children }: { children: string }) {
     return <div className={labelClass}>{children}</div>;
+}
+
+function OptionIcon({ icon }: { icon: MenuIcon }) {
+    const [broken, setBroken] = useState(false);
+    if (typeof icon === 'string' || broken) {
+        const name = typeof icon === 'string' ? icon : icon.fallback;
+        return <Icon name={name} size={14} className="shrink-0 opacity-70" />;
+    }
+    return (
+        <img
+            src={icon.src}
+            alt=""
+            width={14}
+            height={14}
+            loading="lazy"
+            decoding="async"
+            className="size-3.5 shrink-0 rounded-[3px] object-contain"
+            onError={() => setBroken(true)}
+        />
+    );
 }
 
 function Tick() {
@@ -132,7 +173,7 @@ function render(entry: MenuEntry) {
                     <Menu.RadioGroup value={entry.value} onValueChange={(value) => entry.onChange(value as string)}>
                         {entry.options.map((option) => (
                             <Menu.RadioItem key={option.value} value={option.value} className={cn(row, 'text-fg')}>
-                                <Icon name={option.icon} size={14} className="shrink-0 opacity-70" />
+                                <OptionIcon icon={option.icon} />
                                 <span className="min-w-0 truncate">{option.label}</span>
                                 <Menu.RadioItemIndicator className="ml-auto">
                                     <Tick />
