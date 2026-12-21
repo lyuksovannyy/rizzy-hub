@@ -107,7 +107,7 @@ async fn the_theme_switch_works_without_unlocking(app: Application) -> laravel::
         .with_cookies_from(&session)
         .form(look(&[("theme", "system")]))
         .await
-        .assert_redirect_to("/unlock");
+        .assert_status(403);
     assert_eq!(Appearance::current().await?.expect("saved").theme, "light");
 
     Ok(())

@@ -23,6 +23,8 @@ On a Linux server or VM with systemd and at least 2 GB of memory. Installing ins
 
 Full access locks again after **1 hour without activity**, after **12 hours** at most, when you click **Lock now**, or when the browser drops the session-only unlock cookie. Browsers that restore sessions keep that cookie, so the idle timer is the real guarantee. The badge in the top bar shows when you're unlocked and how long is left.
 
+There is no separate unlock page. Click anything locked (a menu item with a lock, the **Locked** badge, a startpage widget's **Unlock** link) and the unlock dialog opens over the page you're on; after unlocking you land where you were going. Open a locked address directly (a bookmark, a reload, a new tab) and the page keeps its address, shows placeholders behind the same dialog, and loads for real once you unlock. Cancel it and you're back on the startpage.
+
 ### Services on the startpage
 
 Any container with a `rizzy.url` label shows up as a tile on the startpage. Homepage's labels work too.
@@ -184,7 +186,7 @@ It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restore
 - `src/`: the Laravel for Rust app (routes, handlers, models, the unlock middleware in `src/http/middleware/unlock_gate.rs`, unlock logic in `src/support/unlock.rs`).
 - `crates/hub-ops/`: Podman, SSH, host stats and the setup scripts. It does **not** depend on the framework, so a breaking beta release can't reach it. Commands are spawned with argument vectors. Container names are checked against Podman's character set before they're passed to a remote shell, and every remote argument is single-quoted.
 - `resources/js/`: Inertia + React + Tailwind pages.
-- `tests/`: route-tier walk (a login alone never reaches full access), unlock expiry, forged unlock cookie, bookmark ownership.
+- `tests/`: route-tier walk (a login alone never reaches full access), unlock expiry, forged unlock cookie, the locked page leaking nothing, bookmark ownership.
 
 ## Known gaps (on purpose, for now)
 

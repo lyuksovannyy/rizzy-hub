@@ -2,6 +2,7 @@ import { Link, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
+import { requestUnlock } from '@/lib/unlock';
 import type { SharedProps } from '@/types';
 
 function remaining(until: number): string {
@@ -23,9 +24,15 @@ export default function UnlockBadge() {
 
     if (!unlockedUntil) {
         return (
-            <Link href="/unlock" className="btn-ghost" title="Unlock full access">
+            <button
+                type="button"
+                className="btn-ghost"
+                title="Unlock full access"
+                aria-haspopup="dialog"
+                onClick={(event) => requestUnlock(undefined, event.currentTarget)}
+            >
                 <Icon name="lock" /> Locked
-            </Link>
+            </button>
         );
     }
 

@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Appearance, User};
+use crate::models::{Appearance, Passkey, User};
 use crate::support::{catalog, unlock};
 
 pub struct HandleInertiaRequests;
@@ -19,10 +19,16 @@ impl inertia::Middleware for HandleInertiaRequests {
             session.and_then(|session| unlock::active_until(session, request.cookie(unlock::COOKIE).as_deref(), hub));
 
         let appearance = Appearance::current().await?;
+        let unlock_methods = match (&user, unlocked_until) {
+            (Some(user), None) => Some(unlock_methods(user).await?),
+            _ => None,
+        };
 
         Ok(props! {
             name => config.app.name.clone(),
             appearance => Appearance::shared(appearance.as_ref()),
+            unlockMethods => unlock_methods,
+            unlockPrompt => session.and_then(|session| session.get::<String>(unlock::PROMPT)),
             auth => user.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
             unlockedUntil => unlocked_until,
             apps => catalog::tabs().map(|app| json!({ "key": app.key, "name": app.name })).collect::<Vec<_>>(),
@@ -37,6 +43,13 @@ impl inertia::Middleware for HandleInertiaRequests {
     fn error_page(&self) -> Option<&str> {
         Some("Error")
     }
+}
+
+/// What the unlock dialog offers. Only asked while locked, so unlocked pages skip the query.
+async fn unlock_methods(user: &User) -> laravel::Result<serde_json::Value> {
+    let passkeys = Passkey::query().filter(Passkey::user_id.eq(user.id)).exists().await?;
+
+    Ok(json!({ "passkeys": passkeys, "totp": user.has_totp() }))
 }
 
 /// Whether browsers treat APP_URL as a secure context. History encryption needs Web Crypto,

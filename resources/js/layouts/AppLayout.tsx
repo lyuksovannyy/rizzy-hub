@@ -7,6 +7,7 @@ import Flash from '@/components/Flash';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
 import UnlockBadge from '@/components/UnlockBadge';
+import UnlockDialog from '@/components/UnlockDialog';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -18,6 +19,7 @@ import Icon, { BrandIcon } from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import { sections } from '@/components/ui/SectionNav';
 import ThemeToggle from '@/components/ui/ThemeToggle';
+import { unlockFirst } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { SharedProps } from '@/types';
 
@@ -113,6 +115,7 @@ export default function AppLayout({
             </a>
             <PanelChrome title={title} />
             <ConfirmHost />
+            <UnlockDialog />
 
             <aside
                 inert={!desktop && !navOpen}
@@ -198,7 +201,7 @@ export default function AppLayout({
                 <NavLink
                     href="/settings"
                     active={isActive('/settings', path)}
-                    locked={false}
+                    locked={!unlockedUntil}
                     icon={<Icon name="settings" className={isActive('/settings', path) ? 'text-accent-ink' : ''} />}
                 >
                     Settings
@@ -241,7 +244,7 @@ export default function AppLayout({
                     <div className="ml-auto flex shrink-0 items-center gap-1">
                         <UnlockBadge />
                         <ThemeToggle />
-                        {auth && <AccountMenu name={auth.name} email={auth.email} />}
+                        {auth && <AccountMenu name={auth.name} email={auth.email} locked={!unlockedUntil} />}
                     </div>
                 </div>
                 <main
@@ -293,7 +296,7 @@ function PanelMark() {
     );
 }
 
-function AccountMenu({ name, email }: { name: string; email: string }) {
+function AccountMenu({ name, email, locked }: { name: string; email: string; locked: boolean }) {
     return (
         <DropdownMenu>
             <DropdownMenuTrigger
@@ -313,11 +316,11 @@ function AccountMenu({ name, email }: { name: string; email: string }) {
                     </span>
                 </div>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem render={<Link href="/settings" />}>
+                <DropdownMenuItem render={<Link href="/settings" onClick={(event) => unlockFirst(event, locked)} />}>
                     <Icon name="settings" className="text-fg-subtle group-data-highlighted:text-fg" />
                     Settings
                 </DropdownMenuItem>
-                <DropdownMenuItem render={<Link href="/appearance" />}>
+                <DropdownMenuItem render={<Link href="/appearance" onClick={(event) => unlockFirst(event, locked)} />}>
                     <Icon name="light" className="text-fg-subtle group-data-highlighted:text-fg" />
                     Appearance
                 </DropdownMenuItem>
@@ -361,6 +364,8 @@ function NavLink({
     return (
         <Link
             href={href}
+            onClick={(event) => unlockFirst(event, locked)}
+            aria-haspopup={locked ? 'dialog' : undefined}
             aria-current={active ? 'page' : undefined}
             className={cn(
                 'flex min-h-[34px] items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium transition-colors duration-[var(--motion-fast)]',

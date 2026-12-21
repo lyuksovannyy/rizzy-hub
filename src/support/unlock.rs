@@ -16,7 +16,9 @@ pub const COOKIE: &str = "hub_unlock";
 const STARTED: &str = "unlock.started";
 const UNTIL: &str = "unlock.until";
 const NONCE: &str = "unlock.nonce";
-const INTENDED: &str = "unlock.intended";
+
+/// Flashed when a locked form submit is sent back, so its page opens the unlock dialog.
+pub const PROMPT: &str = "unlock.prompt";
 
 /// Unlocks with a long-lived connection open, such as the web terminal, keyed by nonce. A
 /// connection can't write the session, so its activity lives here and counts as use...
@@ -127,12 +129,14 @@ pub fn revoke(session: &Session) {
     session.forget(NONCE);
 }
 
-pub fn remember_intended(session: &Session, url: String) {
-    session.put(INTENDED, url);
+/// Where to go after unlocking: the path asked for when it is one of the hub's own, else Home.
+pub fn destination(to: Option<&str>) -> &str {
+    to.filter(|path| is_local_path(path)).unwrap_or("/")
 }
 
-pub fn take_intended(session: &Session) -> String {
-    session.pull::<String>(INTENDED).unwrap_or_else(|| "/".to_owned())
+/// A path on this origin. `//host` and `/\host` are other origins to a browser...
+fn is_local_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') && !path.chars().any(char::is_control)
 }
 
 fn live_until(nonce: &str, hub: &Hub) -> Option<i64> {

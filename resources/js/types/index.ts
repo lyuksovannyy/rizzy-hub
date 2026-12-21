@@ -23,6 +23,10 @@ export interface SharedProps {
     appearance: SharedAppearance;
     auth: AuthUser | null;
     unlockedUntil: number | null;
+    /** What the unlock dialog offers; sent only while locked. */
+    unlockMethods: { passkeys: boolean; totp: boolean } | null;
+    /** Why the unlock dialog opened by itself, after a form was sent while locked. */
+    unlockPrompt: string | null;
     status: string | null;
     /** Catalog apps, each with its own tab. */
     apps: { key: string; name: string }[];

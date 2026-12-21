@@ -67,11 +67,8 @@ pub async fn store(
     }
 
     let cookie = unlock::grant(&session, &hub);
-    let redirect = unlock::take_intended(&session);
 
-    Ok(Json(json!({ "ok": true, "redirect": redirect }))
-        .with_cookie(cookie)
-        .into_response())
+    Ok(Json(json!({ "ok": true })).with_cookie(cookie).into_response())
 }
 
 /// WebAuthn payloads are foreign types, so they are decoded with serde rather than Laravel's input layer...
