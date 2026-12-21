@@ -23,6 +23,8 @@ export interface SharedProps {
     appearance: SharedAppearance;
     auth: AuthUser | null;
     unlockedUntil: number | null;
+    /** The server's clock when the page was sent, in Unix seconds. */
+    now: number;
     /** What the unlock dialog offers; sent only while locked. */
     unlockMethods: { passkeys: boolean; totp: boolean } | null;
     /** Why the unlock dialog opened by itself, after a form was sent while locked. */

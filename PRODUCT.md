@@ -40,6 +40,7 @@ A two-tier privilege model in one interface: a long-lived, low-privilege startpa
 - Name: Rizzy Hub; the panel name and favicon can be replaced by the owner, so the product must not depend on its own wordmark.
 - Voice: plain, exact and operational. Copy names the real command, scope or risk (token scopes, what a script does as root, data-loss warnings) instead of soothing generalities.
 - The unlocked state is always visible (the unlock badge with its idle countdown).
+- The startpage's read-only widgets show their data while locked; each widget that could show something private can hide it while locked (the hub then never sends it), and customizing needs an unlock.
 - Unlocking never leaves the page: it is one dialog over the current page, or over a placeholder of the locked page that was asked for.
 
 ## Evidence on Hand

@@ -7,10 +7,12 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Bookmark, Database, Deployment, Panel, Project, Server, Service as HubService, User};
+use crate::models::{Bookmark, Database, Deployment, HomeWidget, Panel, Project, Server, Service as HubService, User};
 use crate::support::unlock;
 
 /// The startpage: what a New Tab shows after login, before any unlock. Read-only by design.
+/// A locked session sees everything except what its hidden widgets would show, and that is
+/// left out of the props, not just hidden by the page.
 #[laravel::auth::page(home)]
 pub async fn show(
     Authenticated(user): Authenticated<User>,
@@ -18,40 +20,53 @@ pub async fn show(
     session: Session,
     request: Request,
 ) -> laravel::Result<Page> {
-    let bookmarks = Bookmark::query()
-        .filter(Bookmark::user_id.eq(user.id))
-        .order_by(Bookmark::category.asc())
-        .order_by(Bookmark::position.asc())
-        .order_by(Bookmark::id.asc())
-        .get()
-        .await?;
-    let panels = Panel::query()
-        .filter(Panel::user_id.eq(user.id))
-        .order_by(Panel::id.asc())
-        .get()
-        .await?;
-    let servers: Vec<_> = Server::query()
-        .order_by(Server::name.asc())
-        .get()
-        .await?
-        .into_iter()
-        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": shown_address(&s), "status": s.status, "checkedAt": s.checked_at, "createdAt": s.created_at }))
-        .collect();
+    let widgets = user.widgets();
+    let unlocked = unlock::is_active(&session, &request, &hub);
+    let reveals = |kinds: &[&str]| unlocked || HomeWidget::reveals(&widgets, kinds);
 
-    let (services, services_error) = match Containers::local().containers().await {
-        Ok(containers) => (
-            containers.iter().filter_map(|c| c.service()).collect::<Vec<Service>>(),
-            None,
+    let bookmarks = match reveals(&["bookmarks"]) {
+        true => Some(
+            Bookmark::query()
+                .filter(Bookmark::user_id.eq(user.id))
+                .order_by(Bookmark::category.asc())
+                .order_by(Bookmark::position.asc())
+                .order_by(Bookmark::id.asc())
+                .get()
+                .await?,
         ),
-        Err(error) => (Vec::new(), Some(error.to_string())),
+        false => None,
     };
-
-    // Projects and deploys are hub data, so the startpage only shows them while unlocked.
-    let unlocked = unlock::active_until(&session, request.cookie(unlock::COOKIE).as_deref(), &hub).is_some();
-    let (overview, deployments) = if unlocked {
-        (Some(overview().await?), Some(recent_deployments().await?))
-    } else {
-        (None, None)
+    let panels = match reveals(&["panels"]) {
+        true => Some(
+            Panel::query()
+                .filter(Panel::user_id.eq(user.id))
+                .order_by(Panel::id.asc())
+                .get()
+                .await?,
+        ),
+        false => None,
+    };
+    let servers = match reveals(&["servers"]) {
+        true => Some(servers(unlocked || HomeWidget::reveals_addresses(&widgets)).await?),
+        false => None,
+    };
+    let (services, services_error) = match reveals(&["services"]) {
+        true => match Containers::local().containers().await {
+            Ok(containers) => (
+                Some(containers.iter().filter_map(|c| c.service()).collect::<Vec<Service>>()),
+                None,
+            ),
+            Err(error) => (Some(Vec::new()), Some(error.to_string())),
+        },
+        false => (None, None),
+    };
+    let host = match reveals(&["machine"]) {
+        true => Some(host::stats().await),
+        false => None,
+    };
+    let deployments = match reveals(&["deployments"]) {
+        true => Some(recent_deployments().await?),
+        false => None,
     };
 
     Ok(inertia::render(
@@ -62,14 +77,40 @@ pub async fn show(
             servers,
             services,
             servicesError => services_error,
-            host => host::stats().await,
+            host,
             searchUrl => user.search_template().to_owned(),
-            widgets => user.widgets(),
-            note => user.home_note.clone(),
-            overview,
+            note => reveals(&["notes"]).then(|| user.home_note.clone()).flatten(),
+            noteHidden => !reveals(&["notes"]),
+            overview => overview(&reveals).await?,
             deployments,
+            serverTime => server_time(&hub),
+            widgets,
         },
     ))
+}
+
+/// The hub's clock and zone, read once; the page keeps it ticking from there.
+fn server_time(hub: &Hub) -> serde_json::Value {
+    let now = laravel::now();
+    let zone = hub.timezone();
+    let local = now.with_time_zone(zone.clone());
+
+    json!({
+        "at": now.timestamp().as_millisecond(),
+        "zone": zone.iana_name(),
+        "offset": local.offset().seconds(),
+        "label": local.strftime("%Z").to_string(),
+    })
+}
+
+async fn servers(addresses: bool) -> laravel::Result<Vec<serde_json::Value>> {
+    Ok(Server::query()
+        .order_by(Server::name.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": addresses.then(|| shown_address(&s)), "status": s.status, "checkedAt": s.checked_at, "createdAt": s.created_at }))
+        .collect())
 }
 
 /// The address to show for a server. The hub reaches its own machine by a name that only
@@ -86,19 +127,32 @@ fn shown_address(server: &Server) -> String {
         .unwrap_or_else(|| "this machine".to_owned())
 }
 
-async fn overview() -> laravel::Result<serde_json::Value> {
+/// The hub's numbers, each one only if a widget that shows it may.
+async fn overview(reveals: &impl Fn(&[&str]) -> bool) -> laravel::Result<serde_json::Value> {
     let services = HubService::query().get().await?;
     let count = |status: &str| services.iter().filter(|s| s.status == status).count();
-    let from_git = services.iter().filter(|s| s.repository.is_some()).count();
-    Ok(json!({
-        "projects": Project::query().count().await?,
-        "services": services.len(),
-        "fromGit": from_git,
-        "databases": Database::query().count().await?,
-        "running": count("running"),
-        "failed": count("failed"),
-        "deploysPerDay": deploys_per_day().await?,
-    }))
+    let mut overview = serde_json::Map::new();
+
+    if reveals(&["projects", "service_counts", "status", "overview"]) {
+        overview.insert("services".into(), json!(services.len()));
+    }
+    if reveals(&["projects", "overview"]) {
+        overview.insert("projects".into(), json!(Project::query().count().await?));
+    }
+    if reveals(&["service_counts"]) {
+        let from_git = services.iter().filter(|s| s.repository.is_some()).count();
+        overview.insert("fromGit".into(), json!(from_git));
+        overview.insert("databases".into(), json!(Database::query().count().await?));
+    }
+    if reveals(&["status", "overview"]) {
+        overview.insert("running".into(), json!(count("running")));
+        overview.insert("failed".into(), json!(count("failed")));
+    }
+    if reveals(&["deploys"]) {
+        overview.insert("deploysPerDay".into(), json!(deploys_per_day().await?));
+    }
+
+    Ok(overview.into())
 }
 
 /// Deploys started on each of the last 14 days, oldest first; today is the last entry.

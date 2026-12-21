@@ -1,5 +1,6 @@
 use laravel::auth::Authenticated;
 use laravel::db::Json;
+use laravel::inertia;
 use laravel::model::update;
 use laravel::prelude::*;
 
@@ -18,7 +19,7 @@ pub async fn update(
     Valid(form): Valid<Layout>,
 ) -> laravel::Result<Redirect> {
     let mut widgets: Vec<HomeWidget> = Vec::new();
-    for widget in form.widgets.into_iter().map(HomeWidget::snapped) {
+    for widget in form.widgets.into_iter().map(|w| w.normalized().snapped()) {
         if !widgets.iter().any(|w| w.key() == widget.key() || w.overlaps(&widget)) {
             widgets.push(widget);
         }
@@ -27,6 +28,8 @@ pub async fn update(
         home_widgets: Json(widgets)
     })
     .await?;
+    // The page leaves customize mode and drops its draft only on this, never on a refusal.
+    inertia::flash("saved", "layout")?;
 
     Ok(Redirect::back())
 }

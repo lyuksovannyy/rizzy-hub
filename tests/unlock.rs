@@ -125,6 +125,7 @@ async fn a_locked_page_keeps_its_url_and_shows_nothing_of_the_page(app: Applicat
             "errors",
             "head",
             "name",
+            "now",
             "status",
             "unlockMethods",
             "unlockPrompt",
@@ -314,6 +315,74 @@ async fn five_misses_a_minute_refuse_even_the_right_password(app: Application) -
     unlock.assert_redirect_back_with_errors(&["password"]);
 
     app.get("/settings").with_cookies_from(&unlock).await.assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn lock_now_makes_the_browser_drop_its_history(app: Application) -> laravel::Result<()> {
+    let login = logged_in(&app).await?;
+    let unlock = app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await;
+
+    let lock = app.delete("/unlock").with_cookies_from(&unlock).await;
+    let home = app.get("/").with_cookies_from(&lock).await.assert_inertia();
+    assert!(home.page().clear_history, "Lock now clears the history");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_locked_page_drops_the_browsers_history(app: Application) -> laravel::Result<()> {
+    let login = logged_in(&app).await?;
+
+    let locked = app.get("/servers").with_cookies_from(&login).await;
+    assert!(locked.assert_inertia().page().clear_history);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unlock_that_ran_out_clears_history_once_on_the_startpage(app: Application) -> laravel::Result<()> {
+    let login = logged_in(&app).await?;
+    let unlock = app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await;
+    let fresh = app.get("/").with_cookies_from(&unlock).await.assert_inertia();
+    assert!(!fresh.page().clear_history);
+    fresh.has("now");
+
+    app.travel(61.minutes());
+
+    let expired = app.get("/").with_cookies_from(&unlock).await;
+    let page = expired.assert_inertia();
+    assert!(page.page().clear_history, "the first page after expiry clears history");
+    page.equals("unlockedUntil", serde_json::Value::Null);
+    let after = app.get("/").with_cookies_from(&expired).await.assert_inertia();
+    assert!(!after.page().clear_history, "and only that one");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_form_never_goes_back_to_another_site(app: Application) -> laravel::Result<()> {
+    let login = logged_in(&app).await?;
+
+    let back = app
+        .post("/projects")
+        .with_cookies_from(&login)
+        .header("X-Inertia", "true")
+        .header("Referer", "https://evil.example/phish")
+        .form([("name", "Sneaky")])
+        .await;
+    back.assert_status(303);
+    let location = back.header("location").unwrap_or_default().to_owned();
+    assert!(!location.contains("evil.example"), "went to {location}");
 
     Ok(())
 }

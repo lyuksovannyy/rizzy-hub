@@ -19,7 +19,7 @@ import Icon, { BrandIcon } from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import { sections } from '@/components/ui/SectionNav';
 import ThemeToggle from '@/components/ui/ThemeToggle';
-import { unlockFirst } from '@/lib/unlock';
+import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { SharedProps } from '@/types';
 
@@ -64,7 +64,9 @@ export default function AppLayout({
     children: ReactNode;
     wide?: boolean;
 }) {
-    const { auth, unlockedUntil, appearance, apps } = usePage<SharedProps>().props;
+    const { auth, appearance, apps } = usePage<SharedProps>().props;
+    const locked = !useUnlocked();
+    useReloadWhenLocked();
     const path = usePage().url.split('?')[0];
     const [navOpen, setNavOpen] = useState(false);
     const desktop = useDesktop();
@@ -157,7 +159,7 @@ export default function AppLayout({
                             key={item.href}
                             href={item.href}
                             active={isActive(item.href, path, item.covers)}
-                            locked={!unlockedUntil && item.href !== '/'}
+                            locked={locked && item.href !== '/'}
                             icon={
                                 <Icon
                                     name={item.icon}
@@ -172,7 +174,7 @@ export default function AppLayout({
                     <NavLink
                         href="/sso"
                         active={isActive('/sso', path)}
-                        locked={!unlockedUntil}
+                        locked={locked}
                         icon={<Icon name="sso" className={isActive('/sso', path) ? 'text-accent-ink' : ''} />}
                     >
                         SSO
@@ -185,7 +187,7 @@ export default function AppLayout({
                                 key={app.key}
                                 href={href}
                                 active={active}
-                                locked={!unlockedUntil}
+                                locked={locked}
                                 icon={
                                     <BrandIcon
                                         name={app.key}
@@ -201,7 +203,7 @@ export default function AppLayout({
                 <NavLink
                     href="/settings"
                     active={isActive('/settings', path)}
-                    locked={!unlockedUntil}
+                    locked={locked}
                     icon={<Icon name="settings" className={isActive('/settings', path) ? 'text-accent-ink' : ''} />}
                 >
                     Settings
@@ -244,7 +246,7 @@ export default function AppLayout({
                     <div className="ml-auto flex shrink-0 items-center gap-1">
                         <UnlockBadge />
                         <ThemeToggle />
-                        {auth && <AccountMenu name={auth.name} email={auth.email} locked={!unlockedUntil} />}
+                        {auth && <AccountMenu name={auth.name} email={auth.email} locked={locked} />}
                     </div>
                 </div>
                 <main

@@ -18,12 +18,14 @@ On a Linux server or VM with systemd and at least 2 GB of memory. Installing ins
 
 | Tier | How you get there | What you get |
 | --- | --- | --- |
-| Startpage | Log in once (the session lasts 30 days) | Search box, bookmarks, services found from container labels, this machine's load, memory and disk, remote server status, embedded Grafana panels |
+| Startpage | Log in once (the session lasts 30 days) | Search box, bookmarks, services found from container labels, this machine's load, memory and disk, remote server status, the hub's projects, service status and recent deploys (read-only), embedded Grafana panels |
 | Full access | Unlock with your password, an authenticator code, or a passkey | Projects with Compose deploys, containers (local and remote) with logs and start/stop/restart, servers with auto setup, your T3 Code AI workspace, settings and accounts |
 
 Full access locks again after **1 hour without activity**, after **12 hours** at most, when you click **Lock now**, or when the browser drops the session-only unlock cookie. Browsers that restore sessions keep that cookie, so the idle timer is the real guarantee. The badge in the top bar shows when you're unlocked and how long is left.
 
 There is no separate unlock page. Click anything locked (a menu item with a lock, the **Locked** badge, a startpage widget's **Unlock** link) and the unlock dialog opens over the page you're on; after unlocking you land where you were going. Open a locked address directly (a bookmark, a reload, a new tab) and the page keeps its address, shows placeholders behind the same dialog, and loads for real once you unlock. Cancel it and you're back on the startpage.
+
+The startpage shows its read-only widgets while locked too, with the hub's real numbers. Any widget that can show something private (notes, status, deploys, servers, bookmarks, panels and the rest, all but search and the clock) can be set to **Hide while locked** from its menu in customize mode; a servers widget can instead hide only its addresses, while locked or always. A hidden widget keeps its frame and title and shows a lock with an **Unlock** link, and the hub leaves its data out of the page entirely while locked. Customizing the startpage needs full access.
 
 ### Services on the startpage
 

@@ -81,6 +81,11 @@ pub fn active_until(session: &Session, cookie: Option<&str>, hub: &Hub) -> Optio
     (cookie_matches && alive).then_some(until.min(started + hub.unlock_max_hours * 3600))
 }
 
+/// Whether this request comes with full access, without touching the idle deadline.
+pub fn is_active(session: &Session, request: &Request, hub: &Hub) -> bool {
+    active_until(session, request.cookie(COOKIE).as_deref(), hub).is_some()
+}
+
 /// Pushes the idle deadline forward after a privileged request.
 pub fn touch(session: &Session, hub: &Hub) {
     let Some(started) = session.get::<i64>(STARTED) else {
@@ -115,6 +120,17 @@ pub fn lease(session: &Session, hub: &Hub) -> Option<Lease> {
         max_secs: hub.unlock_max_hours * 3600,
         locked: entry.locked.subscribe(),
     })
+}
+
+/// Ends an unlock that ran out without a privileged request noticing. Answers whether there was
+/// one, so the page can make the browser drop what it kept of the unlocked pages.
+pub fn expire(session: &Session, cookie: Option<&str>, hub: &Hub) -> bool {
+    if session.get::<String>(NONCE).is_none() || active_until(session, cookie, hub).is_some() {
+        return false;
+    }
+    revoke(session);
+
+    true
 }
 
 pub fn revoke(session: &Session) {
