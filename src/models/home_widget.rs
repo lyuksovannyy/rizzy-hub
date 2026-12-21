@@ -79,9 +79,17 @@ pub struct HomeWidget {
     /// The person's own order for `custom`; servers it doesn't name come last.
     #[validate(max_items(500), each(uuid))]
     pub order: Option<Vec<String>>,
-    /// Off hides a servers widget's addresses. Unset means on.
+    /// What the widget keeps back: `hidden` is all its content while the session is locked.
+    /// A servers widget can instead hide only its addresses, while locked (`addresses`) or
+    /// always (`addresses_always`). Unset shows everything.
+    #[validate(one_of("hidden", "addresses", "addresses_always"))]
+    pub privacy: Option<String>,
+    /// Off hid a servers widget's addresses before `privacy`; read as `addresses_always`.
     pub addresses: Option<bool>,
 }
+
+/// Widgets that show nothing of the hub or the person, so there is nothing to hide.
+const NOTHING_TO_HIDE: &[&str] = &["search", "clock"];
 
 impl HomeWidget {
     pub fn defaults() -> Vec<Self> {
@@ -119,8 +127,50 @@ impl HomeWidget {
             date: None,
             sort: None,
             order: None,
+            privacy: None,
             addresses: None,
         }
+    }
+
+    /// Folds the old `addresses` switch into `privacy`, and drops a privacy the kind can't use.
+    pub fn normalized(mut self) -> Self {
+        if self.addresses == Some(false) && self.privacy.is_none() {
+            self.privacy = Some("addresses_always".into());
+        }
+        self.addresses = None;
+
+        let fits = match self.privacy.as_deref() {
+            Some("hidden") => !NOTHING_TO_HIDE.contains(&self.kind.as_str()),
+            Some(_) => self.kind == "servers",
+            None => true,
+        };
+        if !fits {
+            self.privacy = None;
+        }
+        self
+    }
+
+    pub fn hides_content(&self) -> bool {
+        self.privacy.as_deref() == Some("hidden")
+    }
+
+    pub fn hides_addresses(&self) -> bool {
+        matches!(self.privacy.as_deref(), Some("addresses" | "addresses_always"))
+    }
+
+    /// Whether a locked session may see what these kinds of widget show: yes, unless the
+    /// layout has such widgets and hides every one of them. One visible widget shows it anyway.
+    pub fn reveals(layout: &[Self], kinds: &[&str]) -> bool {
+        let mut showing = layout.iter().filter(|w| kinds.contains(&w.kind.as_str())).peekable();
+
+        showing.peek().is_none() || showing.any(|w| !w.hides_content())
+    }
+
+    /// Whether a locked session may see server addresses: some servers widget shows them.
+    pub fn reveals_addresses(layout: &[Self]) -> bool {
+        let mut servers = layout.iter().filter(|w| w.kind == "servers").peekable();
+
+        servers.peek().is_none() || servers.any(|w| !w.hides_content() && !w.hides_addresses())
     }
 
     /// Snaps to whole grid cells, at least one cell big and fully on the page.

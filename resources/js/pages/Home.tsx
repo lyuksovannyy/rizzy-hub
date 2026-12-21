@@ -10,6 +10,7 @@ import {
     BookmarksWidget,
     ClockWidget,
     DeploymentsWidget,
+    HiddenWidget,
     DeploysWidget,
     MachineWidget,
     NotesWidget,
@@ -36,6 +37,7 @@ import type {
     HostStats,
     Overview,
     Panel,
+    Privacy,
     RecentDeployment,
     SearchScope,
     ServerRow,
@@ -46,6 +48,7 @@ import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import AppLayout from '@/layouts/AppLayout';
+import { requestUnlock, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
 
@@ -90,6 +93,8 @@ type Widget = {
     date?: boolean | null;
     sort?: ServerSort | null;
     order?: string[] | null;
+    privacy?: Privacy | null;
+    /** Before `privacy`: false hid a servers widget's addresses always. */
     addresses?: boolean | null;
 };
 
@@ -113,25 +118,32 @@ type Placed = Cells & {
     hours: ClockHours;
     seconds: boolean;
     date: boolean;
-    /** Servers: the order of the rows, the person's own order for 'custom', and whether addresses show. */
+    /** Servers: the order of the rows and the person's own order for 'custom'. */
     sort: ServerSort;
     order: string[];
-    addresses: boolean;
+    /** What it keeps back: all of it while locked, or a servers widget's addresses. */
+    privacy: Privacy | null;
 };
 
+/**
+ * While locked, what only hidden widgets would show is left out: null lists, missing numbers.
+ * One visible widget of a kind still gets its data.
+ */
 interface Props {
-    bookmarks: Bookmark[];
-    panels: Panel[];
-    servers: ServerRow[];
-    services: Service[];
+    bookmarks: Bookmark[] | null;
+    panels: Panel[] | null;
+    servers: ServerRow[] | null;
+    services: Service[] | null;
     servicesError: string | null;
-    host: HostStats;
+    host: HostStats | null;
     searchUrl: string;
     widgets: Widget[];
     note: string | null;
-    /** Both are null until the session is unlocked. */
-    overview: Overview | null;
+    noteHidden: boolean;
+    overview: Overview;
     deployments: RecentDeployment[] | null;
+    /** The hub's clock when the page was made: an instant, its zone and that zone's offset and name. */
+    serverTime: { at: number; zone: string | null; offset: number; label: string };
 }
 
 type Meta = {
@@ -290,7 +302,7 @@ const make = (kind: Kind, x: number, y: number, w: number, h: number): Placed =>
     date: true,
     sort: 'name',
     order: [],
-    addresses: true,
+    privacy: null,
 });
 
 // Twin of HomeWidget::defaults() in src/models/home_widget.rs.
@@ -322,7 +334,7 @@ const placed = (widget: Widget): Placed => ({
     date: widget.date !== false,
     sort: widget.sort ?? 'name',
     order: widget.order ?? [],
-    addresses: widget.addresses !== false,
+    privacy: widget.privacy ?? (widget.addresses === false && widget.kind === 'servers' ? 'addresses_always' : null),
     ...toCells(widget),
 });
 
@@ -344,7 +356,7 @@ const wire = ({
     date,
     sort,
     order,
-    addresses,
+    privacy,
     ...cells
 }: Placed): Widget => ({
     id,
@@ -365,8 +377,19 @@ const wire = ({
     ...(!date && { date: false }),
     ...(sort !== 'name' && { sort }),
     ...(order.length > 0 && { order }),
-    ...(!addresses && { addresses: false }),
+    ...(privacy && { privacy }),
 });
+
+/** Widgets that show nothing of the hub or the person; the rest can hide while locked. Twin of NOTHING_TO_HIDE. */
+const nothingToHide: Kind[] = ['search', 'clock'];
+/** The stat cards, whose title is a small caption. */
+const statKinds: Kind[] = ['projects', 'service_counts', 'deploys', 'status'];
+
+const privacyLabels: Record<Privacy, string> = {
+    hidden: 'Hidden while locked',
+    addresses: 'Addresses hidden while locked',
+    addresses_always: 'Addresses hidden',
+};
 
 const newId = (kind: Kind) => `${kind}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -398,9 +421,10 @@ type MenuState = { anchor: MenuAnchor; target: { widget: string } | { cell: { x:
 
 export default function Home(props: Props) {
     const { auth } = usePage<SharedProps>().props;
-    // An unsaved customize session survives a reload: it reopens with the draft.
-    const [customizing, setCustomizing] = useState(() => readDraft() !== null);
-    const [layout, setLayout] = useState<Placed[]>(() => (readDraft() ?? props.widgets).map(placed));
+    const unlocked = useUnlocked();
+    // Customizing needs full access. An unsaved draft survives a reload and reopens, once unlocked.
+    const [customizing, setCustomizing] = useState(() => unlocked && readDraft() !== null);
+    const [layout, setLayout] = useState<Placed[]>(() => ((unlocked && readDraft()) || props.widgets).map(placed));
     const saved = props.widgets.map(placed);
     const changed = JSON.stringify(layout.map(wire)) !== JSON.stringify(saved.map(wire));
     const [saving, setSaving] = useState(false);
@@ -500,6 +524,25 @@ export default function Home(props: Props) {
         setLayout(saved);
         leave();
     };
+
+    const customize = () => {
+        setLayout((readDraft() ?? props.widgets).map(placed));
+        setCustomizing(true);
+    };
+
+    // Locked, the button asks to unlock first and opens customize mode after.
+    const askToCustomize = (trigger: HTMLElement) =>
+        unlocked ? customize() : requestUnlock(undefined, trigger, customize);
+
+    // Full access ran out mid-customize: the draft stays for later, the page shows what is saved.
+    useEffect(() => {
+        if (customizing && !unlocked) {
+            setCustomizing(false);
+            setSelected(null);
+            setMenu(null);
+            requestUnlock(undefined, null, customize);
+        }
+    }, [customizing, unlocked]);
 
     const find = (id: string) => layout.find((w) => w.id === id);
     // Widgets keep at least one empty cell between them, as on the design's board.
@@ -724,6 +767,29 @@ export default function Home(props: Props) {
             },
             { type: 'separator' },
         ];
+        if (widget.kind === 'servers') {
+            entries.push({
+                type: 'choice',
+                label: 'While locked',
+                value: widget.privacy ?? 'shown',
+                options: [
+                    { value: 'shown', label: 'Show everything', icon: 'eye' },
+                    { value: 'addresses', label: 'Hide addresses', icon: 'servers' },
+                    { value: 'hidden', label: 'Hide everything', icon: 'lock' },
+                    { value: 'addresses_always', label: 'Hide addresses, unlocked too', icon: 'close' },
+                ],
+                onChange: (privacy) =>
+                    change(widget.id, { privacy: privacy === 'shown' ? null : (privacy as Privacy) }),
+            });
+        } else if (!nothingToHide.includes(widget.kind)) {
+            entries.push({
+                type: 'check',
+                label: 'Hide while locked',
+                icon: 'lock',
+                checked: widget.privacy === 'hidden',
+                onChange: (hide) => change(widget.id, { privacy: hide ? 'hidden' : null }),
+            });
+        }
         if (!meta.untitled) {
             entries.push({
                 type: 'check',
@@ -849,13 +915,6 @@ export default function Home(props: Props) {
         } else if (widget.kind === 'servers') {
             entries.push(
                 {
-                    type: 'check',
-                    label: 'Show addresses',
-                    icon: 'eye',
-                    checked: widget.addresses,
-                    onChange: (addresses) => change(widget.id, { addresses }),
-                },
-                {
                     type: 'choice',
                     label: 'Order',
                     value: widget.sort,
@@ -867,7 +926,7 @@ export default function Home(props: Props) {
                     ],
                     // "Your own" with nothing arranged yet opens the list; saving it there picks the order.
                     onChange: (sort) =>
-                        sort === 'custom' && widget.order.length === 0 && props.servers.length > 1
+                        sort === 'custom' && widget.order.length === 0 && (props.servers?.length ?? 0) > 1
                             ? edit(widget.id, 'order')
                             : change(widget.id, { sort: sort as ServerSort }),
                 },
@@ -876,8 +935,8 @@ export default function Home(props: Props) {
                     type: 'item',
                     label: 'Arrange servers…',
                     icon: 'settings',
-                    disabled: props.servers.length < 2,
-                    hint: props.servers.length < 2 ? 'needs two' : undefined,
+                    disabled: (props.servers?.length ?? 0) < 2,
+                    hint: (props.servers?.length ?? 0) < 2 ? 'needs two' : undefined,
                     onSelect: () => edit(widget.id, 'order'),
                 },
             );
@@ -924,7 +983,20 @@ export default function Home(props: Props) {
             : addMenu(menu.target.cell)
         : null;
 
+    // Only while locked; the server has already left out what a hidden widget would show.
+    const hides = (widget: Placed) => !unlocked && widget.privacy === 'hidden';
+
     const body = (widget: Placed): ReactNode => {
+        const hidden = (
+            <HiddenWidget
+                title={metaOf(widget).title}
+                caption={statKinds.includes(widget.kind)}
+                bar={metaOf(widget) === bar}
+            />
+        );
+        if (hides(widget)) {
+            return hidden;
+        }
         switch (widget.kind) {
             case 'search':
                 return (
@@ -932,15 +1004,17 @@ export default function Home(props: Props) {
                         searchUrl={props.searchUrl}
                         scope={widget.scope ?? 'both'}
                         engine={widget.engine}
-                        bookmarks={props.bookmarks}
-                        services={props.services}
+                        bookmarks={props.bookmarks ?? []}
+                        services={props.services ?? []}
                         autoFocus={widget.id === firstSearch}
                         preview={customizing}
                         plain={!widget.background}
                     />
                 );
             case 'bookmarks':
-                return (
+                return !props.bookmarks ? (
+                    hidden
+                ) : (
                     <BookmarksWidget
                         bookmarks={props.bookmarks}
                         source={widget.source ?? 'both'}
@@ -958,7 +1032,7 @@ export default function Home(props: Props) {
             case 'status':
                 return <StatusWidget overview={props.overview} />;
             case 'deployments':
-                return <DeploymentsWidget deployments={props.deployments} />;
+                return props.deployments ? <DeploymentsWidget deployments={props.deployments} /> : hidden;
             case 'clock':
                 return (
                     <ClockWidget
@@ -970,35 +1044,43 @@ export default function Home(props: Props) {
                     />
                 );
             case 'services':
-                return <ServicesWidget services={props.services} error={props.servicesError} />;
+                return props.services ? (
+                    <ServicesWidget services={props.services} error={props.servicesError} />
+                ) : (
+                    hidden
+                );
             case 'machine':
-                return <MachineWidget host={props.host} />;
+                return props.host ? <MachineWidget host={props.host} /> : hidden;
             case 'servers':
-                return (
+                return props.servers ? (
                     <ServersWidget
                         servers={props.servers}
                         sort={widget.sort}
                         order={widget.order}
-                        addresses={widget.addresses}
+                        addresses={
+                            widget.privacy !== 'addresses_always' && (unlocked || widget.privacy !== 'addresses')
+                        }
                     />
+                ) : (
+                    hidden
                 );
             case 'notes':
-                return <NotesWidget note={props.note} preview={customizing} />;
+                return props.noteHidden ? hidden : <NotesWidget note={props.note} preview={customizing} />;
             case 'panels':
-                return <PanelsWidget panels={props.panels} />;
+                return props.panels ? <PanelsWidget panels={props.panels} /> : hidden;
             case 'overview':
                 return <OverviewWidget overview={props.overview} />;
         }
     };
 
+    // Out of customize mode the page shows what is saved; a draft waits for the next unlock.
+    const shownLayout = customizing ? layout : saved;
     // Below the grid breakpoint the page is too narrow for fractions, so widgets stack in reading order.
-    const reading = [...layout].sort((a, b) => a.y - b.y || a.x - b.x);
-    const ordered = grid ? layout : reading;
+    const reading = [...shownLayout].sort((a, b) => a.y - b.y || a.x - b.x);
+    const ordered = grid ? shownLayout : reading;
     const firstSearch = reading.find((w) => w.kind === 'search')?.id;
-    // Hub services once unlocked, the local Podman ones before that.
-    const counts = props.overview
-        ? { running: props.overview.running, total: props.overview.services }
-        : { running: props.services.filter((s) => s.running).length, total: props.services.length };
+    // The hub's own services, unless every widget that shows their status is hidden while locked.
+    const { running, services: total } = props.overview;
 
     return (
         <AppLayout title={customizing ? 'Customize' : 'Home'} wide>
@@ -1023,11 +1105,11 @@ export default function Home(props: Props) {
                                 Welcome back{auth ? `, ${auth.name.split(' ')[0]}` : ''}
                             </h1>
                             <p className="text-fg-muted">
-                                <ServerTime />
-                                {counts.total > 0 && (
+                                <ServerTime clock={props.serverTime} />
+                                {running !== undefined && total !== undefined && total > 0 && (
                                     <>
                                         {' · '}
-                                        {counts.running} of {counts.total} services running
+                                        {running} of {total} services running
                                     </>
                                 )}
                             </p>
@@ -1052,7 +1134,14 @@ export default function Home(props: Props) {
                                 </Button>
                             </>
                         ) : (
-                            <Button variant="ghost" type="button" icon="grid" onClick={() => setCustomizing(true)}>
+                            <Button
+                                variant="ghost"
+                                type="button"
+                                icon={unlocked ? 'grid' : 'lock'}
+                                aria-haspopup={unlocked ? undefined : 'dialog'}
+                                title={unlocked ? undefined : 'Customizing needs full access'}
+                                onClick={(event) => askToCustomize(event.currentTarget)}
+                            >
                                 Customize
                             </Button>
                         )}
@@ -1193,13 +1282,26 @@ export default function Home(props: Props) {
                                     >
                                         <TitleShown value={widget.title}>{body(widget)}</TitleShown>
                                     </div>
-                                    {customizing && widget.lock && (
-                                        <span
-                                            title="Locked"
-                                            className="absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border border-line-strong bg-panel text-fg-muted"
-                                        >
-                                            <Icon name="lock" size={12} />
-                                            <span className="sr-only">Locked</span>
+                                    {customizing && (widget.lock || widget.privacy) && (
+                                        <span className="absolute top-2 right-2 flex gap-1">
+                                            {widget.privacy && (
+                                                <span
+                                                    title={privacyLabels[widget.privacy]}
+                                                    className="flex size-6 items-center justify-center rounded-full border border-privilege/40 bg-panel text-privilege-ink"
+                                                >
+                                                    <Icon name="eye" size={12} />
+                                                    <span className="sr-only">{privacyLabels[widget.privacy]}</span>
+                                                </span>
+                                            )}
+                                            {widget.lock && (
+                                                <span
+                                                    title="Locked"
+                                                    className="flex size-6 items-center justify-center rounded-full border border-line-strong bg-panel text-fg-muted"
+                                                >
+                                                    <Icon name="lock" size={12} />
+                                                    <span className="sr-only">Locked</span>
+                                                </span>
+                                            )}
                                         </span>
                                     )}
                                     {customizing && !grid && (
@@ -1260,7 +1362,7 @@ export default function Home(props: Props) {
             />
             <OrderDialog
                 open={editing?.what === 'order' && !!edited}
-                servers={edited ? sortServers(props.servers, edited.sort, edited.order) : []}
+                servers={edited ? sortServers(props.servers ?? [], edited.sort, edited.order) : []}
                 onSave={(order) => edited && change(edited.id, { order, sort: 'custom' })}
                 onClose={closeEditing}
             />
@@ -1481,23 +1583,51 @@ function writeDraft(widgets: Widget[] | null) {
     }
 }
 
-/** The time in the header, in UTC like the server's logs, kept current to the minute. */
-function ServerTime() {
-    const [now, setNow] = useState(() => new Date());
+/**
+ * The hub's clock in the hub's zone. Read once from the server, then advanced by the browser's
+ * own clock from that offset; only this line re-renders each second.
+ */
+function ServerTime({ clock }: { clock: Props['serverTime'] }) {
+    const [skew] = useState(() => clock.at - Date.now());
+    const [now, setNow] = useState(() => Date.now() + skew);
+
     useEffect(() => {
-        const timer = window.setInterval(() => setNow(new Date()), 15_000);
-        return () => window.clearInterval(timer);
-    }, []);
+        let timer = 0;
+        const tick = () => {
+            const current = Date.now() + skew;
+            setNow(current);
+            timer = window.setTimeout(tick, 1000 - (current % 1000));
+        };
+        tick();
+        return () => window.clearTimeout(timer);
+    }, [skew]);
 
     return (
         <>
             Server time{' '}
-            <time dateTime={now.toISOString()} className="font-code text-fg-muted">
-                {now.toISOString().slice(11, 16)}
+            <time dateTime={new Date(now).toISOString()} className="font-code text-fg-muted tabular-nums">
+                {serverClock(now, clock)}
             </time>{' '}
-            UTC
+            {clock.label}
         </>
     );
+}
+
+function serverClock(at: number, { zone, offset }: Props['serverTime']): string {
+    const options: Intl.DateTimeFormatOptions = {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+    };
+    try {
+        if (zone) {
+            return new Intl.DateTimeFormat('en-GB', { ...options, timeZone: zone }).format(at);
+        }
+    } catch {
+        // A zone this browser doesn't know: fall back to the offset the server sent.
+    }
+    return new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' }).format(at + offset * 1000);
 }
 
 /** The grid needs room; phones get a stacked list instead. */

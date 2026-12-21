@@ -13,7 +13,7 @@ import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
-import { requestUnlock } from '@/lib/unlock';
+import { requestUnlock, unlockFirst, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
 
@@ -46,22 +46,27 @@ export interface HostStats {
 export interface ServerRow {
     uuid: string;
     name: string;
-    host: string;
+    /** Null while locked when every servers widget hides addresses. */
+    host: string | null;
     status: string;
     checkedAt: string | null;
     createdAt: string;
 }
 
+/** The hub's numbers. While locked, those only hidden widgets show are left out. */
 export interface Overview {
-    projects: number;
-    services: number;
-    fromGit: number;
-    databases: number;
-    running: number;
-    failed: number;
+    projects?: number;
+    services?: number;
+    fromGit?: number;
+    databases?: number;
+    running?: number;
+    failed?: number;
     /** Deploys on each of the last 14 days, oldest first. */
-    deploysPerDay: number[];
+    deploysPerDay?: number[];
 }
+
+/** What a widget keeps back: all of it while locked, or a servers widget's addresses. */
+export type Privacy = 'hidden' | 'addresses' | 'addresses_always';
 
 export interface RecentDeployment {
     id: number;
@@ -1086,23 +1091,51 @@ function GroupDialog({ name, onClose }: { name: string | null; onClose: () => vo
 
 // ---------------------------------------------------------------- Stat cards
 
-/** Hub data stays out of the startpage until the session is unlocked. */
-function Locked({ what }: { what: string }) {
-    return (
-        <p className="flex items-center gap-2 text-sm text-fg-muted">
-            <Icon name="lock" size={14} className="shrink-0" />
-            <span>
-                <button
-                    type="button"
-                    aria-haspopup="dialog"
-                    className="text-accent-ink hover:underline"
-                    onClick={(event) => requestUnlock(undefined, event.currentTarget)}
-                >
-                    Unlock
-                </button>{' '}
-                to see {what}.
-            </span>
-        </p>
+/**
+ * A widget hidden while locked: its frame and title stay, its content is a redaction with a way
+ * to unlock. The page never had the content, so there is nothing to blur.
+ */
+export function HiddenWidget({ title, caption, bar }: { title: string; caption: boolean; bar: boolean }) {
+    const unlock = (
+        <button
+            type="button"
+            aria-haspopup="dialog"
+            className="text-accent-ink hover:underline"
+            onClick={(event) => requestUnlock(undefined, event.currentTarget)}
+        >
+            Unlock
+        </button>
+    );
+
+    if (bar) {
+        return (
+            <p className="flex items-center gap-2 px-2 py-2 text-sm text-fg-muted">
+                <Icon name="lock" size={14} className="shrink-0 text-privilege-ink" />
+                <span className="truncate">{title} hidden while locked.</span> {unlock}
+            </p>
+        );
+    }
+
+    const body = (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden text-center">
+            <div aria-hidden className="flex w-full max-w-40 flex-col items-center gap-1.5 max-[30rem]:hidden">
+                <span className="h-1.5 w-full rounded-full bg-surface-2" />
+                <span className="h-1.5 w-3/4 rounded-full bg-surface-2" />
+            </div>
+            <p className="flex flex-wrap items-center justify-center gap-x-1.5 text-[13px] text-fg-muted">
+                <Icon name="lock" size={13} className="text-privilege-ink" />
+                Hidden while locked. {unlock}
+            </p>
+        </div>
+    );
+
+    return caption ? (
+        <StatCard caption={title}>{body}</StatCard>
+    ) : (
+        <section className="flex h-full min-h-0 flex-col gap-2">
+            <WidgetHeading title={title} />
+            {body}
+        </section>
     );
 }
 
@@ -1136,43 +1169,37 @@ function Split({ parts, label }: { parts: { value: number; className: string }[]
     );
 }
 
-export function ProjectsWidget({ overview }: { overview: Overview | null }) {
+export function ProjectsWidget({ overview }: { overview: Overview }) {
+    const locked = !useUnlocked();
+    const services = overview.services ?? 0;
     return (
         <StatCard caption="Projects">
-            {overview ? (
-                <>
-                    <Link href="/projects" className={cn(big, 'hover:text-accent-ink')}>
-                        {overview.projects}
-                    </Link>
-                    <div className="mt-auto text-[13px] text-fg-muted">
-                        {overview.services} {overview.services === 1 ? 'service' : 'services'} in them
-                    </div>
-                </>
-            ) : (
-                <Locked what="projects" />
-            )}
+            <Link
+                href="/projects"
+                onClick={(event) => unlockFirst(event, locked)}
+                className={cn(big, 'hover:text-accent-ink')}
+            >
+                {overview.projects ?? 0}
+            </Link>
+            <div className="mt-auto text-[13px] text-fg-muted">
+                {services} {services === 1 ? 'service' : 'services'} in them
+            </div>
         </StatCard>
     );
 }
 
-export function ServiceCountsWidget({ overview }: { overview: Overview | null }) {
-    if (!overview) {
-        return (
-            <StatCard caption="Services">
-                <Locked what="services" />
-            </StatCard>
-        );
-    }
-    const compose = overview.services - overview.fromGit;
-    const summary = `${overview.fromGit} from Git · ${compose} compose · ${overview.databases} ${overview.databases === 1 ? 'database' : 'databases'}`;
+export function ServiceCountsWidget({ overview }: { overview: Overview }) {
+    const { services = 0, fromGit = 0, databases = 0 } = overview;
+    const compose = services - fromGit;
+    const summary = `${fromGit} from Git · ${compose} compose · ${databases} ${databases === 1 ? 'database' : 'databases'}`;
 
     return (
         <StatCard caption="Services">
-            <div className={big}>{overview.services}</div>
+            <div className={big}>{services}</div>
             <Split
                 label={summary}
                 parts={[
-                    { value: overview.fromGit, className: 'bg-fg' },
+                    { value: fromGit, className: 'bg-fg' },
                     { value: compose, className: 'bg-fg-subtle' },
                 ]}
             />
@@ -1183,15 +1210,8 @@ export function ServiceCountsWidget({ overview }: { overview: Overview | null })
     );
 }
 
-export function DeploysWidget({ overview }: { overview: Overview | null }) {
-    if (!overview) {
-        return (
-            <StatCard caption="Deploys / 7d">
-                <Locked what="deploys" />
-            </StatCard>
-        );
-    }
-    const days = overview.deploysPerDay;
+export function DeploysWidget({ overview }: { overview: Overview }) {
+    const days = overview.deploysPerDay ?? Array<number>(14).fill(0);
     const last = days.slice(7).reduce((a, b) => a + b, 0);
     const before = days.slice(0, 7).reduce((a, b) => a + b, 0);
     const change = before === 0 ? null : Math.round(((last - before) / before) * 100);
@@ -1233,18 +1253,12 @@ export function DeploysWidget({ overview }: { overview: Overview | null }) {
     );
 }
 
-export function StatusWidget({ overview }: { overview: Overview | null }) {
-    if (!overview) {
-        return (
-            <StatCard caption="Status">
-                <Locked what="service status" />
-            </StatCard>
-        );
-    }
-    const idle = Math.max(0, overview.services - overview.running - overview.failed);
+export function StatusWidget({ overview }: { overview: Overview }) {
+    const { services = 0, running = 0, failed = 0 } = overview;
+    const idle = Math.max(0, services - running - failed);
     const rows = [
-        { label: 'running', value: overview.running, dot: 'bg-success' },
-        { label: 'failed', value: overview.failed, dot: 'bg-danger' },
+        { label: 'running', value: running, dot: 'bg-success' },
+        { label: 'failed', value: failed, dot: 'bg-danger' },
         { label: 'idle', value: idle, dot: 'bg-fg-subtle' },
     ];
 
@@ -1268,25 +1282,25 @@ export function StatusWidget({ overview }: { overview: Overview | null }) {
 }
 
 /** The old all-in-one numbers card, kept for layouts saved before the four stat cards. */
-export function OverviewWidget({ overview }: { overview: Overview | null }) {
-    if (!overview) return <Locked what="projects and services" />;
-
+export function OverviewWidget({ overview }: { overview: Overview }) {
+    const locked = !useUnlocked();
+    const { projects = 0, services = 0, running = 0, failed = 0 } = overview;
     const tiles = [
-        { label: 'Projects', value: overview.projects, href: '/projects', tone: '' },
-        { label: 'Services', value: overview.services, href: '/projects', tone: '' },
-        {
-            label: 'Running',
-            value: overview.running,
-            href: '/containers',
-            tone: overview.running > 0 ? 'text-success' : '',
-        },
-        { label: 'Failed', value: overview.failed, href: '/projects', tone: overview.failed > 0 ? 'text-danger' : '' },
+        { label: 'Projects', value: projects, href: '/projects', tone: '' },
+        { label: 'Services', value: services, href: '/projects', tone: '' },
+        { label: 'Running', value: running, href: '/containers', tone: running > 0 ? 'text-success' : '' },
+        { label: 'Failed', value: failed, href: '/projects', tone: failed > 0 ? 'text-danger' : '' },
     ];
 
     return (
         <div className="-mx-2 grid grid-cols-2 sm:grid-cols-4">
             {tiles.map((tile) => (
-                <Link key={tile.label} href={tile.href} className="rounded-md px-2 py-2 hover:bg-hover">
+                <Link
+                    key={tile.label}
+                    href={tile.href}
+                    onClick={(event) => unlockFirst(event, locked)}
+                    className="rounded-md px-2 py-2 hover:bg-hover"
+                >
                     <span className={`block text-2xl font-semibold tabular-nums ${tile.tone}`}>{tile.value}</span>
                     <span className="text-xs text-fg-muted">{tile.label}</span>
                 </Link>
@@ -1304,14 +1318,13 @@ const deployTones: Record<string, Tone> = {
     queued: 'info',
 };
 
-export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] | null }) {
+export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] }) {
     const titled = useContext(TitleShown);
+    const locked = !useUnlocked();
     return (
         <section className="flex h-full min-h-0 flex-col">
             <WidgetHeading title="Recent deployments" />
-            {!deployments ? (
-                <Locked what="recent deployments" />
-            ) : deployments.length === 0 ? (
+            {deployments.length === 0 ? (
                 <p className="text-sm text-fg-muted">Nothing deployed yet.</p>
             ) : (
                 <div className={cn('-mx-4 -mb-4 min-h-0 flex-1 overflow-auto', !titled && '-mt-4 [&_th]:border-t-0')}>
@@ -1335,6 +1348,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                                     <td className="max-w-0 border-t border-line px-4 py-2.5">
                                         <Link
                                             href={`/services/${deployment.service.uuid}?tab=deployments`}
+                                            onClick={(event) => unlockFirst(event, locked)}
                                             className="block truncate font-medium hover:text-accent-ink"
                                             title={deployment.service.name}
                                         >
@@ -1591,7 +1605,7 @@ export function ServersWidget({
                             <span className="truncate font-medium" title={server.name}>
                                 {server.name}
                             </span>
-                            {addresses && (
+                            {addresses && server.host && (
                                 <span
                                     className="hidden truncate font-code text-xs text-fg-muted sm:inline"
                                     title={server.host}

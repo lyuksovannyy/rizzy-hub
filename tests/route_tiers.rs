@@ -70,6 +70,7 @@ const UNLOCKED_POSTS: &[&str] = &[
     "/network/syncs",
     "/git",
 ];
+const UNLOCKED_PUTS: &[&str] = &["/home/widgets", "/settings", "/appearance", "/projects/1", "/servers/1"];
 
 async fn user() -> laravel::Result<User> {
     create!(User {
@@ -117,6 +118,9 @@ async fn a_login_alone_never_reaches_full_access(app: Application) -> laravel::R
     }
     for path in UNLOCKED_POSTS {
         app.post(path).acting_as(&user).await.assert_status(403);
+    }
+    for path in UNLOCKED_PUTS {
+        app.put(path).acting_as(&user).await.assert_status(403);
     }
 
     Ok(())

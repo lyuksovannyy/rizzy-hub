@@ -42,7 +42,12 @@ impl User {
         if self.home_widgets.0.is_empty() {
             HomeWidget::defaults()
         } else {
-            self.home_widgets.0.clone()
+            self.home_widgets
+                .0
+                .iter()
+                .cloned()
+                .map(HomeWidget::normalized)
+                .collect()
         }
     }
 

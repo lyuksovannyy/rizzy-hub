@@ -5,7 +5,7 @@ import Field from '@/components/Field';
 import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import { passkeysSupported, unlockWithPasskey } from '@/lib/passkeys';
-import { clearUnlockRequest, localPath, requestUnlock, useUnlockRequest } from '@/lib/unlock';
+import { clearUnlockRequest, finishUnlockRequest, localPath, requestUnlock, useUnlockRequest } from '@/lib/unlock';
 import type { SharedProps } from '@/types';
 
 /**
@@ -101,7 +101,7 @@ function UnlockForm({
             } else if (reload) {
                 window.location.replace(to);
             } else {
-                router.visit(to, { preserveScroll: true, onSuccess: clearUnlockRequest });
+                router.visit(to, { preserveScroll: true, preserveState: true, onSuccess: finishUnlockRequest });
             }
         } catch (error) {
             setPasskeyError(error instanceof Error ? error.message : 'The passkey was not accepted.');
@@ -131,7 +131,7 @@ function UnlockForm({
                 className="space-y-4"
                 transform={(data) => ({ ...data, to, reload })}
                 options={{ preserveScroll: true, preserveState: true }}
-                onSuccess={clearUnlockRequest}
+                onSuccess={finishUnlockRequest}
                 resetOnError
             >
                 {({ errors, processing }) => (

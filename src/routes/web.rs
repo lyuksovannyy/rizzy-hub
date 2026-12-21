@@ -45,7 +45,6 @@ fn guest(route: &mut Router) {
 /// Logged in, not unlocked: the startpage and personal, low-stakes data.
 fn signed_in(route: &mut Router) {
     route.get("/", home::show);
-    route.put("/home/widgets", home_widgets::update);
     route.put("/home/note", home_notes::update);
     route.get("/search-engines/{engine}/icon", search_engine_icons::show);
     route.post("/bookmarks", bookmarks::store);
@@ -70,6 +69,8 @@ fn signed_in(route: &mut Router) {
 
 /// Unlocked: anything that can touch a server, an AI agent, or another account.
 fn full_access(route: &mut Router) {
+    // Customizing the startpage, its privacy options included, needs full access.
+    route.put("/home/widgets", home_widgets::update);
     route.get("/appearance", appearances::edit);
     route
         .put("/appearance", appearances::update)

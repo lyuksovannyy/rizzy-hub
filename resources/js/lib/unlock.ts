@@ -1,11 +1,16 @@
-import { useSyncExternalStore } from 'react';
+import { usePage } from '@inertiajs/react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { MouseEvent } from 'react';
+
+import type { SharedProps } from '@/types';
 
 /** An unlock asked for in place: the page it was asked on, where to go afterwards, and what to focus again if it is closed. */
 export interface UnlockRequest {
     from: string;
     to: string;
     trigger: HTMLElement | null;
+    /** Runs once unlocked, to carry on with what asked for it. */
+    afterwards: (() => void) | null;
 }
 
 let current: UnlockRequest | null = null;
@@ -16,11 +21,12 @@ function emit() {
 }
 
 /** Opens the unlock dialog over the current page. `to` defaults to the page itself. */
-export function requestUnlock(to?: string, trigger?: HTMLElement | null) {
+export function requestUnlock(to?: string, trigger?: HTMLElement | null, afterwards?: () => void) {
     current = {
         from: localPath(window.location.pathname + window.location.search),
         to: localPath(to ?? window.location.href),
         trigger: trigger ?? null,
+        afterwards: afterwards ?? null,
     };
     emit();
 }
@@ -28,6 +34,33 @@ export function requestUnlock(to?: string, trigger?: HTMLElement | null) {
 export function clearUnlockRequest() {
     current = null;
     emit();
+}
+
+/** Closes the dialog after a successful unlock and carries on with what asked for it. */
+export function finishUnlockRequest() {
+    const afterwards = current?.afterwards;
+    clearUnlockRequest();
+    afterwards?.();
+}
+
+/**
+ * Whether full access is unlocked right now. Nothing on a signed-in page pushes the idle
+ * deadline, so it turns false by itself once `unlockedUntil` passes.
+ */
+export function useUnlocked(): boolean {
+    const { unlockedUntil } = usePage<SharedProps>().props;
+    const [now, setNow] = useState(() => Date.now());
+
+    useEffect(() => {
+        if (!unlockedUntil) {
+            return;
+        }
+        const left = unlockedUntil * 1000 - Date.now();
+        const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, Math.min(left + 250, 2 ** 31 - 1)));
+        return () => window.clearTimeout(timer);
+    }, [unlockedUntil, now]);
+
+    return unlockedUntil !== null && unlockedUntil * 1000 > now;
 }
 
 export function useUnlockRequest(): UnlockRequest | null {

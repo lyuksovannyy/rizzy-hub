@@ -81,6 +81,11 @@ pub fn active_until(session: &Session, cookie: Option<&str>, hub: &Hub) -> Optio
     (cookie_matches && alive).then_some(until.min(started + hub.unlock_max_hours * 3600))
 }
 
+/// Whether this request comes with full access, without touching the idle deadline.
+pub fn is_active(session: &Session, request: &Request, hub: &Hub) -> bool {
+    active_until(session, request.cookie(COOKIE).as_deref(), hub).is_some()
+}
+
 /// Pushes the idle deadline forward after a privileged request.
 pub fn touch(session: &Session, hub: &Hub) {
     let Some(started) = session.get::<i64>(STARTED) else {

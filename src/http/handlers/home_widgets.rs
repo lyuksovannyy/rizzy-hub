@@ -18,7 +18,7 @@ pub async fn update(
     Valid(form): Valid<Layout>,
 ) -> laravel::Result<Redirect> {
     let mut widgets: Vec<HomeWidget> = Vec::new();
-    for widget in form.widgets.into_iter().map(HomeWidget::snapped) {
+    for widget in form.widgets.into_iter().map(|w| w.normalized().snapped()) {
         if !widgets.iter().any(|w| w.key() == widget.key() || w.overlaps(&widget)) {
             widgets.push(widget);
         }
