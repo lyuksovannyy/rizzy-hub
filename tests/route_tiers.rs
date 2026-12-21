@@ -4,7 +4,7 @@ use app::models::User;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
-const SIGNED_IN: &[&str] = &["/", "/unlock", "/certificate-authority", "/search-engines/google/icon"];
+const SIGNED_IN: &[&str] = &["/", "/certificate-authority", "/search-engines/google/icon"];
 const UNLOCKED: &[&str] = &[
     "/containers",
     "/projects",
@@ -110,12 +110,13 @@ async fn setup_is_closed_once_an_account_exists(app: Application) -> laravel::Re
 async fn a_login_alone_never_reaches_full_access(app: Application) -> laravel::Result<()> {
     let user = user().await?;
 
-    app.get("/unlock").acting_as(&user).await.assert_ok();
     for path in UNLOCKED {
-        app.get(path).acting_as(&user).await.assert_redirect_to("/unlock");
+        let page = app.get(path).acting_as(&user).await;
+        page.assert_status(403);
+        page.assert_inertia().component("Locked").url(path);
     }
     for path in UNLOCKED_POSTS {
-        app.post(path).acting_as(&user).await.assert_redirect_to("/unlock");
+        app.post(path).acting_as(&user).await.assert_status(403);
     }
 
     Ok(())

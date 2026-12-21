@@ -1,6 +1,6 @@
 import { postJson } from './http';
 
-type Result = { ok: boolean; message?: string; redirect?: string };
+type Result = { ok: boolean; message?: string };
 
 export function passkeysSupported(): boolean {
     return (

@@ -56,7 +56,6 @@ fn signed_in(route: &mut Router) {
     route.post("/panels", panels::store);
     route.delete("/panels/{panel}", panels::destroy);
 
-    route.get("/unlock", unlocks::create);
     route.post("/unlock", unlocks::store);
     route.delete("/unlock", unlocks::destroy);
     route.post("/unlock/passkey/options", passkey_unlocks::create);

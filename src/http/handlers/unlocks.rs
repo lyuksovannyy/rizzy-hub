@@ -1,14 +1,14 @@
 use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::hash::{self, Password};
-use laravel::inertia::{self, Page, props};
+use laravel::inertia;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::{ValidRequest, invalid};
 use totp_rs::{Secret, Totp};
 
 use crate::config::hub::Hub;
-use crate::models::{Passkey, User};
+use crate::models::User;
 use crate::support::unlock;
 
 #[laravel::input]
@@ -16,31 +16,29 @@ use crate::support::unlock;
 pub struct Unlock {
     password: Option<Password>,
     code: Option<String>,
+    /// The page asked for. Only one of the hub's own paths is followed.
+    to: Option<String>,
+    /// Load `to` as a whole new page, for the locked page that stood in for it.
+    reload: Option<bool>,
 }
 
-pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let has_passkeys = Passkey::query().filter(Passkey::user_id.eq(user.id)).exists().await?;
-
-    Ok(inertia::render(
-        "auth/Unlock",
-        props! {
-            hasPasskeys => has_passkeys,
-            hasTotp => user.has_totp(),
-        },
-    ))
-}
-
-/// Unlocks with the account password or a code from the authenticator app.
+/// Unlocks with the account password or a code from the authenticator app, from the unlock
+/// dialog, then goes to the page that was asked for.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     hub: Section<Hub>,
     session: Session,
     form: ValidRequest<Unlock>,
-) -> laravel::Result<Redirect> {
+) -> laravel::Result<Response> {
     let limit = Limit::per_minute(5);
     let key = format!("unlock:{}", user.id);
 
-    rate_limit::check(&key, limit).await??;
+    if rate_limit::check(&key, limit).await?.is_err() {
+        if form.password.is_some() {
+            invalid!(password => "Too many tries. Wait a minute and try again.");
+        }
+        invalid!(code => "Too many tries. Wait a minute and try again.");
+    }
 
     let accepted = match (&form.password, &form.code) {
         (Some(password), _) => hash::check(password, &user.password).await,
@@ -58,8 +56,13 @@ pub async fn store(
 
     rate_limit::clear(&key).await?;
     let cookie = unlock::grant(&session, &hub);
+    let to = unlock::destination(form.to.as_deref());
 
-    Ok(Redirect::to(unlock::take_intended(&session)).with_cookie(cookie))
+    if form.reload == Some(true) {
+        return Ok(inertia::location(to)?.with_cookie(cookie));
+    }
+
+    Ok(Redirect::to(to).status(303).with_cookie(cookie).into_response())
 }
 
 /// The Lock button.

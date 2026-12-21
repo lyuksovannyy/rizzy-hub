@@ -13,6 +13,7 @@ import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
+import { requestUnlock } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
 
@@ -1091,9 +1092,14 @@ function Locked({ what }: { what: string }) {
         <p className="flex items-center gap-2 text-sm text-fg-muted">
             <Icon name="lock" size={14} className="shrink-0" />
             <span>
-                <Link href="/unlock" className="text-accent-ink hover:underline">
+                <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    className="text-accent-ink hover:underline"
+                    onClick={(event) => requestUnlock(undefined, event.currentTarget)}
+                >
                     Unlock
-                </Link>{' '}
+                </button>{' '}
                 to see {what}.
             </span>
         </p>

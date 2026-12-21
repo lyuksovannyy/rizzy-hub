@@ -10,7 +10,7 @@ interface Props {
 }
 
 const explanations: Record<number, string> = {
-    403: 'You need to unlock the hub, or this action is not allowed.',
+    403: 'Full access is locked, or this action is not allowed. Unlock it from the Locked button and try again.',
     404: 'This page does not exist, or what it showed was removed.',
     419: 'The page sat open too long. Reload it and try again.',
     429: 'Too many tries in a short time. Wait a minute and try again.',
