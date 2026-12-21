@@ -17,7 +17,7 @@ use crate::http::handlers::{
     settings, sso, sso_admins, totp, unlocks, zones,
 };
 use crate::http::handlers::{server_terminals, terminal_sockets};
-use crate::http::middleware::require_unlock;
+use crate::http::middleware::{require_unlock, require_visible};
 
 /// The three tiers every route belongs to. `tests/route_tiers.rs` walks them.
 pub fn routes(route: &mut Router) {
@@ -45,15 +45,33 @@ fn guest(route: &mut Router) {
 /// Logged in, not unlocked: the startpage and personal, low-stakes data.
 fn signed_in(route: &mut Router) {
     route.get("/", home::show);
-    route.put("/home/note", home_notes::update);
     route.get("/search-engines/{engine}/icon", search_engine_icons::show);
-    route.post("/bookmarks", bookmarks::store);
-    route.put("/bookmarks/{bookmark}", bookmarks::update);
-    route.delete("/bookmarks/{bookmark}", bookmarks::destroy);
-    route.put("/bookmark-groups", bookmark_groups::update);
-    route.delete("/bookmark-groups", bookmark_groups::destroy);
-    route.post("/panels", panels::store);
-    route.delete("/panels/{panel}", panels::destroy);
+
+    // Personal data on the startpage: hidden while locked, it can't be changed while locked either.
+    route
+        .put("/home/note", home_notes::update)
+        .middleware(require_visible(&["notes"]));
+    route
+        .post("/bookmarks", bookmarks::store)
+        .middleware(require_visible(&["bookmarks"]));
+    route
+        .put("/bookmarks/{bookmark}", bookmarks::update)
+        .middleware(require_visible(&["bookmarks"]));
+    route
+        .delete("/bookmarks/{bookmark}", bookmarks::destroy)
+        .middleware(require_visible(&["bookmarks"]));
+    route
+        .put("/bookmark-groups", bookmark_groups::update)
+        .middleware(require_visible(&["bookmarks"]));
+    route
+        .delete("/bookmark-groups", bookmark_groups::destroy)
+        .middleware(require_visible(&["bookmarks"]));
+    route
+        .post("/panels", panels::store)
+        .middleware(require_visible(&["panels"]));
+    route
+        .delete("/panels/{panel}", panels::destroy)
+        .middleware(require_visible(&["panels"]));
 
     route.post("/unlock", unlocks::store);
     route.delete("/unlock", unlocks::destroy);

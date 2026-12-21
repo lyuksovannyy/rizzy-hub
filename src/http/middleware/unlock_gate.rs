@@ -1,9 +1,11 @@
+use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::http::{Method, Next, middleware};
 use laravel::inertia;
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
+use crate::models::{HomeWidget, User};
 use crate::support::unlock;
 
 /// Lets a request through only while full access is unlocked, and pushes the idle deadline
@@ -43,4 +45,23 @@ fn refuse(request: &Request) -> Response {
     }
 
     laravel::abort(403).into_response()
+}
+
+/// Refuses a change to what the startpage keeps back: while the session is locked and every
+/// widget of these kinds is hidden, the data can't be seen, so it can't be changed either.
+#[middleware]
+pub async fn require_visible(
+    auth: Auth<User>,
+    hub: Section<Hub>,
+    session: Session,
+    request: Request,
+    next: Next,
+    kinds: &'static [&'static str],
+) -> laravel::Result<Response> {
+    let user = auth.user().await?.or_abort(401)?;
+    let hidden = !unlock::is_active(&session, &request, &hub) && !HomeWidget::reveals(&user.widgets(), kinds);
+
+    laravel::abort_unless(!hidden, 403)?;
+
+    Ok(next.run(request).await)
 }

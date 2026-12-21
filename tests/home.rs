@@ -1,4 +1,4 @@
-use app::models::{Deployment, HomeWidget, Project, Server, Service, User};
+use app::models::{Bookmark, Deployment, HomeWidget, Panel, Project, Server, Service, User};
 use laravel::db::Json;
 use laravel::http::client;
 use laravel::model::{create, update};
@@ -32,6 +32,12 @@ async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
 
 /// Saves a layout the way an unlocked session does, then hands back a locked session.
 async fn locked_with(app: &Application, widgets: serde_json::Value) -> laravel::Result<TestResponse> {
+    let session = unlocked_with(app, widgets).await?;
+
+    Ok(app.delete("/unlock").with_cookies_from(&session).await)
+}
+
+async fn unlocked_with(app: &Application, widgets: serde_json::Value) -> laravel::Result<TestResponse> {
     let session = unlocked(app).await?;
     app.put("/home/widgets")
         .with_cookies_from(&session)
@@ -39,7 +45,7 @@ async fn locked_with(app: &Application, widgets: serde_json::Value) -> laravel::
         .await
         .assert_redirect();
 
-    Ok(app.delete("/unlock").with_cookies_from(&session).await)
+    Ok(session)
 }
 
 async fn hub_with_a_failed_deploy() -> laravel::Result<()> {
@@ -551,6 +557,146 @@ async fn a_search_engines_icon_is_fetched_once_and_kept(app: Application) -> lar
         .await
         .assert_not_found();
     http.assert_sent_count(2);
+
+    Ok(())
+}
+
+fn personal_widgets(privacy: Option<&str>) -> serde_json::Value {
+    json!([
+        { "id": "b", "kind": "bookmarks", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5, "privacy": privacy },
+        { "id": "p", "kind": "panels", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5, "privacy": privacy },
+        { "id": "n", "kind": "notes", "x": 0.0, "y": 0.6, "w": 0.5, "h": 0.4, "privacy": privacy },
+    ])
+}
+
+/// Sends every change to startpage bookmarks, panels and the note, and answers each status.
+async fn change_personal_data(app: &Application, session: &TestResponse) -> laravel::Result<Vec<(String, u16)>> {
+    let user = User::query().first().await?.expect("user");
+    let kept = create!(Bookmark {
+        user: &user,
+        title: "Kept",
+        url: "https://example.com",
+        category: "Work"
+    })
+    .await?;
+    create!(Bookmark {
+        user: &user,
+        title: "Grouped",
+        url: "https://example.org",
+        category: "General"
+    })
+    .await?;
+    let panel = create!(Panel {
+        user: &user,
+        title: "Load",
+        url: "https://grafana.example/d/1",
+        height: 300
+    })
+    .await?;
+
+    let bookmark = [("title", "Changed"), ("url", "https://evil.example")];
+    let attempts = [
+        ("POST /bookmarks", app.post("/bookmarks").form(bookmark)),
+        (
+            "PUT /bookmarks/{bookmark}",
+            app.put(format!("/bookmarks/{}", kept.uuid)).form(bookmark),
+        ),
+        (
+            "PUT /bookmark-groups",
+            app.put("/bookmark-groups")
+                .form([("name", "General"), ("to", "Renamed")]),
+        ),
+        (
+            "DELETE /bookmark-groups",
+            app.delete("/bookmark-groups").form([("name", "Work")]),
+        ),
+        (
+            "DELETE /bookmarks/{bookmark}",
+            app.delete(format!("/bookmarks/{}", kept.uuid)),
+        ),
+        (
+            "POST /panels",
+            app.post("/panels")
+                .form([("title", "Planted"), ("url", "https://evil.example")]),
+        ),
+        ("DELETE /panels/{panel}", app.delete(format!("/panels/{}", panel.uuid))),
+        ("PUT /home/note", app.put("/home/note").form([("note", "overwritten")])),
+    ];
+
+    let mut statuses = Vec::new();
+    for (name, request) in attempts {
+        let response = request.with_cookies_from(session).from("/").await;
+        statuses.push((name.to_owned(), response.status().as_u16()));
+    }
+
+    Ok(statuses)
+}
+
+#[laravel::test]
+async fn hidden_personal_data_cannot_be_changed_while_locked(app: Application) -> laravel::Result<()> {
+    let locked = locked_with(&app, personal_widgets(Some("hidden"))).await?;
+
+    for (write, status) in change_personal_data(&app, &locked).await? {
+        assert_eq!(status, 403, "{write} should be refused");
+    }
+
+    let titles: Vec<_> = Bookmark::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|b| (b.title, b.category))
+        .collect();
+    assert_eq!(
+        titles,
+        [("Kept".into(), "Work".into()), ("Grouped".into(), "General".into())]
+    );
+    let panels: Vec<_> = Panel::query().get().await?.into_iter().map(|p| p.title).collect();
+    assert_eq!(panels, ["Load"]);
+    assert_eq!(User::query().first().await?.expect("user").home_note, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn visible_personal_data_can_be_changed_while_locked(app: Application) -> laravel::Result<()> {
+    let locked = locked_with(&app, personal_widgets(None)).await?;
+
+    for (write, status) in change_personal_data(&app, &locked).await? {
+        assert!((300..400).contains(&status), "{write} should go through, got {status}");
+    }
+    assert_changed().await
+}
+
+#[laravel::test]
+async fn hidden_personal_data_can_be_changed_once_unlocked(app: Application) -> laravel::Result<()> {
+    let session = unlocked_with(&app, personal_widgets(Some("hidden"))).await?;
+
+    for (write, status) in change_personal_data(&app, &session).await? {
+        assert!((300..400).contains(&status), "{write} should go through, got {status}");
+    }
+    assert_changed().await
+}
+
+async fn assert_changed() -> laravel::Result<()> {
+    let titles: Vec<_> = Bookmark::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|b| (b.title, b.category))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("Grouped".into(), "Renamed".into()),
+            ("Changed".into(), "Renamed".into())
+        ]
+    );
+    let panels: Vec<_> = Panel::query().get().await?.into_iter().map(|p| p.title).collect();
+    assert_eq!(panels, ["Planted"]);
+    assert_eq!(
+        User::query().first().await?.expect("user").home_note.as_deref(),
+        Some("overwritten")
+    );
 
     Ok(())
 }
