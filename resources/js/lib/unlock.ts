@@ -1,5 +1,5 @@
-import { usePage } from '@inertiajs/react';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { router, usePage } from '@inertiajs/react';
+import { useEffect, useReducer, useSyncExternalStore } from 'react';
 import type { MouseEvent } from 'react';
 
 import type { SharedProps } from '@/types';
@@ -44,23 +44,63 @@ export function finishUnlockRequest() {
 }
 
 /**
- * Whether full access is unlocked right now. Nothing on a signed-in page pushes the idle
- * deadline, so it turns false by itself once `unlockedUntil` passes.
+ * How far the server's clock runs ahead of this browser's, in milliseconds. A page restored
+ * from history carries an old `now`, which only ever reads lower, so the highest seen wins.
  */
-export function useUnlocked(): boolean {
-    const { unlockedUntil } = usePage<SharedProps>().props;
-    const [now, setNow] = useState(() => Date.now());
+let skew = -Infinity;
+
+/**
+ * When full access locks by this browser's clock, or null when it already is locked. Nothing
+ * on a signed-in page pushes the idle deadline, so it turns null by itself once that passes.
+ */
+export function useUnlockDeadline(): number | null {
+    const { unlockedUntil, now } = usePage<SharedProps>().props;
+    skew = Math.max(skew, now * 1000 - Date.now());
+    const deadline = unlockedUntil === null ? null : unlockedUntil * 1000 - skew;
+    const [, rerender] = useReducer((n: number) => n + 1, 0);
 
     useEffect(() => {
-        if (!unlockedUntil) {
+        if (deadline === null) {
             return;
         }
-        const left = unlockedUntil * 1000 - Date.now();
-        const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, Math.min(left + 250, 2 ** 31 - 1)));
+        const left = deadline - Date.now();
+        if (left <= 0) {
+            return;
+        }
+        const timer = window.setTimeout(rerender, Math.min(left + 50, 2 ** 31 - 1));
         return () => window.clearTimeout(timer);
-    }, [unlockedUntil, now]);
+    }, [deadline]);
 
-    return unlockedUntil !== null && unlockedUntil * 1000 > now;
+    return deadline !== null && deadline > Date.now() ? deadline : null;
+}
+
+/** Whether full access is unlocked right now. */
+export function useUnlocked(): boolean {
+    return useUnlockDeadline() !== null;
+}
+
+/** Once an unlock runs out, the page asks the server again, at most once per deadline. */
+let reloadedFor: number | null = null;
+
+/**
+ * Reloads the page's props once its unlock has run out, so data shown only while unlocked
+ * goes away and the unlock dialog gets its methods. It waits a moment past the deadline: an
+ * early request to an unlocked page would push the deadline instead.
+ */
+export function useReloadWhenLocked() {
+    const { unlockedUntil } = usePage<SharedProps>().props;
+    const unlocked = useUnlocked();
+
+    useEffect(() => {
+        if (unlocked || unlockedUntil === null || reloadedFor === unlockedUntil) {
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            reloadedFor = unlockedUntil;
+            router.reload();
+        }, 2000);
+        return () => window.clearTimeout(timer);
+    }, [unlocked, unlockedUntil]);
 }
 
 export function useUnlockRequest(): UnlockRequest | null {
@@ -87,12 +127,28 @@ export function unlockFirst(event: MouseEvent<Element>, locked: boolean) {
     requestUnlock(link.href, link);
 }
 
-/** A same-origin path, query and hash; anything that points elsewhere becomes Home. */
+/**
+ * A same-origin path, query and hash; anything else becomes Home. The server takes only a
+ * path that starts with one `/` and holds no `\` or control characters, so this checks the same.
+ */
 export function localPath(href: string): string {
     try {
         const url = new URL(href, window.location.origin);
-        return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : '/';
+        const path = `${url.pathname}${url.search}${url.hash}`;
+        const local = url.origin === window.location.origin && path.startsWith('/') && !path.startsWith('//');
+
+        return local && !path.includes('\\') && !hasControl(path) ? path : '/';
     } catch {
         return '/';
     }
+}
+
+function hasControl(text: string): boolean {
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+            return true;
+        }
+    }
+    return false;
 }

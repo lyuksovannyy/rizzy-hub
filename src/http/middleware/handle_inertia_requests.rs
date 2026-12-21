@@ -15,8 +15,8 @@ impl inertia::Middleware for HandleInertiaRequests {
         let config = laravel::config();
         let hub = config.section::<Hub>();
 
-        let unlocked_until =
-            session.and_then(|session| unlock::active_until(session, request.cookie(unlock::COOKIE).as_deref(), hub));
+        let cookie = request.cookie(unlock::COOKIE);
+        let unlocked_until = session.and_then(|session| unlock::active_until(session, cookie.as_deref(), hub));
 
         let appearance = Appearance::current().await?;
         let unlock_methods = match (&user, unlocked_until) {
@@ -31,6 +31,8 @@ impl inertia::Middleware for HandleInertiaRequests {
             unlockPrompt => session.and_then(|session| session.get::<String>(unlock::PROMPT)),
             auth => user.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
             unlockedUntil => unlocked_until,
+            // The server's clock, so the page can tell when `unlockedUntil` passes.
+            now => laravel::now().timestamp().as_second(),
             apps => catalog::tabs().map(|app| json!({ "key": app.key, "name": app.name })).collect::<Vec<_>>(),
             status => session.and_then(|session| session.get::<String>("status")),
         })

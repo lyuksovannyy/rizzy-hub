@@ -122,6 +122,17 @@ pub fn lease(session: &Session, hub: &Hub) -> Option<Lease> {
     })
 }
 
+/// Ends an unlock that ran out without a privileged request noticing. Answers whether there was
+/// one, so the page can make the browser drop what it kept of the unlocked pages.
+pub fn expire(session: &Session, cookie: Option<&str>, hub: &Hub) -> bool {
+    if session.get::<String>(NONCE).is_none() || active_until(session, cookie, hub).is_some() {
+        return false;
+    }
+    revoke(session);
+
+    true
+}
+
 pub fn revoke(session: &Session) {
     if let Some(nonce) = session.get::<String>(NONCE)
         && let Some(live) = live().remove(&nonce)

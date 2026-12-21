@@ -1,5 +1,6 @@
 use laravel::auth::Authenticated;
 use laravel::db::Json;
+use laravel::inertia;
 use laravel::model::update;
 use laravel::prelude::*;
 
@@ -27,6 +28,8 @@ pub async fn update(
         home_widgets: Json(widgets)
     })
     .await?;
+    // The page leaves customize mode and drops its draft only on this, never on a refusal.
+    inertia::flash("saved", "layout")?;
 
     Ok(Redirect::back())
 }

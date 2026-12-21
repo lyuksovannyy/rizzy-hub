@@ -422,9 +422,12 @@ type MenuState = { anchor: MenuAnchor; target: { widget: string } | { cell: { x:
 export default function Home(props: Props) {
     const { auth } = usePage<SharedProps>().props;
     const unlocked = useUnlocked();
+    const draftKey = `${DRAFT}:${auth?.id ?? 'guest'}`;
     // Customizing needs full access. An unsaved draft survives a reload and reopens, once unlocked.
-    const [customizing, setCustomizing] = useState(() => unlocked && readDraft() !== null);
-    const [layout, setLayout] = useState<Placed[]>(() => ((unlocked && readDraft()) || props.widgets).map(placed));
+    const [customizing, setCustomizing] = useState(() => unlocked && readDraft(draftKey) !== null);
+    const [layout, setLayout] = useState<Placed[]>(() =>
+        ((unlocked && readDraft(draftKey)) || props.widgets).map(placed),
+    );
     const saved = props.widgets.map(placed);
     const changed = JSON.stringify(layout.map(wire)) !== JSON.stringify(saved.map(wire));
     const [saving, setSaving] = useState(false);
@@ -492,7 +495,7 @@ export default function Home(props: Props) {
     // Every change while customizing lands in the draft; only Save sends it to the server.
     const save = (next: Placed[]) => {
         setLayout(next);
-        writeDraft(next.map(wire));
+        writeDraft(draftKey, next.map(wire));
     };
 
     const leave = () => {
@@ -508,31 +511,37 @@ export default function Home(props: Props) {
             {
                 preserveScroll: true,
                 preserveState: true,
-                only: ['widgets'],
                 onStart: () => setSaving(true),
                 onFinish: () => setSaving(false),
-                onSuccess: () => {
-                    writeDraft(null);
-                    leave();
+                // A save refused while locked comes back too, without the flash: the draft stays,
+                // and losing full access closes customize mode and asks to unlock.
+                onSuccess: (page) => {
+                    if (page.flash.saved === 'layout') {
+                        writeDraft(draftKey, null);
+                        leave();
+                    }
                 },
             },
         );
     };
 
     const cancel = () => {
-        writeDraft(null);
+        writeDraft(draftKey, null);
         setLayout(saved);
         leave();
     };
 
     const customize = () => {
-        setLayout((readDraft() ?? props.widgets).map(placed));
+        setLayout((readDraft(draftKey) ?? props.widgets).map(placed));
         setCustomizing(true);
     };
 
     // Locked, the button asks to unlock first and opens customize mode after.
     const askToCustomize = (trigger: HTMLElement) =>
         unlocked ? customize() : requestUnlock(undefined, trigger, customize);
+
+    // Drafts used to be kept under one key for every account on the browser.
+    useEffect(() => writeDraft(DRAFT, null), []);
 
     // Full access ran out mid-customize: the draft stays for later, the page shows what is saved.
     useEffect(() => {
@@ -985,6 +994,12 @@ export default function Home(props: Props) {
 
     // Only while locked; the server has already left out what a hidden widget would show.
     const hides = (widget: Placed) => !unlocked && widget.privacy === 'hidden';
+    // The server's rule for what a locked page gets (HomeWidget::reveals), so what an unlock
+    // that just ran out showed goes away now, not only once the page has reloaded.
+    const reveals = (kinds: Kind[]) => {
+        const showing = saved.filter((widget) => kinds.includes(widget.kind));
+        return unlocked || showing.length === 0 || showing.some((widget) => widget.privacy !== 'hidden');
+    };
 
     const body = (widget: Placed): ReactNode => {
         const hidden = (
@@ -1004,8 +1019,8 @@ export default function Home(props: Props) {
                         searchUrl={props.searchUrl}
                         scope={widget.scope ?? 'both'}
                         engine={widget.engine}
-                        bookmarks={props.bookmarks ?? []}
-                        services={props.services ?? []}
+                        bookmarks={(reveals(['bookmarks']) && props.bookmarks) || []}
+                        services={(reveals(['services']) && props.services) || []}
                         autoFocus={widget.id === firstSearch}
                         preview={customizing}
                         plain={!widget.background}
@@ -1080,7 +1095,8 @@ export default function Home(props: Props) {
     const ordered = grid ? shownLayout : reading;
     const firstSearch = reading.find((w) => w.kind === 'search')?.id;
     // The hub's own services, unless every widget that shows their status is hidden while locked.
-    const { running, services: total } = props.overview;
+    const running = reveals(['status', 'overview']) ? props.overview.running : undefined;
+    const total = reveals(['projects', 'service_counts', 'status', 'overview']) ? props.overview.services : undefined;
 
     return (
         <AppLayout title={customizing ? 'Customize' : 'Home'} wide>
@@ -1559,11 +1575,12 @@ function OrderDialog({
     );
 }
 
+/** Each account's unsaved layout sits under this key and its user id. */
 const DRAFT = 'rizzy:home-draft';
 
-function readDraft(): Widget[] | null {
+function readDraft(key: string): Widget[] | null {
     try {
-        const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(DRAFT);
+        const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(key);
         const draft: unknown = raw ? JSON.parse(raw) : null;
         return Array.isArray(draft) ? (draft as Widget[]) : null;
     } catch {
@@ -1571,12 +1588,12 @@ function readDraft(): Widget[] | null {
     }
 }
 
-function writeDraft(widgets: Widget[] | null) {
+function writeDraft(key: string, widgets: Widget[] | null) {
     try {
         if (widgets) {
-            window.localStorage.setItem(DRAFT, JSON.stringify(widgets));
+            window.localStorage.setItem(key, JSON.stringify(widgets));
         } else {
-            window.localStorage.removeItem(DRAFT);
+            window.localStorage.removeItem(key);
         }
     } catch {
         // Private mode or a full store: the draft just won't outlive the page.

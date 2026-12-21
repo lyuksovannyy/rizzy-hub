@@ -5,7 +5,14 @@ import Field from '@/components/Field';
 import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import { passkeysSupported, unlockWithPasskey } from '@/lib/passkeys';
-import { clearUnlockRequest, finishUnlockRequest, localPath, requestUnlock, useUnlockRequest } from '@/lib/unlock';
+import {
+    clearUnlockRequest,
+    finishUnlockRequest,
+    localPath,
+    requestUnlock,
+    useUnlocked,
+    useUnlockRequest,
+} from '@/lib/unlock';
 import type { SharedProps } from '@/types';
 
 /**
@@ -15,20 +22,21 @@ import type { SharedProps } from '@/types';
  */
 export default function UnlockDialog() {
     const page = usePage<SharedProps>();
-    const { unlockedUntil, unlockMethods, unlockPrompt } = page.props;
+    const { unlockMethods, unlockPrompt } = page.props;
+    const unlocked = useUnlocked();
     const request = useUnlockRequest();
     const here = localPath(page.url);
-    const arrival = page.component === 'Locked' && !unlockedUntil;
-    const inPlace = request !== null && request.from === here && !unlockedUntil;
+    const arrival = page.component === 'Locked' && !unlocked;
+    const inPlace = request !== null && request.from === here && !unlocked;
     const open = arrival || inPlace;
     const to = arrival ? here : (request?.to ?? here);
 
     // A form sent while locked comes back here with a prompt to unlock and try again.
     useEffect(() => {
-        if (unlockPrompt && !unlockedUntil && page.component !== 'Locked') {
+        if (unlockPrompt && !unlocked && page.component !== 'Locked') {
             requestUnlock();
         }
-    }, [unlockPrompt, unlockedUntil, page.component]);
+    }, [unlockPrompt, unlocked, page.component]);
 
     const decline = () => {
         clearUnlockRequest();

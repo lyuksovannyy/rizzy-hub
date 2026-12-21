@@ -24,17 +24,37 @@ pub async fn require_unlock(hub: Section<Hub>, session: Session, request: Reques
     refuse(&request)
 }
 
+/// The first request after an unlock runs out forgets it and drops the browser's history of
+/// the unlocked pages, so Back can't bring them back.
+#[middleware]
+pub async fn forget_expired_unlock(hub: Section<Hub>, request: Request, next: Next) -> Response {
+    let cookie = request.cookie(unlock::COOKIE);
+    let expired = request
+        .session()
+        .is_ok_and(|session| unlock::expire(session, cookie.as_deref(), &hub));
+    if expired {
+        let _ = inertia::clear_history();
+    }
+
+    next.run(request).await
+}
+
 /// A page load keeps its URL and shows the locked shell with the unlock dialog over it. An
 /// Inertia form goes back to its page, which asks to unlock. Anything else is a plain 403.
+/// Inertia answers also drop the browser's history of the unlocked pages, where it is encrypted.
 fn refuse(request: &Request) -> Response {
     let inertia_visit = request.header("x-inertia").is_some();
     let websocket = request.header("upgrade").is_some();
 
     if request.method() == Method::GET && !websocket && (inertia_visit || !request.wants_json()) {
-        return inertia::render("Locked", ()).with_status(403).into_response();
+        return inertia::render("Locked", ())
+            .with_status(403)
+            .clear_history()
+            .into_response();
     }
 
     if inertia_visit {
+        let _ = inertia::clear_history();
         return Redirect::back()
             .status(303)
             .with(

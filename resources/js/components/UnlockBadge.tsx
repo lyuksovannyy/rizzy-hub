@@ -1,12 +1,11 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
-import { requestUnlock } from '@/lib/unlock';
-import type { SharedProps } from '@/types';
+import { requestUnlock, useUnlockDeadline } from '@/lib/unlock';
 
-function remaining(until: number): string {
-    const seconds = Math.max(0, until - Math.floor(Date.now() / 1000));
+function remaining(deadline: number): string {
+    const seconds = Math.max(0, (deadline - Date.now()) / 1000);
     const minutes = Math.ceil(seconds / 60);
 
     return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
@@ -14,7 +13,7 @@ function remaining(until: number): string {
 
 /** Always visible: shows whether full access is unlocked, and locks it in one click. */
 export default function UnlockBadge() {
-    const { unlockedUntil } = usePage<SharedProps>().props;
+    const deadline = useUnlockDeadline();
     const [, tick] = useState(0);
 
     useEffect(() => {
@@ -22,7 +21,7 @@ export default function UnlockBadge() {
         return () => window.clearInterval(timer);
     }, []);
 
-    if (!unlockedUntil) {
+    if (deadline === null) {
         return (
             <button
                 type="button"
@@ -43,7 +42,7 @@ export default function UnlockBadge() {
                 title="Full access ends after an hour without activity"
             >
                 <Icon name="unlock" size={12} />
-                Unlocked · {remaining(unlockedUntil)}
+                Unlocked · {remaining(deadline)}
                 <span className="max-sm:hidden">idle left</span>
             </span>
             <Link href="/unlock" method="delete" as="button" className="btn-ghost">

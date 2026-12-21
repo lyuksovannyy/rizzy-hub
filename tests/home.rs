@@ -700,3 +700,40 @@ async fn assert_changed() -> laravel::Result<()> {
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_saved_layout_says_so_and_a_refused_one_asks_to_unlock(app: Application) -> laravel::Result<()> {
+    let layout = json!({ "widgets": [{ "kind": "clock", "x": 0.0, "y": 0.0, "w": 0.25, "h": 0.25 }] });
+    let session = unlocked(&app).await?;
+
+    let saved = app
+        .put("/home/widgets")
+        .with_cookies_from(&session)
+        .from("/")
+        .header("X-Inertia", "true")
+        .json(layout.clone())
+        .await;
+    app.get("/")
+        .with_cookies_from(&saved)
+        .await
+        .assert_inertia()
+        .flash("saved", "layout");
+
+    let locked = app.delete("/unlock").with_cookies_from(&saved).await;
+    let refused = app
+        .put("/home/widgets")
+        .with_cookies_from(&locked)
+        .from("/")
+        .header("X-Inertia", "true")
+        .json(layout)
+        .await;
+    refused.assert_status(303);
+    app.get("/")
+        .with_cookies_from(&refused)
+        .await
+        .assert_inertia()
+        .missing_flash("saved")
+        .satisfies("unlockPrompt", |prompt: String| prompt.contains("Unlock"));
+
+    Ok(())
+}

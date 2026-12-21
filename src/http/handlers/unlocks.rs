@@ -66,10 +66,11 @@ pub async fn store(
 }
 
 /// The Lock button.
-pub async fn destroy(session: Session) -> Redirect {
+pub async fn destroy(session: Session) -> laravel::Result<Redirect> {
     unlock::revoke(&session);
+    inertia::clear_history()?;
 
-    Redirect::to("/").without_cookie(unlock::COOKIE)
+    Ok(Redirect::to("/").without_cookie(unlock::COOKIE))
 }
 
 pub fn totp_for(secret: &str, account: &str) -> Option<Totp> {
