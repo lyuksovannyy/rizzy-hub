@@ -7,7 +7,7 @@ import StatusDot, { ServerStatus, statusLabel } from '@/components/StatusDot';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
-import PageHeader from '@/components/ui/PageHeader';
+import PageHeader, { PAGE_ICON_SIZE } from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
 
@@ -46,7 +46,11 @@ export default function AppShow({ app, hosts, proxies }: { app: CatalogApp; host
 
     return (
         <AppLayout title={app.name}>
-            <PageHeader status={<BrandIcon name={app.key} size={22} />} title={app.name} description={app.summary} />
+            <PageHeader
+                status={<BrandIcon name={app.key} size={PAGE_ICON_SIZE} />}
+                title={app.name}
+                description={app.summary}
+            />
 
             <p className="text-sm text-fg-muted">
                 {installed === 0

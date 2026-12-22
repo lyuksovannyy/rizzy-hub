@@ -8,8 +8,8 @@ import type { S3Destination } from '@/types';
 
 export default function S3Edit({ destination: d }: { destination: S3Destination }) {
     return (
-        <AppLayout title={`Edit ${d.name}`}>
-            <PageHeader back={{ href: '/s3', label: 'S3' }} icon="s3" title={d.name} />
+        <AppLayout title={`Edit ${d.name}`} crumbs={[{ label: d.name }]}>
+            <PageHeader icon="s3" title={d.name} />
             <Form action={`/s3/${d.uuid}`} method="put" className="card max-w-xl space-y-3">
                 {({ errors, processing }) => (
                     <>
