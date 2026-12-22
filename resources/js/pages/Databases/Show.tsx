@@ -77,9 +77,15 @@ export default function DatabaseShow({
     const shown = (key: string, value: string) => (reveal || !/(PASSWORD|URL)$/.test(key) ? value : '••••••••');
 
     return (
-        <AppLayout title={database.name}>
+        <AppLayout
+            title={database.name}
+            crumbs={[
+                { label: project.name, href: `/projects/${project.uuid}` },
+                ...(service ? [{ label: service.name, href: `/services/${service.uuid}` }] : []),
+                { label: database.name },
+            ]}
+        >
             <PageHeader
-                back={{ href: `/projects/${project.uuid}`, label: project.name }}
                 status={<StatusDot status={database.status} />}
                 title={database.name}
                 description={

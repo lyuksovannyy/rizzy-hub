@@ -207,9 +207,11 @@ export default function ServiceShow({
     );
 
     return (
-        <AppLayout title={service.name}>
+        <AppLayout
+            title={service.name}
+            crumbs={[{ label: project.name, href: `/projects/${project.uuid}` }, { label: service.name }]}
+        >
             <PageHeader
-                back={{ href: `/projects/${project.uuid}`, label: project.name }}
                 status={<StatusDot status={service.status} />}
                 title={service.name}
                 description={

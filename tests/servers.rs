@@ -248,6 +248,21 @@ async fn every_server_has_a_terminal_page(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test(app = app)]
+async fn container_logs_name_the_machine_for_the_breadcrumb(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+
+    app.get("/containers/local/web-1/logs")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Containers/Logs")
+        .equals("server_name", "This machine")
+        .equals("name", "web-1");
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn the_containers_page_lists_the_hub_machine_once(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     app.post("/servers/local")

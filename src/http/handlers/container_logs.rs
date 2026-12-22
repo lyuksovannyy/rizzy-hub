@@ -17,7 +17,8 @@ pub async fn show(
     Params((server, name)): Params<(String, String)>,
     Query(filters): Query<LogFilters>,
 ) -> laravel::Result<Page> {
-    let (containers, _) = targets::containers(&server, &hub).await?;
+    let (containers, machine) = targets::containers(&server, &hub).await?;
+    let server_name = machine.map_or_else(|| "This machine".to_owned(), |machine| machine.name);
 
     let (logs, error) = match containers.logs(&name, filters.tail).await {
         Ok(logs) => (logs, None),
@@ -26,6 +27,6 @@ pub async fn show(
 
     Ok(inertia::render(
         "Containers/Logs",
-        props! { server, name, logs, error, tail => filters.tail },
+        props! { server, server_name, name, logs, error, tail => filters.tail },
     ))
 }

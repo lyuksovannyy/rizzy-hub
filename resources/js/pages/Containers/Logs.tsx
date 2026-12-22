@@ -5,17 +5,20 @@ import AppLayout from '@/layouts/AppLayout';
 
 interface Props {
     server: string;
+    server_name: string;
     name: string;
     logs: string;
     error: string | null;
     tail: number;
 }
 
-export default function ContainerLogs({ server, name, logs, error, tail }: Props) {
+export default function ContainerLogs({ server, server_name, name, logs, error, tail }: Props) {
     return (
-        <AppLayout title={`${name} logs`} wide>
+        <AppLayout
+            title={`${name} logs`}
+            crumbs={[{ label: server_name, href: `/containers?server=${server}` }, { label: name }, { label: 'Logs' }]}
+        >
             <PageHeader
-                back={{ href: `/containers?server=${server}`, label: 'Containers' }}
                 icon="containers"
                 title={name}
                 description={`Last ${tail} lines`}

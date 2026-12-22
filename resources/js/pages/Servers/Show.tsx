@@ -58,9 +58,8 @@ export default function ServerShow({
     const noGateway = 'Choose a gateway below first.';
 
     return (
-        <AppLayout title={server.name}>
+        <AppLayout title={server.name} crumbs={[{ label: server.name }]}>
             <PageHeader
-                back={{ href: '/servers', label: 'Servers' }}
                 icon="servers"
                 title={server.name}
                 description={

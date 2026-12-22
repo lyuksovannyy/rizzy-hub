@@ -30,23 +30,31 @@ export default function UnlockBadge() {
                 aria-haspopup="dialog"
                 onClick={(event) => requestUnlock(undefined, event.currentTarget)}
             >
-                <Icon name="lock" /> Locked
+                <Icon name="lock" /> <span className="max-sm:sr-only">Locked</span>
             </button>
         );
     }
 
     return (
-        <div className="flex items-center gap-2">
+        // Phones keep the icon and time only, so the breadcrumb beside them still has room.
+        <div className="flex items-center gap-2 max-sm:gap-1">
             <span
-                className="inline-flex items-center gap-1.5 rounded-full border whitespace-nowrap border-privilege/50 bg-privilege/10 px-3 py-1 text-xs font-medium text-privilege-ink tabular"
+                className="inline-flex items-center gap-1.5 rounded-full border whitespace-nowrap border-privilege/50 bg-privilege/10 px-3 py-1 text-xs font-medium text-privilege-ink tabular max-sm:px-2"
                 title="Full access ends after an hour without activity"
             >
                 <Icon name="unlock" size={12} />
-                Unlocked · {remaining(deadline)}
-                <span className="max-sm:hidden">idle left</span>
+                <span className="max-sm:sr-only">Unlocked ·</span> {remaining(deadline)}
+                <span className="max-xl:hidden">idle left</span>
             </span>
-            <Link href="/unlock" method="delete" as="button" className="btn-ghost">
-                Lock now
+            <Link
+                href="/unlock"
+                method="delete"
+                as="button"
+                className="btn-ghost max-sm:min-w-11 max-sm:px-2.5"
+                title="Lock now"
+            >
+                <Icon name="lock" className="sm:hidden" />
+                <span className="max-sm:sr-only">Lock now</span>
             </Link>
         </div>
     );

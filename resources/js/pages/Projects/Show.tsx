@@ -91,9 +91,8 @@ export default function ProjectShow({
     );
 
     return (
-        <AppLayout title={project.name}>
+        <AppLayout title={project.name} crumbs={[{ label: project.name }]}>
             <PageHeader
-                back={{ href: '/projects', label: 'Projects' }}
                 icon="projects"
                 title={project.name}
                 description={

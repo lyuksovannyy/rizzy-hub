@@ -666,8 +666,8 @@ export default function Home(props: Props) {
             return;
         }
         // The widget follows the pointer in whole cells, so it always sits on the grid.
-        const dx = Math.round((event.clientX - gesture.pointerX) / cell);
-        const dy = Math.round((event.clientY - gesture.pointerY) / cell);
+        const dx = Math.round((event.clientX - gesture.pointerX) / cell.w);
+        const dy = Math.round((event.clientY - gesture.pointerY) / cell.h);
         const cells =
             gesture.mode === 'move'
                 ? moved(gesture.start, dx, dy)
@@ -693,8 +693,8 @@ export default function Home(props: Props) {
             return null;
         }
         return {
-            x: Math.floor((clientX - box.left - PAD) / cell),
-            y: Math.floor((clientY - box.top - PAD) / cell),
+            x: Math.floor((clientX - box.left - PAD) / cell.w),
+            y: Math.floor((clientY - box.top - PAD) / cell.h),
         };
     };
 
@@ -1099,13 +1099,9 @@ export default function Home(props: Props) {
     const total = reveals(['projects', 'service_counts', 'status', 'overview']) ? props.overview.services : undefined;
 
     return (
-        <AppLayout title={customizing ? 'Customize' : 'Home'} wide>
-            <div className="mx-auto flex max-w-6xl flex-col gap-4">
-                <header
-                    className="mx-auto flex w-full flex-col gap-x-6 gap-y-3 md:flex-row md:items-center md:justify-between"
-                    // Lined up with the widgets' outer edges.
-                    style={grid ? { maxWidth: COLUMNS * cell + 2 * BLEED } : undefined}
-                >
+        <AppLayout title={customizing ? 'Customize' : 'Home'}>
+            <div className="flex flex-col gap-4">
+                <header className="flex w-full flex-col gap-x-6 gap-y-3 md:flex-row md:items-center md:justify-between">
                     {customizing ? (
                         <div className="min-w-0 flex-1 space-y-1">
                             <h1 className="text-[28px]/tight font-semibold tracking-tight">Customize start page</h1>
@@ -1164,7 +1160,12 @@ export default function Home(props: Props) {
                     </div>
                 </header>
 
-                <div ref={frame} className={grid ? 'flex justify-center' : undefined}>
+                {/* The grid's padding hangs outside the column, so the widgets' outer edges line up with the header's. */}
+                <div
+                    ref={frame}
+                    className={grid ? 'flex' : undefined}
+                    style={grid ? { marginInline: BLEED - PAD } : undefined}
+                >
                     <div
                         ref={canvas}
                         tabIndex={customizing && grid ? 0 : undefined}
@@ -1201,14 +1202,14 @@ export default function Home(props: Props) {
                         style={
                             grid
                                 ? {
-                                      width: COLUMNS * cell + 2 * PAD,
-                                      height: ROWS * cell + 2 * PAD,
+                                      width: COLUMNS * cell.w + 2 * PAD,
+                                      height: ROWS * cell.h + 2 * PAD,
                                       // A dot on every cell corner, as on the design's customize board.
                                       backgroundImage: customizing
                                           ? 'radial-gradient(circle, color-mix(in oklab, var(--fg) 30%, transparent) 1.6px, transparent 2.2px)'
                                           : undefined,
-                                      backgroundSize: `${cell}px ${cell}px`,
-                                      backgroundPosition: `${PAD - cell / 2}px ${PAD - cell / 2}px`,
+                                      backgroundSize: `${cell.w}px ${cell.h}px`,
+                                      backgroundPosition: `${PAD - cell.w / 2}px ${PAD - cell.h / 2}px`,
                                   }
                                 : undefined
                         }
@@ -1267,10 +1268,10 @@ export default function Home(props: Props) {
                                     style={
                                         grid
                                             ? {
-                                                  left: PAD + shown.x * cell - BLEED,
-                                                  top: PAD + shown.y * cell - BLEED,
-                                                  width: shown.w * cell + 2 * BLEED,
-                                                  height: shown.h * cell + 2 * BLEED,
+                                                  left: PAD + shown.x * cell.w - BLEED,
+                                                  top: PAD + shown.y * cell.h - BLEED,
+                                                  width: shown.w * cell.w + 2 * BLEED,
+                                                  height: shown.h * cell.h + 2 * BLEED,
                                               }
                                             : meta.bare
                                               ? undefined
@@ -1662,11 +1663,15 @@ function useGridMode(): boolean {
 }
 
 /**
- * Cells are square, like the design's 20px grid: as big as fits the page's width and the window
- * below the header, so the whole page shows without scrolling and y=1 is the bottom of the screen.
+ * Cells fill the page's width and keep the height a square cell would have, so the grid spans the
+ * same column as every other page and the whole board still shows without scrolling.
  */
-function useCellSize(frame: React.RefObject<HTMLDivElement | null>, grid: boolean, customizing: boolean): number {
-    const [cell, setCell] = useState(20);
+function useCellSize(
+    frame: React.RefObject<HTMLDivElement | null>,
+    grid: boolean,
+    customizing: boolean,
+): { w: number; h: number } {
+    const [cell, setCell] = useState({ w: 20, h: 20 });
     useLayoutEffect(() => {
         const box = frame.current;
         if (!grid || !box) {
@@ -1676,7 +1681,9 @@ function useCellSize(frame: React.RefObject<HTMLDivElement | null>, grid: boolea
             const top = box.getBoundingClientRect().top + window.scrollY;
             const byWidth = (box.clientWidth - 2 * PAD) / COLUMNS;
             const byHeight = (window.innerHeight - top - 24 - 2 * PAD) / ROWS;
-            setCell(Math.max(12, Math.floor(Math.min(byWidth, byHeight) * 4) / 4));
+            const quarter = (n: number) => Math.max(12, Math.floor(n * 4) / 4);
+            const next = { w: Math.max(12, byWidth), h: quarter(Math.min(byWidth, byHeight)) };
+            setCell((was) => (was.w === next.w && was.h === next.h ? was : next));
         };
         measure();
         const observer = new ResizeObserver(measure);

@@ -129,9 +129,8 @@ export default function DomainsZone(props: Props) {
         );
 
     return (
-        <AppLayout title={zoneName} wide>
+        <AppLayout title={zoneName} crumbs={[{ label: zoneName }]}>
             <PageHeader
-                back={{ href: '/domains', label: 'Domains' }}
                 icon="domains"
                 title={zoneName}
                 description={zone ? `${provider.name} · ${statusLabel(zone.status)}` : provider.name}

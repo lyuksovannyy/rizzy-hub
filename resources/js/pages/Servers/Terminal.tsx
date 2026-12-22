@@ -61,9 +61,11 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
     }, [server.uuid, attempt]);
 
     return (
-        <AppLayout title={`${server.name} terminal`} wide>
+        <AppLayout
+            title={`${server.name} terminal`}
+            crumbs={[{ label: server.name, href: `/servers/${server.uuid}` }, { label: 'Terminal' }]}
+        >
             <PageHeader
-                back={{ href: `/servers/${server.uuid}`, label: server.name }}
                 icon="code"
                 title="Terminal"
                 description={

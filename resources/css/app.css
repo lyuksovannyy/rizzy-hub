@@ -370,6 +370,14 @@
         @apply inline-flex items-center rounded-md;
     }
 
+    /* A page title's icon is drawn at 44px; its outline keeps the weight it had at 20px instead of scaling up. */
+    .page-icon svg * {
+        vector-effect: non-scaling-stroke;
+    }
+    .page-icon svg [stroke-width] {
+        stroke-width: 1.75px;
+    }
+
     /* Sentence case: labels quote things the user must type exactly, like {query}. */
     .label {
         @apply mb-1.5 block text-sm/6 font-medium text-fg;

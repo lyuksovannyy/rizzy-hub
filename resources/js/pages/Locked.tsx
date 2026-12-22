@@ -10,6 +10,7 @@ export default function Locked() {
         <AppLayout title="Locked">
             <div aria-hidden className="space-y-6">
                 <div className="flex items-center gap-3">
+                    <Skeleton className="size-11 shrink-0 rounded-xl" />
                     <Skeleton className="h-8 w-48" />
                     <Skeleton className="ml-auto h-9 w-28 rounded-full" />
                 </div>

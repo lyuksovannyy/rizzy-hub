@@ -2,6 +2,8 @@ import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import Breadcrumb from '@/components/Breadcrumb';
+import type { Crumb } from '@/components/Breadcrumb';
 import ConfirmHost from '@/components/ConfirmHost';
 import Flash from '@/components/Flash';
 import PanelChrome from '@/components/PanelChrome';
@@ -25,7 +27,7 @@ import type { SharedProps } from '@/types';
 
 const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] = [
     { href: '/', label: 'Home', icon: 'home' },
-    { href: '/projects', label: 'Projects', icon: 'projects' },
+    { href: '/projects', label: 'Projects', icon: 'projects', covers: ['/projects', '/services', '/databases'] },
     { href: '/containers', label: 'Containers', icon: 'containers' },
     { href: '/servers', label: 'Servers', icon: 'servers' },
     { href: '/proxies', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },
@@ -33,6 +35,9 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
     { href: '/git', label: 'Git', icon: 'git' },
     { href: '/ai', label: 'AI', icon: 'ai' },
 ];
+
+/** Pages that sit under a sidebar entry without being a tab of it. */
+const settingsCovers = ['/settings', '/appearance'];
 
 function isActive(href: string, path: string, covers: string[] = [href]): boolean {
     return href === '/' ? path === '/' : covers.some((prefix) => path.startsWith(prefix));
@@ -57,12 +62,14 @@ function useDesktop(): boolean {
 
 export default function AppLayout({
     title,
+    crumbs = [],
     children,
-    wide = false,
 }: {
+    /** The document title. */
     title?: string;
+    /** The pages between the section and this one, ending with this page. The section comes from the URL. */
+    crumbs?: Crumb[];
     children: ReactNode;
-    wide?: boolean;
 }) {
     const { auth, appearance, apps } = usePage<SharedProps>().props;
     const locked = !useUnlocked();
@@ -202,9 +209,14 @@ export default function AppLayout({
                 </nav>
                 <NavLink
                     href="/settings"
-                    active={isActive('/settings', path)}
+                    active={isActive('/settings', path, settingsCovers)}
                     locked={locked}
-                    icon={<Icon name="settings" className={isActive('/settings', path) ? 'text-accent-ink' : ''} />}
+                    icon={
+                        <Icon
+                            name="settings"
+                            className={isActive('/settings', path, settingsCovers) ? 'text-accent-ink' : ''}
+                        />
+                    }
                 >
                     Settings
                 </NavLink>
@@ -221,7 +233,7 @@ export default function AppLayout({
                 {/* Sticky and backed at every width, so whether full access is unlocked (and Lock now) stays readable and never scrolls away, even over a background image. */}
                 <div
                     className={cn(
-                        'sticky top-0 z-10 flex min-h-11 items-center gap-3 px-3 py-2 lg:-mt-2 lg:pt-2 lg:pr-1 lg:pb-1 lg:pl-2',
+                        'sticky top-0 z-10 flex min-h-11 items-center gap-3 px-3 py-2 max-sm:gap-2 max-sm:px-2 lg:-mt-2 lg:pt-2 lg:pr-1 lg:pb-1 lg:pl-2',
                         glass ? 'bg-sidebar/85 backdrop-blur-xl' : 'bg-bg/85 backdrop-blur',
                     )}
                 >
@@ -235,14 +247,8 @@ export default function AppLayout({
                     >
                         <Icon name="sidebar" />
                     </button>
-                    {title && (
-                        <>
-                            <span aria-hidden className="h-4 w-px bg-line-strong max-sm:hidden" />
-                            <span className="min-w-0 flex-1 truncate text-sm text-fg max-sm:hidden" title={title}>
-                                {title}
-                            </span>
-                        </>
-                    )}
+                    <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong max-sm:hidden" />
+                    <SectionTrail path={path} crumbs={crumbs} locked={locked} />
                     <div className="ml-auto flex shrink-0 items-center gap-1">
                         <UnlockBadge />
                         <ThemeToggle />
@@ -264,18 +270,73 @@ export default function AppLayout({
                             className="pointer-events-none absolute -top-52 left-1/2 h-90 w-[min(760px,100%)] -translate-x-1/2 rounded-full bg-accent opacity-(--glow) blur-[100px]"
                         />
                     )}
-                    <div
-                        className={cn(
-                            'relative mx-auto space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8',
-                            wide ? 'max-w-none' : 'max-w-6xl',
-                        )}
-                    >
+                    {/* One column for every page: the same width and gutters, so content starts at the same edge. */}
+                    <div className="relative mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
                         <Flash />
                         {children}
                     </div>
                 </main>
             </div>
         </div>
+    );
+}
+
+/**
+ * The breadcrumb's first step, read from the URL: the sidebar entry the page lives under, then the
+ * tab inside a grouped section (Network › Domains), then whatever the page passed.
+ */
+function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[]; locked: boolean }) {
+    const { apps } = usePage<SharedProps>().props;
+    const active = (href: string) => path === href || path.startsWith(`${href}/`);
+
+    const app = apps.find((candidate) => active(`/apps/${candidate.key}`));
+    if (app) {
+        return (
+            <Breadcrumb
+                icon={<BrandIcon name={app.key} />}
+                section={{ label: app.name, href: `/apps/${app.key}` }}
+                crumbs={crumbs}
+                path={path}
+                locked={locked}
+            />
+        );
+    }
+    if (active('/sso')) {
+        return (
+            <Breadcrumb
+                icon={<Icon name="sso" />}
+                section={{ label: 'SSO', href: '/sso' }}
+                crumbs={crumbs}
+                path={path}
+                locked={locked}
+            />
+        );
+    }
+    if (settingsCovers.some(active)) {
+        const tab = active('/appearance') ? [{ label: 'Appearance', href: '/appearance' }] : [];
+        return (
+            <Breadcrumb
+                icon={<Icon name="settings" />}
+                section={{ label: 'Settings', href: '/settings' }}
+                crumbs={[...tab, ...crumbs]}
+                path={path}
+                locked={locked}
+            />
+        );
+    }
+
+    const item = nav.find((candidate) => (candidate.covers ?? [candidate.href]).some(active)) ?? nav[0];
+    const group = Object.values(sections).find((tabs) => tabs.some((tab) => tab.href === item.href));
+    const tab = group?.find((candidate) => active(candidate.href) && candidate.label !== item.label);
+
+    return (
+        <Breadcrumb
+            icon={<Icon name={item.icon} />}
+            section={{ label: item.label, href: item.href }}
+            crumbs={tab ? [{ label: tab.label, href: tab.href }, ...crumbs] : crumbs}
+            path={path}
+            locked={locked}
+        />
     );
 }
 
