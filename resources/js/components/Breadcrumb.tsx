@@ -38,7 +38,7 @@ export default function Breadcrumb({
     path: string;
     locked: boolean;
 }) {
-    const box = useRef<HTMLElement>(null);
+    const list = useRef<HTMLOListElement>(null);
     const ruler = useRef<HTMLOListElement>(null);
     const [squeezed, setSqueezed] = useState(false);
     const [phone, setPhone] = useState(false);
@@ -46,19 +46,21 @@ export default function Breadcrumb({
 
     // The full trail is laid out once off screen; when it is wider than the bar, the middle folds.
     useLayoutEffect(() => {
-        const nav = box.current;
+        const room = list.current;
         const full = ruler.current;
-        if (!nav || !full) {
+        if (!room || !full) {
             return;
         }
         const query = matchMedia(phoneQuery);
         const measure = () => {
             setPhone(query.matches);
-            setSqueezed(full.scrollWidth > nav.clientWidth);
+            setSqueezed(full.scrollWidth > room.clientWidth);
         };
         measure();
         const observer = new ResizeObserver(measure);
-        observer.observe(nav);
+        observer.observe(room);
+        // Also the ruler: a web font that loads late changes the trail's width, not the bar's.
+        observer.observe(full);
         query.addEventListener('change', measure);
         return () => {
             observer.disconnect();
@@ -77,8 +79,9 @@ export default function Breadcrumb({
     const follow = (href: string) => (event: MouseEvent<Element>) => unlockFirst(event, locked && href !== '/');
 
     return (
-        <nav ref={box} aria-label="Breadcrumb" className="relative min-w-0 flex-1 overflow-hidden">
-            <ol className="flex min-w-0 items-center gap-1.5 text-sm">
+        // The padding, taken back by the margin, leaves room for focus rings inside the clipped area.
+        <nav aria-label="Breadcrumb" className="relative -m-1 min-w-0 flex-1 overflow-hidden p-1">
+            <ol ref={list} className="flex min-w-0 items-center gap-1.5 text-sm">
                 {sectionInMenu ? (
                     <Step first>
                         <HiddenPages trigger={icon} pages={[section, ...hidden]} follow={follow} sectionIcon={icon} />
@@ -89,6 +92,7 @@ export default function Breadcrumb({
                             icon={icon}
                             crumb={section}
                             current={crumbs.length === 0 && here(section)}
+                            iconOnlyOnPhones={crumbs.length > 0}
                             onClick={follow}
                         />
                     </Step>
@@ -112,16 +116,16 @@ export default function Breadcrumb({
                 ref={ruler}
                 aria-hidden
                 inert
-                className="invisible absolute top-0 left-0 flex w-max items-center gap-1.5 text-sm whitespace-nowrap"
+                className="invisible absolute top-1 left-1 flex w-max items-center gap-1.5 text-sm whitespace-nowrap"
             >
-                <li className="flex items-center gap-2 px-1">
+                <li className="flex items-center gap-2 px-1.5">
                     <span className="size-4" />
                     {section.label}
                 </li>
                 {crumbs.map((crumb, index) => (
                     <li key={index} className="flex items-center gap-1.5">
                         <Icon name="chevronRight" size={14} />
-                        <span className={cn('px-1', index < crumbs.length - 1 && 'max-w-48 truncate')}>
+                        <span className={cn('px-1.5', index < crumbs.length - 1 ? 'max-w-48 truncate' : 'font-medium')}>
                             {crumb.label}
                         </span>
                     </li>
@@ -148,7 +152,7 @@ function HiddenPages({
             <DropdownMenuTrigger
                 aria-label="Show hidden pages"
                 title="Show hidden pages"
-                className="tap justify-center rounded-md px-1.5 text-fg-muted hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg"
+                className="tap min-h-8 min-w-8 justify-center rounded-md px-1.5 text-fg-muted hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg"
             >
                 {trigger}
             </DropdownMenuTrigger>
@@ -184,24 +188,27 @@ function Step({ first = false, last = false, children }: { first?: boolean; last
     );
 }
 
-const linkClass = 'rounded-md px-1 text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-fg/30';
+/** As tall as the top bar's other buttons; `.tap` makes it a full 44px target on touch. */
+const linkClass = 'tap min-h-8 gap-2 px-1.5 text-fg-muted hover:bg-hover hover:text-fg';
 
 function SectionCrumb({
     icon,
     crumb,
     current,
+    iconOnlyOnPhones,
     onClick,
 }: {
     icon: ReactNode;
     crumb: Crumb;
     current: boolean;
+    /** With pages after it, a phone shows the section as its icon alone, so the page's own name has the room. */
+    iconOnlyOnPhones: boolean;
     onClick: (href: string) => (event: MouseEvent<Element>) => void;
 }) {
     const body = (
         <>
             {icon}
-            {/* On phones the section shows as its icon alone, so the page's own name has the room. */}
-            <span className="truncate max-sm:sr-only">{crumb.label}</span>
+            <span className={cn('min-w-0 truncate', iconOnlyOnPhones && 'max-sm:sr-only')}>{crumb.label}</span>
         </>
     );
 
@@ -209,7 +216,7 @@ function SectionCrumb({
         return (
             <span
                 aria-current={current ? 'page' : undefined}
-                className="flex min-w-0 items-center gap-2 px-1 font-medium text-fg"
+                className="flex min-h-8 min-w-0 items-center gap-2 px-1.5 font-medium text-fg"
                 title={crumb.label}
             >
                 {body}
@@ -218,12 +225,7 @@ function SectionCrumb({
     }
 
     return (
-        <Link
-            href={crumb.href}
-            onClick={onClick(crumb.href)}
-            className={cn(linkClass, 'flex items-center gap-2')}
-            title={crumb.label}
-        >
+        <Link href={crumb.href} onClick={onClick(crumb.href)} className={linkClass} title={crumb.label}>
             {body}
         </Link>
     );
@@ -242,22 +244,20 @@ function CrumbLink({
         return (
             <span
                 aria-current={current ? 'page' : undefined}
-                className={cn('block min-w-0 truncate px-1', current ? 'font-medium text-fg' : 'text-fg-muted')}
+                className={cn(
+                    'flex min-h-8 min-w-0 items-center px-1.5',
+                    current ? 'font-medium text-fg' : 'max-w-48 text-fg-muted',
+                )}
                 title={crumb.label}
             >
-                {crumb.label}
+                <span className="min-w-0 truncate">{crumb.label}</span>
             </span>
         );
     }
 
     return (
-        <Link
-            href={crumb.href}
-            onClick={onClick(crumb.href)}
-            className={cn(linkClass, 'block max-w-48 truncate')}
-            title={crumb.label}
-        >
-            {crumb.label}
+        <Link href={crumb.href} onClick={onClick(crumb.href)} className={cn(linkClass, 'max-w-48')} title={crumb.label}>
+            <span className="min-w-0 truncate">{crumb.label}</span>
         </Link>
     );
 }

@@ -46,7 +46,13 @@ export default function UnlockBadge() {
                 <span className="max-sm:sr-only">Unlocked ·</span> {remaining(deadline)}
                 <span className="max-xl:hidden">idle left</span>
             </span>
-            <Link href="/unlock" method="delete" as="button" className="btn-ghost max-sm:px-2.5" title="Lock now">
+            <Link
+                href="/unlock"
+                method="delete"
+                as="button"
+                className="btn-ghost max-sm:min-w-11 max-sm:px-2.5"
+                title="Lock now"
+            >
                 <Icon name="lock" className="sm:hidden" />
                 <span className="max-sm:sr-only">Lock now</span>
             </Link>

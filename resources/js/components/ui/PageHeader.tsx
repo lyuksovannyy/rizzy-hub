@@ -29,7 +29,7 @@ export default function PageHeader({
             <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
                     <div className="flex items-center gap-3">
-                        {icon && <Icon name={icon} size={PAGE_ICON_SIZE} />}
+                        {icon && <Icon name={icon} size={PAGE_ICON_SIZE} className="page-icon" />}
                         {status}
                         <h1 className="min-w-0 text-2xl font-semibold tracking-tight">{title}</h1>
                     </div>

@@ -1099,7 +1099,7 @@ export default function Home(props: Props) {
     const total = reveals(['projects', 'service_counts', 'status', 'overview']) ? props.overview.services : undefined;
 
     return (
-        <AppLayout title={customizing ? 'Customize' : 'Home'} crumbs={customizing ? [{ label: 'Customize' }] : []}>
+        <AppLayout title={customizing ? 'Customize' : 'Home'}>
             <div className="flex flex-col gap-4">
                 <header className="flex w-full flex-col gap-x-6 gap-y-3 md:flex-row md:items-center md:justify-between">
                     {customizing ? (
@@ -1682,7 +1682,8 @@ function useCellSize(
             const byWidth = (box.clientWidth - 2 * PAD) / COLUMNS;
             const byHeight = (window.innerHeight - top - 24 - 2 * PAD) / ROWS;
             const quarter = (n: number) => Math.max(12, Math.floor(n * 4) / 4);
-            setCell({ w: Math.max(12, byWidth), h: quarter(Math.min(byWidth, byHeight)) });
+            const next = { w: Math.max(12, byWidth), h: quarter(Math.min(byWidth, byHeight)) };
+            setCell((was) => (was.w === next.w && was.h === next.h ? was : next));
         };
         measure();
         const observer = new ResizeObserver(measure);
