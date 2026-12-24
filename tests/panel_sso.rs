@@ -1,7 +1,10 @@
 //! Signing in to the hub with an OpenID Connect provider, against a provider faked in-process:
 //! discovery, the key set, and a token endpoint that checks the code, PKCE and the client.
 
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use app::models::{SsoIdentity, SsoProvider, User};
 use base64::Engine as _;
@@ -30,8 +33,12 @@ struct Idp {
     /// The token the token endpoint hands out, and the PKCE challenge it wants met.
     token: Arc<Mutex<String>>,
     challenge: Arc<Mutex<String>>,
+    /// Runs once, while the hub waits for the token endpoint.
+    meanwhile: Arc<Mutex<Option<Meanwhile>>>,
     http: client::HttpFake,
 }
+
+type Meanwhile = Box<dyn FnOnce() + Send>;
 
 /// What the hub sent the browser to the provider with.
 struct Trip {
@@ -69,12 +76,19 @@ impl Idp {
 
         let token = Arc::new(Mutex::new(String::new()));
         let challenge = Arc::new(Mutex::new(String::new()));
+        let meanwhile = Arc::new(Mutex::new(None::<Meanwhile>));
         let http = client::fake()
             .with("https://idp.test/hub/.well-known/openid-configuration", discovery)
             .with("https://idp.test/keys", keys)
             .with("https://idp.test/token", {
                 let (token, challenge) = (Arc::clone(&token), Arc::clone(&challenge));
-                move |request: &Request| answer_code(request, &token.lock().unwrap(), &challenge.lock().unwrap())
+                let meanwhile = Arc::clone(&meanwhile);
+                move |request: &Request| {
+                    if let Some(happens) = meanwhile.lock().unwrap().take() {
+                        happens();
+                    }
+                    answer_code(request, &token.lock().unwrap(), &challenge.lock().unwrap())
+                }
             })
             .prevent_stray_requests();
 
@@ -82,6 +96,7 @@ impl Idp {
             key,
             token,
             challenge,
+            meanwhile,
             http,
         }
     }
@@ -146,6 +161,18 @@ impl Idp {
                 .with_cookies_from(session)
                 .await,
         )
+    }
+}
+
+/// Runs a future to its end without giving way, for the HTTP fake's callbacks, which can't wait.
+fn at_once<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(tokio::task::unconstrained(future));
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -783,6 +810,72 @@ async fn linking_needs_the_same_account_still_unlocked(app: Application) -> lara
         .await
         .assert_redirect_to(PAGE);
     assert_eq!(SsoIdentity::query().count().await?, 0);
+
+    Ok(())
+}
+
+/// A subject means something only at the issuer that named it. Kept under another issuer's
+/// provider, it would let whoever has it there into this account.
+#[laravel::test]
+async fn a_provider_changed_while_its_answer_is_checked_links_and_signs_in_nobody(
+    app: Application,
+) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let move_away = || {
+        at_once(
+            db::table("sso_providers").update(db::values! { issuer: "https://other.test/", discovery: None::<String> }),
+        )
+        .unwrap();
+    };
+
+    let session = unlocked(&app, "egor@example.test").await;
+    let trip = idp.leave_to_link(&app, &provider, &session).await;
+    idp.hand_out(&idp.claims(&trip));
+    *idp.meanwhile.lock().unwrap() = Some(Box::new(move_away));
+    let back = app
+        .get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&session)
+        .await;
+    assert_error(&app, &back, PAGE, "was changed in the meantime").await;
+    assert_eq!(SsoIdentity::query().count().await?, 0);
+
+    // The same subject, linked at the new issuer before the old one's answer has been checked.
+    db::table("sso_providers")
+        .update(db::values! { issuer: ISSUER })
+        .await?;
+    let user = account("friend@example.test").await?;
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    *idp.meanwhile.lock().unwrap() = Some(Box::new({
+        let provider = provider.clone();
+        move || {
+            move_away();
+            at_once(linked(&user, &provider)).unwrap();
+        }
+    }));
+    let back = come_back(&app, &trip).await;
+    assert_error(&app, &back, "/login", "was changed in the meantime").await;
+    assert_guest(&app, &back).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_trip_ends_when_its_provider_changes_on_the_way(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let mut provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    update!(provider { scopes: "openid" }).await?;
+
+    let back = come_back(&app, &trip).await;
+    assert_error(&app, &back, "/login", "was changed in the meantime").await;
+    assert_guest(&app, &back).await;
+    idp.http
+        .assert_not_sent(|request| request.url() == "https://idp.test/token");
 
     Ok(())
 }

@@ -1,4 +1,5 @@
 use laravel::auth::Authenticated;
+use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{FillValue, create, update};
 use laravel::prelude::*;
@@ -122,27 +123,45 @@ async fn create(request: Request) -> laravel::Result<Redirect> {
     Ok(redirect!(index))
 }
 
-async fn change(mut provider: SsoProvider, request: Request) -> laravel::Result<Redirect> {
+async fn change(provider: SsoProvider, request: Request) -> laravel::Result<Redirect> {
     let form: ProviderForm = request.validate().await?;
     if provider.required_since.is_some() {
         refuse_a_way_out(&provider, &form)?;
     }
-
-    let mut issuer = provider.issuer.clone();
     // The provider is asked only when its address changes, so it can be turned off while down.
-    if form.issuer.trim() != provider.issuer {
-        let discovery = discover(&form).await?;
+    let issuer = if form.issuer.trim() == provider.issuer {
+        provider.issuer.clone()
+    } else {
+        discover(&form).await?.issuer
+    };
+
+    db::transaction(async |_| {
+        SsoProvider::take_turn().await?;
+        save(SsoProvider::find_or_fail(provider.id).await?, &form, issuer).await
+    })
+    .await?;
+    inertia::flash("toast", format!("{} saved.", form.name))?;
+
+    Ok(redirect!(index))
+}
+
+/// Decides on the row as it is now: it may have been linked, or become the only way in, while its
+/// new issuer was asked.
+async fn save(mut provider: SsoProvider, form: &ProviderForm, issuer: String) -> laravel::Result<()> {
+    if provider.required_since.is_some() {
+        refuse_a_way_out(&provider, form)?;
+    }
+    if issuer != provider.issuer {
         let linked = SsoIdentity::query()
             .filter(SsoIdentity::sso_provider_id.eq(provider.id))
             .exists()
             .await?;
         // A subject means something only at its own issuer: elsewhere it may be another person.
-        if linked && discovery.issuer != provider.issuer {
+        if linked {
             invalid!(issuer => "Accounts are linked through this issuer. Add the new one as its own provider.");
         }
-        issuer = discovery.issuer;
     }
-    let client_secret = match secret(&form) {
+    let client_secret = match secret(form) {
         Some(secret) => FillValue::<ClientSecret>::fill(secret).await?,
         None => provider.client_secret.clone(),
     };
@@ -152,15 +171,14 @@ async fn change(mut provider: SsoProvider, request: Request) -> laravel::Result<
         issuer,
         client_id: form.client_id.trim(),
         client_secret,
-        scopes: scopes(&form),
-        button_label: label(&form),
+        scopes: scopes(form),
+        button_label: label(form),
         enabled: form.enabled,
         discovery: None::<Discovery>,
     })
     .await?;
-    inertia::flash("toast", format!("{} saved.", form.name))?;
 
-    Ok(redirect!(index))
+    Ok(())
 }
 
 /// Takes every account's link with it. Passwords keep working.

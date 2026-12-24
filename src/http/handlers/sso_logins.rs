@@ -23,6 +23,8 @@ const STALE: &str = "That sign-in was already used or has expired. Start again."
 #[derive(Serialize, Deserialize)]
 struct Pending {
     provider: Uuid,
+    /// How the provider was set up when the trip began. An answer counts for nothing else.
+    registration: String,
     /// The account to link, or nobody for a sign-in.
     link: Option<u64>,
     started_at: i64,
@@ -82,6 +84,7 @@ pub async fn leave(
         PENDING,
         &Pending {
             provider: provider.uuid,
+            registration: provider.registration(),
             link: link.map(|user| user.id),
             started_at: laravel::now().timestamp().as_second(),
             flow,
@@ -124,6 +127,10 @@ pub async fn store(
     let Some(mut provider) = provider else {
         return refuse(start, "That sign-in option is turned off.");
     };
+
+    if provider.registration() != pending.registration {
+        return refuse(start, changed(&provider));
+    }
 
     let linking = match (pending.link, user) {
         (None, None) => None,
@@ -208,7 +215,12 @@ async fn sign_in(
     provider: &SsoProvider,
     person: oidc::Person,
 ) -> laravel::Result<Response> {
-    let Some(mut identity) = SsoIdentity::of_subject(provider, &person.subject).await? else {
+    let identity = SsoIdentity::of_subject(provider, &person.subject).await?;
+    // Asked after the link was read: a link can be another issuer's only once the provider changed.
+    if provider.unchanged().await?.is_none() {
+        return refuse("/login", changed(provider));
+    }
+    let Some(mut identity) = identity else {
         tracing::warn!(provider = %provider.name, subject = %person.subject, "sign-in by an unlinked identity refused");
         let how = if SsoProvider::is_required().await? {
             "Password logins are off, so someone with a linked account has to allow them before you can link yours."
@@ -236,6 +248,11 @@ async fn sign_in(
     Ok(Redirect::intended(home::show, ())
         .without_cookie(unlock::COOKIE)
         .into_response())
+}
+
+/// Why an answer is thrown away: the provider that gave it isn't the one the hub has now.
+pub fn changed(provider: &SsoProvider) -> String {
+    format!("{} was changed in the meantime. Start again.", provider.name)
 }
 
 /// What to do when a provider let someone down.

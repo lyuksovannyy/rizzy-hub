@@ -32,8 +32,24 @@ pub async fn store(
 }
 
 /// Stores the link once the provider has answered. The caller has checked that `user` is the
-/// one who asked, and still unlocked.
+/// one who asked, and still unlocked. `provider` is the copy the answer was checked against.
 pub async fn link(user: &User, provider: &SsoProvider, person: Person) -> laravel::Result<Response> {
+    let (kind, message) = db::transaction(async |_| {
+        SsoProvider::take_turn().await?;
+        // The subject means something only at the issuer that named it.
+        match provider.unchanged().await? {
+            Some(provider) => keep(user, &provider, person).await,
+            None => Ok(("error", sso_logins::changed(provider))),
+        }
+    })
+    .await?;
+    inertia::flash(kind, message)?;
+
+    Ok(Redirect::to(PAGE).into_response())
+}
+
+/// Answers what to tell the user, and how.
+async fn keep(user: &User, provider: &SsoProvider, person: Person) -> laravel::Result<(&'static str, String)> {
     let taken = || {
         format!(
             "That {} account is already linked to another hub account.",
@@ -46,7 +62,7 @@ pub async fn link(user: &User, provider: &SsoProvider, person: Person) -> larave
         .first()
         .await?;
 
-    let (kind, message) = match (SsoIdentity::of_subject(provider, &person.subject).await?, own) {
+    Ok(match (SsoIdentity::of_subject(provider, &person.subject).await?, own) {
         (Some(identity), _) if identity.user_id != user.id => ("error", taken()),
         (Some(mut identity), _) => {
             update!(identity { email: person.email }).await?;
@@ -80,10 +96,7 @@ pub async fn link(user: &User, provider: &SsoProvider, person: Person) -> larave
                 Err(error) => return Err(error),
             }
         }
-    };
-    inertia::flash(kind, message)?;
-
-    Ok(Redirect::to(PAGE).into_response())
+    })
 }
 
 pub async fn destroy(Authenticated(user): Authenticated<User>, identity: SsoIdentity) -> laravel::Result<Redirect> {

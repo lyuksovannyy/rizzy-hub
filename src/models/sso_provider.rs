@@ -85,6 +85,25 @@ impl SsoProvider {
         Ok(changed > 0)
     }
 
+    /// Makes whatever changes how people get in wait for its turn: call it first in a transaction,
+    /// and read what the change rests on after it. It writes because SQLite has no row locks, and
+    /// it takes every provider so that no two callers can wait for each other.
+    pub async fn take_turn() -> laravel::Result<()> {
+        db::query!("UPDATE sso_providers SET updated_at = updated_at")
+            .update()
+            .await?;
+
+        Ok(())
+    }
+
+    /// The provider as it is now, unless it was turned off, removed or set up anew since this copy
+    /// was read. What it said about a person counts only while this answers.
+    pub async fn unchanged(&self) -> laravel::Result<Option<Self>> {
+        let now = Self::find(self.id).await?;
+
+        Ok(now.filter(|now| now.enabled && now.registration() == self.registration()))
+    }
+
     /// Stands for everything a sign-in depends on, so a session can tell whether the provider is
     /// still set up as it was when somebody last signed in. Keyed: it covers the client secret.
     pub fn registration(&self) -> String {
