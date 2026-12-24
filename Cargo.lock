@@ -4220,6 +4220,7 @@ name = "rizzy-hub"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "hex",
  "hmac 0.13.0",
  "hub-ops",
@@ -4228,6 +4229,7 @@ dependencies = [
  "mimalloc",
  "rand 0.9.5",
  "rcgen",
+ "ring",
  "rusty-s3",
  "serde",
  "serde_json",
