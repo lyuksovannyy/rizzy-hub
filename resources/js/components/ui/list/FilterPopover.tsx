@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/base/checkbox';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/base/popover';
 import Icon from '@/components/ui/Icon';
 import Segmented from '@/components/ui/Segmented';
+import SelectField from '@/components/ui/SelectField';
 import type { Column } from '@/components/ui/list/types';
 import { cleanFilter, optionsFor } from '@/lib/list';
 import type { FilterValue, Query, Range } from '@/lib/list';
@@ -104,22 +105,18 @@ function FilterField<T>({
             );
         case 'select':
             return (
-                <label className="block">
-                    <span className="label">{column.label}</span>
-                    <select
-                        className="input"
-                        value={typeof value === 'string' ? value : ''}
-                        onChange={(event) => onChange(event.target.value)}
-                    >
-                        <option value="">Any</option>
-                        {optionsFor(rows, column).map((option) => (
-                            <option key={option.value} value={option.value}>
-                                {option.label}
-                                {counted && ` (${option.count})`}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                <SelectField
+                    label={column.label}
+                    value={typeof value === 'string' ? value : ''}
+                    onChange={(event) => onChange(event.target.value)}
+                    options={[
+                        { value: '', label: 'Any' },
+                        ...optionsFor(rows, column).map((option) => ({
+                            value: option.value,
+                            label: counted ? `${option.label} (${option.count})` : option.label,
+                        })),
+                    ]}
+                />
             );
         case 'multi': {
             const chosen = Array.isArray(value) ? value : [];

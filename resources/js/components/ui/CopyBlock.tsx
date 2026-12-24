@@ -1,31 +1,9 @@
-import { useState } from 'react';
-
 import Icon from '@/components/ui/Icon';
+import { useCopy } from '@/lib/clipboard';
 
 /** A command or key to paste elsewhere, with a copy button. */
 export default function CopyBlock({ text, className = '' }: { text: string; className?: string }) {
-    const [copied, setCopied] = useState(false);
-
-    const done = () => {
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 1500);
-    };
-
-    // navigator.clipboard only exists on HTTPS or localhost; a hub opened over plain LAN HTTP falls back.
-    const copy = () => {
-        if (navigator.clipboard) {
-            void navigator.clipboard.writeText(text.trim()).then(done);
-
-            return;
-        }
-        const area = document.createElement('textarea');
-        area.value = text.trim();
-        document.body.append(area);
-        area.select();
-        document.execCommand('copy');
-        area.remove();
-        done();
-    };
+    const [copied, copy] = useCopy();
 
     return (
         <div className={`relative ${className}`}>
@@ -34,7 +12,7 @@ export default function CopyBlock({ text, className = '' }: { text: string; clas
             </pre>
             <button
                 type="button"
-                onClick={copy}
+                onClick={() => copy(text.trim())}
                 aria-label={copied ? 'Copied' : 'Copy'}
                 title={copied ? 'Copied' : 'Copy'}
                 className="tap absolute top-1.5 right-1.5 justify-center p-2 text-fg-muted hover:bg-surface-2 hover:text-fg"
