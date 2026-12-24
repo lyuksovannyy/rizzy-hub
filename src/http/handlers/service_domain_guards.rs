@@ -7,8 +7,8 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain};
-use crate::support::authentik;
 use crate::support::proxies;
+use crate::support::{authentik, authentik_setup};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -29,22 +29,29 @@ pub async fn update(
     if service_domain.protocol != "http" {
         invalid!(authentik => "Only HTTPS domains can ask for a sign-in.");
     }
-    let authentik = match form.authentik.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+    let chosen = match form.authentik.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         None => None,
         Some(uuid) => match Service::by_uuid(uuid).await? {
-            Some(service) if authentik::is_authentik(&service) => Some(service),
-            _ => invalid!(authentik => "Pick an Authentik install."),
+            Some(service) => Some(service),
+            None => invalid!(authentik => "Pick an Authentik install."),
+        },
+    };
+    let previous = service_domain.authentik_id;
+    let next = chosen.as_ref().map(|a| a.id);
+    if previous == next {
+        return Ok(Redirect::back());
+    }
+    let authentik = match chosen {
+        None => None,
+        Some(service) => match authentik_setup::ready(&service).await? {
+            Ok(ready) => Some(ready),
+            Err(reason) => invalid!(authentik => reason),
         },
     };
     if let Some(authentik) = &authentik
         && authentik::outpost_address(authentik).await?.is_none()
     {
         invalid!(authentik => format!("{} runs on a machine without a WireGuard address, so the proxy can't ask it.", authentik.name));
-    }
-    let previous = service_domain.authentik_id;
-    let next = authentik.as_ref().map(|a| a.id);
-    if previous == next {
-        return Ok(Redirect::back());
     }
 
     update!(service_domain { authentik_id: next }).await?;

@@ -1,5 +1,6 @@
 mod agent_instance;
 pub mod appearance;
+mod authentik_setup;
 mod backup;
 mod bookmark;
 mod certificate;
@@ -21,6 +22,7 @@ mod user;
 
 pub use agent_instance::AgentInstance;
 pub use appearance::Appearance;
+pub use authentik_setup::{AuthentikSetup, PendingAdmin, SetupState};
 pub use backup::{Backup, BackupCopy, DatabaseBackup, HubBackup, RecoveryKey};
 pub use bookmark::Bookmark;
 pub use certificate::Certificate;

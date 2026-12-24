@@ -6,9 +6,12 @@
 //! with `ak shell`, the way T3 Code is driven, so it needs no token and no route to the port.
 //! Everything converges after deploys: linking only records the choice and redeploys, and the
 //! deploy hook pushes the provider to Authentik (and the login source to Forgejo).
+//!
+//! Everything that connects something new, or pushes into Authentik or an app because of it,
+//! takes a `ReadyAuthentik`: an install whose admin the hub made and proved during setup.
+//! Disconnecting takes any install, and what was connected before stays connected.
 
 use std::net::SocketAddrV4;
-use std::time::Duration;
 
 use hub_ops::Containers;
 use laravel::model::update;
@@ -16,14 +19,9 @@ use laravel::str::random;
 
 use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain, parse_env};
+use crate::support::authentik_setup::{self, ReadyAuthentik};
+use crate::support::authentik_shell::{REFUSED, retry, shell};
 use crate::support::{deploys, proxies};
-
-/// How long a freshly started Authentik or Forgejo may take to answer.
-const READY_TIMEOUT: Duration = Duration::from_secs(6 * 60);
-const READY_POLL: Duration = Duration::from_secs(10);
-
-/// Marks failures the hub's own script reports, which retrying won't fix.
-const REFUSED: &str = "rizzy-hub:";
 
 /// The Authentik group whose members become admins in the apps.
 const ADMINS: &str = "authentik Admins";
@@ -89,14 +87,16 @@ pub async fn installs() -> laravel::Result<Vec<Service>> {
 }
 
 /// The Authentik a new app in `project_id` signs in through without being asked: the
-/// project's own, else the only one there is.
-pub async fn default_for(project_id: u64) -> laravel::Result<Option<Service>> {
-    let mut all = installs().await?;
-    if let Some(index) = all.iter().position(|s| s.project_id == project_id) {
-        return Ok(Some(all.swap_remove(index)));
-    }
+/// project's own, else the only one there is. `Err` when there is one that isn't ready.
+pub async fn default_for(project_id: u64) -> laravel::Result<Option<Result<ReadyAuthentik, String>>> {
+    let all = installs().await?;
+    let chosen = match all.iter().find(|s| s.project_id == project_id) {
+        Some(own) => own,
+        None if all.len() == 1 => &all[0],
+        None => return Ok(None),
+    };
 
-    Ok(if all.len() == 1 { all.pop() } else { None })
+    authentik_setup::ready(chosen).await.map(Some)
 }
 
 /// The URL an app calls itself by, always ending in `/`.
@@ -136,13 +136,10 @@ fn slug_for(name: &str) -> String {
 
 /// Points `client` at `authentik`: fresh client credentials in its environment, refreshed
 /// Grafana Compose file when an older install lacks the sign-in variables. Deploy it next.
-pub async fn link(client: &mut Service, authentik: &Service) -> Result<Client, String> {
+pub async fn link(client: &mut Service, authentik: &ReadyAuthentik) -> Result<Client, String> {
     let Some(kind) = Client::of(client) else {
         return Err("Only Grafana and Forgejo from the catalog sign in through Authentik.".into());
     };
-    if !is_authentik(authentik) {
-        return Err("Pick an Authentik install.".into());
-    }
     if root_url(client).is_none() {
         return Err(format!("{} has no ROOT_URL in its environment.", client.name));
     }
@@ -185,7 +182,8 @@ pub async fn link(client: &mut Service, authentik: &Service) -> Result<Client, S
 }
 
 /// Points a linked app's sign-in at where its Authentik is now, before the app's deploy:
-/// Authentik's address changes when it gets a public domain.
+/// Authentik's address changes when it gets a public domain. This only keeps an existing link
+/// alive, so it doesn't ask whether Authentik's setup is complete.
 pub async fn keep_current(client: &mut Service) -> laravel::Result<Option<String>> {
     let Some(authentik) = (match client.authentik_id {
         Some(id) => Service::find(id).await?,
@@ -312,113 +310,66 @@ fn replace_secret(env: &str, replacement: impl Fn(&str) -> Option<String>) -> St
         .collect()
 }
 
-/// Runs after a successful deploy. An app pushes its own provider; Authentik itself pushes
-/// everything that signs in through it, so the order things were installed in never matters.
+/// Runs after a successful deploy. An app pushes its own provider; Authentik itself goes on
+/// with its setup and then pushes everything that signs in through it, so the order things
+/// were installed in never matters. An Authentik that isn't ready gets nothing pushed.
 pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
-    let mut report = Vec::new();
-
     if is_authentik(service) {
-        if let Some(result) = first_admin(hub, service).await? {
-            report.push(outcome("First admin", result));
+        return authentik_deployed(hub, service).await;
+    }
+    let Some(authentik) = (match service.authentik_id {
+        Some(id) => Service::find(id).await?,
+        None => None,
+    }) else {
+        return Ok(None);
+    };
+    let result = match authentik_setup::ready(&authentik).await? {
+        Ok(ready) => sync_client(hub, service, &ready).await,
+        Err(reason) => Err(format!("kept as it was. {reason}")),
+    };
+
+    Ok(Some(outcome("Authentik sign-in", result)))
+}
+
+async fn authentik_deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
+    let mut report: Vec<String> = authentik_setup::deployed(hub, service).await?.into_iter().collect();
+
+    let behind = behind(service).await?;
+    let clients: Vec<Service> = Service::query()
+        .filter(Service::authentik_id.eq(service.id))
+        .get()
+        .await?
+        .into_iter()
+        .filter(|client| !behind.iter().any(|b| b.id == client.id))
+        .collect();
+    let guarded = ServiceDomain::query()
+        .filter(ServiceDomain::authentik_id.eq(service.id))
+        .get()
+        .await?;
+
+    match authentik_setup::ready(service).await? {
+        Ok(ready) => {
+            for client in &clients {
+                report.push(outcome(client.name.as_str(), sync_client(hub, client, &ready).await));
+            }
+            for domain in &guarded {
+                report.push(outcome(domain.hostname.as_str(), sync_guard(hub, domain, &ready).await));
+            }
         }
-        let clients = Service::query()
-            .filter(Service::authentik_id.eq(service.id))
-            .get()
-            .await?;
-        let behind = behind(service).await?;
-        for client in clients.iter().filter(|c| !behind.iter().any(|b| b.id == c.id)) {
-            report.push(outcome(client.name.as_str(), sync_client(hub, client, service).await));
-        }
-        // Their own deploy syncs them once they point at the new address.
-        for client in behind {
-            crate::support::deploys::start(&client, crate::support::deploys::Action::Deploy, hub.clone()).await?;
-            report.push(format!(
-                "▸ Redeploying {} to sign in at Authentik's new address",
-                client.name
-            ));
-        }
-        let guarded = ServiceDomain::query()
-            .filter(ServiceDomain::authentik_id.eq(service.id))
-            .get()
-            .await?;
-        for domain in &guarded {
-            report.push(outcome(
-                domain.hostname.as_str(),
-                sync_guard(hub, domain, service).await,
-            ));
-        }
-    } else if let Some(id) = service.authentik_id
-        && let Some(authentik) = Service::find(id).await?
-    {
-        report.push(outcome(
-            "Authentik sign-in",
-            sync_client(hub, service, &authentik).await,
+        Err(reason) if clients.is_empty() && guarded.is_empty() => report.push(format!("! {reason}")),
+        Err(reason) => report.push(format!("! What is connected already was kept as it was. {reason}")),
+    }
+    // Existing links follow Authentik's new address whatever its setup says; their own deploy
+    // does the rest.
+    for client in behind {
+        deploys::start(&client, deploys::Action::Deploy, hub.clone()).await?;
+        report.push(format!(
+            "▸ Redeploying {} to sign in at Authentik's new address",
+            client.name
         ));
     }
 
     Ok((!report.is_empty()).then(|| report.join("\n")))
-}
-
-/// The variables holding the admin asked for on the SSO page, until Authentik has them.
-pub const FIRST_ADMIN: [&str; 4] = [
-    "FIRST_ADMIN_USERNAME",
-    "FIRST_ADMIN_NAME",
-    "FIRST_ADMIN_EMAIL",
-    "FIRST_ADMIN_PASSWORD",
-];
-
-/// Creates the admin from the SSO page in Authentik's admins group, once, then forgets the
-/// password so it lives only in Authentik. A user of that name already there is left alone.
-pub async fn first_admin(hub: &Hub, authentik: &Service) -> laravel::Result<Option<Result<String, String>>> {
-    let vars = authentik.variables();
-    let [Some(username), Some(name), Some(email), Some(password)] = FIRST_ADMIN.map(|key| vars.get(key)) else {
-        return Ok(None);
-    };
-
-    let blueprint = admin_blueprint(username, name, email, password);
-    if let Err(error) = run_in_authentik(hub, authentik, &apply_script(&blueprint, None)).await {
-        return Ok(Some(Err(error)));
-    }
-
-    let mut authentik = authentik.clone();
-    let env: String = authentik
-        .env
-        .as_deref()
-        .map(String::as_str)
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("FIRST_ADMIN_PASSWORD="))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    update!(authentik { env: Some(env) }).await?;
-
-    Ok(Some(Ok(format!("{username} can sign in and is an admin."))))
-}
-
-fn admin_blueprint(username: &str, name: &str, email: &str, password: &str) -> String {
-    format!(
-        "version: 1
-metadata:
-  name: rizzy-first-admin
-entries:
-  - model: authentik_core.user
-    state: created
-    identifiers:
-      username: {username}
-    attrs:
-      name: {name}
-      email: {email}
-      password: {password}
-      is_active: true
-      groups:
-        - !Find [authentik_core.group, [name, {admins}]]
-",
-        username = quoted(username),
-        name = quoted(name),
-        email = quoted(email),
-        password = quoted(password),
-        admins = quoted(ADMINS),
-    )
 }
 
 fn outcome(what: &str, result: Result<String, String>) -> String {
@@ -430,7 +381,7 @@ fn outcome(what: &str, result: Result<String, String>) -> String {
 
 /// Makes Authentik know the app as an OpenID Connect client, and Forgejo know Authentik as a
 /// login source.
-pub async fn sync_client(hub: &Hub, client: &Service, authentik: &Service) -> Result<String, String> {
+pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) -> Result<String, String> {
     let kind = Client::of(client).ok_or("not an app that signs in through Authentik")?;
     let vars = client.variables();
     let (Some(id), Some(secret), Some(slug), Some(url)) = (
@@ -451,7 +402,7 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &Service) -> Re
         callback: &kind.callback(&root),
         launch_url: &root,
     });
-    run_in_authentik(hub, authentik, &apply_script(&blueprint, None)).await?;
+    import(hub, authentik, &apply_script(&blueprint, None)).await?;
 
     if kind == Client::Forgejo {
         let discovery = format!("{url}application/o/{slug}/.well-known/openid-configuration");
@@ -463,12 +414,8 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &Service) -> Re
 
 /// Takes the app out of Authentik and, for Forgejo, its login source out of Forgejo.
 pub async fn forget_client(hub: &Hub, client: &Service, authentik: &Service, slug: &str) -> Result<(), String> {
-    run_in_authentik(
-        hub,
-        authentik,
-        &apply_script(&removal_blueprint(slug, Kind::Oidc), None),
-    )
-    .await?;
+    let removal = apply_script(&removal_blueprint(slug, Kind::Oidc), None);
+    shell().await?.run(hub, authentik, &removal).await?;
     if Client::of(client) == Some(Client::Forgejo) {
         forgejo_source(hub, client, None).await?;
     }
@@ -479,18 +426,21 @@ pub async fn forget_client(hub: &Hub, client: &Service, authentik: &Service, slu
 /// Makes Authentik's embedded outpost answer for the domain: a forward-auth proxy provider for
 /// it, added to the outpost, whose own address is set to Authentik's URL so sign-in redirects
 /// land there.
-pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &Service) -> Result<String, String> {
+pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuthentik) -> Result<String, String> {
     let url = root_url(authentik).ok_or("Authentik has no ROOT_URL")?;
     let slug = slug_for(&domain.hostname);
     let blueprint = guard_blueprint(&slug, &domain.hostname);
-    run_in_authentik(hub, authentik, &apply_script(&blueprint, Some((&slug, &url)))).await?;
+    import(hub, authentik, &apply_script(&blueprint, Some((&slug, &url)))).await?;
 
     Ok(format!("{} asks everyone to sign in first.", authentik.name))
 }
 
 pub async fn forget_guard(hub: &Hub, hostname: &str, authentik: &Service) -> Result<(), String> {
     let blueprint = removal_blueprint(&slug_for(hostname), Kind::Proxy);
-    run_in_authentik(hub, authentik, &apply_script(&blueprint, None)).await
+    shell()
+        .await?
+        .run(hub, authentik, &apply_script(&blueprint, None))
+        .await
 }
 
 /// Where Traefik reaches Authentik's embedded outpost: the install's web port on its machine.
@@ -503,21 +453,11 @@ pub async fn outpost_address(authentik: &Service) -> laravel::Result<Option<Sock
     Ok(port.map(|port| SocketAddrV4::new(ip, port)))
 }
 
-/// Runs a Python script in Authentik's server container, retrying while Authentik is still
-/// starting.
-async fn run_in_authentik(hub: &Hub, authentik: &Service, script: &str) -> Result<(), String> {
-    let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
-    let container = authentik.stack().map_err(|e| e.to_string())?.container_name("server");
-
-    let (containers, container) = (&containers, container.as_str());
-    retry(|| async move {
-        containers
-            .exec_in(container, &["ak", "shell", "-c", script])
-            .await
-            .map(drop)
-            .map_err(|e| e.to_string())
-    })
-    .await
+/// Pushes something new into Authentik, once Authentik itself confirmed it is still the one the
+/// hub set up.
+async fn import(hub: &Hub, authentik: &ReadyAuthentik, script: &str) -> Result<(), String> {
+    authentik_setup::confirm(hub, authentik).await?;
+    shell().await?.run(hub, authentik, script).await
 }
 
 /// Adds, updates (`Some`) or deletes (`None`) Forgejo's Authentik login source. Authentik's
@@ -586,23 +526,6 @@ fn source_id(listed: &str) -> Option<String> {
         let id = columns.next()?;
         (columns.next()? == FORGEJO_SOURCE).then(|| id.to_owned())
     })
-}
-
-async fn retry<F, Fut, T>(mut attempt: F) -> Result<T, String>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, String>>,
-{
-    let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
-    loop {
-        match attempt().await {
-            Ok(value) => return Ok(value),
-            Err(error) if error.contains(REFUSED) || tokio::time::Instant::now() >= deadline => {
-                return Err(error.lines().last().unwrap_or(&error).trim().to_owned());
-            }
-            Err(_) => tokio::time::sleep(READY_POLL).await,
-        }
-    }
 }
 
 /// YAML and Python both read a JSON string as the same string, quotes and all.
@@ -768,14 +691,6 @@ outpost.save()
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_first_admin_is_created_once_and_quoted() {
-        let blueprint = admin_blueprint("egor", "Egor", "e@x.test", "pa\"ss\nword: x");
-        assert!(blueprint.contains("state: created"));
-        assert!(blueprint.contains(r#"password: "pa\"ss\nword: x""#));
-        assert!(blueprint.contains(r#"[name, "authentik Admins"]"#));
-    }
 
     #[test]
     fn values_cannot_break_out_of_the_blueprint() {

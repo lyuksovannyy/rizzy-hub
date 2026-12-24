@@ -1,0 +1,349 @@
+//! Authentik's setup, which cannot be half done. The hub creates Authentik's admin once, while
+//! it sets Authentik up, and reads it back; only then is the setup ready. Anything short of
+//! that is incomplete: nothing new may be connected, and there is no way to add or reset an
+//! admin afterwards.
+//!
+//! ```text
+//! installing → creating admin → verifying → ready ⇄ suspended
+//!      └──────────────┴─────────────┴→ incomplete → (finish, while nobody uses it) creating admin
+//! ```
+//!
+//! `ReadyAuthentik` is the proof the rest of the hub works with. Only `ready` hands one out, and
+//! everything that connects an app or a domain to Authentik asks for one.
+
+use std::ops::Deref;
+
+use laravel::model::{create, update};
+use laravel::str::{random, uuid7};
+use laravel::task;
+use serde::Serialize;
+
+use crate::config::hub::Hub;
+use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState};
+use crate::support::authentik;
+use crate::support::authentik_shell::{Identity, shell};
+use crate::support::operations::{self, BEAT, runner};
+
+/// An Authentik whose admin the hub made during setup and read back. It can't be built outside
+/// this module, so code that takes one can't skip the check.
+#[derive(Debug, Clone)]
+pub struct ReadyAuthentik {
+    service: Service,
+    admin_uuid: String,
+}
+
+impl ReadyAuthentik {
+    /// Authentik's own id of the admin the hub proved.
+    pub fn admin_uuid(&self) -> &str {
+        &self.admin_uuid
+    }
+}
+
+impl Deref for ReadyAuthentik {
+    type Target = Service;
+
+    fn deref(&self) -> &Service {
+        &self.service
+    }
+}
+
+/// The only way to a `ReadyAuthentik`. `Err` says why nothing can be connected to it.
+pub async fn ready(service: &Service) -> laravel::Result<Result<ReadyAuthentik, String>> {
+    if !authentik::is_authentik(service) {
+        return Ok(Err(format!("{} is not an Authentik install.", service.name)));
+    }
+    let setup = AuthentikSetup::of(service).await?;
+
+    Ok(match (setup.state, setup.admin_uuid) {
+        (SetupState::Ready, Some(admin_uuid)) => Ok(ReadyAuthentik {
+            service: service.clone(),
+            admin_uuid,
+        }),
+        (state, _) => Err(format!(
+            "Nothing new can be connected to {}: {} See Single sign-on.",
+            service.name,
+            match state {
+                SetupState::Installing | SetupState::CreatingAdmin | SetupState::Verifying =>
+                    "its setup is still running.",
+                SetupState::Suspended => "it is no longer the Authentik the hub set up.",
+                SetupState::Incomplete | SetupState::Ready => "its setup is incomplete.",
+            }
+        )),
+    })
+}
+
+/// Asks Authentik itself whether it is still the one that was proven, right before something is
+/// pushed into it. If it isn't, the setup is suspended.
+pub async fn confirm(hub: &Hub, authentik: &ReadyAuthentik) -> Result<(), String> {
+    ready(authentik).await.map_err(|e| e.to_string())??;
+    let setup = AuthentikSetup::of(authentik).await.map_err(|e| e.to_string())?;
+
+    recheck(hub, authentik, setup).await
+}
+
+async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> Result<(), String> {
+    let Some(admin_uuid) = setup.admin_uuid.clone() else {
+        return Err("The hub has no proven admin for it.".into());
+    };
+    let nonce = setup.nonce.clone();
+
+    let (state, failure) = match shell().await?.identify(hub, authentik, &admin_uuid, &nonce).await? {
+        Identity::Same => (SetupState::Ready, None),
+        Identity::Different(reason) => (SetupState::Suspended, Some(reason)),
+    };
+    if setup.state != state {
+        let unchanged = current(&setup);
+        update!(unchanged {
+            state,
+            failure: failure.clone(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        setup.refresh().await.map_err(|e| e.to_string())?;
+    }
+
+    match (setup.state, failure) {
+        (SetupState::Ready, _) => Ok(()),
+        (_, Some(reason)) => Err(format!("It is no longer the Authentik the hub set up: {reason}")),
+        (_, None) => Err("Its setup changed meanwhile.".into()),
+    }
+}
+
+/// Records the setup of a service just created for Authentik, before its first deploy.
+pub async fn begin(authentik: &Service, admin: PendingAdmin) -> laravel::Result<AuthentikSetup> {
+    create!(AuthentikSetup {
+        service: authentik,
+        attempt: uuid7(),
+        state: SetupState::Installing,
+        nonce: random(40),
+        pending_admin: Some(&admin),
+    })
+    .await
+}
+
+/// Finishes a setup that never ended, in the background. `Err` says why it can't be.
+pub async fn finish(hub: &Hub, authentik: &Service, admin: PendingAdmin) -> laravel::Result<Result<(), String>> {
+    let mut setup = settle(authentik).await?;
+    if setup.state != SetupState::Incomplete {
+        return Ok(Err(format!("{}'s setup can't be finished from here.", authentik.name)));
+    }
+
+    let incomplete = current(&setup);
+    let taken = update!(incomplete {
+        attempt: uuid7(),
+        state: SetupState::CreatingAdmin,
+        pending_admin: Some(&admin),
+        failure: None,
+        runner: Some(runner().to_owned()),
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    if taken == 0 {
+        return Ok(Err(format!("{}'s setup is already running.", authentik.name)));
+    }
+    setup.refresh().await?;
+
+    let (hub, authentik) = (hub.clone(), authentik.clone());
+    task::background(async move { prove(&hub, &authentik, setup).await.map(drop) })?;
+
+    Ok(Ok(()))
+}
+
+/// After a deploy of Authentik: the first one goes on with the setup, a later one checks that
+/// it is still the Authentik that was proven. Returns a line for the deploy log.
+pub async fn deployed(hub: &Hub, authentik: &Service) -> laravel::Result<Option<String>> {
+    let setup = settle(authentik).await?;
+
+    let outcome = match setup.state {
+        SetupState::Installing => prove(hub, authentik, setup).await?,
+        SetupState::Ready | SetupState::Suspended => recheck(hub, authentik, setup)
+            .await
+            .map(|()| "the admin made during setup is still there.".to_owned()),
+        SetupState::CreatingAdmin | SetupState::Verifying | SetupState::Incomplete => return Ok(None),
+    };
+
+    Ok(Some(match outcome {
+        Ok(done) => format!("✓ Authentik setup: {done}"),
+        Err(error) => format!("! Authentik setup: {error}"),
+    }))
+}
+
+/// Creates the admin and reads it back. The typed password is forgotten however this ends.
+async fn prove(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> laravel::Result<Result<String, String>> {
+    let Some(admin) = setup.pending_admin.as_deref().cloned() else {
+        return fail(&mut setup, "The admin account was not kept.").await.map(Err);
+    };
+    let (id, attempt) = (setup.id, setup.attempt);
+    let beat = || async move {
+        let running = AuthentikSetup::query()
+            .filter(AuthentikSetup::id.eq(id))
+            .filter(AuthentikSetup::attempt.eq(attempt));
+        update!(running {
+            heartbeat_at: laravel::now()
+        })
+        .await
+        .map(drop)
+    };
+
+    match operations::alive(BEAT, beat, make_admin(hub, authentik, &mut setup, &admin)).await? {
+        Ok(()) => Ok(Ok(format!("{} can sign in and is an admin.", admin.username))),
+        Err(error) => fail(&mut setup, &error).await.map(Err),
+    }
+}
+
+async fn make_admin(
+    hub: &Hub,
+    authentik: &Service,
+    setup: &mut AuthentikSetup,
+    admin: &PendingAdmin,
+) -> laravel::Result<Result<(), String>> {
+    const GIVEN_UP: &str = "This attempt was given up meanwhile.";
+
+    let shell = match shell().await {
+        Ok(shell) => shell,
+        Err(error) => return Ok(Err(error)),
+    };
+    let nonce = setup.nonce.clone();
+
+    if !advance(setup, SetupState::CreatingAdmin).await? {
+        return Ok(Err(GIVEN_UP.into()));
+    }
+    match shell.is_pristine(hub, authentik, &nonce).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(Err(
+                "It already has accounts the hub didn't make, so the hub can't add an admin.".into(),
+            ));
+        }
+        Err(error) => return Ok(Err(error)),
+    }
+    if let Err(error) = shell.create_admin(hub, authentik, admin, &nonce).await {
+        return Ok(Err(error));
+    }
+
+    if !advance(setup, SetupState::Verifying).await? {
+        return Ok(Err(GIVEN_UP.into()));
+    }
+    let admin_uuid = match shell.verify_admin(hub, authentik, admin, &nonce).await {
+        Ok(uuid) if !uuid.trim().is_empty() => uuid,
+        Ok(_) => return Ok(Err("Authentik didn't say which account it made.".into())),
+        Err(error) => return Ok(Err(error)),
+    };
+
+    let verifying = current(setup);
+    let proven = update!(verifying {
+        state: SetupState::Ready,
+        pending_admin: None,
+        admin_uuid: Some(admin_uuid),
+        admin_username: Some(admin.username.clone()),
+        verified_at: laravel::now(),
+        failure: None,
+        runner: None,
+        heartbeat_at: None,
+    })
+    .await?;
+
+    Ok(if proven == 1 { Ok(()) } else { Err(GIVEN_UP.into()) })
+}
+
+/// This setup's row as long as nobody moved it on.
+fn current(setup: &AuthentikSetup) -> laravel::db::Builder<AuthentikSetup> {
+    AuthentikSetup::query()
+        .filter(AuthentikSetup::id.eq(setup.id))
+        .filter(AuthentikSetup::attempt.eq(setup.attempt))
+        .filter(AuthentikSetup::state.eq(setup.state))
+}
+
+async fn advance(setup: &mut AuthentikSetup, to: SetupState) -> laravel::Result<bool> {
+    if setup.state == to {
+        return Ok(true);
+    }
+    let unchanged = current(setup);
+    let moved = update!(unchanged {
+        state: to,
+        runner: Some(runner().to_owned()),
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    setup.refresh().await?;
+
+    Ok(moved == 1)
+}
+
+/// Ends the attempt as incomplete, unless another one took over.
+async fn fail(setup: &mut AuthentikSetup, reason: &str) -> laravel::Result<String> {
+    let unchanged = current(setup);
+    update!(unchanged {
+        state: SetupState::Incomplete,
+        pending_admin: None,
+        failure: Some(reason.to_owned()),
+        runner: None,
+        heartbeat_at: None,
+    })
+    .await?;
+    setup.refresh().await?;
+
+    Ok(reason.to_owned())
+}
+
+/// The setup as it stands. One whose deploy failed, or whose hub process stopped halfway, is
+/// incomplete from here on.
+pub async fn settle(authentik: &Service) -> laravel::Result<AuthentikSetup> {
+    let mut setup = AuthentikSetup::of(authentik).await?;
+
+    match setup.state {
+        SetupState::Installing if deploy_failed(authentik).await? => {
+            fail(
+                &mut setup,
+                "Its first deploy failed. Deploy it again until it runs, then finish the setup.",
+            )
+            .await?;
+        }
+        SetupState::CreatingAdmin | SetupState::Verifying
+            if operations::is_cut_off(setup.runner.as_deref(), setup.heartbeat_at, setup.updated_at) =>
+        {
+            fail(&mut setup, "The hub restarted before the admin account was confirmed.").await?;
+        }
+        _ => {}
+    }
+
+    Ok(setup)
+}
+
+async fn deploy_failed(authentik: &Service) -> laravel::Result<bool> {
+    crate::support::deploys::recover().await?;
+
+    Deployment::query()
+        .filter(Deployment::service_id.eq(authentik.id))
+        .filter(Deployment::action.eq("deploy"))
+        .filter(Deployment::status.eq("failed"))
+        .exists()
+        .await
+}
+
+/// What the owner can do about an incomplete setup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "step", content = "reason", rename_all = "snake_case")]
+pub enum NextStep {
+    /// Nobody uses it yet, so the hub may still make its admin.
+    Finish,
+    /// People already have accounts in it: only a fresh Authentik can be set up.
+    StartOver,
+    /// Authentik couldn't be asked; why, in words.
+    Unknown(String),
+}
+
+/// Asks Authentik whether anyone uses it already. Slow: it runs a command on its machine.
+pub async fn next_step(hub: &Hub, authentik: &Service) -> laravel::Result<NextStep> {
+    let setup = AuthentikSetup::of(authentik).await?;
+    let pristine = match shell().await {
+        Ok(shell) => shell.is_pristine(hub, authentik, &setup.nonce).await,
+        Err(error) => Err(error),
+    };
+
+    Ok(match pristine {
+        Ok(true) => NextStep::Finish,
+        Ok(false) => NextStep::StartOver,
+        Err(error) => NextStep::Unknown(error),
+    })
+}

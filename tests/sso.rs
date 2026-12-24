@@ -1,4 +1,4 @@
-use app::models::{Project, Server, Service, User};
+use app::models::{AuthentikSetup, Project, Server, Service, User};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -76,13 +76,12 @@ async fn setting_up_sso_installs_authentik_with_the_typed_admin(app: Application
         .assert_redirect_to("/sso");
 
     let authentik = Service::query().first().await?.expect("installed");
-    let env = authentik.variables();
-    assert_eq!(env["FIRST_ADMIN_USERNAME"], "egor");
-    assert_eq!(env["FIRST_ADMIN_NAME"], "Egor L");
-    assert_eq!(
-        env["FIRST_ADMIN_PASSWORD"], " a \"quoted\" secret ",
-        "read back exactly"
+    let env = authentik.env.as_deref().cloned().unwrap_or_default();
+    assert!(
+        !env.contains("secret \n") && !env.contains("quoted"),
+        "kept out of the environment"
     );
+    assert!(AuthentikSetup::find_for(&authentik).await?.is_some());
     let project = Project::find_or_fail(authentik.project_id).await?;
     assert_eq!(project.name, "Apps");
 
@@ -91,7 +90,9 @@ async fn setting_up_sso_installs_authentik_with_the_typed_admin(app: Application
         .await
         .assert_inertia()
         .has_count("providers", 1)
-        .equals("providers.0.admin", "egor")
+        .has("providers.0.setup.state")
+        .missing("providers.0.setup.pending_admin")
+        .missing("providers.0.setup.nonce")
         .has_count("missing", 2);
 
     Ok(())
@@ -137,62 +138,6 @@ async fn the_admin_needs_a_confirmed_password_and_a_plain_username(app: Applicat
         .await
         .assert_redirect_back_with_errors(&["username"]);
     app.assert_database_count("services", 0).await;
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn an_authentik_without_an_admin_gets_one_from_the_sso_page(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    let home = server("home").await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let authentik = create!(Service {
-        project: &project,
-        server_id: Some(home.id),
-        name: "Authentik",
-        app_name: "authentik-old",
-        compose: "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n",
-        env: Some("ADMIN_PASSWORD=x\n"),
-    })
-    .await?;
-    let form = |username: &str| {
-        [
-            ("name", "Egor".to_owned()),
-            ("username", username.to_owned()),
-            ("email", "egor@example.test".to_owned()),
-            ("password", "long enough one".to_owned()),
-            ("password_confirmation", "long enough one".to_owned()),
-        ]
-    };
-    let path = format!("/sso/{}/admin", authentik.uuid);
-
-    app.post(&path)
-        .with_cookies_from(&session)
-        .from("/sso")
-        .form(form("akadmin"))
-        .await
-        .assert_redirect_back_with_errors(&["username"]);
-    app.post(&path)
-        .with_cookies_from(&session)
-        .from("/sso")
-        .form(form("egor"))
-        .await
-        .assert_redirect_to("/sso");
-
-    let env = Service::find_or_fail(authentik.id).await?.variables();
-    assert_eq!(env["ADMIN_PASSWORD"], "x");
-    assert_eq!(env["FIRST_ADMIN_USERNAME"], "egor");
-    assert_eq!(
-        env["FIRST_ADMIN_PASSWORD"], "long enough one",
-        "kept until Authentik answers"
-    );
-
-    app.post(&path)
-        .with_cookies_from(&session)
-        .from("/sso")
-        .form(form("other"))
-        .await
-        .assert_redirect_back_with_errors(&["username"]);
 
     Ok(())
 }

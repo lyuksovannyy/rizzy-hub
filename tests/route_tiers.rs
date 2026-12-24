@@ -140,8 +140,8 @@ const SETTINGS: Area = Area {
 
 const SSO: Area = Area {
     gets: &["/sso"],
-    posts: &["/sso", "/sso/{service}/admin", "/services/{service}/sign-in"],
-    puts: &["/service-domains/{service_domain}/guard"],
+    posts: &["/sso", "/services/{service}/sign-in"],
+    puts: &["/service-domains/{service_domain}/guard", "/sso/{service}"],
 };
 
 /// A request path for a registered URI. The gate runs before model binding, so any value fills a parameter.

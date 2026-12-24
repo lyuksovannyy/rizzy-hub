@@ -1,4 +1,4 @@
-use app::models::{Project, Proxy, Server, Service, ServiceDomain, User};
+use app::models::{AuthentikSetup, Project, Proxy, Server, Service, ServiceDomain, SetupState, User};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -77,12 +77,37 @@ async fn install(app: &Application, session: &TestResponse, key: &str, server: &
         .expect("installed")
 }
 
+/// Installs Authentik from the SSO page and lets its first deploy, which fails at once against
+/// port 1, end before calling the setup proven.
+async fn install_ready_authentik(
+    app: &Application,
+    session: &TestResponse,
+    server: &Server,
+) -> laravel::Result<Service> {
+    let authentik = install(app, session, "authentik", server).await;
+    for _ in 0..50 {
+        if !app::support::deploys::busy(&authentik).await? {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let mut setup = AuthentikSetup::of(&authentik).await?;
+    update!(setup {
+        state: SetupState::Ready,
+        admin_uuid: Some("0c9d6f3e-admin"),
+        admin_username: Some("egor"),
+    })
+    .await?;
+
+    Ok(authentik)
+}
+
 #[laravel::test]
 async fn grafana_installed_next_to_authentik_signs_in_through_it(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
 
-    let authentik = install(&app, &session, "authentik", &home).await;
+    let authentik = install_ready_authentik(&app, &session, &home).await?;
     let grafana = install(&app, &session, "grafana", &home).await;
 
     let env = grafana.variables();
@@ -118,7 +143,7 @@ async fn an_app_can_be_linked_and_unlinked_by_hand(app: Application) -> laravel:
     let home = server("home", "10.213.7.2").await?;
     let forgejo = install(&app, &session, "forgejo", &home).await;
     assert_eq!(forgejo.authentik_id, None, "no Authentik yet");
-    let authentik = install(&app, &session, "authentik", &home).await;
+    let authentik = install_ready_authentik(&app, &session, &home).await?;
     let path = format!("/services/{}", forgejo.uuid);
 
     // Wait out the install's own deploy, which fails at once against port 1.
@@ -183,7 +208,7 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
     let home = server("home", "10.213.7.2").await?;
     let proxy = create!(Proxy { server: &vps }).await?;
     let project = create!(Project { name: "Apps" }).await?;
-    let authentik = install(&app, &session, "authentik", &home).await;
+    let authentik = install_ready_authentik(&app, &session, &home).await?;
     let web = create!(Service {
         project: &project,
         server_id: Some(home.id),
@@ -241,7 +266,7 @@ async fn apps_follow_wireguard_and_public_domains_and_their_authentik_address(ap
     let home = server("home", "10.213.7.2").await?;
     let vps = server("vps", "10.213.7.3").await?;
     let proxy = create!(Proxy { server: &vps }).await?;
-    let mut authentik = install(&app, &session, "authentik", &home).await;
+    let mut authentik = install_ready_authentik(&app, &session, &home).await?;
     let mut grafana = install(&app, &session, "grafana", &home).await;
     for service in [&mut authentik, &mut grafana] {
         let env = service.env.as_deref().cloned().unwrap_or_default();

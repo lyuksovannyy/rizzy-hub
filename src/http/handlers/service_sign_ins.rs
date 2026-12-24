@@ -7,6 +7,7 @@ use laravel::validation::invalid;
 use crate::config::hub::Hub;
 use crate::models::Service;
 use crate::support::authentik::{self, Client};
+use crate::support::authentik_setup;
 use crate::support::deploys::{self, Action};
 
 #[laravel::input]
@@ -24,9 +25,12 @@ pub async fn store(
     mut service: Service,
     Valid(form): Valid<NewSignIn>,
 ) -> laravel::Result<Redirect> {
-    let authentik = match Service::by_uuid(&form.authentik).await? {
-        Some(authentik) if authentik::is_authentik(&authentik) => authentik,
-        _ => invalid!(authentik => "Pick an Authentik install."),
+    let Some(authentik) = Service::by_uuid(&form.authentik).await? else {
+        invalid!(authentik => "Pick an Authentik install.");
+    };
+    let authentik = match authentik_setup::ready(&authentik).await? {
+        Ok(ready) => ready,
+        Err(reason) => invalid!(authentik => reason),
     };
     if Client::of(&service).is_none() {
         invalid!(authentik => "Only Grafana and Forgejo from the catalog sign in through Authentik.");

@@ -120,9 +120,12 @@ pub async fn create_service(
     if authentik::Client::of(&service).is_some()
         && let Some(sign_in) = authentik::default_for(project.id).await?
     {
-        report.push(match authentik::link(&mut service, &sign_in).await {
-            Ok(_) => format!("It signs in through {} once both are up.", sign_in.name),
-            Err(error) => format!("Not linked to Authentik: {error}"),
+        report.push(match sign_in {
+            Ok(ready) => match authentik::link(&mut service, &ready).await {
+                Ok(_) => format!("It signs in through {} once both are up.", ready.name),
+                Err(error) => format!("Not linked to Authentik: {error}"),
+            },
+            Err(reason) => format!("It uses its own login. {reason}"),
         });
     }
     if let (Some(hostname), Some(proxy)) = (hostname, proxy) {

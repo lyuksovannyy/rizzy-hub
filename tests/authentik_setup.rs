@@ -1,0 +1,577 @@
+//! Authentik's setup and the gate it puts in front of everything that connects to it. A stand-in
+//! answers for Authentik itself.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app::config::hub::Hub;
+use app::models::{
+    AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, User,
+};
+use app::support::authentik_shell::{Answer, AuthentikShell, Identity};
+use app::support::{authentik, authentik_setup};
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+/// Every state in which nothing may be connected.
+const NOT_READY: [SetupState; 5] = [
+    SetupState::Installing,
+    SetupState::CreatingAdmin,
+    SetupState::Verifying,
+    SetupState::Incomplete,
+    SetupState::Suspended,
+];
+
+/// An Authentik that keeps its answers and counts what was asked of it.
+#[derive(Default)]
+struct FakeAuthentik {
+    people: Mutex<bool>,
+    refuses_admin: Mutex<Option<String>>,
+    forgets_admin: Mutex<Option<String>>,
+    replaced: Mutex<Option<String>>,
+    /// Usernames with the password each was made with.
+    admins: Mutex<Vec<(String, String)>>,
+    scripts: Mutex<Vec<String>>,
+}
+
+impl FakeAuthentik {
+    fn admins(&self) -> Vec<(String, String)> {
+        self.admins.lock().unwrap().clone()
+    }
+
+    fn scripts(&self) -> Vec<String> {
+        self.scripts.lock().unwrap().clone()
+    }
+}
+
+fn answer<'a, T: Send + 'a>(value: Result<T, String>) -> Answer<'a, T> {
+    Box::pin(async move { value })
+}
+
+impl AuthentikShell for FakeAuthentik {
+    fn is_pristine<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, bool> {
+        answer(Ok(!*self.people.lock().unwrap()))
+    }
+
+    fn create_admin<'a>(&'a self, _: &'a Hub, _: &'a Service, admin: &'a PendingAdmin, _: &'a str) -> Answer<'a, ()> {
+        if let Some(error) = self.refuses_admin.lock().unwrap().clone() {
+            return answer(Err(error));
+        }
+        self.admins
+            .lock()
+            .unwrap()
+            .push((admin.username.clone(), admin.password.clone()));
+        answer(Ok(()))
+    }
+
+    fn verify_admin<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a PendingAdmin, _: &'a str) -> Answer<'a, String> {
+        answer(match self.forgets_admin.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => Ok("0c9d6f3e-admin".into()),
+        })
+    }
+
+    fn identify<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str, _: &'a str) -> Answer<'a, Identity> {
+        answer(Ok(match self.replaced.lock().unwrap().clone() {
+            Some(reason) => Identity::Different(reason),
+            None => Identity::Same,
+        }))
+    }
+
+    fn run<'a>(&'a self, _: &'a Hub, _: &'a Service, script: &'a str) -> Answer<'a, ()> {
+        self.scripts.lock().unwrap().push(script.to_owned());
+        answer(Ok(()))
+    }
+}
+
+fn fake(app: &Application) -> Arc<FakeAuthentik> {
+    let fake = Arc::new(FakeAuthentik::default());
+    app.swap_as(Arc::clone(&fake) as Arc<dyn AuthentikShell>);
+    fake
+}
+
+fn hub(app: &Application) -> Hub {
+    app.config().section::<Hub>().clone()
+}
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+/// An Authentik, a Grafana and a web domain on one machine. Port 1 on loopback refuses at once,
+/// so background deploys and proxy syncs fail fast.
+struct Lab {
+    server: Server,
+    project: Project,
+    authentik: Service,
+    grafana: Service,
+    domain: ServiceDomain,
+}
+
+async fn lab() -> laravel::Result<Lab> {
+    let server = create!(Server {
+        name: "home",
+        host: "127.0.0.1",
+        port: 1,
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.2"),
+    })
+    .await?;
+    let project = create!(Project { name: "Apps" }).await?;
+    let authentik = create!(Service {
+        project: &project,
+        server_id: Some(server.id),
+        name: "Authentik",
+        app_name: "authentik-abc123",
+        compose: "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n",
+        env: Some("PORT=9000\nROOT_URL=https://auth.example.com/\n"),
+    })
+    .await?;
+    let grafana = create!(Service {
+        project: &project,
+        server_id: Some(server.id),
+        name: "Grafana",
+        app_name: "grafana-abc123",
+        compose: "services:\n  grafana:\n    image: docker.io/grafana/grafana:13.0.0\n",
+        env: Some("ROOT_URL=https://grafana.example.com/\n"),
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &server }).await?;
+    let domain = create!(ServiceDomain {
+        service_id: Some(grafana.id),
+        proxy: &proxy,
+        hostname: "grafana.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 3000,
+        public_port: 443,
+    })
+    .await?;
+
+    Ok(Lab {
+        server,
+        project,
+        authentik,
+        grafana,
+        domain,
+    })
+}
+
+/// Puts the setup in `state`, as it looks while that lasts.
+async fn put_in(authentik: &Service, state: SetupState) -> laravel::Result<()> {
+    let mut setup = AuthentikSetup::of(authentik).await?;
+    let proven = matches!(state, SetupState::Ready | SetupState::Suspended);
+    update!(setup {
+        state,
+        admin_uuid: proven.then(|| "0c9d6f3e-admin".to_owned()),
+        admin_username: proven.then(|| "egor".to_owned()),
+        failure: None,
+        heartbeat_at: laravel::now(),
+    })
+    .await
+}
+
+/// Links the Grafana and guards its domain as an earlier hub did.
+async fn connect_by_hand(lab: &mut Lab) -> laravel::Result<()> {
+    let (grafana, domain) = (&mut lab.grafana, &mut lab.domain);
+    update!(grafana {
+        env: Some("ROOT_URL=https://grafana.example.com/\nSSO_CLIENT_ID=id\nSSO_CLIENT_SECRET=secret\nSSO_URL=https://auth.example.com/\nSSO_SLUG=rizzy-grafana-abc123\n"),
+        authentik_id: Some(lab.authentik.id),
+    })
+    .await?;
+    update!(domain {
+        authentik_id: Some(lab.authentik.id)
+    })
+    .await
+}
+
+fn admin(username: &str) -> PendingAdmin {
+    PendingAdmin {
+        username: username.into(),
+        name: "Egor".into(),
+        email: "egor@example.test".into(),
+        password: "long enough one".into(),
+    }
+}
+
+fn admin_form(username: &str) -> [(&'static str, String); 5] {
+    [
+        ("name", "Egor".to_owned()),
+        ("username", username.to_owned()),
+        ("email", "egor@example.test".to_owned()),
+        ("password", "long enough one".to_owned()),
+        ("password_confirmation", "long enough one".to_owned()),
+    ]
+}
+
+/// The setup once its background work is over.
+async fn settled(authentik: &Service) -> laravel::Result<AuthentikSetup> {
+    for _ in 0..50 {
+        let setup = AuthentikSetup::of(authentik).await?;
+        if !matches!(setup.state, SetupState::CreatingAdmin | SetupState::Verifying) {
+            return Ok(setup);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the setup never ended");
+}
+
+#[laravel::test]
+async fn the_first_deploy_makes_the_admin_and_proves_it(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let lab = lab().await?;
+    let begun = authentik_setup::begin(&lab.authentik, admin("egor")).await?;
+    assert_eq!(begun.state, SetupState::Installing);
+
+    let report = authentik::deployed(&hub(&app), &lab.authentik)
+        .await?
+        .expect("a report");
+
+    assert!(report.contains("egor can sign in and is an admin"), "{report}");
+    assert_eq!(authentik_itself.admins(), [("egor".into(), "long enough one".into())]);
+    let setup = AuthentikSetup::of(&lab.authentik).await?;
+    assert_eq!(setup.state, SetupState::Ready);
+    assert_eq!(setup.admin_uuid.as_deref(), Some("0c9d6f3e-admin"));
+    assert_eq!(setup.admin_username.as_deref(), Some("egor"));
+    assert!(setup.verified_at.is_some());
+    assert!(setup.pending_admin.is_none(), "the password is forgotten");
+    assert!(authentik_setup::ready(&lab.authentik).await?.is_ok());
+
+    authentik::deployed(&hub(&app), &lab.authentik).await?;
+    assert_eq!(authentik_itself.admins().len(), 1, "a later deploy makes nobody");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_setup_that_fails_is_incomplete_and_imports_nothing(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+    let mut setup = authentik_setup::begin(&lab.authentik, admin("egor")).await?;
+
+    let failures = [
+        ("people", "already has accounts"),
+        ("refuses", "the name is taken"),
+        ("forgets", "not a superuser"),
+    ];
+    for (failure, reason) in failures {
+        *authentik_itself.people.lock().unwrap() = failure == "people";
+        *authentik_itself.refuses_admin.lock().unwrap() = (failure == "refuses").then(|| reason.into());
+        *authentik_itself.forgets_admin.lock().unwrap() = (failure == "forgets").then(|| reason.into());
+        update!(setup {
+            state: SetupState::Installing,
+            pending_admin: Some(admin("egor")),
+        })
+        .await?;
+
+        let report = authentik::deployed(&hub(&app), &lab.authentik)
+            .await?
+            .expect("a report");
+
+        setup.refresh().await?;
+        assert_eq!(setup.state, SetupState::Incomplete, "{failure}");
+        assert!(
+            setup.failure.as_deref().unwrap_or_default().contains(reason),
+            "{failure}"
+        );
+        assert!(setup.pending_admin.is_none(), "{failure}: the password is forgotten");
+        assert!(setup.admin_uuid.is_none(), "{failure}");
+        assert!(
+            report.contains("What is connected already was kept as it was"),
+            "{report}"
+        );
+        assert!(
+            authentik_itself.scripts().is_empty(),
+            "{failure}: something was imported"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_first_deploy_ends_the_setup_as_incomplete(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let lab = lab().await?;
+    authentik_setup::begin(&lab.authentik, admin("egor")).await?;
+    create!(Deployment {
+        service: &lab.authentik,
+        action: "deploy",
+        status: "failed",
+    })
+    .await?;
+
+    authentik::deployed(&hub(&app), &lab.authentik).await?;
+
+    let setup = AuthentikSetup::of(&lab.authentik).await?;
+    assert_eq!(setup.state, SetupState::Incomplete);
+    assert!(setup.pending_admin.is_none());
+    assert!(
+        authentik_itself.admins().is_empty(),
+        "only finishing the setup makes the admin now"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_setup_the_hub_stopped_in_the_middle_of_is_incomplete(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let lab = lab().await?;
+
+    for state in [SetupState::CreatingAdmin, SetupState::Verifying] {
+        put_in(&lab.authentik, state).await?;
+        assert_eq!(
+            authentik_setup::settle(&lab.authentik).await?.state,
+            state,
+            "still running"
+        );
+
+        app.travel(3.minutes());
+        assert_eq!(
+            authentik_setup::settle(&lab.authentik).await?.state,
+            SetupState::Incomplete
+        );
+        app.travel_back();
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_can_only_be_linked_to_a_ready_authentik(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let lab = lab().await?;
+    let path = format!("/services/{}", lab.grafana.uuid);
+    let link = async || {
+        app.post(format!("{path}/sign-in"))
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([("authentik", lab.authentik.uuid.to_string())])
+            .await
+    };
+
+    for state in NOT_READY {
+        put_in(&lab.authentik, state).await?;
+        link().await.assert_redirect_back_with_errors(&["authentik"]);
+        let grafana = Service::find_or_fail(lab.grafana.id).await?;
+        assert_eq!(grafana.authentik_id, None, "{state:?}");
+        assert!(!grafana.variables().contains_key("SSO_CLIENT_ID"), "{state:?}");
+    }
+    app.assert_database_count("deployments", 0).await;
+
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    link().await.assert_redirect_to(&path);
+    let grafana = Service::find_or_fail(lab.grafana.id).await?;
+    assert_eq!(grafana.authentik_id, Some(lab.authentik.id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_app_is_only_linked_to_a_ready_authentik(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let lab = lab().await?;
+    let install = async || {
+        app.post("/apps/grafana/installs")
+            .with_cookies_from(&session)
+            .form([("server", lab.server.uuid.to_string())])
+            .await
+            .assert_redirect();
+        Service::query()
+            .order_by(Service::id.desc())
+            .first()
+            .await
+            .map(|installed| installed.expect("installed"))
+    };
+
+    for state in NOT_READY {
+        put_in(&lab.authentik, state).await?;
+        assert!(matches!(authentik::default_for(lab.project.id).await?, Some(Err(_))));
+        let grafana = install().await?;
+        assert_eq!(grafana.authentik_id, None, "{state:?}");
+        assert!(!grafana.variables().contains_key("SSO_CLIENT_ID"), "{state:?}");
+    }
+
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    assert_eq!(install().await?.authentik_id, Some(lab.authentik.id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_domain_can_only_be_guarded_by_a_ready_authentik(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let lab = lab().await?;
+    let path = format!("/services/{}", lab.grafana.uuid);
+    let guard = async || {
+        app.put(format!("/service-domains/{}/guard", lab.domain.uuid))
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([("authentik", lab.authentik.uuid.to_string())])
+            .await
+    };
+
+    for state in NOT_READY {
+        put_in(&lab.authentik, state).await?;
+        guard().await.assert_redirect_back_with_errors(&["authentik"]);
+        let domain = ServiceDomain::find_or_fail(lab.domain.id).await?;
+        assert_eq!(domain.authentik_id, None, "{state:?}");
+    }
+
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    guard().await.assert_redirect_to(&path);
+    let domain = ServiceDomain::find_or_fail(lab.domain.id).await?;
+    assert_eq!(domain.authentik_id, Some(lab.authentik.id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploys_push_sign_ins_into_a_ready_authentik_only(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+    let hub = hub(&app);
+
+    // Installing is left out: deploying Authentik is what ends it...
+    for state in NOT_READY.into_iter().filter(|state| *state != SetupState::Installing) {
+        put_in(&lab.authentik, state).await?;
+        *authentik_itself.replaced.lock().unwrap() = Some("another database".into());
+
+        let report = authentik::deployed(&hub, &lab.grafana).await?.expect("a report");
+        assert!(report.contains("kept as it was"), "{state:?}: {report}");
+        authentik::deployed(&hub, &lab.authentik).await?;
+
+        assert!(authentik_itself.scripts().is_empty(), "{state:?}");
+        let grafana = Service::find_or_fail(lab.grafana.id).await?;
+        assert_eq!(grafana.authentik_id, Some(lab.authentik.id), "{state:?}: still linked");
+        assert_eq!(grafana.variables()["SSO_CLIENT_ID"], "id", "{state:?}: still linked");
+        let domain = ServiceDomain::find_or_fail(lab.domain.id).await?;
+        assert_eq!(domain.authentik_id, Some(lab.authentik.id), "{state:?}: still guarded");
+    }
+
+    *authentik_itself.replaced.lock().unwrap() = None;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    authentik::deployed(&hub, &lab.grafana).await?;
+    assert_eq!(authentik_itself.scripts().len(), 1, "the app's own provider");
+    authentik::deployed(&hub, &lab.authentik).await?;
+    assert_eq!(authentik_itself.scripts().len(), 3, "and the app and its domain again");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_authentik_that_was_replaced_is_suspended_until_it_is_back(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    let hub = hub(&app);
+    let ready = authentik_setup::ready(&lab.authentik).await?.expect("ready");
+
+    *authentik_itself.replaced.lock().unwrap() = Some("its admin is gone".into());
+    let error = authentik::sync_guard(&hub, &lab.domain, &ready).await.unwrap_err();
+
+    assert!(error.contains("its admin is gone"), "{error}");
+    assert!(authentik_itself.scripts().is_empty());
+    let setup = AuthentikSetup::of(&lab.authentik).await?;
+    assert_eq!(setup.state, SetupState::Suspended);
+    assert_eq!(setup.failure.as_deref(), Some("its admin is gone"));
+
+    *authentik_itself.replaced.lock().unwrap() = None;
+    assert!(
+        authentik::sync_client(&hub, &lab.grafana, &ready).await.is_err(),
+        "a proof from before the suspension is worthless"
+    );
+    authentik::deployed(&hub, &lab.authentik).await?;
+    assert_eq!(AuthentikSetup::of(&lab.authentik).await?.state, SetupState::Ready);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_legacy_setup_can_be_finished_only_while_nobody_uses_it(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let lab = lab().await?;
+    let path = format!("/sso/{}", lab.authentik.uuid);
+    let finish = async |username: &str| {
+        app.put(&path)
+            .with_cookies_from(&session)
+            .from("/sso")
+            .form(admin_form(username))
+            .await
+    };
+
+    *authentik_itself.people.lock().unwrap() = true;
+    let page = app.get("/sso").with_cookies_from(&session).await;
+    page.assert_inertia()
+        .equals("providers.0.setup.state", "incomplete")
+        .load_deferred_props()
+        .await
+        .equals(&format!("next_steps.{}.step", lab.authentik.uuid), "start_over");
+    finish("egor").await.assert_redirect_to("/sso");
+    let setup = settled(&lab.authentik).await?;
+    assert_eq!(setup.state, SetupState::Incomplete);
+    assert!(authentik_itself.admins().is_empty());
+
+    *authentik_itself.people.lock().unwrap() = false;
+    app.get("/sso")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .equals(&format!("next_steps.{}.step", lab.authentik.uuid), "finish");
+    finish("akadmin").await.assert_redirect_back_with_errors(&["username"]);
+    finish("egor").await.assert_redirect_to("/sso");
+    assert_eq!(settled(&lab.authentik).await?.state, SetupState::Ready);
+    assert_eq!(authentik_itself.admins().len(), 1);
+
+    finish("other").await.assert_redirect_to("/sso");
+    let setup = settled(&lab.authentik).await?;
+    assert_eq!(setup.admin_username.as_deref(), Some("egor"));
+    assert_eq!(
+        authentik_itself.admins().len(),
+        1,
+        "a ready Authentik gets no second admin"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn without_a_way_to_check_authentik_no_setup_becomes_ready(app: Application) -> laravel::Result<()> {
+    let lab = lab().await?;
+    authentik_setup::begin(&lab.authentik, admin("egor")).await?;
+
+    authentik::deployed(&hub(&app), &lab.authentik).await?;
+
+    let setup = AuthentikSetup::of(&lab.authentik).await?;
+    assert_eq!(setup.state, SetupState::Incomplete);
+    assert!(setup.failure.is_some());
+
+    Ok(())
+}
