@@ -123,7 +123,8 @@ pub async fn recover(database: &mut Database) -> laravel::Result<()> {
 }
 
 /// The one way an operation on a database ends. A removal that worked takes the row with it.
-/// Answers false when it had already ended, because `recover` gave it up; nothing changes then.
+/// Answers false when it had already ended, because `recover` gave it up; nothing changes then,
+/// also not for an operation that was started on the database since.
 async fn finish(database: &Database, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
@@ -131,6 +132,7 @@ async fn finish(database: &Database, outcome: Result<(), String>, mut log: Strin
 
     let unfinished = Database::query()
         .filter(Database::id.eq(database.id))
+        .filter(Database::runner.eq(database.runner.clone()))
         .filter(Database::status.is_in(BUSY));
     let ended = if outcome.is_ok() && database.status == "removing" {
         unfinished.delete().await?
@@ -163,23 +165,27 @@ pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel
         Action::Remove { .. } => "removing",
         Action::Restore { .. } => "restoring",
     };
+    let runner = operations::runner();
     update!(database {
         status,
         log: Some(String::new()),
-        runner: Some(operations::runner().to_owned()),
+        runner: Some(runner.clone()),
         heartbeat_at: laravel::now(),
     })
     .await?;
 
     let id = database.id;
-    task::background(async move { operations::alive(BEAT, || beat(id), run(id, action, hub)).await })?;
+    task::background(async move {
+        operations::alive(Some(runner.clone()), BEAT, || beat(id, &runner), run(id, action, hub)).await
+    })?;
 
     Ok(())
 }
 
-async fn beat(id: u64) -> laravel::Result<()> {
+async fn beat(id: u64, runner: &str) -> laravel::Result<()> {
     let busy = Database::query()
         .filter(Database::id.eq(id))
+        .filter(Database::runner.eq(runner))
         .filter(Database::status.is_in(BUSY));
     update!(busy {
         heartbeat_at: laravel::now()

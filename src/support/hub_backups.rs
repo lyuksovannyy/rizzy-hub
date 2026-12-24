@@ -123,7 +123,9 @@ pub async fn start(trigger: &str, hub: Hub) -> laravel::Result<HubBackup> {
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
-    operations::alive(BEAT, || beat(id), back_up(id, hub)).await
+    let runner = HubBackup::find_or_fail(id).await?.runner;
+
+    operations::alive(runner, BEAT, || beat(id), back_up(id, hub)).await
 }
 
 async fn beat(id: u64) -> laravel::Result<()> {

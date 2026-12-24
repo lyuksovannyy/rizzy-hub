@@ -211,7 +211,7 @@ async fn work_keeps_its_heartbeat_going(_app: Application) -> laravel::Result<()
         Err(laravel::Error::msg("the database is away for a moment"))
     };
 
-    let answer = operations::alive(Duration::from_millis(5), beat, async {
+    let answer = operations::alive(None, Duration::from_millis(5), beat, async {
         // Counted, not timed: a busy machine may take long over three beats.
         laravel::task::timeout(Duration::from_secs(30), async {
             while beats.get() < 3 {
@@ -252,6 +252,12 @@ async fn a_page_opened_during_a_restore_does_not_fail_it(app: Application) -> la
     assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "running");
     assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
     app.assert_database_count("deployments", 2).await;
+
+    // The machine slept: the last heartbeat is old, and the next one is still seconds away...
+    app.travel(3.minutes());
+    app.get(&page).with_cookies_from(&session).await.assert_ok();
+    assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "running");
+    assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
 
     std::fs::remove_file(machine.dir.join("hold"))?;
     until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;

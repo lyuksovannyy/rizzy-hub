@@ -5,7 +5,8 @@
 //! `schedule:run` is a new one every minute. So a row from another process says nothing by
 //! itself; only a heartbeat that stopped does.
 
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use laravel::foundation;
@@ -18,11 +19,11 @@ use crate::events::{OperationFinished, OperationKind, Outcome};
 /// How often a running operation refreshes its row's `heartbeat_at`.
 pub const BEAT: Duration = Duration::from_secs(15);
 
-/// Silent for this long, an operation was cut off. Several missed beats, so a slow database
-/// or a paused machine doesn't fail work that is still going.
+/// Silent for this long, another process's operation was cut off. Several missed beats, so a
+/// slow database doesn't fail work that is still going.
 const SILENT_MINUTES: i64 = 2;
 
-/// How long whoever hears about a finished operation may hold up what comes after it.
+/// How long whoever hears about a finished operation may take, so a shutdown isn't held up.
 const LISTENERS_LIMIT: Duration = Duration::from_secs(30);
 
 const MAX_SUMMARY: usize = 300;
@@ -34,11 +35,19 @@ pub const CUT_OFF: &str = "The hub restarted before this finished. Run it again.
 /// earlier one are dead without waiting for their heartbeat.
 const WEB: &str = "web-";
 
-static RUNNER: OnceLock<String> = OnceLock::new();
+static PROCESS: OnceLock<String> = OnceLock::new();
 
-/// This hub process. Every operation runs inside the process that started it.
-pub fn runner() -> &'static str {
-    RUNNER.get_or_init(|| {
+/// The runners this process is working for right now.
+static RUNNING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// The runner of a new operation: this hub process, which does all of its work, and a part of
+/// its own, so a row that was given up and started again is told apart from the first try.
+pub fn runner() -> String {
+    format!("{}/{}", process(), laravel::str::random(16))
+}
+
+fn process() -> &'static str {
+    PROCESS.get_or_init(|| {
         let role = match foundation::host() {
             Some(host) if host.is_server() => WEB,
             _ => "cli-",
@@ -47,26 +56,53 @@ pub fn runner() -> &'static str {
     })
 }
 
-/// Whether nobody runs an unfinished row any more. Rows without a heartbeat, from before there
-/// was one, count from their last change.
+/// Whether nobody runs an unfinished row any more. This process knows its own, whatever their
+/// heartbeat says: after a paused machine wakes up, the next beat takes a moment. Rows without a
+/// heartbeat, from before there was one, count from their last change.
 pub fn is_cut_off(row_runner: Option<&str>, heartbeat_at: Option<Timestamp>, updated_at: Timestamp) -> bool {
+    if row_runner.is_some_and(|theirs| running().contains(theirs)) {
+        return false;
+    }
     let last_seen = heartbeat_at.unwrap_or(updated_at);
 
-    row_runner.is_some_and(|theirs| is_earlier_web_server(theirs, runner()))
+    row_runner.is_some_and(|theirs| is_earlier_web_server(theirs, process()))
         || last_seen < laravel::now().timestamp() - SILENT_MINUTES.minutes()
 }
 
 fn is_earlier_web_server(theirs: &str, ours: &str) -> bool {
-    theirs.starts_with(WEB) && ours.starts_with(WEB) && theirs != ours
+    let their_process = theirs.split('/').next().unwrap_or_default();
+
+    theirs.starts_with(WEB) && ours.starts_with(WEB) && their_process != ours
 }
 
-/// Does `work` while calling `beat` right away and then `every` so often. A beat that fails is
-/// only logged: the next one may get through.
-pub async fn alive<T, F, B>(every: Duration, beat: F, work: impl Future<Output = T>) -> T
+fn running() -> MutexGuard<'static, HashSet<String>> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps a runner in `RUNNING` until dropped, also when its work panics.
+struct Running(String);
+
+impl Running {
+    fn new(runner: String) -> Self {
+        running().insert(runner.clone());
+        Self(runner)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        running().remove(&self.0);
+    }
+}
+
+/// Does the `work` of the row with this `runner` while calling `beat` right away and then `every`
+/// so often. A beat that fails is only logged: the next one may get through.
+pub async fn alive<T, F, B>(runner: Option<String>, every: Duration, beat: F, work: impl Future<Output = T>) -> T
 where
     F: Fn() -> B,
     B: Future<Output = laravel::Result<()>>,
 {
+    let _running = runner.map(Running::new);
     let beating = async {
         loop {
             if let Err(error) = beat().await {
@@ -150,9 +186,10 @@ mod tests {
     #[test]
     fn only_the_web_server_knows_its_predecessor_is_gone() {
         assert!(is_earlier_web_server("web-old", "web-new"));
-        assert!(!is_earlier_web_server("web-new", "web-new"));
-        assert!(!is_earlier_web_server("cli-backup", "web-new"));
-        assert!(!is_earlier_web_server("web-new", "cli-backup"));
+        assert!(is_earlier_web_server("web-old/1", "web-new"));
+        assert!(!is_earlier_web_server("web-new/1", "web-new"));
+        assert!(!is_earlier_web_server("cli-backup/1", "web-new"));
+        assert!(!is_earlier_web_server("web-new/1", "cli-backup"));
         assert!(!is_earlier_web_server("rows-from-before-roles", "web-new"));
     }
 }

@@ -4,6 +4,8 @@
 //! Background work, not a queued job: the hub runs no queue worker. A deploy cut short by a hub
 //! restart is marked failed the next time anyone looks, and is simply deployed again.
 
+use std::collections::HashSet;
+
 use hub_ops::compose::{self, Step};
 use hub_ops::containers::replaced_images;
 use hub_ops::{Container, Containers, ImageRemoval, Stack, VolumeKind};
@@ -112,8 +114,9 @@ pub fn running(
     hub: Hub,
 ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> {
     Box::pin(async move {
-        let service_id = Deployment::find_or_fail(id).await?.service_id;
-        let outcome = operations::alive(BEAT, || beat(id, service_id), run(id, action, hub.clone())).await;
+        let Deployment { service_id, runner, .. } = Deployment::find_or_fail(id).await?;
+        let work = run(id, action, hub.clone());
+        let outcome = operations::alive(runner, BEAT, || beat(id, service_id), work).await;
         start_waiting(id, hub).await?;
         outcome
     })
@@ -148,7 +151,7 @@ async fn start_waiting(finished: u64, hub: Hub) -> laravel::Result<()> {
     if let Some(mut deployment) = waiting {
         update!(deployment {
             status: "queued",
-            runner: Some(runner().to_owned()),
+            runner: Some(runner()),
             heartbeat_at: laravel::now(),
         })
         .await?;
@@ -174,23 +177,41 @@ pub(crate) async fn refuse_waiting(service_id: u64, reason: &str) -> laravel::Re
 }
 
 /// Fails the operations whose hub process stopped before they finished, so they no longer
-/// block the service. One another process still runs, such as the scheduler, is left alone.
+/// block the service. One another process still runs, such as the scheduler, is left alone, and
+/// so is a deploy waiting behind an operation that is still going.
 pub async fn recover() -> laravel::Result<()> {
     let active = Deployment::query()
         .filter(Deployment::status.is_in(ACTIVE))
         .get()
         .await?;
 
-    for mut deployment in active {
-        if operations::is_cut_off(
-            deployment.runner.as_deref(),
-            deployment.heartbeat_at,
-            deployment.updated_at,
-        ) {
-            let log = deployment.log.take().unwrap_or_default();
-            finish(&mut deployment, Err(CUT_OFF.into()), log).await?;
+    let (waiting, started): (Vec<_>, Vec<_>) = active.into_iter().partition(|d| d.status == "waiting");
+    let mut going = HashSet::new();
+    for deployment in started.into_iter().chain(waiting) {
+        if deployment.status == "waiting" && going.contains(&deployment.service_id) {
+            continue;
+        }
+        if is_cut_off(&deployment) {
+            give_up(deployment).await?;
+        } else {
+            going.insert(deployment.service_id);
         }
     }
+
+    Ok(())
+}
+
+fn is_cut_off(deployment: &Deployment) -> bool {
+    operations::is_cut_off(
+        deployment.runner.as_deref(),
+        deployment.heartbeat_at,
+        deployment.updated_at,
+    )
+}
+
+async fn give_up(mut deployment: Deployment) -> laravel::Result<()> {
+    let log = deployment.log.take().unwrap_or_default();
+    finish(&mut deployment, Err(CUT_OFF.into()), log).await?;
 
     Ok(())
 }

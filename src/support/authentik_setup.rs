@@ -134,7 +134,7 @@ pub async fn finish(hub: &Hub, authentik: &Service, admin: PendingAdmin) -> lara
         state: SetupState::CreatingAdmin,
         pending_admin: Some(&admin),
         failure: None,
-        runner: Some(runner().to_owned()),
+        runner: Some(runner()),
         heartbeat_at: laravel::now(),
     })
     .await?;
@@ -174,6 +174,7 @@ async fn prove(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> lar
         return fail(&mut setup, "The admin account was not kept.").await.map(Err);
     };
     let (id, attempt) = (setup.id, setup.attempt);
+    let runner = setup.runner.get_or_insert_with(runner).clone();
     let beat = || async move {
         let running = AuthentikSetup::query()
             .filter(AuthentikSetup::id.eq(id))
@@ -185,7 +186,8 @@ async fn prove(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> lar
         .map(drop)
     };
 
-    match operations::alive(BEAT, beat, make_admin(hub, authentik, &mut setup, &admin)).await? {
+    let work = make_admin(hub, authentik, &mut setup, &admin);
+    match operations::alive(Some(runner), BEAT, beat, work).await? {
         Ok(()) => Ok(Ok(format!("{} can sign in and is an admin.", admin.username))),
         Err(error) => fail(&mut setup, &error).await.map(Err),
     }
@@ -261,7 +263,7 @@ async fn advance(setup: &mut AuthentikSetup, to: SetupState) -> laravel::Result<
     let unchanged = current(setup);
     let moved = update!(unchanged {
         state: to,
-        runner: Some(runner().to_owned()),
+        runner: setup.runner.clone(),
         heartbeat_at: laravel::now(),
     })
     .await?;

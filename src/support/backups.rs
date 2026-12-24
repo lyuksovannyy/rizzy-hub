@@ -266,7 +266,9 @@ pub async fn start(service: &Service, trigger: &str, hub: Hub) -> laravel::Resul
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
-    operations::alive(BEAT, || beat(id), back_up(id, hub)).await
+    let runner = Backup::find_or_fail(id).await?.runner;
+
+    operations::alive(runner, BEAT, || beat(id), back_up(id, hub)).await
 }
 
 async fn beat(id: u64) -> laravel::Result<()> {
@@ -612,8 +614,10 @@ pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> lara
     .await?;
 
     let (id, service_id, backup_id, server_id) = (deployment.id, service.id, backup.id, server.map(|s| s.id));
+    let runner = deployment.runner.clone();
     task::background(async move {
         operations::alive(
+            runner,
             BEAT,
             || deploys::beat(id, service_id),
             run_restore(id, backup_id, server_id, hub),
