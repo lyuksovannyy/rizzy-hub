@@ -208,6 +208,18 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
             shell().await.unwrap().identify(&hub, &authentik, &uuid).await.unwrap()
         };
         assert!(matches!(run(change).await, Identity::Different(_)), "{change}");
+        // What was checked before that change can't be put in after it.
+        let late = script(
+            include_str!("../resources/authentik/apply.py"),
+            &json!({
+                "admin": uuid,
+                "outpost": null,
+                "blueprint": "version: 1\nmetadata: {name: late}\nentries:\n  - model: authentik_core.application\n    identifiers: {slug: late}\n    attrs: {name: late}\n",
+            }),
+        );
+        let late = shell().await.unwrap().run(&hub, &authentik, &late).await;
+        assert!(late.unwrap_err().contains("nothing was put into it"));
+        check(&hub, &authentik, "not Application.objects.filter(slug='late').exists()").await;
         assert_eq!(run(back).await, Identity::Same, "{back}");
     }
 

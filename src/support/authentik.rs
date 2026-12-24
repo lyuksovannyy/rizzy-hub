@@ -545,7 +545,7 @@ async fn push_provider(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) 
         callback: &kind.callback(&root),
         launch_url: &root,
     });
-    import(hub, authentik, &apply_script(&blueprint, None)).await?;
+    import(hub, authentik, &blueprint, None).await?;
 
     Ok(kind)
 }
@@ -578,7 +578,7 @@ async fn forget_provider(hub: &Hub, authentik: &Service, slug: &str) -> Result<(
         return Ok(());
     }
 
-    let removal = apply_script(&removal_blueprint(slug, Kind::Oidc), None);
+    let removal = removal_script(slug, Kind::Oidc);
     shell().await?.run(hub, authentik, &removal).await
 }
 
@@ -602,7 +602,7 @@ pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuth
         return Err(format!("{} no longer guards it.", authentik.name));
     }
     let blueprint = guard_blueprint(&slug, &domain.hostname);
-    import(hub, authentik, &apply_script(&blueprint, Some((&slug, &url)))).await?;
+    import(hub, authentik, &blueprint, Some((&slug, &url))).await?;
 
     Ok(format!("{} asks everyone to sign in first.", authentik.name))
 }
@@ -652,11 +652,8 @@ pub async fn forget_guard(hub: &Hub, slug: &str, authentik: &Service) -> Result<
     if !used.is_empty() {
         return Ok(());
     }
-    let blueprint = removal_blueprint(slug, Kind::Proxy);
-    shell()
-        .await?
-        .run(hub, authentik, &apply_script(&blueprint, None))
-        .await
+    let removal = removal_script(slug, Kind::Proxy);
+    shell().await?.run(hub, authentik, &removal).await
 }
 
 /// Takes the guards of domains that were just removed out of their Authentik, in the background.
@@ -704,10 +701,17 @@ pub fn forget_removed_later(hub: &Hub, removed: &Service) -> laravel::Result<()>
 }
 
 /// Pushes something new into Authentik, once Authentik itself confirmed it is still the one the
-/// hub set up.
-async fn import(hub: &Hub, authentik: &ReadyAuthentik, script: &str) -> Result<(), String> {
+/// hub set up. The script asks that again as it writes: this can retry for minutes, long enough
+/// for another Authentik to take its place.
+async fn import(
+    hub: &Hub,
+    authentik: &ReadyAuthentik,
+    blueprint: &str,
+    outpost: Option<(&str, &str)>,
+) -> Result<(), String> {
     authentik_setup::confirm(hub, authentik).await?;
-    shell().await?.run(hub, authentik, script).await
+    let script = apply_script(blueprint, outpost, Some(authentik.admin_uuid()));
+    shell().await?.run(hub, authentik, &script).await
 }
 
 /// Adds, updates (`Some`) or deletes (`None`) Forgejo's Authentik login source. Authentik's
@@ -948,14 +952,19 @@ entries:
     )
 }
 
-/// The `ak shell` script that applies a blueprint and, for a guard, hands the provider to the
-/// embedded outpost.
-fn apply_script(blueprint: &str, outpost: Option<(&str, &str)>) -> String {
+/// Taking something out is right in any Authentik, so this asks for no admin.
+fn removal_script(slug: &str, kind: Kind) -> String {
+    apply_script(&removal_blueprint(slug, kind), None, None)
+}
+
+/// The `ak shell` script that applies a blueprint, as long as `admin` is an admin there, and,
+/// for a guard, hands the provider to the embedded outpost.
+fn apply_script(blueprint: &str, outpost: Option<(&str, &str)>, admin: Option<&str>) -> String {
     let outpost = outpost.map(|(provider, url)| json!({ "provider": provider, "url": url }));
 
     script(
         include_str!("../../resources/authentik/apply.py"),
-        &json!({ "blueprint": blueprint, "outpost": outpost }),
+        &json!({ "blueprint": blueprint, "outpost": outpost, "admin": admin }),
     )
 }
 
