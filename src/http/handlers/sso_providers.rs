@@ -1,12 +1,12 @@
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
-use laravel::model::{create, update};
+use laravel::model::{FillValue, create, update};
 use laravel::prelude::*;
 use laravel::validation::{InvalidInput, invalid};
 use serde_json::json;
 
 use crate::http::handlers::sso_enforcements;
-use crate::models::{SsoIdentity, SsoProvider, User};
+use crate::models::{ClientSecret, SsoIdentity, SsoProvider, User};
 use crate::support::oidc::{self, Discovery};
 
 #[laravel::input]
@@ -128,6 +128,7 @@ async fn change(mut provider: SsoProvider, request: Request) -> laravel::Result<
         refuse_a_way_out(&provider, &form)?;
     }
 
+    let mut issuer = provider.issuer.clone();
     // The provider is asked only when its address changes, so it can be turned off while down.
     if form.issuer.trim() != provider.issuer {
         let discovery = discover(&form).await?;
@@ -139,24 +140,24 @@ async fn change(mut provider: SsoProvider, request: Request) -> laravel::Result<
         if linked && discovery.issuer != provider.issuer {
             invalid!(issuer => "Accounts are linked through this issuer. Add the new one as its own provider.");
         }
-        update!(provider {
-            issuer: &discovery.issuer
-        })
-        .await?;
+        issuer = discovery.issuer;
     }
+    let client_secret = match secret(&form) {
+        Some(secret) => FillValue::<ClientSecret>::fill(secret).await?,
+        None => provider.client_secret.clone(),
+    };
 
     update!(provider {
         name: &form.name,
+        issuer,
         client_id: form.client_id.trim(),
+        client_secret,
         scopes: scopes(&form),
         button_label: label(&form),
         enabled: form.enabled,
         discovery: None::<Discovery>,
     })
     .await?;
-    if let Some(client_secret) = secret(&form) {
-        update!(provider { client_secret }).await?;
-    }
     inertia::flash("toast", format!("{} saved.", form.name))?;
 
     Ok(redirect!(index))
@@ -196,7 +197,9 @@ fn refuse_a_way_out(provider: &SsoProvider, form: &ProviderForm) -> laravel::Res
     if form.client_id.trim() != provider.client_id {
         invalid!(client_id => WHY);
     }
-    if secret(form).is_some_and(|secret| *secret != *provider.client_secret) {
+    // A secret that is already lost can only get better.
+    let stored = provider.client_secret.reveal();
+    if stored.is_some_and(|stored| secret(form).is_some_and(|secret| secret != stored)) {
         invalid!(client_secret => WHY);
     }
     if scopes(form) != provider.scopes {

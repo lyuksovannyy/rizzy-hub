@@ -43,7 +43,7 @@ pub use server::Server;
 pub use service::{Service, parse_env};
 pub use service_domain::ServiceDomain;
 pub use sso_identity::SsoIdentity;
-pub use sso_provider::SsoProvider;
+pub use sso_provider::{ClientSecret, SsoProvider};
 pub use user::{User, UserFactory};
 
 /// Gives a model routed by `uuid` a fresh one on create. Pages and URLs only ever see the

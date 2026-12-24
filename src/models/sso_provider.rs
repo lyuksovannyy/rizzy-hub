@@ -1,6 +1,7 @@
-use laravel::crypt::Encrypted;
+use laravel::crypt;
 use laravel::db::{self, col};
-use laravel::model::{model, update};
+use laravel::model::{FillValue, model, update};
+use laravel::prelude::Newtype;
 use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use laravel::time::{Timestamp, ToSpan};
@@ -20,7 +21,7 @@ pub struct SsoProvider {
     pub issuer: String,
     pub client_id: String,
     #[serde(skip)]
-    pub client_secret: Encrypted<String>,
+    pub client_secret: ClientSecret,
     pub scopes: String,
     pub button_label: Option<String>,
     #[default]
@@ -34,6 +35,32 @@ pub struct SsoProvider {
     pub discovered_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// A client secret as the database keeps it: encrypted. Unlike `Encrypted`, it loads even when
+/// APP_KEY has changed, so a provider whose secret is lost can still be shown, repaired and removed.
+#[derive(Clone, PartialEq, Newtype)]
+pub struct ClientSecret(String);
+
+impl ClientSecret {
+    /// The plain secret, or `None` when no key the hub has opens it.
+    pub fn reveal(&self) -> Option<String> {
+        crypt::decrypt_string(&self.0).ok()
+    }
+}
+
+impl std::fmt::Debug for ClientSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientSecret([encrypted])")
+    }
+}
+
+impl FillValue<ClientSecret> for &str {
+    fn fill(self) -> impl Future<Output = laravel::Result<ClientSecret>> + Send + 'static {
+        let encrypted = crypt::encrypt_string(self);
+
+        async move { encrypted.map(ClientSecret) }
+    }
 }
 
 impl SsoProvider {
@@ -61,16 +88,14 @@ impl SsoProvider {
     /// Stands for everything a sign-in depends on, so a session can tell whether the provider is
     /// still set up as it was when somebody last signed in. Keyed: it covers the client secret.
     pub fn registration(&self) -> String {
-        let parts = serde_json::json!([self.issuer, self.client_id, &*self.client_secret, self.scopes]);
+        let parts = serde_json::json!([self.issuer, self.client_id, self.client_secret.reveal(), self.scopes]);
         let app_key = laravel::config().app.key.clone().unwrap_or_default();
         let key = hmac::Key::new(hmac::HMAC_SHA256, app_key.as_bytes());
 
         hex::encode(hmac::sign(&key, parts.to_string().as_bytes()))
     }
 
-    /// The login page's buttons: each provider that is on, and what to call it. Reads these
-    /// columns alone, because a client secret that no longer decrypts (a changed APP_KEY) fails
-    /// the whole model, and that must not take the password form down with it.
+    /// The login page's buttons: each provider that is on, and what to call it.
     pub async fn buttons() -> laravel::Result<Vec<(Uuid, String)>> {
         let rows: Vec<(Uuid, String, Option<String>)> = db::table("sso_providers")
             .select(["uuid", "name", "button_label"])

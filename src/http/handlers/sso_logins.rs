@@ -50,7 +50,11 @@ pub async fn create(session: Session, mut provider: SsoProvider) -> laravel::Res
             tracing::warn!(provider = %provider.name, "couldn't start a sign-in: {error}");
             refuse(
                 "/login",
-                format!("{} can't be reached right now. {}", provider.name, instead().await?),
+                format!(
+                    "{} can't sign anyone in right now. The hub's log has the reason. {}",
+                    provider.name,
+                    instead().await?
+                ),
             )
         }
     }
@@ -62,6 +66,9 @@ pub async fn leave(
     provider: &mut SsoProvider,
     link: Option<&User>,
 ) -> laravel::Result<Result<HttpResponse, oidc::Error>> {
+    if provider.client_secret.reveal().is_none() {
+        return Ok(Err(oidc::Error::Secret));
+    }
     let discovery = match provider.current_discovery().await? {
         Ok(discovery) => discovery,
         Err(error) => return Ok(Err(error)),
@@ -182,9 +189,12 @@ async fn arrive(
         return Ok(Err(oidc::Error::Token("the provider sent no code")));
     };
 
+    let Some(client_secret) = provider.client_secret.reveal() else {
+        return Ok(Err(oidc::Error::Secret));
+    };
     let registration = Registration {
         client_id: &provider.client_id,
-        client_secret: &provider.client_secret,
+        client_secret: &client_secret,
     };
 
     Ok(flow.finish(&discovery, &registration, code).await)

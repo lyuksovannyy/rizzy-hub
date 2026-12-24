@@ -337,6 +337,55 @@ async fn a_secret_that_no_longer_decrypts_leaves_the_password_login_working(app:
 }
 
 #[laravel::test]
+async fn a_provider_whose_secret_no_longer_decrypts_can_be_repaired_or_removed(
+    app: Application,
+) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let path = format!("/settings/sso-providers/{}", provider.uuid);
+    let lose_the_secret = async || {
+        db::table("sso_providers")
+            .update(db::values! { client_secret: "made with another APP_KEY" })
+            .await
+    };
+
+    lose_the_secret().await?;
+    app.get(PAGE)
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("providers.0.provider.uuid", provider.uuid);
+    let start = app.get(format!("/auth/sso/{}/redirect", provider.uuid)).await;
+    assert_error(&app, &start, "/login", "can't sign anyone in right now").await;
+    let checked = app.post(format!("{path}/checks")).with_cookies_from(&session).await;
+    checked.assert_redirect_to(PAGE);
+    let page = app.get(PAGE).with_cookies_from(&session).await;
+    let shown = json!(page.assert_inertia().page()).to_string();
+    assert!(shown.contains("Enter it again"), "{shown}");
+
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(PAGE)
+        .form(form(&[("issuer", ISSUER), ("enabled", "1")]))
+        .await
+        .assert_redirect_to(PAGE)
+        .assert_session_missing("errors");
+    idp.leave(&app, &provider).await;
+
+    lose_the_secret().await?;
+    app.delete(&path)
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to(PAGE);
+    assert_eq!(SsoProvider::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn signing_in_drops_an_unlock_left_in_the_session(app: Application) -> laravel::Result<()> {
     let idp = Idp::start();
     let provider = provider().await?;
@@ -949,7 +998,11 @@ async fn an_issuer_with_linked_accounts_stays(app: Application) -> laravel::Resu
         .assert_redirect_to(PAGE);
     let saved = SsoProvider::find_or_fail(provider.id).await?;
     assert_eq!((saved.name.as_str(), saved.enabled), ("Home", false));
-    assert_eq!(&*saved.client_secret, SECRET, "an empty secret keeps the stored one");
+    assert_eq!(
+        saved.client_secret.reveal().as_deref(),
+        Some(SECRET),
+        "an empty secret keeps the stored one"
+    );
     idp.http.assert_nothing_sent();
     drop(idp);
 
