@@ -19,6 +19,7 @@ COPY src ./src
 COPY database ./database
 COPY resources/views ./resources/views
 COPY resources/catalog ./resources/catalog
+COPY resources/authentik ./resources/authentik
 COPY tests ./tests
 RUN cargo build --release --locked --bin rizzy-hub
 
