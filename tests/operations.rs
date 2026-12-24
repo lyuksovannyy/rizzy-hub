@@ -212,13 +212,18 @@ async fn work_keeps_its_heartbeat_going(_app: Application) -> laravel::Result<()
     };
 
     let answer = operations::alive(Duration::from_millis(5), beat, async {
-        laravel::task::sleep(Duration::from_millis(100)).await;
-        "done"
+        // Counted, not timed: a busy machine may take long over three beats.
+        laravel::task::timeout(Duration::from_secs(30), async {
+            while beats.get() < 3 {
+                laravel::task::sleep(Duration::from_millis(5)).await;
+            }
+            "done"
+        })
+        .await
     })
     .await;
 
-    assert_eq!(answer, "done");
-    assert!(beats.get() > 2, "{} beats", beats.get());
+    assert_eq!(answer.expect("three beats"), "done");
 
     Ok(())
 }
