@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use laravel::db::Builder;
 use laravel::foundation;
 use laravel::str::Uuid;
 use laravel::task;
@@ -30,6 +31,10 @@ const MAX_SUMMARY: usize = 300;
 
 /// Logged on an operation nobody is running any more.
 pub const CUT_OFF: &str = "The hub restarted before this finished. Run it again.";
+
+/// Why an operation stopped halfway when its row was given up, or taken over, meanwhile. Only the
+/// hub's own log sees it: the row belongs to somebody else by then.
+pub const LOST: &str = "It was given up as cut off, so it stopped.";
 
 /// Marks the web server's rows. There is only one, so once a new one runs, the rows of an
 /// earlier one are dead without waiting for their heartbeat.
@@ -67,6 +72,22 @@ pub fn is_cut_off(row_runner: Option<&str>, heartbeat_at: Option<Timestamp>, upd
 
     row_runner.is_some_and(|theirs| is_earlier_web_server(theirs, process()))
         || last_seen < laravel::now().timestamp() - SILENT_MINUTES.minutes()
+}
+
+/// Asked by a running operation before every step that changes something: whether `owned`, the
+/// query for its row that only matches while the operation has it, still finds it. Never judge
+/// that by a heartbeat's row count: MariaDB leaves out rows that already held the same values, so
+/// the second beat within a second counts none. A question that didn't get through says nothing,
+/// just like a missed beat.
+pub async fn still_owned<M>(owned: &Builder<M>) -> Result<(), String> {
+    match owned.exists().await {
+        Ok(false) => Err(LOST.into()),
+        Ok(true) => Ok(()),
+        Err(error) => {
+            tracing::warn!(%error, "A running operation could not check that it still owns its row");
+            Ok(())
+        }
+    }
 }
 
 fn is_earlier_web_server(theirs: &str, ours: &str) -> bool {

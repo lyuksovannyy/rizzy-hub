@@ -12,10 +12,11 @@ pub async fn store(hub: Section<Hub>, backup: DatabaseBackup) -> laravel::Result
 
     if backup.status != "succeeded" {
         inertia::flash("error", "Only a finished backup can be restored.")?;
-    } else if database_backups::busy(&database).await? {
+    } else if database_backups::busy(&database).await?
+        || !database_backups::restore(&mut database, &backup, Hub::clone(&hub)).await?
+    {
         inertia::flash("error", "Wait for the running operation to finish.")?;
     } else {
-        database_backups::restore(&mut database, &backup, Hub::clone(&hub)).await?;
         inertia::flash("toast", "Restoring…")?;
     }
 

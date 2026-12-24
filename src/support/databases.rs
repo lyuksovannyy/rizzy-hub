@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use hub_ops::{Engine, Stack, Step};
+use laravel::db::Builder;
 use laravel::model::update;
 use laravel::task;
 
@@ -30,6 +31,17 @@ pub enum Action {
     Restore {
         backup_id: u64,
     },
+}
+
+impl Action {
+    /// The database's status while this runs.
+    fn status(self) -> &'static str {
+        match self {
+            Action::Deploy => "deploying",
+            Action::Remove { .. } => "removing",
+            Action::Restore { .. } => "restoring",
+        }
+    }
 }
 
 const BUSY: [&str; 3] = ["deploying", "removing", "restoring"];
@@ -111,30 +123,46 @@ pub fn is_busy(database: &Database) -> bool {
 }
 
 /// Fails an operation whose hub process stopped before it finished, so it no longer blocks
-/// the database.
+/// the database. Goes by the `database` it was given, so one that showed a sign of life since
+/// is left alone.
 pub async fn recover(database: &mut Database) -> laravel::Result<()> {
     if !BUSY.contains(&database.status.as_str()) || is_busy(database) {
         return Ok(());
     }
 
+    let as_seen = owned(database.id, database.runner.as_deref())
+        .filter(Database::status.eq(database.status.as_str()))
+        .filter(Database::heartbeat_at.eq(database.heartbeat_at));
     let log = database.log.take().unwrap_or_default();
-    finish(database, Err(CUT_OFF.into()), log).await?;
+    finish(as_seen, database, &database.status, Err(CUT_OFF.into()), log).await?;
     database.refresh().await
 }
 
-/// The one way an operation on a database ends. A removal that worked takes the row with it.
-/// Answers false when it had already ended, because `recover` gave it up; nothing changes then,
-/// also not for an operation that was started on the database since.
-async fn finish(database: &Database, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
+/// The database's row for as long as this runner's operation on it is unfinished. Everything an
+/// operation writes goes through here.
+fn owned(id: u64, runner: Option<&str>) -> Builder<Database> {
+    Database::query()
+        .filter(Database::id.eq(id))
+        .filter(Database::runner.eq(runner.map(str::to_owned)))
+        .filter(Database::status.is_in(BUSY))
+}
+
+/// The one way an operation on a database ends, whose row `unfinished` finds and whose status
+/// was `status`. A removal that worked takes the row with it. Answers false when it had already
+/// ended, because `recover` gave it up; nothing changes then, also not for an operation that was
+/// started on the database since.
+async fn finish(
+    unfinished: Builder<Database>,
+    database: &Database,
+    status: &str,
+    outcome: Result<(), String>,
+    mut log: String,
+) -> laravel::Result<bool> {
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
 
-    let unfinished = Database::query()
-        .filter(Database::id.eq(database.id))
-        .filter(Database::runner.eq(database.runner.clone()))
-        .filter(Database::status.is_in(BUSY));
-    let ended = if outcome.is_ok() && database.status == "removing" {
+    let ended = if outcome.is_ok() && status == "removing" {
         unfinished.delete().await?
     } else {
         update!(unfinished {
@@ -148,7 +176,7 @@ async fn finish(database: &Database, outcome: Result<(), String>, mut log: Strin
         return Ok(false);
     }
 
-    let kind = match database.status.as_str() {
+    let kind = match status {
         "removing" => OperationKind::DatabaseRemove,
         "restoring" => OperationKind::DatabaseRestore,
         _ => OperationKind::DatabaseDeploy,
@@ -158,36 +186,38 @@ async fn finish(database: &Database, outcome: Result<(), String>, mut log: Strin
     Ok(true)
 }
 
-/// Marks the database busy and starts the work without waiting for it.
-pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel::Result<()> {
-    let status = match action {
-        Action::Deploy => "deploying",
-        Action::Remove { .. } => "removing",
-        Action::Restore { .. } => "restoring",
-    };
+/// Marks the database busy and starts the work without waiting for it. Answers false, and does
+/// nothing, when another operation has the database.
+pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel::Result<bool> {
+    recover(database).await?;
+
+    let id = database.id;
     let runner = operations::runner();
-    update!(database {
-        status,
+    let idle = Database::query()
+        .filter(Database::id.eq(id))
+        .filter(Database::status.is_not_in(BUSY));
+    let claimed = update!(idle {
+        status: action.status(),
         log: Some(String::new()),
         runner: Some(runner.clone()),
         heartbeat_at: laravel::now(),
     })
     .await?;
+    if claimed == 0 {
+        return Ok(false);
+    }
+    database.refresh().await?;
 
-    let id = database.id;
-    task::background(async move {
-        operations::alive(Some(runner.clone()), BEAT, || beat(id, &runner), run(id, action, hub)).await
-    })?;
+    let row = owned(id, Some(&runner));
+    task::background(
+        async move { operations::alive(Some(runner), BEAT, || beat(&row), run(id, &row, action, hub)).await },
+    )?;
 
-    Ok(())
+    Ok(true)
 }
 
-async fn beat(id: u64, runner: &str) -> laravel::Result<()> {
-    let busy = Database::query()
-        .filter(Database::id.eq(id))
-        .filter(Database::runner.eq(runner))
-        .filter(Database::status.is_in(BUSY));
-    update!(busy {
+async fn beat(row: &Builder<Database>) -> laravel::Result<()> {
+    update!(row.clone() {
         heartbeat_at: laravel::now()
     })
     .await?;
@@ -195,11 +225,16 @@ async fn beat(id: u64, runner: &str) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
+/// Asked before every step that changes something, so an operation that was given up stops.
+async fn keep(row: &Builder<Database>) -> Result<(), String> {
+    operations::still_owned(row).await
+}
+
+async fn run(id: u64, row: &Builder<Database>, action: Action, hub: Hub) -> laravel::Result<()> {
     let mut database = Database::find_or_fail(id).await?;
     let mut log = String::new();
-    let outcome = execute(&mut database, action, &hub, &mut log).await;
-    if !finish(&database, outcome, log).await? {
+    let outcome = execute(&mut database, row, action, &hub, &mut log).await;
+    if !finish(row.clone(), &database, action.status(), outcome, log).await? {
         tracing::warn!(
             database = id,
             "An operation ended after it had been given up as cut off"
@@ -209,13 +244,20 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn execute(database: &mut Database, action: Action, hub: &Hub, log: &mut String) -> Result<(), String> {
+async fn execute(
+    database: &mut Database,
+    row: &Builder<Database>,
+    action: Action,
+    hub: &Hub,
+    log: &mut String,
+) -> Result<(), String> {
     // Databases made on the hub's machine before it joined WireGuard have no port yet.
     if action == Action::Deploy && database.port == 0 && database.is_managed() {
         let port = free_port(database.kind(), database.server_id)
             .await
             .map_err(|e| e.to_string())?;
-        update!(database { port }).await.map_err(|e| e.to_string())?;
+        update!(row.clone() { port }).await.map_err(|e| e.to_string())?;
+        database.port = port;
     }
 
     let server = Server::machine(database.server_id).await.map_err(|e| e.to_string())?;
@@ -227,16 +269,17 @@ async fn execute(database: &mut Database, action: Action, hub: &Hub, log: &mut S
     let steps: Vec<Step> = match action {
         Action::Deploy => managed.deploy_steps().map_err(|e| e.to_string())?,
         Action::Remove { volume } => managed.remove_steps(volume),
-        Action::Restore { backup_id } => return restore(database, &managed, backup_id, hub, log).await,
+        Action::Restore { backup_id } => return restore(database, row, &managed, backup_id, hub, log).await,
     };
 
-    run_steps(&containers, steps, log).await
+    run_steps(&containers, row, steps, log).await
 }
 
 /// Downloads first, so a dead destination leaves the database as it was, then rebuilds it
 /// empty and loads the dump.
 async fn restore(
     database: &Database,
+    row: &Builder<Database>,
     managed: &hub_ops::ManagedDatabase,
     backup_id: u64,
     hub: &Hub,
@@ -245,7 +288,11 @@ async fn restore(
     let backup = DatabaseBackup::find_or_fail(backup_id)
         .await
         .map_err(|e| e.to_string())?;
-    let workdir = hub.data_dir().join("restores").join(format!("database-{}", backup.id));
+    // A name of its own: a restore that was given up may still clean up after itself...
+    let workdir = hub
+        .data_dir()
+        .join("restores")
+        .join(format!("database-{}-{}", backup.id, laravel::str::random(8)));
     tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
     let dump = workdir.join(format!("dump.{}", database.kind().dump_extension()));
 
@@ -255,7 +302,7 @@ async fn restore(
         let containers = database.containers(hub).await.map_err(|e| e.to_string())?;
         let mut steps = managed.remove_steps(true);
         steps.extend(managed.deploy_steps().map_err(|e| e.to_string())?);
-        run_steps(&containers, steps, log).await?;
+        run_steps(&containers, row, steps, log).await?;
 
         log.push_str(&format!("▸ Wait for {} to initialise\n", database.kind().label()));
         containers
@@ -263,6 +310,7 @@ async fn restore(
             .await
             .map_err(|e| e.to_string())?;
 
+        keep(row).await?;
         log.push_str("▸ Load the dump\n");
         let complaints = containers
             .load(&managed.container, database.kind().load_script(), &dump)
@@ -282,8 +330,14 @@ async fn restore(
     outcome
 }
 
-async fn run_steps(containers: &hub_ops::Containers, steps: Vec<Step>, log: &mut String) -> Result<(), String> {
+async fn run_steps(
+    containers: &hub_ops::Containers,
+    row: &Builder<Database>,
+    steps: Vec<Step>,
+    log: &mut String,
+) -> Result<(), String> {
     for step in steps {
+        keep(row).await?;
         log.push_str(&format!("▸ {}\n", step.title));
         match containers.step(&step).await {
             Ok(_) => {}

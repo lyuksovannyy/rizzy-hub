@@ -74,12 +74,10 @@ pub async fn destroy(
         database.delete().await?;
         return Ok(redirect!(super::projects::show, &project));
     }
-    if databases::is_busy(&database) {
+    if !databases::start(&mut database, Action::Remove { volume: form.volume }, Hub::clone(&hub)).await? {
         inertia::flash("error", "Wait for the running operation to finish.")?;
         return Ok(Redirect::back());
     }
-
-    databases::start(&mut database, Action::Remove { volume: form.volume }, Hub::clone(&hub)).await?;
     inertia::flash("toast", format!("Removing {}…", database.name))?;
 
     Ok(redirect!(super::projects::show, &project))

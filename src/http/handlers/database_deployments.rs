@@ -13,10 +13,8 @@ pub async fn store(hub: Section<Hub>, mut database: Database) -> laravel::Result
             "error",
             "This database is part of a service; deploy the service instead.",
         )?;
-    } else if databases::is_busy(&database) {
+    } else if !databases::start(&mut database, Action::Deploy, Hub::clone(&hub)).await? {
         inertia::flash("error", "An operation is already running.")?;
-    } else {
-        databases::start(&mut database, Action::Deploy, Hub::clone(&hub)).await?;
     }
 
     Ok(Redirect::back())

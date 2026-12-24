@@ -9,7 +9,8 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{
-    Backup, BackupCopy, Database, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service, User,
+    Backup, BackupCopy, Database, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service,
+    User,
 };
 use app::support::{backups, databases, deploys, hub_backups, operations};
 use laravel::event::{self, Event};
@@ -25,7 +26,7 @@ const EMPTY_ARCHIVE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x60\
 
 /// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
 /// its containers, `calls` collects every command about it, a line in `fail` makes that command
-/// fail, and while `hold` exists its volume commands don't return.
+/// fail, and while `hold` exists its volume commands and archives don't return.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 for dir in "$here"/*/; do
@@ -40,7 +41,7 @@ for dir in "$here"/*/; do
         ps\ *) cat "$dir/ps"; exit ;;
         volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
         *\ --extract\ *) cat > /dev/null ;;
-        *\ --create\ *) echo archive ;;
+        *\ --create\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; echo archive ;;
     esac
     exit 0
 done
@@ -157,6 +158,25 @@ async fn stored_backup(service: &Service) -> laravel::Result<Backup> {
     update!(BackupCopy::query().filter(BackupCopy::backup_id.eq(backup.id)) { status: "succeeded" }).await?;
 
     Ok(backup)
+}
+
+async fn managed_database(machine: &Machine) -> laravel::Result<Database> {
+    create!(Database {
+        project_id: machine.service.project_id,
+        server_id: None,
+        service_id: None,
+        name: "main",
+        engine: "mariadb",
+        version: Some("11.8".to_owned()),
+        container: machine.container("main"),
+        database_name: Some("main".to_owned()),
+        username: Some("main".to_owned()),
+        password: Some("0123456789abcdef0123".to_owned()),
+        root_password: Some("fedcba98765432100123".to_owned()),
+        log: None,
+        runner: None,
+    })
+    .await
 }
 
 async fn until(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel::Result<()> {
@@ -476,22 +496,7 @@ async fn a_restored_service_stays_busy_until_its_deploy_and_no_listener_holds_it
 async fn an_operation_given_up_cannot_end_the_one_after_it(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
-    let mut database = create!(Database {
-        project_id: machine.service.project_id,
-        server_id: None,
-        service_id: None,
-        name: "main",
-        engine: "mariadb",
-        version: Some("11.8".to_owned()),
-        container: machine.container("main"),
-        database_name: Some("main".to_owned()),
-        username: Some("main".to_owned()),
-        password: Some("0123456789abcdef0123".to_owned()),
-        root_password: Some("fedcba98765432100123".to_owned()),
-        log: None,
-        runner: None,
-    })
-    .await?;
+    let mut database = managed_database(&machine).await?;
 
     databases::start(
         &mut database,
@@ -536,6 +541,57 @@ async fn a_broken_listener_does_not_fail_the_operation(app: Application) -> lara
     until(async || Ok(Deployment::find(removal.id).await?.is_none())).await?;
 
     app.assert_model_missing(&machine.service).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_busy_database_takes_no_second_operation(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let mut database = managed_database(&machine).await?;
+    // Another request read the row while it was still idle...
+    let mut stale = Database::find_or_fail(database.id).await?;
+
+    databases::start(&mut database, databases::Action::Deploy, machine.hub(&app)).await?;
+    databases::start(
+        &mut stale,
+        databases::Action::Remove { volume: true },
+        machine.hub(&app),
+    )
+    .await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || {
+        let row = Database::find(database.id).await?;
+        Ok(row.is_none_or(|row| !databases::is_busy(&row)))
+    })
+    .await?;
+
+    let row = Database::find(database.id).await?.expect("the removal never started");
+    assert_eq!(row.status, "running", "{:?}", row.log);
+    assert!(!machine.calls().iter().any(|call| call.starts_with("volume rm")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_operation_that_was_given_up_stops(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let mut database = managed_database(&machine).await?;
+
+    databases::start(&mut database, databases::Action::Deploy, machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume create")))).await?;
+    update!(database { status: "failed" }).await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(Database::find_or_fail(database.id).await?.status, "failed");
+    assert!(
+        !machine.calls().iter().any(|call| call.starts_with("run ")),
+        "{:?}",
+        machine.calls()
+    );
 
     Ok(())
 }

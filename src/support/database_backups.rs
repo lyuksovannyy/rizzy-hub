@@ -2,6 +2,7 @@
 //! S3 destination. Nothing stops, so these never cost downtime. Databases adopted from a Compose
 //! file are backed up with their service instead.
 
+use laravel::db::Builder;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::task;
@@ -66,14 +67,30 @@ pub async fn recover() -> laravel::Result<()> {
         .get()
         .await?;
 
-    for mut backup in active {
+    for backup in active {
         if operations::is_cut_off(backup.runner.as_deref(), backup.heartbeat_at, backup.updated_at) {
-            let log = backup.log.take().unwrap_or_default();
-            finish(&mut backup, Err(CUT_OFF.into()), log).await?;
+            give_up(backup).await?;
         }
     }
 
     Ok(())
+}
+
+/// Fails a cut-off backup, unless it showed a sign of life after `backup` was read.
+pub async fn give_up(mut backup: DatabaseBackup) -> laravel::Result<bool> {
+    let as_seen = owned(&backup).filter(DatabaseBackup::heartbeat_at.eq(backup.heartbeat_at));
+    let log = backup.log.take().unwrap_or_default();
+
+    finish(as_seen, &mut backup, Err(CUT_OFF.into()), log).await
+}
+
+/// The backup's row for as long as its runner has not finished it. Everything a running backup
+/// writes to it goes through here.
+fn owned(backup: &DatabaseBackup) -> Builder<DatabaseBackup> {
+    DatabaseBackup::query()
+        .filter(DatabaseBackup::id.eq(backup.id))
+        .filter(DatabaseBackup::runner.eq(backup.runner.clone()))
+        .filter(DatabaseBackup::status.is_in(ACTIVE))
 }
 
 pub async fn create(database: &Database, trigger: &str) -> laravel::Result<DatabaseBackup> {
@@ -105,16 +122,14 @@ pub async fn start(database: &Database, trigger: &str, hub: Hub) -> laravel::Res
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
-    let runner = DatabaseBackup::find_or_fail(id).await?.runner;
+    let backup = DatabaseBackup::find_or_fail(id).await?;
+    let row = owned(&backup);
 
-    operations::alive(runner, BEAT, || beat(id), back_up(id, hub)).await
+    operations::alive(backup.runner.clone(), BEAT, || beat(&row), back_up(backup, hub)).await
 }
 
-async fn beat(id: u64) -> laravel::Result<()> {
-    let active = DatabaseBackup::query()
-        .filter(DatabaseBackup::id.eq(id))
-        .filter(DatabaseBackup::status.is_in(ACTIVE));
-    update!(active {
+async fn beat(row: &Builder<DatabaseBackup>) -> laravel::Result<()> {
+    update!(row.clone() {
         heartbeat_at: laravel::now()
     })
     .await?;
@@ -122,10 +137,19 @@ async fn beat(id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
-    let mut backup = DatabaseBackup::find_or_fail(id).await?;
+/// Asked before every step that stores something, so a backup that was given up stops.
+async fn keep(backup: &DatabaseBackup) -> Result<(), String> {
+    operations::still_owned(&owned(backup)).await
+}
+
+async fn back_up(mut backup: DatabaseBackup, hub: Hub) -> laravel::Result<()> {
+    let id = backup.id;
     let database = Database::find_or_fail(backup.database_id).await?;
-    update!(backup { status: "running" }).await?;
+    let queued = owned(&backup).filter(DatabaseBackup::status.eq("queued"));
+    if update!(queued { status: "running" }).await? == 0 {
+        tracing::warn!(backup = id, "A backup did not start: it had been given up as cut off");
+        return Ok(());
+    }
 
     let workdir = hub.data_dir().join("backups").join(format!("database-{id}"));
     let dump = workdir.join(format!("dump.{}", database.kind().dump_extension()));
@@ -135,8 +159,9 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
         tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
         let size = database.dump(&hub, &dump).await.map_err(|e| e.to_string())?;
         log.push_str(&format!("  {}\n", human_size(size)));
+        keep(&backup).await?;
         let stored = backups::store(&[(backup.key.clone(), dump.clone())], &mut log).await?;
-        update!(backup {
+        update!(owned(&backup) {
             size_bytes: size as i64,
             stored_on: Some(stored.on.join("\n")),
             missed: stored.missed(),
@@ -149,7 +174,7 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
     let succeeded = outcome.is_ok();
-    if !finish(&mut backup, outcome, log).await? {
+    if !finish(owned(&backup), &mut backup, outcome, log).await? {
         tracing::warn!(backup = id, "A backup ended after it had been given up as cut off");
     } else if succeeded {
         prune(&database).await?;
@@ -158,9 +183,10 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The one way a backup ends. Answers false when it had already ended, because `recover` gave
-/// it up; nothing changes then.
+/// The one way a backup ends, whose row `unfinished` finds. Answers false when it had already
+/// ended, because `recover` gave it up; nothing changes then.
 async fn finish(
+    unfinished: Builder<DatabaseBackup>,
     backup: &mut DatabaseBackup,
     outcome: Result<Vec<String>, String>,
     mut log: String,
@@ -168,9 +194,6 @@ async fn finish(
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
-    let unfinished = DatabaseBackup::query()
-        .filter(DatabaseBackup::id.eq(backup.id))
-        .filter(DatabaseBackup::status.is_in(ACTIVE));
     let ended = update!(unfinished {
         status: if outcome.is_ok() { "succeeded" } else { "failed" },
         log: Some(tail(&log)),
@@ -222,7 +245,8 @@ pub async fn prune(database: &Database) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Replaces the database's contents with the backup's dump, in the background.
-pub async fn restore(database: &mut Database, backup: &DatabaseBackup, hub: Hub) -> laravel::Result<()> {
+/// Replaces the database's contents with the backup's dump, in the background. Answers false when
+/// another operation has the database.
+pub async fn restore(database: &mut Database, backup: &DatabaseBackup, hub: Hub) -> laravel::Result<bool> {
     databases::start(database, Action::Restore { backup_id: backup.id }, hub).await
 }

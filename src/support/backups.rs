@@ -802,8 +802,9 @@ pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize
         if !database.is_managed() || database_backups::busy(&database).await? {
             continue;
         }
-        if let Some(backup) = DatabaseBackup::latest_restorable(database.id).await? {
-            database_backups::restore(&mut database, &backup, hub.clone()).await?;
+        if let Some(backup) = DatabaseBackup::latest_restorable(database.id).await?
+            && database_backups::restore(&mut database, &backup, hub.clone()).await?
+        {
             started += 1;
         }
     }
