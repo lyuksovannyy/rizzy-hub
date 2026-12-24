@@ -1,8 +1,9 @@
 import { Link, router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
-import Badge from '@/components/ui/Badge';
-import Button from '@/components/ui/Button';
+import EmptyState from '@/components/ui/EmptyState';
+import DataList from '@/components/ui/list/DataList';
+import type { Column } from '@/components/ui/list/DataList';
 import type { ProjectService } from '@/types';
 
 export interface DetectedDatabase {
@@ -10,6 +11,38 @@ export interface DetectedDatabase {
     engine: string;
     database: string | null;
 }
+
+const columns: Column<DetectedDatabase>[] = [
+    {
+        id: 'service',
+        label: 'Database',
+        value: (row) => row.service,
+        cell: (row) =>
+            row.database ? (
+                <Link href={`/databases/${row.database}`} className="tap text-accent-ink hover:underline">
+                    {row.service}
+                </Link>
+            ) : (
+                row.service
+            ),
+        visibility: 'required',
+        mono: true,
+        sortable: true,
+    },
+    { id: 'engine', label: 'Engine', value: (row) => row.engine, mobile: 'secondary', sortable: true },
+    {
+        id: 'managed',
+        label: 'Backups',
+        value: (row) => row.database !== null,
+        cell: (row) =>
+            row.database ? (
+                <span className="text-fg-muted">Dumped with the service</span>
+            ) : (
+                <span className="text-warning">Raw files only, not managed</span>
+            ),
+        mobile: 'secondary',
+    },
+];
 
 export default function DatabasesTab({
     service,
@@ -23,50 +56,43 @@ export default function DatabasesTab({
     addDatabaseMenu: ReactNode;
 }) {
     return (
-        <section className="card space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-medium">Databases in this file</h2>
-                <div className="ml-auto">{addDatabaseMenu}</div>
-            </div>
-            {draftError && <p className="text-sm text-danger">{draftError}</p>}
-            {detected.length === 0 && (
-                <p className="text-sm text-fg-muted">
-                    This service runs no database. Add one and the hub writes its Compose block, a password and the
-                    connection URL for your app, then backs it up with dumps.
-                </p>
-            )}
-            {detected.map((found) => (
-                <div key={found.service} className="flex flex-wrap items-center gap-3 text-sm">
-                    <Badge>{found.engine}</Badge>
-                    <span className="font-mono">{found.service}</span>
-                    {found.database ? (
-                        <Link
-                            href={`/databases/${found.database}`}
-                            className="tap ml-auto text-xs text-accent-ink hover:underline"
-                        >
-                            Managed: dumps, backups, restore
-                        </Link>
-                    ) : (
-                        <Button
-                            variant="ghost"
-                            className="ml-auto"
-                            onClick={() =>
-                                router.post(
-                                    `/services/${service.uuid}/databases`,
-                                    { name: found.service },
-                                    { preserveScroll: true },
-                                )
-                            }
-                        >
-                            Manage it
-                        </Button>
-                    )}
-                </div>
-            ))}
-            <p className="text-xs text-fg-subtle">
+        <section className="space-y-3">
+            <h2 className="text-base font-medium">Databases in this file</h2>
+            <p className="max-w-prose text-sm text-fg-muted">
                 Databases in the file are managed when you save it, so backups dump them consistently instead of copying
                 raw files. The file itself is never changed behind your back.
             </p>
+            <DataList
+                id="service-detected"
+                label="Databases"
+                noun={['database', 'databases']}
+                rowId={(row) => row.service}
+                columns={columns}
+                source={{ kind: 'client', rows: detected }}
+                error={draftError}
+                actions={(row) =>
+                    row.database
+                        ? { primary: { label: 'Open', href: `/databases/${row.database}` } }
+                        : {
+                              primary: {
+                                  label: 'Manage it',
+                                  onSelect: () =>
+                                      router.post(
+                                          `/services/${service.uuid}/databases`,
+                                          { name: row.service },
+                                          { preserveScroll: true },
+                                      ),
+                              },
+                          }
+                }
+                toolbar={addDatabaseMenu}
+                empty={
+                    <EmptyState icon="databases" title="This service runs no database">
+                        Add one and the hub writes its Compose block, a password and the connection URL for your app,
+                        then backs it up with dumps.
+                    </EmptyState>
+                }
+            />
         </section>
     );
 }
