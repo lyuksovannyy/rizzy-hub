@@ -159,8 +159,8 @@ function ProviderCard({ provider, admin, nextStep }: { provider: Provider; admin
                     {setup.state === 'installing'
                         ? 'Authentik is being installed. Its first start takes a few minutes.'
                         : setup.state === 'creating_admin'
-                          ? 'Making your admin account in Authentik.'
-                          : 'Checking that your admin account can sign in.'}{' '}
+                          ? 'Making your admin account once Authentik answers.'
+                          : 'Checking your admin account and deactivating akadmin.'}{' '}
                     Nothing can be connected until this ends.
                 </p>
             )}
@@ -217,7 +217,8 @@ function Next({ provider, admin, next }: { provider: Provider; admin: Admin; nex
         return (
             <>
                 <p className="max-w-prose text-sm text-fg-muted">
-                    Nobody has an account in it yet, so the hub can still make your admin and finish the setup.
+                    Nobody but its built-in akadmin has an account in it yet, so the hub can still make your admin. That
+                    finishes the setup and deactivates akadmin.
                 </p>
                 <Button type="button" onClick={() => setFinishing(true)}>
                     Finish setup
@@ -286,7 +287,7 @@ function FinishDialog({
             open={open}
             onClose={onClose}
             title="Finish the setup"
-            description={`The hub makes this admin in ${provider.name} and checks it. Admins made later are managed in Authentik itself.`}
+            description={`The hub makes this admin in ${provider.name}, checks it and deactivates the built-in akadmin. It can't add or reset an admin later.`}
         >
             <Form
                 action={`/sso/${provider.uuid}`}
@@ -439,8 +440,8 @@ function SetupForm({ hosts, proxies, admin }: { hosts: Host[]; proxies: ProxyOpt
                         <div>
                             <h2 className="text-base font-medium">Set up Authentik</h2>
                             <p className="text-sm text-fg-muted">
-                                Installs Authentik, makes this account its admin and checks it. The hub can&apos;t add
-                                an admin later. Apps can be connected once the setup is ready.
+                                Installs Authentik, makes this account its admin, checks it and deactivates the built-in
+                                akadmin. The hub can&apos;t add or reset an admin later, so keep the password.
                             </p>
                         </div>
                     </div>
