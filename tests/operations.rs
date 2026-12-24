@@ -595,3 +595,86 @@ async fn a_database_operation_that_was_given_up_stops(app: Application) -> larav
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_operation_given_up_before_it_started_does_not_start(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let machine = Machine::new().await?;
+    destination().await?;
+    let mut backup = backups::create(&machine.service, "schedule").await?;
+    update!(backup { status: "failed" }).await?;
+    let deployment = create!(Deployment {
+        service: &machine.service,
+        action: "stop",
+        status: "failed",
+        runner: deploys::runner(),
+    })
+    .await?;
+
+    backups::run(backup.id, machine.hub(&app)).await?;
+    deploys::running(deployment.id, deploys::Action::Stop, machine.hub(&app)).await?;
+
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, "failed");
+    assert_eq!(Deployment::find_or_fail(deployment.id).await?.status, "failed");
+    assert_eq!(Service::find_or_fail(machine.service.id).await?.status, "running");
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_was_given_up_starts_its_containers_and_uploads_nothing(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let machine = Machine::new().await?;
+    destination().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+
+    let backup = backups::start(&machine.service, "schedule", machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.contains(" --create ")))).await?;
+    backups::give_up(Backup::find_or_fail(backup.id).await?).await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    let last_start = format!("start {}", machine.container("db"));
+    until(async || Ok(machine.calls().contains(&last_start))).await?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(backup.status, "failed");
+    assert_eq!(backup.volumes, None);
+    let copy = BackupCopy::query().first().await?.expect("one copy per destination");
+    assert_eq!(copy.status, "failed");
+    assert!(machine.calls().contains(&format!("start {}", machine.container("web"))));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_that_was_given_up_stops_and_leaves_its_successor_alone(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let service = &machine.service;
+    std::fs::write(machine.dir.join("hold"), "")?;
+
+    let deployment = deploys::start(service, deploys::Action::Deploy, machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume create")))).await?;
+    deploys::give_up(Deployment::find_or_fail(deployment.id).await?).await?;
+    let successor = create!(Deployment {
+        service: service,
+        status: "running",
+        runner: "cli-the-scheduler",
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    let waiting = deploys::start_or_wait(service, machine.hub(&app)).await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(Deployment::find_or_fail(deployment.id).await?.status, "failed");
+    assert_eq!(Deployment::find_or_fail(successor.id).await?.status, "running");
+    assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
+    assert!(
+        !machine.calls().iter().any(|call| call.starts_with("run ")),
+        "{:?}",
+        machine.calls()
+    );
+
+    Ok(())
+}

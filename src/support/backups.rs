@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use hub_ops::{Action as ContainerAction, Containers};
+use laravel::db::Builder;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::task;
@@ -53,14 +54,30 @@ pub async fn running(service: &Service) -> laravel::Result<bool> {
 pub async fn recover() -> laravel::Result<()> {
     let active = Backup::query().filter(Backup::status.is_in(ACTIVE)).get().await?;
 
-    for mut backup in active {
+    for backup in active {
         if operations::is_cut_off(backup.runner.as_deref(), backup.heartbeat_at, backup.updated_at) {
-            let log = backup.log.take().unwrap_or_default();
-            finish(&mut backup, Err(CUT_OFF.into()), log).await?;
+            give_up(backup).await?;
         }
     }
 
     Ok(())
+}
+
+/// Fails a cut-off backup, unless it showed a sign of life after `backup` was read.
+pub async fn give_up(mut backup: Backup) -> laravel::Result<bool> {
+    let as_seen = owned(&backup).filter(Backup::heartbeat_at.eq(backup.heartbeat_at));
+    let log = backup.log.take().unwrap_or_default();
+
+    finish(as_seen, &mut backup, Err(CUT_OFF.into()), log).await
+}
+
+/// The backup's row for as long as its runner has not finished it. Everything a running backup
+/// writes to it goes through here.
+fn owned(backup: &Backup) -> Builder<Backup> {
+    Backup::query()
+        .filter(Backup::id.eq(backup.id))
+        .filter(Backup::runner.eq(backup.runner.clone()))
+        .filter(Backup::status.is_in(ACTIVE))
 }
 
 /// How long after its hour a scheduled backup may still start. A hub that was down all night
@@ -282,16 +299,14 @@ pub async fn start(service: &Service, trigger: &str, hub: Hub) -> laravel::Resul
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
-    let runner = Backup::find_or_fail(id).await?.runner;
+    let backup = Backup::find_or_fail(id).await?;
+    let row = owned(&backup);
 
-    operations::alive(runner, BEAT, || beat(id), back_up(id, hub)).await
+    operations::alive(backup.runner.clone(), BEAT, || beat(&row), back_up(backup, hub)).await
 }
 
-async fn beat(id: u64) -> laravel::Result<()> {
-    let active = Backup::query()
-        .filter(Backup::id.eq(id))
-        .filter(Backup::status.is_in(ACTIVE));
-    update!(active {
+async fn beat(row: &Builder<Backup>) -> laravel::Result<()> {
+    update!(row.clone() {
         heartbeat_at: laravel::now()
     })
     .await?;
@@ -299,10 +314,19 @@ async fn beat(id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
-    let mut backup = Backup::find_or_fail(id).await?;
+/// Asked before every step that changes something, so a backup that was given up stops.
+async fn keep(backup: &Backup) -> Result<(), String> {
+    operations::still_owned(&owned(backup)).await
+}
+
+async fn back_up(mut backup: Backup, hub: Hub) -> laravel::Result<()> {
+    let id = backup.id;
     let service = Service::find_or_fail(backup.service_id).await?;
-    update!(backup { status: "running" }).await?;
+    let queued = owned(&backup).filter(Backup::status.eq("queued"));
+    if update!(queued { status: "running" }).await? == 0 {
+        tracing::warn!(backup = id, "A backup did not start: it had been given up as cut off");
+        return Ok(());
+    }
 
     let workdir = hub.data_dir().join("backups").join(id.to_string());
     let mut log = String::new();
@@ -310,7 +334,7 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
     let succeeded = outcome.is_ok();
-    if !finish(&mut backup, outcome, log).await? {
+    if !finish(owned(&backup), &mut backup, outcome, log).await? {
         tracing::warn!(backup = id, "A backup ended after it had been given up as cut off");
     } else if succeeded {
         prune(&service).await?;
@@ -319,15 +343,17 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The one way a backup ends. Answers false when it had already ended, because `recover` gave
-/// it up; nothing changes then.
-async fn finish(backup: &mut Backup, outcome: Result<Vec<String>, String>, mut log: String) -> laravel::Result<bool> {
+/// The one way a backup ends, whose row `unfinished` finds. Answers false when it had already
+/// ended, because `recover` gave it up; nothing changes then.
+async fn finish(
+    unfinished: Builder<Backup>,
+    backup: &mut Backup,
+    outcome: Result<Vec<String>, String>,
+    mut log: String,
+) -> laravel::Result<bool> {
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
-    let unfinished = Backup::query()
-        .filter(Backup::id.eq(backup.id))
-        .filter(Backup::status.is_in(ACTIVE));
     let ended = update!(unfinished {
         status: if outcome.is_ok() { "succeeded" } else { "failed" },
         log: Some(tail(&log)),
@@ -369,10 +395,10 @@ async fn archive_and_upload(
         .map_err(|e| e.to_string())?;
     let (dumps, dumped) = dump_databases(service, hub, workdir, log).await?;
     let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
-    let (size, mut left) = archive(&containers, service, &volumes, workdir, log).await?;
+    let (size, mut left) = archive(&containers, service, backup, &volumes, workdir, log).await?;
 
     let uploaded = async {
-        update!(backup {
+        update!(owned(backup) {
             volumes: Some(volumes.join("\n")),
             dumps: Some(dumps.join("\n")).filter(|d| !d.is_empty()),
             size_bytes: (size + dumped) as i64,
@@ -380,6 +406,8 @@ async fn archive_and_upload(
         })
         .await
         .map_err(|e| e.to_string())?;
+        keep(backup).await?;
+        backup.refresh().await.map_err(|e| e.to_string())?;
 
         upload(backup, workdir, log).await
     }
@@ -433,6 +461,7 @@ async fn dump_databases(
 async fn archive(
     containers: &Containers,
     service: &Service,
+    backup: &Backup,
     volumes: &[String],
     workdir: &Path,
     log: &mut String,
@@ -446,10 +475,11 @@ async fn archive(
         .map(|c| c.name)
         .collect();
 
-    let exported = stop_and_export(containers, &running, volumes, workdir, log).await;
+    let exported = stop_and_export(containers, backup, &running, volumes, workdir, log).await;
 
     // All of them, also one whose stop failed: it may still go down later, and starting a
-    // container that runs changes nothing...
+    // container that runs changes nothing. Also for a backup that was given up: nobody else
+    // knows what it stopped...
     let mut down = Vec::new();
     for name in running.iter().rev() {
         log.push_str(&format!("▸ Start {name}\n"));
@@ -467,12 +497,14 @@ async fn archive(
 
 async fn stop_and_export(
     containers: &Containers,
+    backup: &Backup,
     running: &[String],
     volumes: &[String],
     workdir: &Path,
     log: &mut String,
 ) -> Result<u64, String> {
     for name in running {
+        keep(backup).await?;
         log.push_str(&format!("▸ Stop {name}\n"));
         containers
             .act(name, ContainerAction::Stop)
@@ -482,6 +514,7 @@ async fn stop_and_export(
 
     let mut total = 0;
     for volume in volumes {
+        keep(backup).await?;
         log.push_str(&format!("▸ Archive {volume}\n"));
         let size = containers
             .export_volume(volume, &archive_path(workdir, volume))
@@ -505,9 +538,15 @@ async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<Vec
 
     let total = copies.len();
     let mut refused = Vec::new();
-    for (mut copy, destination) in copies {
+    for (copy, destination) in copies {
+        keep(backup).await?;
         log.push_str(&format!("▸ Upload to {}\n", destination.name));
-        update!(copy { status: "running" }).await.map_err(|e| e.to_string())?;
+        let unfinished = BackupCopy::query()
+            .filter(BackupCopy::id.eq(copy.id))
+            .filter(BackupCopy::status.is_in(ACTIVE));
+        update!(unfinished.clone() { status: "running" })
+            .await
+            .map_err(|e| e.to_string())?;
 
         let result = upload_to(&destination, backup, workdir).await;
         let (status, detail) = match &result {
@@ -518,7 +557,7 @@ async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<Vec
                 ("failed", Some(error.clone()))
             }
         };
-        update!(copy {
+        update!(unfinished {
             status,
             detail,
             finished_at: laravel::now(),
@@ -642,14 +681,13 @@ pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> lara
     })
     .await?;
 
-    let (id, service_id, backup_id, server_id) = (deployment.id, service.id, backup.id, server.map(|s| s.id));
-    let runner = deployment.runner.clone();
+    let (started, backup_id, server_id) = (deployment.clone(), backup.id, server.map(|s| s.id));
     task::background(async move {
         operations::alive(
-            runner,
+            started.runner.clone(),
             BEAT,
-            || deploys::beat(id, service_id),
-            run_restore(id, backup_id, server_id, hub),
+            || deploys::beat(&started),
+            run_restore(started.clone(), backup_id, server_id, hub),
         )
         .await
     })?;
@@ -657,19 +695,25 @@ pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> lara
     Ok(deployment)
 }
 
-async fn run_restore(deployment_id: u64, backup_id: u64, server_id: Option<u64>, hub: Hub) -> laravel::Result<()> {
-    let mut deployment = Deployment::find_or_fail(deployment_id).await?;
+async fn run_restore(
+    mut deployment: Deployment,
+    backup_id: u64,
+    server_id: Option<u64>,
+    hub: Hub,
+) -> laravel::Result<()> {
     let backup = Backup::find_or_fail(backup_id).await?;
     let mut service = Service::find_or_fail(backup.service_id).await?;
-    update!(deployment { status: "running" }).await?;
+    if !deploys::begin(&deployment).await? {
+        return Ok(());
+    }
 
     if service.server_id != server_id {
         update!(service { server_id }).await?;
     }
 
-    let workdir = hub.data_dir().join("restores").join(deployment_id.to_string());
+    let workdir = hub.data_dir().join("restores").join(deployment.id.to_string());
     let mut log = String::new();
-    let outcome = download_and_import(&service, &backup, &hub, &workdir, &mut log).await;
+    let outcome = download_and_import(&service, &deployment, &backup, &hub, &workdir, &mut log).await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
     // Recorded before the restore ends, so nobody finds the service free in between...
@@ -678,9 +722,9 @@ async fn run_restore(deployment_id: u64, backup_id: u64, server_id: Option<u64>,
         true => Some(deploys::record(&service, deploys::Action::Deploy, Trigger::Hub).await?),
         false => None,
     };
-    if !deploys::finish(&mut deployment, outcome, log).await? {
+    if !deploys::end(&mut deployment, outcome, log).await? {
         tracing::warn!(
-            deployment = deployment_id,
+            deployment = deployment.id,
             restored,
             "A restore ended after it had been given up as cut off"
         );
@@ -702,6 +746,7 @@ async fn run_restore(deployment_id: u64, backup_id: u64, server_id: Option<u64>,
 
 async fn download_and_import(
     service: &Service,
+    deployment: &Deployment,
     backup: &Backup,
     hub: &Hub,
     workdir: &Path,
@@ -720,6 +765,7 @@ async fn download_and_import(
         .await
         .map_err(|e| e.to_string())?;
     for container in existing {
+        deploys::keep(deployment).await?;
         log.push_str(&format!("▸ Remove {}\n", container.name));
         containers
             .act(&container.name, ContainerAction::Remove)
@@ -728,6 +774,7 @@ async fn download_and_import(
     }
 
     for volume in &volumes {
+        deploys::keep(deployment).await?;
         log.push_str(&format!("▸ Restore {volume}\n"));
         containers
             .import_volume(volume, &service.app_name, &archive_path(workdir, volume))

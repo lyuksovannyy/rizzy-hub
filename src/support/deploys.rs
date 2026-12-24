@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use hub_ops::compose::{self, Step};
 use hub_ops::containers::replaced_images;
 use hub_ops::{Container, Containers, ImageRemoval, Stack, VolumeKind};
+use laravel::db::Builder;
 use laravel::model::{create, update};
 use laravel::task;
 
@@ -157,22 +158,52 @@ pub fn running(
     hub: Hub,
 ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> {
     Box::pin(async move {
-        let Deployment { service_id, runner, .. } = Deployment::find_or_fail(id).await?;
-        let work = run(id, action, hub.clone());
-        let outcome = operations::alive(runner, BEAT, || beat(id, service_id), work).await;
+        let deployment = Deployment::find_or_fail(id).await?;
+        let (seen, runner) = (deployment.clone(), deployment.runner.clone());
+        let work = run(deployment, action, hub.clone());
+        let outcome = operations::alive(runner, BEAT, || beat(&seen), work).await;
         start_waiting(id, hub).await?;
         outcome
     })
 }
 
+/// The operation's row for as long as its runner has not finished it. Everything a running
+/// operation writes to it goes through here.
+fn owned(deployment: &Deployment) -> Builder<Deployment> {
+    Deployment::query()
+        .filter(Deployment::id.eq(deployment.id))
+        .filter(Deployment::runner.eq(deployment.runner.clone()))
+        .filter(Deployment::status.is_in(ACTIVE))
+}
+
+/// Takes a queued operation on. Answers false when it had been given up before it started.
+pub(crate) async fn begin(deployment: &Deployment) -> laravel::Result<bool> {
+    let queued = owned(deployment).filter(Deployment::status.eq("queued"));
+    let begun = update!(queued { status: "running" }).await? == 1;
+    if !begun {
+        tracing::warn!(
+            deployment = deployment.id,
+            "An operation did not start: it had been given up as cut off"
+        );
+    }
+
+    Ok(begun)
+}
+
 /// Says the operation still runs, and the same for the deploy waiting behind it, which nobody
 /// runs yet.
-pub(crate) async fn beat(id: u64, service_id: u64) -> laravel::Result<()> {
-    let active = Deployment::query()
-        .filter(Deployment::service_id.eq(service_id))
-        .filter(Deployment::status.is_in(ACTIVE))
-        .filter(Deployment::id.eq(id) | Deployment::status.eq("waiting"));
-    update!(active {
+pub(crate) async fn beat(deployment: &Deployment) -> laravel::Result<()> {
+    if !owned(deployment).exists().await? {
+        return Ok(());
+    }
+    update!(owned(deployment) {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+    let waiting = Deployment::query()
+        .filter(Deployment::service_id.eq(deployment.service_id))
+        .filter(Deployment::status.eq("waiting"));
+    update!(waiting {
         heartbeat_at: laravel::now()
     })
     .await?;
@@ -180,25 +211,52 @@ pub(crate) async fn beat(id: u64, service_id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Starts the deploy that waited behind the operation `finished`, if there is one.
+/// Asked before every step that changes something, so an operation that was given up stops.
+pub(crate) async fn keep(deployment: &Deployment) -> Result<(), String> {
+    operations::still_owned(&owned(deployment)).await
+}
+
+/// Shows the log so far. An error once the operation was given up, so it stops there.
+async fn save_log(deployment: &Deployment, log: &str) -> Result<(), String> {
+    update!(owned(deployment) { log: Some(tail(log)) })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    keep(deployment).await
+}
+
+/// Starts the deploy that waited behind the operation `finished`, if there is one. When that was
+/// given up and another one runs by now, the deploy goes on waiting for that.
 async fn start_waiting(finished: u64, hub: Hub) -> laravel::Result<()> {
     let _handover = HANDOVER.lock().await;
     let Some(finished) = Deployment::find(finished).await? else {
         return Ok(());
     };
+    let another_runs = Deployment::query()
+        .filter(Deployment::service_id.eq(finished.service_id))
+        .filter(Deployment::id.ne(finished.id))
+        .filter(Deployment::status.is_in(["queued", "running"]))
+        .exists()
+        .await?;
+    if another_runs {
+        return Ok(());
+    }
     let waiting = Deployment::query()
         .filter(Deployment::service_id.eq(finished.service_id))
         .filter(Deployment::status.eq("waiting"))
         .first()
         .await?;
-    if let Some(mut deployment) = waiting {
-        update!(deployment {
+    if let Some(deployment) = waiting {
+        let still_waiting = owned(&deployment).filter(Deployment::status.eq("waiting"));
+        let queued = update!(still_waiting {
             status: "queued",
             runner: Some(runner()),
             heartbeat_at: laravel::now(),
         })
         .await?;
-        task::background(running(deployment.id, Action::Deploy, hub))?;
+        if queued == 1 {
+            task::background(running(deployment.id, Action::Deploy, hub))?;
+        }
     }
 
     Ok(())
@@ -213,7 +271,13 @@ pub(crate) async fn refuse_waiting(service_id: u64, reason: &str) -> laravel::Re
         .get()
         .await?;
     for mut deployment in waiting {
-        finish(&mut deployment, Err(reason.to_owned()), String::new()).await?;
+        finish(
+            owned(&deployment),
+            &mut deployment,
+            Err(reason.to_owned()),
+            String::new(),
+        )
+        .await?;
     }
 
     Ok(())
@@ -234,10 +298,9 @@ pub async fn recover() -> laravel::Result<()> {
         if deployment.status == "waiting" && going.contains(&deployment.service_id) {
             continue;
         }
-        if is_cut_off(&deployment) {
-            give_up(deployment).await?;
-        } else {
-            going.insert(deployment.service_id);
+        let service_id = deployment.service_id;
+        if !is_cut_off(&deployment) || !give_up(deployment).await? {
+            going.insert(service_id);
         }
     }
 
@@ -252,17 +315,31 @@ fn is_cut_off(deployment: &Deployment) -> bool {
     )
 }
 
-async fn give_up(mut deployment: Deployment) -> laravel::Result<()> {
+/// Fails a cut-off operation, unless it showed a sign of life, or started, after `deployment`
+/// was read.
+pub async fn give_up(mut deployment: Deployment) -> laravel::Result<bool> {
+    let as_seen = owned(&deployment)
+        .filter(Deployment::status.eq(deployment.status.as_str()))
+        .filter(Deployment::heartbeat_at.eq(deployment.heartbeat_at));
     let log = deployment.log.take().unwrap_or_default();
-    finish(&mut deployment, Err(CUT_OFF.into()), log).await?;
 
-    Ok(())
+    finish(as_seen, &mut deployment, Err(CUT_OFF.into()), log).await
 }
 
-/// The one way an operation on a service ends: its outcome and log, and what that makes of the
-/// service. Answers false when it had already ended, because `recover` gave it up or another
-/// request got here first; nothing changes then.
-pub(crate) async fn finish(
+/// Ends an operation its own runner did.
+pub(crate) async fn end(
+    deployment: &mut Deployment,
+    outcome: Result<(), String>,
+    log: String,
+) -> laravel::Result<bool> {
+    finish(owned(deployment), deployment, outcome, log).await
+}
+
+/// The one way an operation on a service ends, whose row `unfinished` finds: its outcome and log,
+/// and what that makes of the service. Answers false when it had already ended, because `recover`
+/// gave it up or another request got here first; nothing changes then.
+async fn finish(
+    unfinished: Builder<Deployment>,
     deployment: &mut Deployment,
     outcome: Result<(), String>,
     mut log: String,
@@ -281,9 +358,6 @@ pub(crate) async fn finish(
         log.push_str(&format!("\n✗ {error}\n"));
     }
 
-    let unfinished = Deployment::query()
-        .filter(Deployment::id.eq(deployment.id))
-        .filter(Deployment::status.is_in(ACTIVE));
     let ended = update!(unfinished {
         status: if outcome.is_ok() { "succeeded" } else { "failed" },
         log: Some(tail(&log)),
@@ -311,18 +385,19 @@ pub(crate) async fn finish(
     Ok(true)
 }
 
-async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
-    let mut deployment = Deployment::find_or_fail(id).await?;
+async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::Result<()> {
     let mut service = Service::find_or_fail(deployment.service_id).await?;
-    update!(deployment { status: "running" }).await?;
+    if !begin(&deployment).await? {
+        return Ok(());
+    }
     update!(service { status: "deploying" }).await?;
 
     let mut log = String::new();
-    let outcome = attempt(&mut service, action, &hub, &mut deployment, &mut log).await;
+    let outcome = attempt(&mut service, action, &hub, &deployment, &mut log).await;
     let succeeded = outcome.is_ok();
-    if !finish(&mut deployment, outcome, log).await? {
+    if !end(&mut deployment, outcome, log).await? {
         tracing::warn!(
-            deployment = id,
+            deployment = deployment.id,
             succeeded,
             "An operation ended after it had been given up as cut off"
         );
@@ -367,7 +442,7 @@ async fn attempt(
     service: &mut Service,
     action: Action,
     hub: &Hub,
-    deployment: &mut Deployment,
+    deployment: &Deployment,
     log: &mut String,
 ) -> Result<(), String> {
     match action {
@@ -377,6 +452,7 @@ async fn attempt(
     }
     pull(service, action, log).await?;
     if action == Action::Deploy {
+        keep(deployment).await?;
         close_lost_guards(service, hub).await?;
     }
 
@@ -520,7 +596,7 @@ async fn execute(
     service: &Service,
     action: Action,
     hub: &Hub,
-    deployment: &mut Deployment,
+    deployment: &Deployment,
     log: &mut String,
 ) -> Result<(), String> {
     let containers = containers(service, hub).await.map_err(|e| e.to_string())?;
@@ -571,24 +647,19 @@ async fn execute(
         }
     };
 
+    keep(deployment).await?;
     for step in steps {
         log.push_str(&format!("▸ {}\n", step.title));
         // A wait can take minutes; show what it is waiting for while it does.
         if step.wait.is_some() {
-            update!(deployment { log: Some(tail(log)) })
-                .await
-                .map_err(|e| e.to_string())?;
+            save_log(deployment, log).await?;
         }
         run_step(&containers, &step, log).await?;
-        update!(deployment { log: Some(tail(log)) })
-            .await
-            .map_err(|e| e.to_string())?;
+        save_log(deployment, log).await?;
     }
     if action == Action::Deploy {
         remove_replaced_images(&containers, service, &before, log).await;
-        update!(deployment { log: Some(tail(log)) })
-            .await
-            .map_err(|e| e.to_string())?;
+        save_log(deployment, log).await?;
     }
 
     Ok(())
