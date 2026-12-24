@@ -1080,9 +1080,9 @@ async fn the_only_way_in_stays_as_it_was_proven(app: Application) -> laravel::Re
     assert_eq!(SsoProvider::query().count().await?, 1);
     assert_eq!(SsoIdentity::query().count().await?, 1);
 
-    app.post("/accounts")
+    app.post("/settings/accounts")
         .with_cookies_from(&session)
-        .from("/settings")
+        .from("/settings/accounts")
         .form([
             ("name", "Friend"),
             ("email", "friend@example.test"),
@@ -1092,6 +1092,15 @@ async fn the_only_way_in_stays_as_it_was_proven(app: Application) -> laravel::Re
         .await
         .assert_redirect_back_with_errors(&["email"]);
     assert_eq!(User::query().count().await?, 1);
+
+    // Nor may the last account that can sign in go, however many others there are.
+    account("friend@example.test").await?;
+    let own = User::find_or_fail(identity.user_id).await?;
+    app.delete(format!("/settings/accounts/{}", own.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    assert_eq!(User::query().count().await?, 2);
 
     Ok(())
 }

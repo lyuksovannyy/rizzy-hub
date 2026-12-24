@@ -108,7 +108,7 @@ async fn a_tab_that_reloads_itself_at_its_deadline_locks(app: Application) -> la
     page.equals("unlockedUntil", laravel::now().timestamp().as_second() + 3600);
 
     app.travel(30.minutes());
-    page.reload_only(&["accounts"])
+    page.reload_only(&["passkeys"])
         .await
         .equals("unlockedUntil", laravel::now().timestamp().as_second() + 3600);
 

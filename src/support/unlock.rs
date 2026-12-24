@@ -144,11 +144,24 @@ pub fn expire(session: &Session, cookie: Option<&str>, hub: &Hub) -> bool {
     true
 }
 
-pub fn revoke(session: &Session) {
-    if let Some(nonce) = session.get::<String>(NONCE)
-        && let Some(live) = live().remove(&nonce)
-    {
+/// Closes what another session holds open once that session was deleted. Takes its stored payload,
+/// since a request can't open a session other than its own.
+pub fn end_stored(payload: &str) {
+    let payload: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
+    if let Some(nonce) = payload["unlock"]["nonce"].as_str() {
+        close(nonce);
+    }
+}
+
+fn close(nonce: &str) {
+    if let Some(live) = live().remove(nonce) {
         let _ = live.locked.send(true);
+    }
+}
+
+pub fn revoke(session: &Session) {
+    if let Some(nonce) = session.get::<String>(NONCE) {
+        close(&nonce);
     }
 
     session.forget(STARTED);
@@ -185,4 +198,26 @@ fn wall_secs() -> i64 {
 
 fn now_secs() -> i64 {
     laravel::now().timestamp().as_second()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_session_closes_only_what_it_held_open() {
+        let mut held = Vec::new();
+        for nonce in ["stored-one", "stored-two"] {
+            let (locked, watching) = watch::channel(false);
+            live().insert(nonce.to_owned(), Live { active_at: 0, locked });
+            held.push(watching);
+        }
+
+        end_stored(r#"{"_token":"t","unlock":{"nonce":"stored-one","started":1,"until":2}}"#);
+        end_stored("not a session");
+
+        assert!(*held[0].borrow());
+        assert!(!*held[1].borrow());
+        live().remove("stored-two");
+    }
 }

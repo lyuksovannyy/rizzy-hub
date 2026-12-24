@@ -7,6 +7,7 @@ use totp_rs::Secret;
 
 use crate::http::handlers::unlocks::totp_for;
 use crate::models::{Passkey, User};
+use crate::support::account_sessions;
 
 const PENDING_TOTP: &str = "totp.pending";
 
@@ -18,13 +19,7 @@ pub struct Preferences {
 }
 
 pub async fn show(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
-    let accounts: Vec<_> = User::query()
-        .order_by(User::id.asc())
-        .get()
-        .await?
-        .into_iter()
-        .map(|u| json!({ "id": u.id, "name": u.name, "email": u.email, "createdAt": u.created_at }))
-        .collect();
+    let sessions = account_sessions::open(&user, &session).await?;
     let passkeys = Passkey::query()
         .filter(Passkey::user_id.eq(user.id))
         .order_by(Passkey::id.asc())
@@ -50,7 +45,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, session: Session) ->
     Ok(inertia::render(
         "Settings",
         props! {
-            accounts,
+            uuid => user.uuid,
+            sessions,
             passkeys,
             hasTotp => user.has_totp(),
             pendingTotp => pending,

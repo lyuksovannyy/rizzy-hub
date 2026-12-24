@@ -2,14 +2,16 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::db::Json;
 use laravel::hash::PasswordHash;
 use laravel::model::{Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::{Bookmark, HomeWidget, Panel, Passkey};
 
-#[model]
+#[model(route_key = "uuid", hooks)]
 #[derive(Authenticatable)]
 pub struct User {
     pub id: u64,
+    pub uuid: Uuid,
     pub name: String,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
@@ -59,6 +61,8 @@ impl User {
         self.totp_secret.is_some()
     }
 }
+
+crate::models::public_id!(User);
 
 #[factory(User)]
 pub struct UserFactory;

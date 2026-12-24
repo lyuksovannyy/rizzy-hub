@@ -31,6 +31,20 @@ pub struct SsoIdentity {
 }
 
 impl SsoIdentity {
+    /// Whether one of these accounts can sign in through the provider password logins are off for.
+    pub async fn opens_for_any(accounts: &[u64]) -> laravel::Result<bool> {
+        let required = SsoProvider::query()
+            .filter(!SsoProvider::required_since.is_null())
+            .pluck(SsoProvider::id)
+            .await?;
+        let linked = Self::query()
+            .filter(Self::sso_provider_id.is_in(required))
+            .pluck(Self::user_id)
+            .await?;
+
+        Ok(linked.iter().any(|id| accounts.contains(id)))
+    }
+
     /// The link for exactly this subject. MariaDB compares text without regard to case or
     /// trailing spaces, but two subjects that differ in either are two people...
     pub async fn of_subject(provider: &SsoProvider, subject: &str) -> laravel::Result<Option<Self>> {

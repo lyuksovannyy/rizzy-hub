@@ -1,3 +1,4 @@
+pub mod account_sessions;
 pub mod agents;
 pub mod authentik;
 pub mod authentik_setup;
@@ -26,3 +27,4 @@ pub mod s3;
 pub mod startup;
 pub mod targets;
 pub mod unlock;
+pub mod user_agents;

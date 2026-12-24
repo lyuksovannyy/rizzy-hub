@@ -328,7 +328,9 @@ function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[];
             ? [{ label: 'Appearance', href: '/appearance' }]
             : active('/settings/sign-in')
               ? [{ label: 'Sign-in', href: '/settings/sign-in' }]
-              : [];
+              : active('/settings/accounts')
+                ? [{ label: 'Accounts', href: '/settings/accounts' }]
+                : [];
         return (
             <Breadcrumb
                 icon={<Icon name="settings" />}

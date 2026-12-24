@@ -1,3 +1,5 @@
+pub mod account_passwords;
+pub mod account_sessions;
 pub mod accounts;
 pub mod agent_harnesses;
 pub mod agent_instances;

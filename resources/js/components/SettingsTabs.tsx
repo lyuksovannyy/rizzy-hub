@@ -4,8 +4,9 @@ import { tabActiveClass, tabClass, tabListClass } from '@/components/ui/base/tab
 import { cn } from '@/lib/utils';
 
 const tabs = [
-    { href: '/settings', label: 'Account' },
+    { href: '/settings', label: 'Your account' },
     { href: '/settings/sign-in', label: 'Sign-in' },
+    { href: '/settings/accounts', label: 'Accounts' },
     { href: '/appearance', label: 'Appearance' },
 ];
 
