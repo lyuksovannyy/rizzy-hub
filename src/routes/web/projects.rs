@@ -3,7 +3,7 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    database_deployments, database_dumps, databases, operation_logs, projects, service_database_drafts,
+    database_deployments, database_dumps, databases, deployments, operation_logs, projects, service_database_drafts,
     service_databases, service_deployments, service_domains, service_git_sources, service_stops, services,
 };
 
@@ -18,6 +18,7 @@ pub fn routes(route: &mut Router) {
     route.put("/services/{service}", services::update);
     route.delete("/services/{service}", services::destroy);
     route.post("/services/{service}/deployments", service_deployments::store);
+    route.get("/deployments", deployments::index);
     route.get("/deployments/{deployment}/log", operation_logs::deployment);
     route.put("/services/{service}/git-source", service_git_sources::update);
     route.delete("/services/{service}/git-source", service_git_sources::destroy);

@@ -30,7 +30,12 @@ import type { SharedProps } from '@/types';
 
 const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] = [
     { href: '/', label: 'Home', icon: 'home' },
-    { href: '/projects', label: 'Projects', icon: 'projects', covers: ['/projects', '/services', '/databases'] },
+    {
+        href: '/projects',
+        label: 'Projects',
+        icon: 'projects',
+        covers: ['/projects', '/services', '/databases', '/deployments'],
+    },
     { href: '/containers', label: 'Containers', icon: 'containers' },
     { href: '/servers', label: 'Servers', icon: 'servers' },
     { href: '/hosts', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },

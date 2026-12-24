@@ -22,7 +22,16 @@ export default function ProjectsIndex({ projects }: { projects: ProjectRow[] }) 
                 icon="projects"
                 title="Projects"
                 description="Each project groups the services and databases of one app."
-                actions={projects.length > 0 && create}
+                actions={
+                    projects.length > 0 && (
+                        <>
+                            <Button variant="ghost" icon="clock" href="/deployments">
+                                Deployments
+                            </Button>
+                            {create}
+                        </>
+                    )
+                }
             />
             <ProjectList
                 projects={projects}

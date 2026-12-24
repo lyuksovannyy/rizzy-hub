@@ -1,10 +1,119 @@
 use laravel::config::Section;
+use laravel::db;
 use laravel::inertia;
 use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use laravel::time::tz::TimeZone;
+use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
-use crate::models::Service;
+use crate::http::handlers::operation_logs::{failure, reason};
+use crate::models::{Backup, BackupCopy, S3Destination, Service};
 use crate::support::backups;
+use crate::support::lists::{ListQuery, Paged, day_of};
+
+#[derive(db::FromRow)]
+struct Row {
+    id: u64,
+    uuid: Uuid,
+    trigger: String,
+    status: String,
+    volumes: Option<String>,
+    dumps: Option<String>,
+    size_bytes: i64,
+    failure: Option<String>,
+    created_at: Timestamp,
+    finished_at: Option<Timestamp>,
+}
+
+/// One page of the service's backups, without their logs, each with where its copies went.
+pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> laravel::Result<Paged<Value>> {
+    let destinations = S3Destination::by_priority().await?;
+    let page = asked
+        .list(
+            "service-backups",
+            Backup::query().filter(Backup::service_id.eq(service.id)),
+        )
+        .multi("status", |status| {
+            Some(match status {
+                "partial" => Backup::is_partial(),
+                "succeeded" => Backup::status.eq("succeeded") & !Backup::is_partial(),
+                _ => Backup::status.eq(status),
+            })
+        })
+        .multi("trigger", |trigger| Some(Backup::trigger.eq(trigger)))
+        .multi("destinations", |name| {
+            let named: Vec<u64> = destinations.iter().filter(|d| d.name == name).map(|d| d.id).collect();
+            let copies = BackupCopy::query()
+                .filter(BackupCopy::backup_id.eq(Backup::id))
+                .filter(BackupCopy::s3_destination_id.is_in(named))
+                .filter(BackupCopy::status.eq("succeeded"));
+            Some(db::exists(copies))
+        })
+        .date("created", Backup::created_at, tz)
+        .sortable("created", Backup::created_at)
+        .sortable("size", Backup::size_bytes)
+        .group_by_day("day", Backup::created_at, tz)
+        .initially("-created", None)
+        .rows::<Row>(
+            Backup::id,
+            (
+                Backup::id.expr(),
+                Backup::uuid.expr(),
+                Backup::trigger.expr(),
+                Backup::status.expr(),
+                Backup::volumes.expr(),
+                Backup::dumps.expr(),
+                Backup::size_bytes.expr(),
+                failure("backups").alias("failure"),
+                Backup::created_at.expr(),
+                Backup::finished_at.expr(),
+            ),
+        )
+        .await?;
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::backup_id.is_in(page.rows.iter().map(|row| row.id).collect::<Vec<_>>()))
+        .get()
+        .await?;
+
+    Ok(page.map(|row| {
+        let copies: Vec<_> = destinations
+            .iter()
+            .filter_map(|destination| {
+                let copy = copies
+                    .iter()
+                    .find(|copy| copy.backup_id == row.id && copy.s3_destination_id == destination.id)?;
+                Some(json!({
+                    "destination": destination.name,
+                    "status": copy.status,
+                    "detail": copy.detail,
+                }))
+            })
+            .collect();
+        let partial = row.status == "succeeded" && copies.iter().any(|copy| copy["status"] != "succeeded");
+        json!({
+            "uuid": row.uuid,
+            "trigger": row.trigger,
+            "status": if partial { "partial" } else { &row.status },
+            "reason": reason(row.failure.as_deref()),
+            "size_bytes": row.size_bytes,
+            "volumes": lines(row.volumes.as_deref()),
+            "dumps": lines(row.dumps.as_deref()),
+            "created_at": row.created_at,
+            "finished_at": row.finished_at,
+            "day": day_of(row.created_at, tz),
+            "copies": copies,
+        })
+    }))
+}
+
+fn lines(text: Option<&str>) -> Vec<&str> {
+    text.unwrap_or_default()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect()
+}
 
 /// Backs the service up now, whatever its schedule says.
 pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redirect> {

@@ -8,11 +8,12 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::http::handlers::service_git_sources::{self, GitSource};
+use crate::http::handlers::{deployments, dump_backups, service_backups};
 use crate::models::{
-    Backup, BackupCopy, Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, S3Destination, Server,
-    Service, ServiceDomain, parse_env,
+    Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
 use crate::support::deploys::{self, Action};
+use crate::support::lists::ListQuery;
 use crate::support::proxies;
 use crate::support::{authentik, authentik_setup, backups, databases, proxy_logs};
 
@@ -148,9 +149,11 @@ fn saved_message(adopted: &[String]) -> String {
     }
 }
 
-pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Page> {
-    deploys::recover().await?;
-    backups::recover().await?;
+pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> laravel::Result<Page> {
+    let activity = json!({
+        "deploying": deploys::busy(&service).await?,
+        "backing_up": backups::running(&service).await?,
+    });
     proxies::internal_host(&service).await?;
     service.refresh().await?;
     authentik::forget_first_admin(&mut service).await?;
@@ -159,15 +162,9 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
         Some(id) => Some(Server::find_or_fail(id).await?),
         None => None,
     };
-    let deployments = Deployment::query()
-        .filter(Deployment::service_id.eq(service.id))
-        .order_by(Deployment::id.desc())
-        .limit(50)
-        .get()
-        .await?;
-    let backups = backup_list(&service).await?;
-    let destinations = S3Destination::by_priority().await?.len();
-    let timezone = hub.timezone().iana_name().unwrap_or("UTC").to_owned();
+    let destinations = dump_backups::destination_names().await?;
+    let tz = hub.timezone();
+    let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
     let servers = Server::placeable().await?;
     let env = authentik::hide_secrets(service.env.as_deref().map(String::as_str).unwrap_or_default());
     let links = databases::links(&service).await?;
@@ -197,17 +194,14 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
         ),
     };
     let variables: Vec<&String> = links.variables.keys().collect();
-    let domains = domain_rows(&service).await?;
-    let sign_in = sign_in_props(&service).await?;
-    let proxies = proxy_choices().await?;
     let git = git_props(&service).await?;
-    let git_providers = GitProvider::query().order_by(GitProvider::name.asc()).get().await?;
     let target = server
         .as_ref()
         .map_or_else(|| "local".to_owned(), |server| server.uuid.to_string());
     let app_name = service.app_name.clone();
     let hub = Hub::clone(&hub);
-    let lookup = service.clone();
+    let [lookup, on_domains, signing_in, deployed, backed_up] = std::array::from_fn(|_| service.clone());
+    let (deployments_asked, days) = (asked.clone(), tz.clone());
 
     Ok(inertia::render(
         "Services/Show",
@@ -220,16 +214,21 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
             stack,
             detected,
             variables,
-            deployments,
-            backups,
+            activity,
+            latest_deployment => latest_deployment(deployed.id).await?,
+            deployments => inertia::lazy(async move || {
+                let rows = Deployment::query().filter(Deployment::service_id.eq(deployed.id));
+                deployments::page(&deployments_asked, "deployments", rows, None, &days).await
+            }),
+            backups => inertia::lazy(async move || service_backups::page(&asked, &backed_up, &tz).await),
             destinations,
             timezone,
             servers,
-            domains,
-            sign_in,
-            proxies,
+            domains => inertia::lazy(async move || domain_rows(&on_domains).await),
+            sign_in => inertia::lazy(async move || sign_in_props(&signing_in).await),
+            proxies => inertia::lazy(proxy_choices),
             git,
-            git_providers,
+            git_providers => inertia::lazy(async || GitProvider::query().order_by(GitProvider::name.asc()).get().await),
             containers => inertia::lazy(async move || {
                 let listed = match deploys::containers(&lookup, &hub).await {
                     Ok(containers) => containers.stack_containers(&app_name).await.map_err(|e| e.to_string()),
@@ -265,51 +264,28 @@ async fn git_props(service: &Service) -> laravel::Result<serde_json::Value> {
     }))
 }
 
-/// The newest backups, each with where its copies went.
-async fn backup_list(service: &Service) -> laravel::Result<Vec<serde_json::Value>> {
-    let backups = Backup::query()
-        .filter(Backup::service_id.eq(service.id))
-        .order_by(Backup::id.desc())
-        .limit(100)
-        .get()
-        .await?;
-    let destinations = S3Destination::by_priority().await?;
-    let copies = BackupCopy::query()
-        .filter(BackupCopy::backup_id.is_in(backups.iter().map(|b| b.id).collect::<Vec<_>>()))
-        .get()
+/// The last operation with the end of its log, where a failure usually explains itself.
+async fn latest_deployment(service_id: u64) -> laravel::Result<Option<serde_json::Value>> {
+    const LINES: usize = 20;
+    let latest = Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
+        .order_by(Deployment::id.desc())
+        .first()
         .await?;
 
-    Ok(backups
-        .into_iter()
-        .map(|backup| {
-            let copies: Vec<_> = destinations
-                .iter()
-                .filter_map(|destination| {
-                    let copy = copies
-                        .iter()
-                        .find(|c| c.backup_id == backup.id && c.s3_destination_id == destination.id)?;
-                    Some(json!({
-                        "destination": destination.name,
-                        "status": copy.status,
-                        "detail": copy.detail,
-                    }))
-                })
-                .collect();
-            let volumes = backup.volume_names();
-            let dumps = backup.dump_names();
-            json!({
-                "uuid": backup.uuid,
-                "trigger": backup.trigger,
-                "status": backup.status,
-                "size": backups::human_size(backup.size_bytes.max(0) as u64),
-                "volumes": volumes,
-                "dumps": dumps,
-                "log": backup.log,
-                "created_at": backup.created_at,
-                "copies": copies,
-            })
+    Ok(latest.map(|deployment| {
+        let log = deployment.log.as_deref().unwrap_or_default().trim_end();
+        let lines: Vec<&str> = log.lines().collect();
+        json!({
+            "uuid": deployment.uuid,
+            "action": deployment.action,
+            "status": deployment.status,
+            "trigger": deployment.trigger,
+            "created_at": deployment.created_at,
+            "finished_at": deployment.finished_at,
+            "log": lines[lines.len().saturating_sub(LINES)..].join("\n"),
         })
-        .collect())
+    }))
 }
 
 /// Compose services running a database image the hub knows how to dump, offered for adoption.

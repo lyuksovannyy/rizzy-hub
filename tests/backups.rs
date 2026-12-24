@@ -350,9 +350,9 @@ async fn the_service_page_lists_backups_and_the_server_page_offers_a_restore(app
         .assert_ok()
         .assert_inertia()
         .component("Services/Show")
-        .has_count("backups", 1)
-        .equals("destinations", 1)
-        .equals("backups.0.copies.0.destination", "local");
+        .has_count("backups.rows", 1)
+        .equals("destinations", json!(["local"]))
+        .equals("backups.rows.0.copies.0.destination", "local");
 
     app.get(format!("/servers/{}", server.uuid))
         .with_cookies_from(&session)
@@ -466,6 +466,61 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
     ) {
         let _ = containers.step(&step).await;
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_missing_a_copy_is_partial(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service(COMPOSE, "running").await?;
+    let near = destination("near", "http://10.213.7.2:3900", 0).await?;
+    destination("far", "https://s3.example.com", 1).await?;
+    let whole = finished_backup(&service, "succeeded").await?;
+    let partial = finished_backup(&service, "succeeded").await?;
+    let failed = finished_backup(&service, "failed").await?;
+    let copies = BackupCopy::query().filter(BackupCopy::backup_id.eq(whole.id));
+    update!(copies { status: "succeeded" }).await?;
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::backup_id.eq(partial.id))
+        .filter(BackupCopy::s3_destination_id.eq(near.id));
+    update!(copies { status: "succeeded" }).await?;
+    let copies = BackupCopy::query().filter(BackupCopy::status.eq("queued"));
+    update!(copies { status: "failed" }).await?;
+
+    for (filter, expected) in [
+        ("status=partial", vec![&partial]),
+        ("status=succeeded", vec![&whole]),
+        ("status=succeeded,failed", vec![&failed, &whole]),
+        ("destinations=near", vec![&partial, &whole]),
+        ("destinations=far", vec![&whole]),
+        ("destinations=gone", vec![]),
+        ("trigger=manual", vec![]),
+    ] {
+        let expected: Vec<String> = expected.iter().map(|backup| backup.uuid.to_string()).collect();
+        app.get(format!("/services/{}?service-backups.f.{filter}", service.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .satisfies("backups.rows", |rows: Vec<serde_json::Value>| {
+                let uuids: Vec<_> = rows.iter().map(|row| row["uuid"].as_str().unwrap()).collect();
+                assert_eq!(uuids, expected, "{filter}");
+                true
+            });
+    }
+
+    app.get(format!("/services/{}", service.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("backups.rows.1.status", "partial")
+        .missing("backups.rows.1.log");
+    app.get(format!("/backups/{}/log", partial.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "succeeded");
 
     Ok(())
 }

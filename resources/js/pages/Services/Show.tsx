@@ -1,5 +1,5 @@
-import { Form, router, usePoll } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { Form, router } from '@inertiajs/react';
+import { useRef, useState } from 'react';
 
 import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
@@ -11,19 +11,19 @@ import type { DomainRow, ProxyChoice, SignIn } from '@/components/services/Domai
 import OverviewTab from '@/components/services/OverviewTab';
 import { AddDatabaseMenu } from '@/components/services/shared';
 import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared';
-import StatusDot, { statusLabel } from '@/components/StatusDot';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import Menu, { MenuItem } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
-import { usePagination } from '@/components/ui/Pagination';
 import Reason from '@/components/ui/Reason';
+import Status from '@/components/ui/Status';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import { postJson } from '@/lib/http';
-import { reloadUnattended } from '@/lib/unlock';
-import type { Backup, Container, Deployment, GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
+import { useFollow } from '@/lib/useFollow';
+import type { Container, GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
+import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/history';
 
 export default function ServiceShow({
     service,
@@ -34,6 +34,8 @@ export default function ServiceShow({
     stack,
     detected,
     variables,
+    activity,
+    latest_deployment,
     deployments,
     backups,
     destinations,
@@ -54,9 +56,11 @@ export default function ServiceShow({
     stack: StackInfo;
     detected: DetectedDatabase[];
     variables: string[];
-    deployments: Deployment[];
-    backups: Backup[];
-    destinations: number;
+    activity: { deploying: boolean; backing_up: boolean };
+    latest_deployment: LatestDeployment | null;
+    deployments: Paged<DeploymentRow>;
+    backups: Paged<BackupRow>;
+    destinations: string[];
     timezone: string;
     servers: Server[];
     domains: DomainRow[];
@@ -66,24 +70,12 @@ export default function ServiceShow({
     git_providers: GitProvider[];
     containers: { list: Container[]; error: string | null };
 }) {
-    const isActive = (status: string) => ['waiting', 'queued', 'running'].includes(status);
-    const deploying = deployments.some((d) => isActive(d.status));
-    const backingUp = backups.some((b) => isActive(b.status));
-    const active = deploying || backingUp;
-    const busyReason = deploying
+    const busyReason = activity.deploying
         ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
-        : backingUp
+        : activity.backing_up
           ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
           : null;
-    const { start, stop } = usePoll(1500, { only: ['service', 'deployments', 'backups'] }, { autoStart: false });
-    const wasActive = useRef(active);
-
-    useEffect(() => {
-        if (active) start();
-        else stop();
-        if (wasActive.current && !active) reloadUnattended();
-        wasActive.current = active;
-    }, [active, start, stop]);
+    useFollow(busyReason !== null, ['service', 'activity', 'latest_deployment', 'deployments', 'backups']);
 
     const post = (path: string) => router.post(path, {}, { preserveScroll: true });
     const [tab, setTab] = useTab(tabKeys, 'overview');
@@ -92,7 +84,6 @@ export default function ServiceShow({
     const [drafting, setDrafting] = useState<string | null>(null);
     const [draftError, setDraftError] = useState<string | null>(null);
     const [wireInto, setWireInto] = useState(stack.apps[0] ?? '');
-    const deploymentPage = usePagination(deployments, 'deployments');
     const composeForm = useRef<HTMLDivElement>(null);
 
     const addDatabase = async (engine: string) => {
@@ -137,12 +128,12 @@ export default function ServiceShow({
             crumbs={[{ label: project.name, href: `/projects/${project.uuid}` }, { label: service.name }]}
         >
             <PageHeader
-                status={<StatusDot status={service.status} />}
+                icon="projects"
                 title={service.name}
                 description={
                     <>
-                        <span className="font-mono text-xs">{service.app_name}</span> · {statusLabel(service.status)} on{' '}
-                        {server?.name ?? 'this machine'}
+                        <Status value={service.status} /> on {server?.name ?? 'this machine'} ·{' '}
+                        <span className="font-mono text-xs">{service.app_name}</span>
                     </>
                 }
                 actions={
@@ -194,7 +185,7 @@ export default function ServiceShow({
                         <OverviewTab
                             target={target}
                             containers={containers}
-                            deployments={deployments}
+                            latest={latest_deployment}
                             stack={stack}
                             onAllDeployments={() => setTab('deployments')}
                         />
@@ -253,7 +244,7 @@ export default function ServiceShow({
 
                 {tab === 'deployments' && (
                     <TabPanel tab="deployments">
-                        <DeploymentsTab page={deploymentPage} />
+                        <DeploymentsTab deployments={deployments} />
                     </TabPanel>
                 )}
             </Tabs>

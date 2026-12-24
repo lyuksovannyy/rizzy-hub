@@ -26,6 +26,7 @@ pub mod database_deployments;
 pub mod database_dumps;
 pub mod database_restores;
 pub mod databases;
+pub mod deployments;
 pub mod dns_providers;
 pub mod dns_records;
 pub mod domains;
