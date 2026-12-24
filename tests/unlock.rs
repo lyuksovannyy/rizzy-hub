@@ -95,6 +95,34 @@ async fn using_the_hub_keeps_it_unlocked_but_a_page_polling_does_not(app: Applic
 }
 
 #[laravel::test]
+async fn a_tab_that_reloads_itself_at_its_deadline_locks(app: Application) -> laravel::Result<()> {
+    let login = logged_in(&app).await?;
+    let unlock = app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await;
+    app.travel(10.minutes());
+
+    let page = app.get("/settings").with_cookies_from(&unlock).await.assert_inertia();
+    page.equals("unlockedUntil", laravel::now().timestamp().as_second() + 3600);
+
+    app.travel(30.minutes());
+    page.reload_only(&["accounts"])
+        .await
+        .equals("unlockedUntil", laravel::now().timestamp().as_second() + 3600);
+
+    app.travel(3602.seconds());
+    app.get("/settings")
+        .with_cookies_from(&unlock)
+        .header("X-Hub-Poll", "1")
+        .await
+        .assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_session_alone_is_not_enough_without_the_unlock_cookie(app: Application) -> laravel::Result<()> {
     let login = logged_in(&app).await?;
     let unlock = app

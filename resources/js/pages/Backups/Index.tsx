@@ -5,6 +5,7 @@ import DumpBackupList from '@/components/DumpBackupList';
 import AppLayout from '@/layouts/AppLayout';
 import type { DumpBackup } from '@/types';
 import { confirm } from '@/lib/confirm';
+import { reloadUnattended } from '@/lib/unlock';
 import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
 import PageHeader from '@/components/ui/PageHeader';
@@ -43,7 +44,7 @@ export default function BackupsIndex({
     useEffect(() => {
         if (active) start();
         else stop();
-        if (wasActive.current && !active) router.reload();
+        if (wasActive.current && !active) reloadUnattended();
         wasActive.current = active;
     }, [active, start, stop]);
 

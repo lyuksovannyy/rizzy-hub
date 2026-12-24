@@ -24,13 +24,22 @@ impl inertia::Middleware for HandleInertiaRequests {
             _ => None,
         };
 
+        // Read once the page renders: the unlock gate, which runs after this, pushes the deadline.
+        // Partial reloads push it too, so they always bring the new one.
+        let deadline = {
+            let (session, hub) = (session.cloned(), hub.clone());
+            inertia::always(inertia::lazy(async move || {
+                session.and_then(|session| unlock::active_until(&session, cookie.as_deref(), &hub))
+            }))
+        };
+
         Ok(props! {
             name => config.app.name.clone(),
             appearance => Appearance::shared(appearance.as_ref()),
             unlockMethods => unlock_methods,
             unlockPrompt => session.and_then(|session| session.get::<String>(unlock::PROMPT)),
             auth => user.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
-            unlockedUntil => unlocked_until,
+            unlockedUntil => deadline,
             // The server's clock, so the page can tell when `unlockedUntil` passes.
             now => laravel::now().timestamp().as_second(),
             apps => catalog::tabs().map(|app| json!({ "key": app.key, "name": app.name })).collect::<Vec<_>>(),

@@ -22,6 +22,7 @@ import Reason from '@/components/ui/Reason';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import { postJson } from '@/lib/http';
+import { reloadUnattended } from '@/lib/unlock';
 import type { Backup, Container, Deployment, GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
 
 export default function ServiceShow({
@@ -80,7 +81,7 @@ export default function ServiceShow({
     useEffect(() => {
         if (active) start();
         else stop();
-        if (wasActive.current && !active) router.reload();
+        if (wasActive.current && !active) reloadUnattended();
         wasActive.current = active;
     }, [active, start, stop]);
 

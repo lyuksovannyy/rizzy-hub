@@ -14,6 +14,7 @@ import Skeleton from '@/components/ui/Skeleton';
 import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
+import { reloadUnattended } from '@/lib/unlock';
 
 interface Install {
     uuid: string;
@@ -84,7 +85,7 @@ export default function SsoShow({
         if (running) start();
         else stop();
         // Whatever it ended as, the next step and the apps' buttons depend on it.
-        if (wasRunning.current && !running) router.reload();
+        if (wasRunning.current && !running) reloadUnattended();
         wasRunning.current = running;
     }, [running, start, stop]);
 

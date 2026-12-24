@@ -13,6 +13,7 @@ import { confirm } from '@/lib/confirm';
 import ConfirmForm from '@/components/ConfirmForm';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import { formatTime } from '@/lib/time';
+import { reloadUnattended } from '@/lib/unlock';
 
 const dumpTool: Record<string, string> = {
     postgres: 'pg_dumpall',
@@ -70,7 +71,7 @@ export default function DatabaseShow({
     useEffect(() => {
         if (active) start();
         else stop();
-        if (wasBusy.current && !active) router.reload();
+        if (wasBusy.current && !active) reloadUnattended();
         wasBusy.current = active;
     }, [active, start, stop]);
 

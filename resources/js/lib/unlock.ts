@@ -15,16 +15,23 @@ export interface UnlockRequest {
 
 /**
  * Tells the server which requests a page sends by itself, so a polling tab left open still
- * locks after the idle hour. `usePoll` and `router.poll` are marked here for every page; a
- * hand-written `fetch` on a timer must send the header itself.
+ * locks after the idle hour. `usePoll` and `router.poll` are marked here for every page, and
+ * so are deferred props: the visit they follow already counted, if someone made it. A reload
+ * nobody asked for goes through `reloadUnattended`, and a hand-written `fetch` on a timer must
+ * send the header itself.
  */
 export const POLL_HEADER = 'X-Hub-Poll';
 
 router.on('before', ({ detail: { visit } }) => {
-    if ('poll' in visit && visit.poll) {
+    if (('poll' in visit && visit.poll) || ('deferredProps' in visit && visit.deferredProps)) {
         visit.headers[POLL_HEADER] = '1';
     }
 });
+
+/** Reloads the page's props without counting as someone using the hub, such as when a deploy ends. */
+export function reloadUnattended() {
+    router.reload({ headers: { [POLL_HEADER]: '1' } });
+}
 
 let current: UnlockRequest | null = null;
 const listeners = new Set<() => void>();
@@ -97,8 +104,8 @@ let reloadedFor: number | null = null;
 
 /**
  * Reloads the page's props once its unlock has run out, so data shown only while unlocked
- * goes away and the unlock dialog gets its methods. It waits a moment past the deadline: an
- * early request to an unlocked page would push the deadline instead.
+ * goes away and the unlock dialog gets its methods. When another tab kept the unlock going, the
+ * answer brings the new deadline instead.
  */
 export function useReloadWhenLocked() {
     const { unlockedUntil } = usePage<SharedProps>().props;
@@ -110,7 +117,7 @@ export function useReloadWhenLocked() {
         }
         const timer = window.setTimeout(() => {
             reloadedFor = unlockedUntil;
-            router.reload();
+            reloadUnattended();
         }, 2000);
         return () => window.clearTimeout(timer);
     }, [unlocked, unlockedUntil]);
