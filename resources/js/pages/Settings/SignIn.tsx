@@ -8,8 +8,8 @@ import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
 import Dialog from '@/components/ui/Dialog';
+import EmptyState from '@/components/ui/EmptyState';
 import PageHeader from '@/components/ui/PageHeader';
-import Pagination, { usePagination } from '@/components/ui/Pagination';
 import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
@@ -40,53 +40,60 @@ interface ProviderRow {
 }
 
 export default function SignIn({ providers, redirect_uri }: { providers: ProviderRow[]; redirect_uri: string }) {
+    const [adding, setAdding] = useState(false);
     const [editing, setEditing] = useState<SsoProvider | null>(null);
-    const page = usePagination(providers, 'sso-providers');
+    const add = (
+        <Button type="button" onClick={() => setAdding(true)}>
+            Add provider
+        </Button>
+    );
 
     return (
         <AppLayout title="Sign-in">
-            <PageHeader icon="settings" title="Settings" />
+            <PageHeader icon="settings" title="Settings" actions={providers.length > 0 && add} />
             <SettingsTabs />
-            <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
-                <div className="space-y-3">
-                    <p className="text-sm text-fg-muted">
-                        Sign in to the hub with an OpenID Connect provider. It opens the startpage only: full access
-                        still asks for your password, a code or a passkey. A login works only after its account is
-                        linked here.
+            {providers.length === 0 ? (
+                <EmptyState icon="sso" title="Only passwords open the hub">
+                    <p>
+                        Add an OpenID Connect provider, such as Authentik, and link your account to sign in with it.
+                        Full access still asks for your password, a code or a passkey.
                     </p>
-                    {providers.length === 0 && (
-                        <p className="text-sm text-fg-subtle">No provider yet. Password login is the only way in.</p>
-                    )}
-                    {page.items.map((row) => (
+                    <div className="mt-4">{add}</div>
+                </EmptyState>
+            ) : (
+                <>
+                    <p className="max-w-prose text-sm text-fg-muted">
+                        A provider opens the startpage only: full access still asks for your password, a code or a
+                        passkey. A login works once its account is linked here.
+                    </p>
+                    {providers.map((row) => (
                         <ProviderCard key={row.provider.uuid} {...row} onEdit={() => setEditing(row.provider)} />
                     ))}
-                    <Pagination state={page} label="Sign-in providers" />
-                </div>
+                </>
+            )}
 
-                <section className="card space-y-3 self-start">
-                    <h2 className="font-medium">Add a provider</h2>
-                    <div className="space-y-1">
-                        <p className="text-sm text-fg-muted">
-                            Register the hub there as a confidential client with this exact redirect URI:
-                        </p>
-                        <CopyBlock text={redirect_uri} />
-                    </div>
-                    <ProviderForm action="/settings/sso-providers" method="post" submit="Add provider" />
-                </section>
-            </div>
-
+            <Dialog open={adding} onClose={() => setAdding(false)} title="Add provider">
+                <ProviderForm
+                    action="/settings/sso-providers"
+                    method="post"
+                    submit="Add provider"
+                    redirectUri={redirect_uri}
+                    onClose={() => setAdding(false)}
+                />
+            </Dialog>
             <Dialog
                 open={editing !== null}
                 onClose={() => setEditing(null)}
-                title={editing ? `Edit ${editing.name}` : 'Edit'}
+                title={editing ? `Edit ${editing.name}` : 'Edit provider'}
             >
                 {editing && (
                     <ProviderForm
                         action={`/settings/sso-providers/${editing.uuid}`}
                         method="put"
-                        submit="Save"
+                        submit="Save provider"
+                        redirectUri={redirect_uri}
                         provider={editing}
-                        onSuccess={() => setEditing(null)}
+                        onClose={() => setEditing(null)}
                     />
                 )}
             </Dialog>
@@ -123,14 +130,14 @@ function ProviderCard({ provider, accounts, identity, onEdit }: ProviderRow & { 
     return (
         <section className="card space-y-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <h2 className="font-medium">{provider.name}</h2>
+                <h2 className="text-base font-medium">{provider.name}</h2>
                 <Badge tone={provider.enabled ? 'success' : 'neutral'}>{provider.enabled ? 'On' : 'Off'}</Badge>
-                <span className="min-w-0 text-xs break-all text-fg-subtle">{provider.issuer}</span>
+                <span className="min-w-0 font-mono text-xs break-all text-fg-muted">{provider.issuer}</span>
                 <div className="ml-auto flex gap-3">
-                    <button className="tap text-xs text-fg-subtle hover:text-fg" onClick={onEdit}>
+                    <button className="tap text-xs text-fg-muted hover:text-fg" onClick={onEdit}>
                         Edit
                     </button>
-                    <button className="tap text-xs text-fg-subtle hover:text-danger" onClick={() => void remove()}>
+                    <button className="tap text-xs text-fg-muted hover:text-danger" onClick={() => void remove()}>
                         Remove
                     </button>
                 </div>
@@ -140,7 +147,7 @@ function ProviderCard({ provider, accounts, identity, onEdit }: ProviderRow & { 
                     <>
                         <span>
                             Linked to you{identity.email && <> as {identity.email}</>}
-                            <span className="ml-2 text-xs text-fg-subtle">
+                            <span className="ml-2 text-xs text-fg-muted">
                                 {identity.last_used_at ? (
                                     <>
                                         used <Time value={identity.last_used_at} />
@@ -177,26 +184,34 @@ function ProviderForm({
     action,
     method,
     submit,
+    redirectUri,
     provider,
-    onSuccess,
+    onClose,
 }: {
     action: string;
     method: 'post' | 'put';
     submit: string;
+    redirectUri: string;
     provider?: SsoProvider;
-    onSuccess?: () => void;
+    onClose: () => void;
 }) {
     return (
         <Form
             action={action}
             method={method}
-            resetOnSuccess
-            onSuccess={onSuccess}
+            onSuccess={onClose}
             options={{ preserveScroll: true }}
             className="space-y-3"
         >
             {({ errors, processing }) => (
                 <>
+                    <div>
+                        <p className="label">Redirect URI</p>
+                        <CopyBlock text={redirectUri} />
+                        <p className="mt-1 text-xs text-fg-muted">
+                            Register the hub at the provider as a confidential client with exactly this address.
+                        </p>
+                    </div>
                     <Field
                         label="Name"
                         name="name"
@@ -229,7 +244,7 @@ function ProviderForm({
                         error={errors.client_secret}
                     />
                     <Field
-                        label="Scopes"
+                        label="Scopes (optional)"
                         name="scopes"
                         defaultValue={provider?.scopes ?? 'openid email'}
                         error={errors.scopes}
@@ -248,9 +263,12 @@ function ProviderForm({
                             Offer it on the login page
                         </label>
                     )}
-                    <Button className="w-full" disabled={processing}>
-                        {processing ? 'Checking…' : submit}
-                    </Button>
+                    <div className="flex justify-end gap-2">
+                        <Button type="button" variant="ghost" onClick={onClose}>
+                            Cancel
+                        </Button>
+                        <Button disabled={processing}>{processing ? 'Checking…' : submit}</Button>
+                    </div>
                 </>
             )}
         </Form>
