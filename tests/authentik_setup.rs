@@ -877,3 +877,28 @@ async fn an_install_the_hub_stopped_in_the_middle_of_is_incomplete(app: Applicat
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_admin_password_typed_for_an_earlier_hub_is_forgotten(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let mut lab = lab().await?;
+    let authentik = &mut lab.authentik;
+    let old = "PORT=9000\nFIRST_ADMIN_USERNAME=egor\nFIRST_ADMIN_PASSWORD=typed long ago\nROOT_URL=https://auth.example.com/\n";
+    let kept = "PORT=9000\nROOT_URL=https://auth.example.com/\n";
+
+    for path in ["/sso".to_owned(), format!("/services/{}", authentik.uuid)] {
+        update!(authentik { env: Some(old) }).await?;
+
+        app.get(&path)
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_dont_see("typed long ago");
+
+        authentik.refresh().await?;
+        assert_eq!(authentik.env.as_deref().map(String::as_str), Some(kept), "{path}");
+    }
+
+    Ok(())
+}

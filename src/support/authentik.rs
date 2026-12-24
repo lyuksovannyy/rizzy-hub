@@ -347,6 +347,19 @@ async fn panel_providers(authentik: &Service) -> laravel::Result<Vec<String>> {
         .collect())
 }
 
+/// Drops what an earlier hub kept in Authentik's environment to make its admin with. The
+/// password in there was typed by a person, and nothing reads it any more.
+pub async fn forget_first_admin(service: &mut Service) -> laravel::Result<()> {
+    let env = service.env.as_deref().map(String::as_str).unwrap_or_default();
+    let is_leftover = |line: &str| line.trim_start().starts_with("FIRST_ADMIN_");
+    if !env.lines().any(is_leftover) || !is_authentik(service) {
+        return Ok(());
+    }
+    let kept: String = env.split_inclusive('\n').filter(|line| !is_leftover(line)).collect();
+
+    update!(service { env: Some(kept) }).await
+}
+
 /// The variable holding what an app proves itself to Authentik with. Nobody has to read it.
 const CLIENT_SECRET: &str = "SSO_CLIENT_SECRET";
 

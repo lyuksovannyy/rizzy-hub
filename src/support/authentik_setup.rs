@@ -305,6 +305,7 @@ async fn fail(setup: &mut AuthentikSetup, reason: &str) -> laravel::Result<Strin
 /// The setup as it stands. One whose deploy failed, or whose hub process stopped halfway, is
 /// incomplete from here on.
 pub async fn settle(authentik: &Service) -> laravel::Result<AuthentikSetup> {
+    authentik::forget_first_admin(&mut authentik.clone()).await?;
     let mut setup = AuthentikSetup::of(authentik).await?;
 
     match setup.state {

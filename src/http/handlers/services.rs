@@ -153,6 +153,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
     backups::recover().await?;
     proxies::internal_host(&service).await?;
     service.refresh().await?;
+    authentik::forget_first_admin(&mut service).await?;
     let project = Project::find_or_fail(service.project_id).await?;
     let server = match service.server_id {
         Some(id) => Some(Server::find_or_fail(id).await?),
