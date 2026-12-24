@@ -40,6 +40,8 @@ struct FakeAuthentik {
     admins: Mutex<Vec<(String, String)>>,
     scripts: Mutex<Vec<String>>,
     completed: Mutex<Completion>,
+    /// Waits here twice, for a test to change things in between.
+    pauses_at: Mutex<Option<(&'static str, Arc<tokio::sync::Barrier>)>>,
     outpost: Mutex<Result<Option<SocketAddrV4>, String>>,
 }
 
@@ -58,6 +60,7 @@ impl Default for FakeAuthentik {
             admins: Mutex::default(),
             scripts: Mutex::default(),
             completed: Mutex::default(),
+            pauses_at: Mutex::default(),
             outpost: Mutex::new(Ok(Some(OUTPOST))),
         }
     }
@@ -66,6 +69,16 @@ impl Default for FakeAuthentik {
 impl FakeAuthentik {
     fn admins(&self) -> Vec<(String, String)> {
         self.admins.lock().unwrap().clone()
+    }
+
+    fn pause(&self, at: &str) -> impl Future<Output = ()> + Send + 'static {
+        let pause = self.pauses_at.lock().unwrap().clone().filter(|(here, _)| *here == at);
+        async move {
+            if let Some((_, pause)) = pause {
+                pause.wait().await;
+                pause.wait().await;
+            }
+        }
     }
 
     fn scripts(&self) -> Vec<String> {
@@ -108,7 +121,11 @@ impl AuthentikShell for FakeAuthentik {
             .lock()
             .unwrap()
             .push((admin.username.clone(), admin.password.clone()));
-        answer(Ok(()))
+        let pause = self.pause("create");
+        Box::pin(async move {
+            pause.await;
+            Ok(())
+        })
     }
 
     fn verify_admin<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a PendingAdmin, _: &'a str) -> Answer<'a, String> {
@@ -123,7 +140,11 @@ impl AuthentikShell for FakeAuthentik {
             return answer(Err(error));
         }
         self.akadmin_replaced_by.lock().unwrap().push(admin_uuid.to_owned());
-        answer(Ok(()))
+        let pause = self.pause("retire");
+        Box::pin(async move {
+            pause.await;
+            Ok(())
+        })
     }
 
     fn identify<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, Identity> {
@@ -1108,6 +1129,60 @@ async fn a_completed_setup_is_taken_over_again_without_touching_authentik(app: A
     let setup = settled(&lab.authentik).await?;
     assert_eq!(setup.state, SetupState::Incomplete);
     assert!(authentik_itself.admins().is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_attempt_that_was_overtaken_leaves_its_successor_alone(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let lab = lab().await?;
+
+    // The successor takes over while the first attempt makes the admin, or right before its end.
+    for (at, overtaken_by) in [
+        ("create", SetupState::CreatingAdmin),
+        ("create", SetupState::Ready),
+        ("retire", SetupState::Verifying),
+        ("retire", SetupState::Ready),
+    ] {
+        let mut setup = AuthentikSetup::of(&lab.authentik).await?;
+        update!(setup {
+            attempt: uuid7(),
+            state: SetupState::Installing,
+            pending_admin: Some(admin("first")),
+            admin_uuid: None,
+            runner: None,
+        })
+        .await?;
+        let successor = uuid7();
+        *authentik_itself.pauses_at.lock().unwrap() = Some((at, Arc::new(tokio::sync::Barrier::new(2))));
+        let pause = authentik_itself.pauses_at.lock().unwrap().clone().expect("a pause").1;
+        let first = {
+            let (hub, authentik) = (hub(&app), lab.authentik.clone());
+            laravel::task::spawn(async move { authentik_setup::deployed(&hub, &authentik).await })
+        };
+
+        pause.wait().await;
+        update!(setup {
+            attempt: successor,
+            state: overtaken_by,
+            pending_admin: Some(admin("second")),
+            admin_uuid: Some("second-admin"),
+            runner: Some("web-other/1"),
+        })
+        .await?;
+        pause.wait().await;
+        let report = first.await??.expect("a report");
+
+        assert!(report.contains("given up"), "{report}");
+        setup.refresh().await?;
+        assert_eq!(setup.attempt, successor);
+        assert_eq!(setup.state, overtaken_by, "overtaken at {at}");
+        assert_eq!(setup.admin_uuid.as_deref(), Some("second-admin"));
+        assert_eq!(setup.runner.as_deref(), Some("web-other/1"));
+        let pending = setup.pending_admin.as_deref().map(|admin| admin.username.clone());
+        assert_eq!(pending.as_deref(), Some("second"), "its password is still needed");
+    }
 
     Ok(())
 }

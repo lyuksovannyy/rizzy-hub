@@ -112,10 +112,10 @@ async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> R
         setup.refresh().await.map_err(|e| e.to_string())?;
     }
 
-    match (setup.state, failure) {
-        (SetupState::Ready, _) => Ok(()),
-        (_, Some(reason)) => Err(format!("It is no longer as the hub set it up: {reason}")),
-        (_, None) => Err("Its setup changed meanwhile.".into()),
+    match failure {
+        Some(reason) => Err(format!("It is no longer as the hub set it up: {reason}")),
+        None if setup.state == SetupState::Ready && setup.admin_uuid.as_ref() == Some(&admin_uuid) => Ok(()),
+        None => Err("Its setup changed meanwhile.".into()),
     }
 }
 
@@ -205,9 +205,13 @@ async fn prove(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> lar
     let work = make_admin(hub, authentik, &mut setup, &admin);
     match operations::alive(Some(runner), BEAT, beat, work).await? {
         Ok(done) => Ok(Ok(done)),
+        // The setup is another attempt's now, and how that one ends is not for this one to say.
+        Err(error) if error == GIVEN_UP => Ok(Err(error)),
         Err(error) => fail(&mut setup, &error).await.map(Err),
     }
 }
+
+const GIVEN_UP: &str = "This attempt was given up meanwhile.";
 
 async fn make_admin(
     hub: &Hub,
@@ -215,8 +219,6 @@ async fn make_admin(
     setup: &mut AuthentikSetup,
     admin: &PendingAdmin,
 ) -> laravel::Result<Result<String, String>> {
-    const GIVEN_UP: &str = "This attempt was given up meanwhile.";
-
     let shell = match shell().await {
         Ok(shell) => shell,
         Err(error) => return Ok(Err(error)),
@@ -338,6 +340,8 @@ fn current(setup: &AuthentikSetup) -> laravel::db::Builder<AuthentikSetup> {
         .filter(AuthentikSetup::state.eq(setup.state))
 }
 
+/// Moves this attempt on. `setup` stays what this attempt last wrote when it lost the setup to
+/// another one, so nothing it does later can match that one's row.
 async fn advance(setup: &mut AuthentikSetup, to: SetupState) -> laravel::Result<bool> {
     if setup.state == to {
         return Ok(true);
@@ -349,7 +353,9 @@ async fn advance(setup: &mut AuthentikSetup, to: SetupState) -> laravel::Result<
         heartbeat_at: laravel::now(),
     })
     .await?;
-    setup.refresh().await?;
+    if moved == 1 {
+        setup.state = to;
+    }
 
     Ok(moved == 1)
 }
