@@ -14,7 +14,7 @@
 
 use std::net::SocketAddrV4;
 
-use hub_ops::Containers;
+use hub_ops::{Action, Containers};
 use laravel::model::update;
 use laravel::str::random;
 use serde_json::json;
@@ -567,7 +567,8 @@ async fn import(hub: &Hub, authentik: &ReadyAuthentik, script: &str) -> Result<(
 /// admins become Forgejo admins.
 async fn forgejo_source(hub: &Hub, forgejo: &Service, credentials: Option<(&str, &str, &str)>) -> Result<(), String> {
     let containers = deploys::containers(forgejo, hub).await.map_err(|e| e.to_string())?;
-    let container = forgejo.stack().map_err(|e| e.to_string())?.container_name("forgejo");
+    let stack = forgejo.stack().map_err(|e| e.to_string())?;
+    let container = stack.container_name("forgejo");
     let cli = |args: Vec<String>| {
         let containers: &Containers = &containers;
         let container = container.clone();
@@ -582,40 +583,83 @@ async fn forgejo_source(hub: &Hub, forgejo: &Service, credentials: Option<(&str,
 
     let listed = retry(|| cli(words(&["forgejo", "admin", "auth", "list"]))).await?;
     let existing = source_id(&listed);
-
-    let args = match (credentials, existing) {
-        (None, None) => return Ok(()),
-        (None, Some(id)) => words(&["forgejo", "admin", "auth", "delete", "--id", &id]),
-        (Some((key, secret, discovery)), existing) => {
-            let mut args = match existing {
-                Some(id) => words(&["forgejo", "admin", "auth", "update-oauth", "--id", &id]),
-                None => words(&["forgejo", "admin", "auth", "add-oauth"]),
-            };
-            args.extend(words(&[
-                "--name",
-                FORGEJO_SOURCE,
-                "--provider",
-                "openidConnect",
-                "--key",
-                key,
-                "--secret",
-                secret,
-                "--auto-discover-url",
-                discovery,
-                "--scopes",
-                "email",
-                "--scopes",
-                "profile",
-                "--group-claim-name",
-                "groups",
-                "--admin-group",
-                ADMINS,
-            ]));
-            args
-        }
+    let Some((key, secret, discovery)) = credentials else {
+        return match existing {
+            Some(id) => cli(words(&["forgejo", "admin", "auth", "delete", "--id", &id]))
+                .await
+                .map(drop),
+            None => Ok(()),
+        };
     };
 
-    cli(args).await.map(drop)
+    // Forgejo's command takes the client secret only as an argument, which every process list on
+    // the machine shows, so it goes into Forgejo's database on stdin instead.
+    let database = stack
+        .services
+        .iter()
+        .find(|service| service.image.contains("postgres"))
+        .map(|service| stack.container_name(&service.name))
+        .ok_or("Forgejo's Compose file has no PostgreSQL, which the hub needs to store the client secret.")?;
+    let sql = |script: String| {
+        let (containers, database) = (&containers, &database);
+        async move {
+            containers
+                .exec_with_input(database, None, &["sh", "-c", PSQL], &script)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    };
+    let before = sql(SOURCE_FINGERPRINT.to_owned()).await?;
+
+    let mut args = match &existing {
+        Some(id) => words(&["forgejo", "admin", "auth", "update-oauth", "--id", id]),
+        None => words(&["forgejo", "admin", "auth", "add-oauth"]),
+    };
+    args.extend(words(&[
+        "--name",
+        FORGEJO_SOURCE,
+        "--provider",
+        "openidConnect",
+        "--key",
+        key,
+        "--auto-discover-url",
+        discovery,
+        "--scopes",
+        "email",
+        "--scopes",
+        "profile",
+        "--group-claim-name",
+        "groups",
+        "--admin-group",
+        ADMINS,
+    ]));
+    cli(args).await?;
+    let after = sql(format!("{}{SOURCE_FINGERPRINT}", secret_update(secret))).await?;
+
+    // A running Forgejo keeps signing in with the source it read first.
+    if existing.is_some() && before != after {
+        containers
+            .act(&container, Action::Restart)
+            .await
+            .map_err(|e| format!("Forgejo has to be restarted to use its new sign-in: {e}"))?;
+    }
+
+    Ok(())
+}
+
+/// Runs SQL from stdin as the owner of the container's own database.
+const PSQL: &str = r#"exec psql -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB""#;
+
+/// Changes when anything does that Forgejo signs in with.
+const SOURCE_FINGERPRINT: &str = "SELECT md5(concat_ws(' ', cfg::jsonb->>'ClientID', cfg::jsonb->>'ClientSecret', \
+     cfg::jsonb->>'OpenIDConnectAutoDiscoveryURL')) FROM login_source WHERE name = 'authentik';\n";
+
+fn secret_update(secret: &str) -> String {
+    format!(
+        "UPDATE login_source SET cfg = jsonb_set(cfg::jsonb, '{{ClientSecret}}', to_jsonb('{}'::text))::text \
+         WHERE name = '{FORGEJO_SOURCE}';\n",
+        secret.replace('\'', "''")
+    )
 }
 
 fn words(parts: &[&str]) -> Vec<String> {
@@ -832,6 +876,13 @@ mod tests {
 
         assert_eq!(source_id(listed), Some("4".into()));
         assert_eq!(source_id("ID Name Type Enabled\n"), None);
+    }
+
+    #[test]
+    fn a_secret_cannot_end_its_sql_string() {
+        let sql = secret_update("a'; DROP TABLE users; --");
+
+        assert!(sql.contains("to_jsonb('a''; DROP TABLE users; --'::text)"));
     }
 
     #[test]
