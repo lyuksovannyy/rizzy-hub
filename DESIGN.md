@@ -6,6 +6,8 @@ Values live in `resources/css/app.css`. Name the token, never copy its value. Th
 
 ## 1. Page skeleton
 
+The sidebar and top bar (`PanelShell`) are mounted once and stay across visits. A page wraps itself in `AppLayout`, which only names it: `title` and `crumbs`.
+
 Top to bottom, always in this order, inside the one `max-w-7xl` column `AppLayout` sets. No page adds its own width or gutters.
 
 1. **Breadcrumb** (top bar): `AppLayout` derives the section; the page passes `crumbs`. It is the only way up; no "back to" links.
@@ -64,10 +66,12 @@ Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostna
 
 - **Categorise.** Every list that holds more than one kind of thing declares a default grouping (`initial.group`) that names the kinds. Hosts group by reach, containers by stack, records by type. Groups keep a fixed order, the most important first; noise the hub manages itself is collapsed by default. A row belongs to exactly one group.
 - **Toolbar.** `DataList` shows it from 11 rows, or whenever a search, filter or view choice is active. Pages do not decide this.
+- **Never say the group twice.** A column that repeats the group's name is hidden while that grouping is active: by default the one with the grouping's own id, else name them in `hides`. If a grouping merges cases the column tells apart, split the groups ("Outside routes, Internet") rather than keep the column.
 - **Columns.** The identity column is `required` and comes first. Show at most 6 by default; everything else useful is `optIn`. Do not drop data the operator may need, offer it.
-- **Filters.** Every column with a small set of values has a filter. Dates get a range. Search covers what a person would type: names, addresses, tags.
+- **Filters.** Every column with a small set of values has a filter. A table shows it as a funnel in that column's heading; the toolbar's Filter button holds all of them, also for hidden columns, rows, cards and phones. Dates get a range. Search covers what a person would type: names, addresses, tags.
 - **Row actions.** At most **one** visible action per row, the one used most. The rest go in the row menu, destructive last, in the danger style, always confirmed. A row has a real link on its name if it has a page.
 - **Slow actions.** While something is being done to a row, `pending` names it next to the row's name ("Removing"). Nothing else in the panel shows that a request is running. Send it with `async: true` and keep a set of ids, as `HostList` does: a second visit cancels the answer to the first, and people remove several rows in a row.
+- **Counts.** The toolbar owns the total ("34 hosts, 9 folded"), the pager only says which rows are on screen. Never print a second total.
 - **Order as data** (S3 priority): `order` mode. The rows keep their order, sorting is off, and Move up and Move down are the one allowed exception to the single visible action.
 - **History** without an upper bound is a `server` source. Never cap a list silently.
 - Detail that would make a row taller than two lines goes in the expanded row.
@@ -92,7 +96,7 @@ Every list and every loaded region handles all five:
 |---|---|
 | Empty, first use | `EmptyState`: what this is for, and the button that creates the first one |
 | No results | "No hosts match" and a button that clears the search and filters. The toolbar stays |
-| Loading | `Skeleton` in the final shape, only when there is nothing to show yet. A refresh keeps the old rows |
+| Loading | `Skeleton` in the final shape, after 300ms, only when there is nothing to show yet. A refresh keeps the old rows |
 | Error | What failed, the real reason, what to do next, inline. Never only in a toast. Old rows stay |
 | Answer to an action | The flash message `AppLayout` shows, which stays in view however far the page is scrolled, until it is closed, replaced by a newer one or the reader goes to another page. Polling never takes it away |
 | Busy control | Same width, its label says what is happening ("Installing…"), a second click does nothing |
@@ -106,12 +110,13 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 | `--motion-exit` | 100ms | press, menus and dialogs closing |
 | `--motion-fast` | 120ms | hover, colour, chevrons, menus opening |
 | `--motion-base` | 200ms | dialogs, popovers and content appearing, the sidebar folding, the drawer closing |
-| `--motion-slow` | 280ms | the phone drawer opening, meters |
+| `--motion-slow` | 280ms | the phone drawer and sheets opening, meters |
 
 `--ease-out-soft` for everything that enters or responds; `--ease-drawer` for the drawer. Never `ease-in`, bounce or `transition-all`.
 
 - **Moves:** menus and popovers scale from 95% out of their trigger (`--transform-origin`); dialogs scale from 95% at the centre; buttons press to 98% and small icon buttons (`.tap`) to 96%; chevrons turn; the sidebar slides out while the page widens.
-- **Fades only:** tab panels, rows of a group or detail the user just opened. No height animation.
+- **Fades only:** a tab panel after a switch (never the one the page opens with), rows of a group or detail the user just opened. No height animation.
+- **Pages:** a visit swaps the page with no transition. The sidebar must not rebuild, move or lose its scroll.
 - **Never animates:** first paint, sorting, filtering, paging, polling updates, focus rings, theme changes, anything triggered by a keyboard shortcut. No stagger. Only a status that is happening now may pulse.
 - **Interruptible:** use transitions, not keyframes, for anything the user can reverse. Commit state on input, not when an animation ends.
 - **Reduced motion** keeps opacity and colour and drops every translate, scale, rotate and pulse. A new movement ships with its reduced path in the same commit.
@@ -119,6 +124,7 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 ## 9. Phone and touch
 
 - Everything works at 390px, and nothing scrolls sideways at 320px, except code, logs and terminals inside their own box.
+- A panel of controls (the filters) is a `Sheet` from the bottom edge instead of a popover. Menus stay menus.
 - Targets are at least 44×44px. Nothing depends on hover.
 - A list shows rows instead of a table: the name, then the `secondary` columns, then the rest behind Details. Every action a mouse can reach is reachable. Only one of the two forms is in the DOM.
 - Tabs scroll and bring the open one into view. Buttons in a header wrap under the title.
@@ -126,6 +132,7 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 ## 10. Text that does not fit
 
 - Latin and Cyrillic both wrap. Design with "Резервное копирование" and `a-very-long-service-name-3f9a1c.internal`, not "Test".
+- Addresses, paths and image names wrap after a dot, slash, colon or dash, never inside a word: `ui/Breakable`. `DataList` does this for every plain value; use it inside a custom `cell`. Do not put `wrap-anywhere` or a `min-w-*` on a table cell: the first lets the table crush the column.
 - Prefer wrapping to cutting. If a value must be cut, `truncate` it, put the whole value in `title`, and show it in full somewhere reachable by touch.
 - Flex children that hold text get `min-w-0`; icons and buttons beside them get `shrink-0`. Never a fixed height on something with text.
 
@@ -142,6 +149,7 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 ## 12. Icons and accessibility
 
 - Icons come from `ui/Icon` by name. One icon means one thing. An icon-only button has an `aria-label`.
+- When the focused thing disappears, focus goes to what took its place. `DataList` does this for removed rows: the next row, else the one before, else the list.
 - Everything works from the keyboard with a visible focus ring. Escape closes the topmost layer and returns focus.
 - Changes the user caused but cannot see (a result count, a finished save) are announced in a polite live region. Polling is not announced.
 
@@ -224,9 +232,9 @@ const groupings: ListGrouping<Host>[] = [
     {
         id: 'reach',
         label: 'Reach',
-        key: (host) => (host.service === null ? 'outside' : host.reach),
+        key: (host) => host.reach,
+        // Hides the column with the same id; `hides` names others, or `[]` for none.
         groups: [
-            { key: 'outside', label: 'Outside routes' },
             { key: 'public', label: reachLabel.public },
             { key: 'lan', label: reachLabel.lan },
             { key: 'internal', label: reachLabel.internal, collapsed: true },
@@ -273,6 +281,21 @@ export function Hosts({ hosts, onEdit }: { hosts: Host[]; onEdit: (host: Host) =
 
 **Columns.** `value` is what gets searched, filtered and sorted, so return the plain value, not its label; put labels in the filter's `options` and looks in `cell`. Without `options` a `select` or `multi` offers the values found in the rows; with them, a value nobody declared is still offered, after the rest. An array value (tags) matches when any item does. `searchable` and `sortValue` take a function when people type or expect something else ("Internet" for `public`, worst status first). Set `nowrap` on short values such as statuses and dates.
 
+**Migration checklist**
+
+1. `id` is the old `usePagination` id, unique on the page. `noun` in both forms.
+2. The name comes first and is `required`; `href` if the row has a page.
+3. More than one kind of thing? `groupings` plus `initial.group`, `groups` in a fixed order, hub-made noise `collapsed`.
+4. A filter on every column with a small set of values, with `options` that carry labels. `searchable` on what people type.
+5. At most 6 columns by default, the rest `optIn`. `mobile: 'secondary'` on the one or two a phone must show. `nowrap` on statuses and dates.
+6. Statuses through `ui/Status`, with `sortValue` putting the worst first. Partial says how many.
+7. One `primary` action, the rest in `menu`; destructive ones have `confirm` naming the object and what is lost; `reason` when unavailable.
+8. Slow actions: `async: true`, a set of ids, `pending`.
+9. Creation is a button that opens a dialog; the first-use `empty` has the same button.
+10. A real cause in `error`; `loading` only for deferred props. An account or machine that could not be read keeps its header: `keepEmpty` with the reason in `detail`.
+11. Look at 0, 3 and 30 rows, 1440 and 390px, dark and light; then filter, fold, remove a row and go Back with the keyboard only.
+12. Delete the old table, search box, `usePagination` and status map in the same commit.
+
 **Where state lives.** The URL holds `{id}.q`, `{id}.f.{column}`, `{id}.sort`, `{id}.group` and `{id}.page`; this browser holds columns, page size, view and folded groups. So `id` is unique on the page and never renamed. Keep the `usePagination` id when migrating a list, and its stored page size carries over. Open rows are remembered by `rowId`, so polling is safe. While a search or filter is on, every group with a hit starts open.
 
 **Other shapes**
@@ -299,4 +322,4 @@ Every change is written to the URL and reloads the props named in `only`. The ha
 | `{id}.group` | a grouping's id, or `none` |
 | `{id}.page`, `{id}.size` | from 1; 10, 25, 50 or 100 |
 
-Missing means the list's `initial`, else no sort, no group, page 1, size 25. Accept only known columns, end every sort with a unique column, order by group first and send `groups` in that order, and count over all matching rows. If the page asked for is past the end, answer with the last one and send its number as `page` (always sending it is fine). A filter value the handler does not know matches nothing; don't drop it, or the list shows rows its own chip rules out. The answer's URL must be the one that was asked for: `DataList` uses it to drop an answer that a newer one overtook, and asks again when an action's answer carries an old query. Give `select` and `multi` filters their `options`: the browser only has one page to look at. Dates are days in the reader's time zone; the server decides which zone to assume.
+Missing means the list's `initial`, else no sort, no group, page 1, size 25. Accept only known columns, end every sort with a unique column, order by group first and send `groups` in that order, and count over all matching rows. If the page asked for is past the end, answer with the last one and send its number as `page` (always sending it is fine). A filter value the handler does not know matches nothing; don't drop it, or the list shows rows its own chip rules out. The answer's URL must be the one that was asked for: `DataList` uses it to drop an answer that a newer one overtook, and asks again when an action's answer carries an old query. If a request fails, the list keeps the old rows, says so and offers "Try again"; the page does nothing. Give `select` and `multi` filters their `options`: the browser only has one page to look at. Dates are days in the reader's time zone; the server decides which zone to assume.
