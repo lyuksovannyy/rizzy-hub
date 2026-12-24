@@ -331,29 +331,10 @@ async fn archive(
         .map(|c| c.name)
         .collect();
 
-    for name in &running {
-        log.push_str(&format!("▸ Stop {name}\n"));
-        containers
-            .act(name, ContainerAction::Stop)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+    let exported = stop_and_export(containers, &running, volumes, workdir, log).await;
 
-    let mut exported = Ok(0);
-    for volume in volumes {
-        log.push_str(&format!("▸ Archive {volume}\n"));
-        match containers.export_volume(volume, &archive_path(workdir, volume)).await {
-            Ok(size) => {
-                log.push_str(&format!("  {}\n", human_size(size)));
-                exported = exported.map(|total| total + size);
-            }
-            Err(error) => {
-                exported = Err(error.to_string());
-                break;
-            }
-        }
-    }
-
+    // All of them, also one whose stop failed: it may still go down later, and starting a
+    // container that runs changes nothing...
     for name in running.iter().rev() {
         log.push_str(&format!("▸ Start {name}\n"));
         if let Err(error) = containers.act(name, ContainerAction::Start).await {
@@ -362,6 +343,35 @@ async fn archive(
     }
 
     exported
+}
+
+async fn stop_and_export(
+    containers: &Containers,
+    running: &[String],
+    volumes: &[String],
+    workdir: &Path,
+    log: &mut String,
+) -> Result<u64, String> {
+    for name in running {
+        log.push_str(&format!("▸ Stop {name}\n"));
+        containers
+            .act(name, ContainerAction::Stop)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mut total = 0;
+    for volume in volumes {
+        log.push_str(&format!("▸ Archive {volume}\n"));
+        let size = containers
+            .export_volume(volume, &archive_path(workdir, volume))
+            .await
+            .map_err(|e| e.to_string())?;
+        log.push_str(&format!("  {}\n", human_size(size)));
+        total += size;
+    }
+
+    Ok(total)
 }
 
 /// Every destination gets its copy, one after the other, fastest-priority first. The backup

@@ -85,6 +85,10 @@ impl Machine {
         Ok(Self { service, dir })
     }
 
+    fn container(&self, name: &str) -> String {
+        format!("{}-{name}", self.service.app_name)
+    }
+
     /// Its own scratch space: every test's rows start at the same ids.
     fn hub(&self, app: &Application) -> Hub {
         Hub {
@@ -276,6 +280,39 @@ async fn a_deploy_that_waited_for_a_failed_restore_does_not_start(app: Applicati
     );
     app.assert_database_count("deployments", 2).await;
     assert_eq!(Service::find_or_fail(service.id).await?.status, "failed");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_container_that_will_not_stop_leaves_the_others_running(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let machine = Machine::new().await?;
+    destination().await?;
+    let (db, web) = (machine.container("db"), machine.container("web"));
+    std::fs::write(machine.dir.join("fail"), format!("stop {web}\n"))?;
+
+    let backup = backups::create(&machine.service, "manual").await?;
+    backups::run(backup.id, machine.hub(&app)).await?;
+
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(backup.status, "failed");
+    assert!(backup.log.unwrap_or_default().contains("refused by the test"));
+    let calls: Vec<String> = machine
+        .calls()
+        .into_iter()
+        .filter(|call| !call.starts_with("ps "))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            format!("stop {db}"),
+            format!("stop {web}"),
+            format!("start {web}"),
+            format!("start {db}")
+        ],
+        "nothing is archived while a container may still write"
+    );
 
     Ok(())
 }
