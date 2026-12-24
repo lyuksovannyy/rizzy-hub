@@ -91,7 +91,10 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewSignOn>) -> laravel:
         proxy: form.proxy.clone(),
     };
     let admin = admin_variables(&form.username, &form.name, &form.email, &form.password)?;
-    app_installs::install(&hub, app, &install, &admin).await?;
+    app_installs::create_service(&hub, app, &install, &admin)
+        .await?
+        .deploy(&hub)
+        .await?;
 
     Ok(redirect!(show))
 }

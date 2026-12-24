@@ -36,19 +36,39 @@ pub async fn store(
     if app.key == "authentik" {
         return Ok(Redirect::to("/sso"));
     }
-    let service = install(&hub, app, &form, &[]).await?;
+    let created = create_service(&hub, app, &form, &[]).await?;
+    let service = created.deploy(&hub).await?;
 
     Ok(redirect!(super::services::show, &service))
 }
 
-/// The install itself, shared with the SSO page, which adds Authentik's first admin as `extra`
-/// variables.
-pub async fn install(
+/// An app's service that is set up but not deployed yet, so its installer can record what
+/// belongs to it before anything runs.
+#[must_use = "nothing runs until it is deployed"]
+pub struct CreatedApp {
+    pub service: Service,
+    /// What happened so far, one line each, for the toast.
+    pub report: Vec<String>,
+}
+
+impl CreatedApp {
+    /// Starts the first deploy in the background and says what was done.
+    pub async fn deploy(self, hub: &Hub) -> laravel::Result<Service> {
+        deploys::start(&self.service, Action::Deploy, hub.clone()).await?;
+        inertia::flash("toast", self.report.join("\n"))?;
+
+        Ok(self.service)
+    }
+}
+
+/// Everything of an install but the deploy: the service, its database adopted, its sign-in
+/// and its domain. `extra` variables go after the app's own.
+pub async fn create_service(
     hub: &Hub,
     app: &'static catalog::App,
     form: &NewInstall,
     extra: &[(&str, String)],
-) -> laravel::Result<Service> {
+) -> laravel::Result<CreatedApp> {
     let server_id = match form.server.as_str() {
         "local" => None,
         value => match Server::by_uuid(value).await? {
@@ -123,10 +143,7 @@ pub async fn install(
         );
     }
 
-    deploys::start(&service, Action::Deploy, hub.clone()).await?;
-    inertia::flash("toast", report.join("\n"))?;
-
-    Ok(service)
+    Ok(CreatedApp { service, report })
 }
 
 /// Apps live apart from the user's own projects, in one project made on the first install.
