@@ -1,4 +1,8 @@
-use app::models::{AuthentikSetup, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User};
+use app::config::hub::Hub;
+use app::models::{
+    AuthentikSetup, Deployment, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User,
+};
+use app::support::deploys::{self, Action};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -455,6 +459,55 @@ async fn a_domain_whose_authentik_is_gone_stays_closed(app: Application) -> lara
     let opened = config().await?;
     assert!(opened.contains(app_address), "open once someone says so");
     assert!(!opened.contains("servers: []"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_that_replaced_authentik_does_not_open_what_it_guarded(app: Application) -> laravel::Result<()> {
+    let home = server("home", "10.213.7.2").await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let mut authentik = handmade_authentik(&project, &home).await?;
+    let grafana = linked_grafana(&project, &home, &authentik).await?;
+    let proxy = create!(Proxy { server: &home }).await?;
+    create!(ServiceDomain {
+        service_id: Some(grafana.id),
+        proxy: &proxy,
+        hostname: "web.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+        authentik_id: Some(authentik.id),
+        guarded: true,
+    })
+    .await?;
+
+    update!(authentik {
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['9000:80']\n",
+    })
+    .await?;
+
+    let closed = app::support::proxies::config(&proxy, &home)
+        .await?
+        .expect("a config")
+        .dynamic_config();
+    assert!(!closed.contains("outpost.goauthentik.io"), "{closed}");
+    assert!(closed.contains("servers: []"), "{closed}");
+
+    // Nor may it start while a proxy still asks its address: port 1 takes no config...
+    let mut deployment = create!(Deployment {
+        service: &authentik,
+        action: "deploy",
+        status: "queued",
+    })
+    .await?;
+    let hub = app.config().section::<Hub>().clone();
+    deploys::running(deployment.id, Action::Deploy, hub).await?;
+    deployment.refresh().await?;
+    assert_eq!(deployment.status, "failed");
+    let log = deployment.log.unwrap_or_default();
+    assert!(log.contains("is no longer an Authentik"), "{log}");
 
     Ok(())
 }

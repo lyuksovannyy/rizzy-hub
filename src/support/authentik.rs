@@ -441,6 +441,12 @@ async fn authentik_deployed(hub: &Hub, service: &Service) -> laravel::Result<Opt
         Err(reason) if clients.is_empty() && guarded.is_empty() => report.push(format!("! {reason}")),
         Err(reason) => report.push(format!("! What is connected already was kept as it was. {reason}")),
     }
+    // Its port may have changed, or it was something else for a while...
+    if let Err(error) = proxies::sync_guarded_by(hub, service).await? {
+        report.push(format!(
+            "! The proxy of a guarded domain didn't take the change: {error}"
+        ));
+    }
     // Existing links follow Authentik's new address whatever its setup says; their own deploy
     // does the rest.
     for client in behind {

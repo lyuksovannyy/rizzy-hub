@@ -106,6 +106,26 @@ pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<S
     Ok(outcome)
 }
 
+/// Tells the proxies about every domain `authentik` guards, whether it still can or not.
+pub async fn sync_guarded_by(hub: &Hub, authentik: &Service) -> laravel::Result<Result<(), String>> {
+    let mut proxy_ids: Vec<u64> = ServiceDomain::query()
+        .filter(ServiceDomain::authentik_id.eq(authentik.id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|domain| domain.proxy_id)
+        .collect();
+    proxy_ids.sort_unstable();
+    proxy_ids.dedup();
+
+    let mut outcome = Ok(());
+    for id in proxy_ids {
+        outcome = outcome.and(sync_affected(hub, id).await?.map(drop));
+    }
+
+    Ok(outcome)
+}
+
 /// Drops a service's domains, their DNS records and their guards in Authentik, then updates the
 /// proxies that served them.
 pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
@@ -216,15 +236,16 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
 }
 
 /// Who is asked about a guarded domain's requests. Without an Authentik the proxy can reach
-/// the domain stays closed: a guard that got lost must never publish what it guarded.
+/// the domain stays closed: a guard that got lost must never publish what it guarded. Any other
+/// app at that address might answer every question with 200, which lets everyone in.
 async fn sign_in(domain: &ServiceDomain) -> laravel::Result<SignIn> {
     let authentik = match domain.authentik_id {
         Some(id) => Service::find(id).await?,
         None => None,
     };
     let outpost = match &authentik {
-        Some(authentik) => authentik::outpost_address(authentik).await?,
-        None => None,
+        Some(service) if authentik::is_authentik(service) => authentik::outpost_address(service).await?,
+        _ => None,
     };
 
     Ok(outpost.map_or(SignIn::Unavailable, SignIn::Outpost))
