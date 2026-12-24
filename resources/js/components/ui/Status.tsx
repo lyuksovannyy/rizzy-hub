@@ -23,6 +23,7 @@ const states: Record<string, State> = {
     adopted: { label: 'Running', tone: 'success' },
     valid: { label: 'Valid', tone: 'success' },
     ok: { label: 'OK', tone: 'success' },
+    on: { label: 'On', tone: 'success' },
 
     queued: now('Queued'),
     waiting: now('Waiting'),
@@ -47,6 +48,7 @@ const states: Record<string, State> = {
     expired: { label: 'Expired', tone: 'danger' },
     suspended: { label: 'Suspended', tone: 'danger' },
 
+    off: { label: 'Off', tone: 'neutral' },
     stopped: { label: 'Stopped', tone: 'neutral' },
     exited: { label: 'Stopped', tone: 'neutral' },
     created: { label: 'Not started', tone: 'neutral' },
