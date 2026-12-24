@@ -360,3 +360,54 @@ async fn the_runtime_changes_only_on_an_empty_remote_server(app: Application) ->
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_server_says_what_runs_on_it_and_stays_while_something_does(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+    let project = create!(Project { name: "Home" }).await?;
+    let service = create!(Service {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: "services: {}",
+    })
+    .await?;
+    create!(Service {
+        project: &project,
+        name: "On the hub",
+        app_name: "hub-abc123",
+        compose: "services: {}",
+    })
+    .await?;
+
+    app.get("/servers")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .satisfies("servers.0.hosted", |hosted: u64| hosted == 1)
+        .missing("servers.0.public_key");
+    app.get(format!("/servers/{}", nas.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .satisfies("hosted.0.name", |name: String| name == "Blog")
+        .satisfies("hosted.0.project.name", |name: String| name == "Home")
+        .missing("hosted.1")
+        .satisfies("kept", |reason: String| reason.starts_with("Services or databases"));
+
+    let remove = || {
+        app.delete(format!("/servers/{}", nas.uuid))
+            .with_cookies_from(&session)
+            .from("/servers")
+    };
+    remove().await.assert_redirect_to("/servers");
+    assert!(Server::query().filter(Server::id.eq(nas.id)).exists().await?);
+
+    service.delete().await?;
+    remove().await.assert_redirect_to("/servers");
+    assert!(!Server::query().filter(Server::id.eq(nas.id)).exists().await?);
+
+    Ok(())
+}
