@@ -62,6 +62,18 @@ pub async fn busy(service: &Service) -> laravel::Result<bool> {
         .await
 }
 
+/// Whether the service is being removed right now, or about to be.
+pub async fn being_removed(service: &Service) -> laravel::Result<bool> {
+    recover().await?;
+
+    Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::action.eq("remove"))
+        .filter(Deployment::status.is_in(ACTIVE))
+        .exists()
+        .await
+}
+
 /// Deploys now, or right after the operation that is running. One waiting deploy is enough for
 /// any number of pushes: it reads the branch head when it starts.
 pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deployment> {
@@ -331,12 +343,28 @@ async fn attempt(
     deployment: &mut Deployment,
     log: &mut String,
 ) -> Result<(), String> {
-    if action == Action::Deploy {
-        bring_up_to_date(service, log).await.map_err(|e| e.to_string())?;
+    match action {
+        Action::Deploy => bring_up_to_date(service, log).await.map_err(|e| e.to_string())?,
+        Action::Remove { .. } => refuse_if_needed(service).await?,
+        Action::Stop => {}
     }
     pull(service, action, log).await?;
 
     execute(service, action, hub, deployment, log).await
+}
+
+/// Something may have been connected between the click on Remove and now.
+async fn refuse_if_needed(service: &Service) -> Result<(), String> {
+    let dependents = authentik::dependents(service).await.map_err(|e| e.to_string())?;
+    if dependents.is_empty() {
+        return Ok(());
+    }
+
+    Err(format!(
+        "{} is still the sign-in for {}. Nothing was removed; disconnect them first.",
+        service.name,
+        dependents.join(", ")
+    ))
 }
 
 /// Lets the parts of the hub that write a service's Compose file bring it up to date first.

@@ -263,6 +263,12 @@ async fn behind(authentik: &Service) -> laravel::Result<Vec<Service>> {
         .collect())
 }
 
+/// Whether the app still has the hub's sign-in variables though its Authentik is gone. It keeps
+/// offering a sign-in that can't work until it is disconnected.
+pub fn is_stranded(client: &Service) -> bool {
+    client.authentik_id.is_none() && client.variables().contains_key("SSO_SLUG")
+}
+
 /// Takes the sign-in variables out again; Grafana falls back to its own login on the next
 /// deploy.
 pub async fn unlink(client: &mut Service) -> laravel::Result<()> {

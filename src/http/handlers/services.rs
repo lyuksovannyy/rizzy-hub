@@ -447,6 +447,7 @@ async fn sign_in_props(service: &Service) -> laravel::Result<serde_json::Value> 
     Ok(json!({
         "client": authentik::Client::of(service).map(authentik::Client::label),
         "linked": linked,
+        "stranded": authentik::is_stranded(service),
         "installs": installs,
     }))
 }

@@ -65,9 +65,10 @@ pub async fn store(
 /// Back to the app's own login: the variables go, Authentik forgets the app and Forgejo its
 /// login source.
 pub async fn destroy(hub: Section<Hub>, mut service: Service) -> laravel::Result<Redirect> {
-    let Some(id) = service.authentik_id else {
+    let authentik_id = service.authentik_id;
+    if authentik_id.is_none() && !authentik::is_stranded(&service) {
         return Ok(Redirect::back());
-    };
+    }
     if deploys::busy(&service).await? {
         inertia::flash("error", "A deploy is already running. Try again when it's done.")?;
         return Ok(Redirect::back());
@@ -76,7 +77,7 @@ pub async fn destroy(hub: Section<Hub>, mut service: Service) -> laravel::Result
 
     authentik::unlink(&mut service).await?;
     if let Some(slug) = slug {
-        forget_later(&hub, &service, Some(id), slug)?;
+        forget_later(&hub, &service, authentik_id, slug)?;
     }
     if Client::of(&service) == Some(Client::Grafana) {
         deploys::start(&service, Action::Deploy, Hub::clone(&hub)).await?;

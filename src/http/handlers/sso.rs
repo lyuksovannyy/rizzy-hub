@@ -73,6 +73,7 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
             Some(id) => Service::find(id).await?.map(|s| s.uuid),
             None => None,
         });
+        row["stranded"] = json!(authentik::is_stranded(&service));
         clients.push(row);
     }
     let missing: Vec<Value> = ["grafana", "forgejo"]

@@ -40,6 +40,8 @@ interface AuthentikInstall {
 export interface SignIn {
     client: string | null;
     linked: string | null;
+    /** Still set up for an Authentik that is gone. */
+    stranded: boolean;
     installs: AuthentikInstall[];
 }
 
@@ -80,10 +82,27 @@ export default function DomainsTab({
 function SignInPanel({ service, signIn }: { service: ProjectService; signIn: SignIn }) {
     const linked = signIn.installs.find((install) => install.uuid === signIn.linked);
     const ready = signIn.installs.filter((install) => !install.blocked);
+    const ownLogin = (
+        <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => router.delete(`/services/${service.uuid}/sign-in`, { preserveScroll: true })}
+        >
+            Use its own login
+        </button>
+    );
 
     return (
         <section className="card space-y-3">
             <h2 className="font-medium">Single sign-on</h2>
+            {signIn.stranded && (
+                <div className="space-y-2">
+                    <Reason>
+                        The Authentik {signIn.client} signed in through is gone, but it still offers that sign-in.
+                    </Reason>
+                    {ownLogin}
+                </div>
+            )}
             {signIn.installs.length === 0 ? (
                 <p className="text-sm text-fg-subtle">
                     Set up Authentik on the{' '}
@@ -129,17 +148,7 @@ function SignInPanel({ service, signIn }: { service: ProjectService; signIn: Sig
                                 <button className="btn" disabled={processing || ready.length === 0}>
                                     {linked ? 'Link again' : 'Sign in through Authentik'}
                                 </button>
-                                {linked && (
-                                    <button
-                                        type="button"
-                                        className="btn-ghost"
-                                        onClick={() =>
-                                            router.delete(`/services/${service.uuid}/sign-in`, { preserveScroll: true })
-                                        }
-                                    >
-                                        Use its own login
-                                    </button>
-                                )}
+                                {linked && ownLogin}
                             </>
                         )}
                     </Form>

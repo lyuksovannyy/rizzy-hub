@@ -9,6 +9,7 @@ use app::models::{
     AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, User,
 };
 use app::support::authentik_shell::{Answer, AuthentikShell, Identity};
+use app::support::deploys::{self, Action};
 use app::support::{authentik, authentik_setup};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -726,6 +727,11 @@ async fn an_app_linked_again_is_not_forgotten_by_the_earlier_disconnect(app: App
     put_in(&lab.authentik, SetupState::Ready).await?;
     let hub = hub(&app);
     let ready = authentik_setup::ready(&lab.authentik).await?.expect("ready");
+    let grafana = &mut lab.grafana;
+    update!(grafana {
+        env: Some("BIND_IP=10.213.7.2\nPORT=3000\nLOKI_PORT=3100\nADMIN_PASSWORD=x\nROOT_URL=https://grafana.example.com/\n"),
+    })
+    .await?;
     authentik::link(&mut lab.grafana, &ready).await.unwrap();
     let before = lab.grafana.clone();
     let slug = before.variables()["SSO_SLUG"].clone();
@@ -755,6 +761,77 @@ async fn an_app_linked_again_is_not_forgotten_by_the_earlier_disconnect(app: App
         .await
         .unwrap();
     assert!(authentik_itself.scripts().pop().expect("a removal").contains("absent"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_connected_to_an_authentik_that_is_being_removed(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let mut lab = lab().await?;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    let mut removal = create!(Deployment {
+        service: &lab.authentik,
+        action: "remove",
+        status: "running",
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    let path = format!("/services/{}", lab.grafana.uuid);
+
+    app.post(format!("{path}/sign-in"))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("authentik", lab.authentik.uuid.to_string())])
+        .await
+        .assert_redirect_back_with_errors(&["authentik"]);
+    app.put(format!("/service-domains/{}/guard", lab.domain.uuid))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("authentik", lab.authentik.uuid.to_string())])
+        .await
+        .assert_redirect_back_with_errors(&["authentik"]);
+    assert!(matches!(authentik::default_for(lab.project.id).await?, Some(Err(_))));
+
+    // One that got connected at the last moment stops the removal...
+    connect_by_hand(&mut lab).await?;
+    update!(removal { status: "queued" }).await?;
+    deploys::running(removal.id, Action::Remove { volumes: true }, hub(&app)).await?;
+    removal.refresh().await?;
+    assert_eq!(removal.status, "failed");
+    let log = removal.log.unwrap_or_default();
+    assert!(log.contains("still the sign-in for Grafana"), "{log}");
+    app.assert_model_exists(&lab.authentik).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_whose_authentik_is_gone_can_still_be_disconnected(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+    lab.authentik.delete().await?;
+    let path = format!("/services/{}", lab.grafana.uuid);
+
+    app.get("/sso")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("clients.0.stranded", true);
+    app.delete(format!("{path}/sign-in"))
+        .with_cookies_from(&session)
+        .from(&path)
+        .await
+        .assert_redirect_to(&path);
+
+    let grafana = Service::find_or_fail(lab.grafana.id).await?;
+    assert!(!grafana.variables().keys().any(|key| key.starts_with("SSO_")));
+    assert_eq!(grafana.variables()["ROOT_URL"], "https://grafana.example.com/");
+    app.assert_database_count("deployments", 1).await;
+    assert!(authentik_itself.scripts().is_empty());
 
     Ok(())
 }

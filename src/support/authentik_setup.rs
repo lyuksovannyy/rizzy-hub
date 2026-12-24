@@ -21,9 +21,9 @@ use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState};
-use crate::support::authentik;
 use crate::support::authentik_shell::{Identity, shell};
 use crate::support::operations::{self, BEAT, runner};
+use crate::support::{authentik, deploys};
 
 /// An Authentik whose admin the hub made during setup and read back. It can't be built outside
 /// this module, so code that takes one can't skip the check.
@@ -52,6 +52,12 @@ impl Deref for ReadyAuthentik {
 pub async fn ready(service: &Service) -> laravel::Result<Result<ReadyAuthentik, String>> {
     if !authentik::is_authentik(service) {
         return Ok(Err(format!("{} is not an Authentik install.", service.name)));
+    }
+    if deploys::being_removed(service).await? {
+        return Ok(Err(format!(
+            "Nothing new can be connected to {}: it is being removed.",
+            service.name
+        )));
     }
     let setup = AuthentikSetup::of(service).await?;
 
@@ -319,7 +325,7 @@ pub async fn settle(authentik: &Service) -> laravel::Result<AuthentikSetup> {
 }
 
 async fn deploy_failed(authentik: &Service) -> laravel::Result<bool> {
-    crate::support::deploys::recover().await?;
+    deploys::recover().await?;
 
     Deployment::query()
         .filter(Deployment::service_id.eq(authentik.id))

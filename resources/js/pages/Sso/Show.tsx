@@ -43,6 +43,8 @@ type NextStep = { step: 'finish' } | { step: 'start_over' } | { step: 'unknown';
 interface Client extends Install {
     kind: string;
     linked: string | null;
+    /** Still set up for an Authentik that is gone. */
+    stranded: boolean;
 }
 
 interface Host {
@@ -374,9 +376,9 @@ function ClientRow({ client, providers, ready }: { client: Client; providers: Pr
         router.post(`/services/${client.uuid}/sign-in`, { authentik }, { preserveScroll: true });
     const disconnect = async () => {
         const again =
-            through?.setup.state === 'ready'
+            !through || through.setup.state === 'ready'
                 ? ''
-                : ` You can't connect it again until ${through?.name}'s setup is ready.`;
+                : ` You can't connect it again until ${through.name}'s setup is ready.`;
         if (
             await confirm(`Disconnect ${client.name}? It goes back to its own login.${again}`, { action: 'Disconnect' })
         ) {
@@ -394,7 +396,15 @@ function ClientRow({ client, providers, ready }: { client: Client; providers: Pr
                 <p className="text-xs text-fg-subtle">
                     {client.kind} · {client.server ?? 'this machine'} · in {client.project}
                 </p>
+                {client.stranded && (
+                    <Reason>The Authentik it signed in through is gone. Connect it again or disconnect it.</Reason>
+                )}
             </div>
+            {client.stranded && (
+                <Button type="button" variant="ghost" onClick={() => void disconnect()}>
+                    Disconnect
+                </Button>
+            )}
             {through ? (
                 <>
                     <span className="flex items-center gap-1 text-sm text-success">
