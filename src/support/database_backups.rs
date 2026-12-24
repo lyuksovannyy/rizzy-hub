@@ -44,15 +44,18 @@ pub async fn due(tz: &TimeZone) -> laravel::Result<Vec<Database>> {
 }
 
 pub async fn busy(database: &Database) -> laravel::Result<bool> {
+    Ok(running(database).await? || databases::is_busy(database))
+}
+
+/// Whether a backup of the database is under way.
+pub async fn running(database: &Database) -> laravel::Result<bool> {
     recover().await?;
 
-    let backing_up = DatabaseBackup::query()
+    DatabaseBackup::query()
         .filter(DatabaseBackup::database_id.eq(database.id))
         .filter(DatabaseBackup::status.is_in(ACTIVE))
         .exists()
-        .await?;
-
-    Ok(backing_up || databases::is_busy(database))
+        .await
 }
 
 /// Fails the backups whose hub process stopped before they finished, so they no longer block
@@ -136,6 +139,7 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
         update!(backup {
             size_bytes: size as i64,
             stored_on: Some(stored.on.join("\n")),
+            missed: stored.missed(),
         })
         .await
         .map_err(|e| e.to_string())?;

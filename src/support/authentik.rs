@@ -450,7 +450,7 @@ async fn authentik_deployed(hub: &Hub, service: &Service) -> laravel::Result<Opt
     // Existing links follow Authentik's new address whatever its setup says; their own deploy
     // does the rest.
     for client in behind {
-        deploys::start(&client, deploys::Action::Deploy, hub.clone()).await?;
+        deploys::start_by(deploys::Trigger::Hub, &client, deploys::Action::Deploy, hub.clone()).await?;
         report.push(format!(
             "▸ Redeploying {} to sign in at Authentik's new address",
             client.name

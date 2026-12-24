@@ -20,7 +20,7 @@ use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::models::{Backup, BackupCopy, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
 use crate::support::database_backups;
-use crate::support::deploys::{self, tail};
+use crate::support::deploys::{self, Trigger, tail};
 use crate::support::operations::{self, BEAT};
 
 /// Not finished: about to start, or under way.
@@ -34,15 +34,18 @@ pub async fn has_destinations() -> laravel::Result<bool> {
 }
 
 pub async fn busy(service: &Service) -> laravel::Result<bool> {
+    Ok(running(service).await? || deploys::busy(service).await?)
+}
+
+/// Whether a backup of the service is under way.
+pub async fn running(service: &Service) -> laravel::Result<bool> {
     recover().await?;
 
-    let backing_up = Backup::query()
+    Backup::query()
         .filter(Backup::service_id.eq(service.id))
         .filter(Backup::status.is_in(ACTIVE))
         .exists()
-        .await?;
-
-    Ok(backing_up || deploys::busy(service).await?)
+        .await
 }
 
 /// Fails the backups whose hub process stopped before they finished, so they no longer block
@@ -138,6 +141,19 @@ pub struct Stored {
     pub on: Vec<String>,
     /// One phrase for each destination that did not take them all.
     pub refused: Vec<String>,
+}
+
+impl Stored {
+    /// `refused` as a backup's row keeps it, a line each.
+    pub fn missed(&self) -> Option<String> {
+        let lines: Vec<String> = self
+            .refused
+            .iter()
+            .map(|phrase| phrase.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
 }
 
 /// Uploads every file to every destination in priority order. No destination taking all of them
@@ -619,6 +635,7 @@ pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> lara
     let deployment = create!(Deployment {
         service: &service,
         action: "restore",
+        trigger: Trigger::Manual.name(),
         status: "queued",
         runner: operations::runner(),
         heartbeat_at: laravel::now(),
@@ -658,7 +675,7 @@ async fn run_restore(deployment_id: u64, backup_id: u64, server_id: Option<u64>,
     // Recorded before the restore ends, so nobody finds the service free in between...
     let restored = outcome.is_ok();
     let follow_up = match restored {
-        true => Some(deploys::record(&service, deploys::Action::Deploy).await?),
+        true => Some(deploys::record(&service, deploys::Action::Deploy, Trigger::Hub).await?),
         false => None,
     };
     if !deploys::finish(&mut deployment, outcome, log).await? {

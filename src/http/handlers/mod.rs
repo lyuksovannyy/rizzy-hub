@@ -41,6 +41,7 @@ pub mod hub_backups;
 pub mod local_dns;
 pub mod local_servers;
 pub mod network_syncs;
+pub mod operation_logs;
 pub mod panels;
 pub mod passkey_unlocks;
 pub mod passkeys;

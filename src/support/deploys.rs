@@ -48,6 +48,27 @@ impl Action {
     }
 }
 
+/// Who asked for an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// Someone in the panel.
+    Manual,
+    /// A push to the service's branch.
+    Push,
+    /// The hub itself, to follow up on something else.
+    Hub,
+}
+
+impl Trigger {
+    pub fn name(self) -> &'static str {
+        match self {
+            Trigger::Manual => "manual",
+            Trigger::Push => "push",
+            Trigger::Hub => "hub",
+        }
+    }
+}
+
 pub async fn containers(service: &Service, hub: &Hub) -> laravel::Result<Containers> {
     Server::containers_for(service.server_id, hub).await
 }
@@ -74,12 +95,12 @@ pub async fn being_removed(service: &Service) -> laravel::Result<bool> {
         .await
 }
 
-/// Deploys now, or right after the operation that is running. One waiting deploy is enough for
+/// Deploys after a push: now, or right after the operation that is running. One waiting deploy is enough for
 /// any number of pushes: it reads the branch head when it starts.
 pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deployment> {
     let _handover = HANDOVER.lock().await;
     if !busy(service).await? {
-        return start(service, Action::Deploy, hub).await;
+        return start_by(Trigger::Push, service, Action::Deploy, hub).await;
     }
 
     let waiting = Deployment::query()
@@ -93,6 +114,7 @@ pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deplo
             create!(Deployment {
                 service: service,
                 action: Action::Deploy.name(),
+                trigger: Trigger::Push.name(),
                 status: "waiting",
                 runner: runner(),
                 heartbeat_at: laravel::now(),
@@ -102,19 +124,24 @@ pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deplo
     }
 }
 
-/// Records the operation and starts it without waiting for it.
+/// Records the operation someone asked for and starts it without waiting for it.
 pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Result<Deployment> {
-    let deployment = record(service, action).await?;
+    start_by(Trigger::Manual, service, action, hub).await
+}
+
+pub async fn start_by(trigger: Trigger, service: &Service, action: Action, hub: Hub) -> laravel::Result<Deployment> {
+    let deployment = record(service, action, trigger).await?;
     task::background(running(deployment.id, action, hub))?;
 
     Ok(deployment)
 }
 
 /// Records an operation that `running` is about to do. The service is busy from here on.
-pub(crate) async fn record(service: &Service, action: Action) -> laravel::Result<Deployment> {
+pub(crate) async fn record(service: &Service, action: Action, trigger: Trigger) -> laravel::Result<Deployment> {
     create!(Deployment {
         service: service,
         action: action.name(),
+        trigger: trigger.name(),
         status: "queued",
         runner: runner(),
         heartbeat_at: laravel::now(),

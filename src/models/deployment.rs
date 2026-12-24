@@ -1,15 +1,21 @@
+use laravel::db::Condition;
 use laravel::model::{BelongsTo, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::Service;
 
 /// One deploy, stop or removal of a service, with its log.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct Deployment {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub service_id: u64,
     #[default]
     pub action: String,
+    /// Who asked for it: `manual`, `push` or `hub`. None on rows older than the column.
+    pub trigger: Option<String>,
     #[default]
     pub status: String,
     pub log: Option<String>,
@@ -31,4 +37,11 @@ impl Deployment {
     pub fn is_active(&self) -> bool {
         matches!(self.status.as_str(), "waiting" | "queued" | "running")
     }
+
+    /// `is_active` as a condition.
+    pub fn is_unfinished() -> Condition {
+        Deployment::status.is_in(["waiting", "queued", "running"])
+    }
 }
+
+crate::models::public_id!(Deployment);

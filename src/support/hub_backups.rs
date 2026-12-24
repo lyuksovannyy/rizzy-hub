@@ -242,6 +242,7 @@ pub async fn seal_and_store(
     update!(backup {
         size_bytes: size as i64,
         stored_on: Some(stored.on.join("\n")),
+        missed: stored.missed(),
     })
     .await
     .map_err(|e| e.to_string())?;

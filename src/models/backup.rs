@@ -1,3 +1,4 @@
+use laravel::db::{self, Condition};
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
@@ -70,6 +71,15 @@ impl Backup {
         matches!(self.status.as_str(), "queued" | "running")
     }
 
+    /// Good, but not on every destination it was meant for.
+    pub fn is_partial() -> Condition {
+        let missing = BackupCopy::query()
+            .filter(BackupCopy::backup_id.eq(Backup::id))
+            .filter(BackupCopy::status.ne("succeeded"));
+
+        Backup::status.eq("succeeded") & db::exists(missing)
+    }
+
     pub async fn latest_restorable(service_id: u64) -> laravel::Result<Option<Self>> {
         Backup::query()
             .filter(Backup::service_id.eq(service_id))
@@ -115,6 +125,8 @@ pub struct DatabaseBackup {
     pub size_bytes: i64,
     /// Names of the destinations holding it, one per line.
     pub stored_on: Option<String>,
+    /// Why other destinations don't, one per line. A good backup with any is partial.
+    pub missed: Option<String>,
     pub log: Option<String>,
     /// The hub process running it, and when it last said so. See `Deployment`.
     #[serde(skip)]
@@ -160,9 +172,11 @@ impl RecoveryKey {
 }
 
 /// A sealed copy of the hub itself: its database, its keys and its APP_KEY.
-#[model]
+#[model(route_key = "uuid", hooks)]
 pub struct HubBackup {
+    #[serde(skip)]
     pub id: u64,
+    pub uuid: Uuid,
     pub recovery_key_id: u64,
     #[default]
     pub trigger: String,
@@ -172,6 +186,8 @@ pub struct HubBackup {
     #[default]
     pub size_bytes: i64,
     pub stored_on: Option<String>,
+    /// See `DatabaseBackup`.
+    pub missed: Option<String>,
     pub log: Option<String>,
     /// The hub process running it, and when it last said so. See `Deployment`.
     #[serde(skip)]
@@ -189,3 +205,5 @@ pub struct HubBackup {
 crate::models::public_id!(Backup);
 
 crate::models::public_id!(DatabaseBackup);
+
+crate::models::public_id!(HubBackup);

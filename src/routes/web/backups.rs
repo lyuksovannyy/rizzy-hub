@@ -3,21 +3,27 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    backup_restores, database_backup_schedules, database_backups, database_restores, hub_backups, recovery_keys,
-    recovery_sheets, s3_destination_checks, s3_destination_priorities, s3_destinations, service_backup_schedules,
-    service_backups,
+    backup_restores, database_backup_schedules, database_backups, database_restores, hub_backups, operation_logs,
+    recovery_keys, recovery_sheets, s3_destination_checks, s3_destination_priorities, s3_destinations,
+    service_backup_schedules, service_backups,
 };
 
 pub fn routes(route: &mut Router) {
     route.post("/services/{service}/backups", service_backups::store);
     route.put("/services/{service}/backup-schedule", service_backup_schedules::update);
     route.post("/backups/{backup}/restores", backup_restores::store);
+    route.get("/backups/{backup}/log", operation_logs::backup);
     route.post("/databases/{database}/backups", database_backups::store);
     route.put(
         "/databases/{database}/backup-schedule",
         database_backup_schedules::update,
     );
     route.post("/database-backups/{database_backup}/restores", database_restores::store);
+    route.get(
+        "/database-backups/{database_backup}/log",
+        operation_logs::database_backup,
+    );
+    route.get("/hub-backups/{hub_backup}/log", operation_logs::hub_backup);
     route.get("/backups", hub_backups::index);
     route.post("/backups", hub_backups::store);
     route.post("/backups/recovery-key", recovery_keys::store);
