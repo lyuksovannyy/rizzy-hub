@@ -3,6 +3,8 @@
 //! public domain at its proxy.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use hub_ops::proxy::{self, Dns, Protocol, Route, Scope, SignIn, Upstream};
 use hub_ops::wireguard::{self, Install};
@@ -10,17 +12,122 @@ use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
+use tokio::sync::Notify;
 
 use crate::config::hub::Hub;
 use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::dns::{self, RecordInput, Srv, Zone};
+use crate::support::operations::{self, BEAT};
 use crate::support::{authentik, certificates, guards, proxy_logs};
 
-/// Pushes every route of the proxy to its server and records how that went.
+/// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
+/// take turns, and each reads the routes once it has its turn: an older push that took long can
+/// never write over a newer one, which would open a domain that was just guarded.
 pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String, String>> {
+    let (hub, id) = (hub.clone(), proxy.id);
+    // A task of its own, so someone leaving the page doesn't stop a push halfway...
+    let outcome = task::spawn(async move { push_in_turn(&hub, id).await }).await??;
+    proxy.refresh().await?;
+
+    Ok(outcome)
+}
+
+/// How long a push waits for the ones before it. One can take this long when its server is slow
+/// to pull Traefik.
+const TURN_PATIENCE: Duration = Duration::from_secs(15 * 60);
+const TURN_POLL: Duration = Duration::from_millis(250);
+
+/// A push that can't say it is alive for this long stops, before another process takes over.
+const TURN_LOST: Duration = Duration::from_secs(90);
+
+async fn push_in_turn(hub: &Hub, id: u64) -> laravel::Result<Result<String, String>> {
+    let Some(pusher) = take_turn(id).await? else {
+        return Ok(Err(
+            "Earlier updates of this proxy are still running. Sync it again when they are done.".into(),
+        ));
+    };
+    let mine = || {
+        Proxy::query()
+            .filter(Proxy::id.eq(id))
+            .filter(Proxy::pusher.eq(pusher.as_str()))
+    };
+
+    let lost = Notify::new();
+    let last_seen = Mutex::new(Instant::now());
+    let beat = async || {
+        let turn = mine();
+        let kept = update!(turn {
+            pusher_seen_at: laravel::now()
+        })
+        .await;
+        // Not told by the beat's row count: MariaDB leaves out rows that already held the value.
+        let still_mine = match kept {
+            Ok(_) => mine().exists().await,
+            Err(error) => Err(error),
+        };
+        let mut last_seen = last_seen.lock().unwrap_or_else(PoisonError::into_inner);
+        match still_mine {
+            Ok(true) => *last_seen = Instant::now(),
+            Ok(false) => lost.notify_one(),
+            Err(_) if last_seen.elapsed() >= TURN_LOST => lost.notify_one(),
+            Err(_) => {}
+        }
+        still_mine.map(drop)
+    };
+    let work = async {
+        task::select! {
+            outcome = push(hub, id) => outcome,
+            () = lost.notified() => Ok(Err("Another update of this proxy took over.".to_owned())),
+        }
+    };
+    let outcome = operations::alive(Some(pusher.clone()), BEAT, beat, work).await;
+
+    let turn = mine();
+    update!(turn {
+        pusher: None,
+        pusher_seen_at: None,
+    })
+    .await?;
+
+    outcome
+}
+
+/// Waits until nobody pushes to the proxy and claims it. `None` when that takes too long.
+async fn take_turn(id: u64) -> laravel::Result<Option<String>> {
+    let pusher = operations::runner();
+    let deadline = Instant::now() + TURN_PATIENCE;
+
+    while Instant::now() < deadline {
+        let proxy = Proxy::find_or_fail(id).await?;
+        let turn = Proxy::query().filter(Proxy::id.eq(id));
+        let free = match &proxy.pusher {
+            None => Some(turn.filter(Proxy::pusher.is_null())),
+            Some(theirs) if operations::is_cut_off(Some(theirs), proxy.pusher_seen_at, proxy.updated_at) => {
+                Some(turn.filter(Proxy::pusher.eq(theirs.as_str())))
+            }
+            Some(_) => None,
+        };
+        if let Some(turn) = free {
+            let taken = update!(turn {
+                pusher: Some(pusher.clone()),
+                pusher_seen_at: laravel::now(),
+            })
+            .await?;
+            if taken == 1 {
+                return Ok(Some(pusher));
+            }
+        }
+        task::sleep(TURN_POLL).await;
+    }
+
+    Ok(None)
+}
+
+async fn push(hub: &Hub, id: u64) -> laravel::Result<Result<String, String>> {
+    let mut proxy = Proxy::find_or_fail(id).await?;
     let server = Server::find_or_fail(proxy.server_id).await?;
     guards::verify_on(hub, proxy.id).await?;
-    let outcome = match config(proxy, &server).await? {
+    let outcome = match config(&proxy, &server).await? {
         Ok(config) => {
             let mut notes: String = config
                 .routes

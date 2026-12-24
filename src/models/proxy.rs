@@ -25,6 +25,11 @@ pub struct Proxy {
     pub status: String,
     pub status_detail: Option<String>,
     pub synced_at: Option<Timestamp>,
+    /// The push of its routes that is under way. Only `support::proxies` writes this.
+    #[serde(skip)]
+    pub pusher: Option<String>,
+    #[serde(skip)]
+    pub pusher_seen_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
