@@ -882,6 +882,33 @@ async fn endpoints_on_the_hubs_own_machine_need_an_issuer_there(app: Application
     Ok(())
 }
 
+/// Over a real socket: the HTTP fake answers all at once.
+#[laravel::test]
+async fn a_provider_that_trickles_its_answer_is_given_up_on(app: Application) -> laravel::Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let issuer = format!("http://{}", listener.local_addr()?);
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = socket.read(&mut [0; 4096]);
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n");
+        while socket.write_all(b" ").is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        app::support::oidc::discover(&issuer),
+    )
+    .await;
+    assert!(answer.expect("the hub gives up by itself").is_err());
+    drop(app);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_issuer_with_linked_accounts_stays(app: Application) -> laravel::Result<()> {
     let idp = Idp::start();

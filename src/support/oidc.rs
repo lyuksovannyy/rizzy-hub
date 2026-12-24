@@ -31,6 +31,8 @@ pub enum Error {
     Endpoint(&'static str),
     #[error("Couldn't reach {url}: {source}")]
     Unreachable { url: String, source: client::Error },
+    #[error("{0} took too long to answer.")]
+    Slow(String),
     #[error("It didn't answer just now. Try again in a few seconds.")]
     Resting,
     #[error("{url} answered {status}. The hub doesn't follow redirects here.")]
@@ -288,9 +290,16 @@ async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, Error> {
     serde_json::from_slice(&body).map_err(|_| Error::Unreadable(url.to_owned()))
 }
 
+/// The client's own timeout starts over with every chunk, so this one bounds the whole answer.
+async fn send(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), Error> {
+    tokio::time::timeout(TIMEOUT, receive(request, url))
+        .await
+        .unwrap_or_else(|_| Err(Error::Slow(url.to_owned())))
+}
+
 /// Redirects aren't followed, so the client secret only ever goes to the listed address, and the
 /// answer is read only up to the size limit.
-async fn send(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), Error> {
+async fn receive(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), Error> {
     let unreachable = |source| Error::Unreachable {
         url: url.to_owned(),
         source,
