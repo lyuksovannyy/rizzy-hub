@@ -36,25 +36,28 @@ export default function UnlockBadge() {
     }
 
     return (
-        // Phones keep the icon and time only, so the breadcrumb beside them still has room.
-        <div className="flex items-center gap-2 max-sm:gap-1">
-            <span
-                className="inline-flex items-center gap-1.5 rounded-full border whitespace-nowrap border-privilege/50 bg-privilege/10 px-3 py-1 text-xs font-medium text-privilege-ink tabular max-sm:px-2"
-                title="Full access ends after an hour without activity"
-            >
-                <Icon name="unlock" size={12} />
-                <span className="max-sm:sr-only">Unlocked ·</span> {remaining(deadline)}
-                <span className="max-xl:hidden">idle left</span>
-            </span>
+        <div className="flex items-center gap-2">
+            {/* On a phone the time is the lock button itself, so the breadcrumb beside it has room. */}
             <Link
                 href="/unlock"
                 method="delete"
                 as="button"
-                className="btn-ghost max-sm:min-w-11 max-sm:px-2.5"
-                title="Lock now"
+                className="tap gap-1.5 rounded-full border border-privilege/50 bg-privilege/10 px-3 text-xs font-medium whitespace-nowrap text-privilege-ink tabular sm:hidden"
+                aria-label={`Lock now, ${remaining(deadline)} of full access left`}
             >
-                <Icon name="lock" className="sm:hidden" />
-                <span className="max-sm:sr-only">Lock now</span>
+                <Icon name="unlock" size={14} />
+                {remaining(deadline)}
+            </Link>
+            <span
+                className="inline-flex items-center gap-1.5 rounded-full border whitespace-nowrap border-privilege/50 bg-privilege/10 px-3 py-1 text-xs font-medium text-privilege-ink tabular max-sm:hidden"
+                title="Full access ends after an hour without activity"
+            >
+                <Icon name="unlock" size={12} />
+                Unlocked · {remaining(deadline)}
+                <span className="max-xl:hidden">idle left</span>
+            </span>
+            <Link href="/unlock" method="delete" as="button" className="btn-ghost max-sm:hidden">
+                Lock now
             </Link>
         </div>
     );

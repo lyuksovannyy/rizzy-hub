@@ -20,7 +20,8 @@ import {
 import Icon, { BrandIcon } from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import { sections } from '@/components/ui/SectionNav';
-import ThemeToggle from '@/components/ui/ThemeToggle';
+import { MenuChoice } from '@/components/ui/Menu';
+import ThemeToggle, { themeModes, useTheme } from '@/components/ui/ThemeToggle';
 import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { SharedProps } from '@/types';
@@ -45,19 +46,23 @@ function isActive(href: string, path: string, covers: string[] = [href]): boolea
 
 const sidebarKey = 'rizzy:sidebar';
 const desktopQuery = '(min-width: 64rem)';
+const phoneQuery = '(max-width: 39.99rem)';
 
-function useDesktop(): boolean {
-    const [desktop, setDesktop] = useState(() => typeof window === 'undefined' || matchMedia(desktopQuery).matches);
+function useMedia(media: string, onServer = false): boolean {
+    const [matches, setMatches] = useState(() =>
+        typeof window === 'undefined' ? onServer : matchMedia(media).matches,
+    );
 
     useEffect(() => {
-        const query = matchMedia(desktopQuery);
-        const update = () => setDesktop(query.matches);
+        const query = matchMedia(media);
+        const update = () => setMatches(query.matches);
+        update();
         query.addEventListener('change', update);
 
         return () => query.removeEventListener('change', update);
-    }, []);
+    }, [media]);
 
-    return desktop;
+    return matches;
 }
 
 export default function AppLayout({
@@ -76,7 +81,8 @@ export default function AppLayout({
     useReloadWhenLocked();
     const path = usePage().url.split('?')[0];
     const [navOpen, setNavOpen] = useState(false);
-    const desktop = useDesktop();
+    const desktop = useMedia(desktopQuery, true);
+    const phone = useMedia(phoneQuery);
     const toggle = useRef<HTMLButtonElement>(null);
     const closeButton = useRef<HTMLButtonElement>(null);
     // Desktop only: the sidebar can be folded away, and stays folded across pages and reloads.
@@ -127,16 +133,19 @@ export default function AppLayout({
             <UnlockDialog />
 
             <aside
-                inert={!desktop && !navOpen}
+                inert={desktop ? folded : !navOpen}
                 aria-modal={!desktop && navOpen ? true : undefined}
                 role={!desktop && navOpen ? 'dialog' : undefined}
                 aria-label={!desktop && navOpen ? 'Navigation' : undefined}
                 className={cn(
-                    'fixed inset-y-0 left-0 z-30 flex w-64 flex-col gap-0.5 border-r border-line bg-popover p-3 backdrop-blur-2xl transition-transform duration-[var(--motion-slow)] ease-[var(--ease-drawer)] motion-reduce:transition-none',
-                    'lg:sticky lg:top-2 lg:h-[calc(100vh-1rem)] lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-raised',
+                    'fixed inset-y-0 left-0 z-30 flex w-64 flex-col gap-0.5 border-r border-line bg-popover p-3 backdrop-blur-2xl transition-[translate] ease-[var(--ease-drawer)] motion-reduce:transition-none',
+                    navOpen ? 'duration-(--motion-slow)' : 'duration-(--motion-base)',
+                    'lg:sticky lg:top-2 lg:left-auto lg:h-[calc(100vh-1rem)] lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-raised',
                     glass ? 'lg:bg-sidebar/75 lg:backdrop-blur-xl' : 'lg:bg-sidebar lg:backdrop-blur-none',
                     navOpen ? 'translate-x-0' : '-translate-x-full',
-                    folded && 'lg:hidden',
+                    // Folding pulls the sidebar out to the left and lets the page widen into its place.
+                    'lg:transition-[margin,opacity,visibility] lg:duration-(--motion-base)',
+                    folded && 'lg:invisible lg:-ml-66 lg:opacity-0',
                 )}
             >
                 <div className="mb-2 flex items-center gap-1">
@@ -222,12 +231,13 @@ export default function AppLayout({
                 </NavLink>
             </aside>
 
-            {navOpen && (
-                <div
-                    className="fixed inset-0 z-20 animate-fade bg-black/60 lg:hidden"
-                    onClick={() => setNavOpen(false)}
-                />
-            )}
+            <div
+                className={cn(
+                    'fixed inset-0 z-20 bg-black/60 transition-opacity duration-(--motion-base) lg:hidden',
+                    !navOpen && 'pointer-events-none opacity-0',
+                )}
+                onClick={() => setNavOpen(false)}
+            />
 
             <div className="flex min-w-0 flex-1 flex-col lg:gap-2" inert={!desktop && navOpen}>
                 {/* Sticky and backed at every width, so whether full access is unlocked (and Lock now) stays readable and never scrolls away, even over a background image. */}
@@ -251,8 +261,9 @@ export default function AppLayout({
                     <SectionTrail path={path} crumbs={crumbs} locked={locked} />
                     <div className="ml-auto flex shrink-0 items-center gap-1">
                         <UnlockBadge />
-                        <ThemeToggle />
-                        {auth && <AccountMenu name={auth.name} email={auth.email} locked={locked} />}
+                        {/* A phone needs the room for the page's name, so the theme moves into the account menu. */}
+                        {!phone && <ThemeToggle />}
+                        {auth && <AccountMenu name={auth.name} email={auth.email} locked={locked} withTheme={phone} />}
                     </div>
                 </div>
                 <main
@@ -359,7 +370,19 @@ function PanelMark() {
     );
 }
 
-function AccountMenu({ name, email, locked }: { name: string; email: string; locked: boolean }) {
+function AccountMenu({
+    name,
+    email,
+    locked,
+    withTheme,
+}: {
+    name: string;
+    email: string;
+    locked: boolean;
+    withTheme: boolean;
+}) {
+    const [theme, chooseTheme] = useTheme();
+
     return (
         <DropdownMenu>
             <DropdownMenuTrigger
@@ -388,6 +411,12 @@ function AccountMenu({ name, email, locked }: { name: string; email: string; loc
                     Appearance
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
+                {withTheme && (
+                    <>
+                        <MenuChoice label="Theme" value={theme} options={themeModes} onChange={chooseTheme} />
+                        <DropdownMenuSeparator />
+                    </>
+                )}
                 <DropdownMenuItem variant="destructive" onClick={() => router.post('/logout')}>
                     <Icon name="logout" />
                     Log out

@@ -101,14 +101,14 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 
 | Token | Value | For |
 |---|---|---|
-| `--motion-exit` | 100ms | press, everything that closes or leaves |
+| `--motion-exit` | 100ms | press, menus and dialogs closing |
 | `--motion-fast` | 120ms | hover, colour, chevrons, menus opening |
-| `--motion-base` | 200ms | dialogs, popovers and content appearing |
-| `--motion-slow` | 280ms | the phone drawer, meters |
+| `--motion-base` | 200ms | dialogs, popovers and content appearing, the sidebar folding, the drawer closing |
+| `--motion-slow` | 280ms | the phone drawer opening, meters |
 
 `--ease-out-soft` for everything that enters or responds; `--ease-drawer` for the drawer. Never `ease-in`, bounce or `transition-all`.
 
-- **Moves:** menus and popovers scale from 95% out of their trigger (`--transform-origin`); dialogs scale from 95% at the centre; buttons press to 98%; chevrons turn.
+- **Moves:** menus and popovers scale from 95% out of their trigger (`--transform-origin`); dialogs scale from 95% at the centre; buttons press to 98% and small icon buttons (`.tap`) to 96%; chevrons turn; the sidebar slides out while the page widens.
 - **Fades only:** tab panels, rows of a group or detail the user just opened. No height animation.
 - **Never animates:** first paint, sorting, filtering, paging, polling updates, focus rings, theme changes, anything triggered by a keyboard shortcut. No stagger. Only a status that is happening now may pulse.
 - **Interruptible:** use transitions, not keyframes, for anything the user can reverse. Commit state on input, not when an animation ends.

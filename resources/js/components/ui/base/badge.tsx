@@ -11,7 +11,8 @@ const badgeVariants = cva(
         variants: {
             tone: {
                 neutral: 'bg-surface-2 text-fg-muted',
-                accent: 'bg-accent/12 text-accent-ink',
+                // The owner picks the accent, so its ink is only just legible on plain surfaces; a tint needs a bit more.
+                accent: 'bg-accent/12 text-[color-mix(in_oklab,var(--accent-ink)_88%,var(--fg))]',
                 success: 'bg-success/12 text-success',
                 warning: 'bg-warning/12 text-warning',
                 danger: 'bg-danger/12 text-danger',

@@ -12,31 +12,37 @@ import { applyAppearance } from '@/lib/appearance';
 import type { ThemeMode } from '@/lib/appearance';
 import type { SharedProps } from '@/types';
 
-const modes: { value: ThemeMode; label: string }[] = [
+export const themeModes: { value: ThemeMode; label: string }[] = [
     { value: 'dark', label: 'Dark' },
     { value: 'light', label: 'Light' },
     { value: 'system', label: 'System' },
 ];
 
-// Pages mount their own layout, so the button remounts on every visit; module state keeps the pop for real switches only.
-let shownTheme: ThemeMode | undefined;
-
-/** A bare icon button, like the bell beside it, that opens Dark, Light and System. */
-export default function ThemeToggle() {
+/** The theme everyone on this hub sees, and a way to change it at once. */
+export function useTheme(): [ThemeMode, (next: ThemeMode) => void] {
     const { appearance } = usePage<SharedProps>().props;
-    const theme = appearance.theme;
-    const changed = shownTheme !== undefined && shownTheme !== theme;
-
-    useEffect(() => {
-        shownTheme = theme;
-    }, [theme]);
-
+    const { theme } = appearance;
     const choose = (next: ThemeMode) => {
         if (next !== theme) {
             applyAppearance({ ...appearance, theme: next });
             router.put('/appearance/theme', { theme: next }, { preserveScroll: true, preserveState: true });
         }
     };
+
+    return [theme, choose];
+}
+
+// Pages mount their own layout, so the button remounts on every visit; module state keeps the pop for real switches only.
+let shownTheme: ThemeMode | undefined;
+
+/** A bare icon button, like the bell beside it, that opens Dark, Light and System. */
+export default function ThemeToggle() {
+    const [theme, choose] = useTheme();
+    const changed = shownTheme !== undefined && shownTheme !== theme;
+
+    useEffect(() => {
+        shownTheme = theme;
+    }, [theme]);
 
     return (
         <DropdownMenu>
@@ -48,7 +54,7 @@ export default function ThemeToggle() {
                 <Icon key={theme} name={theme} className={changed ? 'animate-pop' : undefined} />
             </DropdownMenuTrigger>
             <DropdownMenuContent aria-label="Theme" className="w-40">
-                {modes.map((mode) => (
+                {themeModes.map((mode) => (
                     <DropdownMenuItem key={mode.value} onClick={() => choose(mode.value)}>
                         <Icon name={mode.value} className="text-fg-subtle group-data-highlighted:text-fg" />
                         <span className="flex-1">{mode.label}</span>

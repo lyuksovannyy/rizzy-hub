@@ -97,10 +97,11 @@
     --accent-ink: var(--accent-ink-light);
     --code-bg: color-mix(in oklab, var(--fg) 4%, transparent);
     --tag-ink-l: 25%;
-    --success: #047857;
-    --warning: #a14a07;
+    /* Dark enough to stay above 4.5:1 on their own 12% tint, in a card, on a hovered row. */
+    --success: #036b4d;
+    --warning: #944306;
     --danger: #b91c1c;
-    --info: #0369a1;
+    --info: #036294;
     --privilege: #f59e0b;
     --privilege-ink: #a14a07;
     --input-bg: color-mix(in oklab, var(--fg) 3%, transparent);
@@ -215,6 +216,7 @@
         scroll-behavior: auto !important;
     }
 
+    .tap,
     .btn,
     .btn-ghost,
     .btn-danger {
@@ -223,6 +225,7 @@
 
     [data-starting-style],
     [data-ending-style],
+    .tap:active,
     .btn:active,
     .btn-ghost:active,
     .btn-danger:active {
@@ -374,6 +377,11 @@
     /* A small link or icon button that stands alone as a control: padded to a full tap target on touch. */
     .tap {
         @apply inline-flex items-center rounded-md;
+    }
+
+    /* These are small, so they give a little more than a button does. A link's or a button's press only, never a label's. */
+    :is(a, button).tap {
+        @apply not-off:active:scale-96 not-off:active:duration-(--motion-exit);
     }
 
     /* A page title's icon is drawn at 44px; its outline keeps the weight it had at 20px instead of scaling up. */
