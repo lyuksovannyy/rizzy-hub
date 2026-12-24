@@ -1,9 +1,10 @@
-import { Form, router } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import StatusDot from '@/components/StatusDot';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Pagination, { usePagination } from '@/components/ui/Pagination';
+import Reason from '@/components/ui/Reason';
 import { confirm } from '@/lib/confirm';
 import { reachFor } from '@/lib/reach';
 import type { ProjectService } from '@/types';
@@ -30,6 +31,8 @@ interface AuthentikInstall {
     uuid: string;
     name: string;
     project: string;
+    /** Why nothing new can be connected to it. */
+    blocked: string | null;
 }
 
 export interface SignIn {
@@ -74,13 +77,18 @@ export default function DomainsTab({
 
 function SignInPanel({ service, signIn }: { service: ProjectService; signIn: SignIn }) {
     const linked = signIn.installs.find((install) => install.uuid === signIn.linked);
+    const ready = signIn.installs.filter((install) => !install.blocked);
 
     return (
         <section className="card space-y-3">
             <h2 className="font-medium">Single sign-on</h2>
             {signIn.installs.length === 0 ? (
                 <p className="text-sm text-fg-subtle">
-                    Install Authentik from the catalog on any project page, and {signIn.client} can sign in through it.
+                    Set up Authentik on the{' '}
+                    <Link href="/sso" className="text-accent-ink hover:underline">
+                        Single sign-on
+                    </Link>{' '}
+                    page, and {signIn.client} can sign in through it.
                 </p>
             ) : (
                 <>
@@ -102,17 +110,21 @@ function SignInPanel({ service, signIn }: { service: ProjectService; signIn: Sig
                                     <select
                                         name="authentik"
                                         className="input"
-                                        defaultValue={signIn.linked ?? undefined}
+                                        defaultValue={signIn.linked ?? ready[0]?.uuid}
                                     >
                                         {signIn.installs.map((install) => (
-                                            <option key={install.uuid} value={install.uuid}>
-                                                {install.name} ({install.project})
+                                            <option
+                                                key={install.uuid}
+                                                value={install.uuid}
+                                                disabled={!!install.blocked}
+                                            >
+                                                {install.name} ({install.project}){install.blocked && ', not ready'}
                                             </option>
                                         ))}
                                     </select>
                                     {errors.authentik && <p className="error">{errors.authentik}</p>}
                                 </label>
-                                <button className="btn" disabled={processing}>
+                                <button className="btn" disabled={processing || ready.length === 0}>
                                     {linked ? 'Link again' : 'Sign in through Authentik'}
                                 </button>
                                 {linked && (
@@ -129,6 +141,7 @@ function SignInPanel({ service, signIn }: { service: ProjectService; signIn: Sig
                             </>
                         )}
                     </Form>
+                    {ready.length === 0 && <Reason>{signIn.installs[0].blocked}</Reason>}
                     <p className="text-xs text-fg-subtle">
                         Authentik's address (its ROOT_URL) must open in your browser and from {signIn.client}'s server,
                         so give Authentik a domain first.
@@ -212,8 +225,13 @@ function Domains({
                             >
                                 <option value="">Open to everyone</option>
                                 {installs.map((install) => (
-                                    <option key={install.uuid} value={install.uuid}>
+                                    <option
+                                        key={install.uuid}
+                                        value={install.uuid}
+                                        disabled={!!install.blocked && install.uuid !== authentik}
+                                    >
                                         Sign in with {install.name}
+                                        {install.blocked && ' (setup not ready)'}
                                     </option>
                                 ))}
                             </select>

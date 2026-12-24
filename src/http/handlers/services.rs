@@ -14,7 +14,7 @@ use crate::models::{
 };
 use crate::support::deploys::{self, Action};
 use crate::support::proxies;
-use crate::support::{authentik, backups, databases, proxy_logs};
+use crate::support::{authentik, authentik_setup, backups, databases, proxy_logs};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -430,7 +430,13 @@ async fn sign_in_props(service: &Service) -> laravel::Result<serde_json::Value> 
     let mut installs = Vec::new();
     for install in authentik::installs().await? {
         let project = Project::find_or_fail(install.project_id).await?;
-        installs.push(json!({ "uuid": install.uuid, "name": install.name, "project": project.name }));
+        installs.push(json!({
+            "uuid": install.uuid,
+            "name": install.name,
+            "project": project.name,
+            // Why nothing new can be connected to it...
+            "blocked": authentik_setup::ready(&install).await?.err(),
+        }));
     }
     let linked = match service.authentik_id {
         Some(id) => Service::find(id).await?.map(|s| s.uuid),
