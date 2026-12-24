@@ -13,6 +13,19 @@ export interface UnlockRequest {
     afterwards: (() => void) | null;
 }
 
+/**
+ * Tells the server which requests a page sends by itself, so a polling tab left open still
+ * locks after the idle hour. `usePoll` and `router.poll` are marked here for every page; a
+ * hand-written `fetch` on a timer must send the header itself.
+ */
+export const POLL_HEADER = 'X-Hub-Poll';
+
+router.on('before', ({ detail: { visit } }) => {
+    if ('poll' in visit && visit.poll) {
+        visit.headers[POLL_HEADER] = '1';
+    }
+});
+
 let current: UnlockRequest | null = null;
 const listeners = new Set<() => void>();
 

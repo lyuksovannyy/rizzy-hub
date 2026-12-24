@@ -68,6 +68,33 @@ async fn an_hour_without_activity_locks_again(app: Application) -> laravel::Resu
 }
 
 #[laravel::test]
+async fn using_the_hub_keeps_it_unlocked_but_a_page_polling_does_not(app: Application) -> laravel::Result<()> {
+    let login = logged_in(&app).await?;
+    let unlock = app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await;
+    let poll = || {
+        app.get("/settings")
+            .with_cookies_from(&unlock)
+            .header("X-Hub-Poll", "1")
+    };
+
+    app.travel(40.minutes());
+    app.get("/settings").with_cookies_from(&unlock).await.assert_ok();
+    app.travel(40.minutes());
+    poll().await.assert_ok();
+    app.travel(15.minutes());
+    poll().await.assert_ok();
+
+    app.travel(6.minutes());
+    poll().await.assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_session_alone_is_not_enough_without_the_unlock_cookie(app: Application) -> laravel::Result<()> {
     let login = logged_in(&app).await?;
     let unlock = app

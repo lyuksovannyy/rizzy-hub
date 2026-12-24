@@ -17,6 +17,9 @@ const STARTED: &str = "unlock.started";
 const UNTIL: &str = "unlock.until";
 const NONCE: &str = "unlock.nonce";
 
+/// Sent by the pages' own polling. Such a request needs the unlock but isn't someone using it.
+pub const POLL_HEADER: &str = "x-hub-poll";
+
 /// Flashed when a locked form submit is sent back, so its page opens the unlock dialog.
 pub const PROMPT: &str = "unlock.prompt";
 

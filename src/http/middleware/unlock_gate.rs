@@ -9,13 +9,16 @@ use crate::models::{HomeWidget, User};
 use crate::support::unlock;
 
 /// Lets a request through only while full access is unlocked, and pushes the idle deadline
-/// forward when it does. A locked request never reaches its handler.
+/// forward when it does, unless the page sent the request by itself: an open tab that polls
+/// must still lock. A locked request never reaches its handler.
 #[middleware]
 pub async fn require_unlock(hub: Section<Hub>, session: Session, request: Request, next: Next) -> Response {
     let cookie = request.cookie(unlock::COOKIE);
 
     if unlock::active_until(&session, cookie.as_deref(), &hub).is_some() {
-        unlock::touch(&session, &hub);
+        if request.header(unlock::POLL_HEADER).is_none() {
+            unlock::touch(&session, &hub);
+        }
         return next.run(request).await;
     }
 
