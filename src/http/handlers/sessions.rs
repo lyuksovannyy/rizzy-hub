@@ -6,7 +6,7 @@ use laravel::rate_limit::{self, Limit};
 use laravel::validation::ValidRequest;
 use serde_json::json;
 
-use crate::http::handlers::home;
+use crate::http::handlers::{home, sso_enforcements};
 use crate::models::{SsoProvider, User};
 use crate::support::unlock;
 
@@ -32,10 +32,17 @@ pub async fn create() -> laravel::Result<Response> {
         .map(|(uuid, label)| json!({ "uuid": uuid, "label": label }))
         .collect();
 
-    Ok(inertia::render("auth/Login", props! { providers }).into_response())
+    let way_out = SsoProvider::is_required().await?.then(sso_enforcements::way_out);
+
+    Ok(inertia::render("auth/Login", props! { providers, wayOut => way_out }).into_response())
 }
 
 pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
+    if SsoProvider::is_required().await? {
+        inertia::flash("error", "Password logins are off. Sign in with a provider.")?;
+        return Ok(Redirect::to("/login"));
+    }
+
     let limit = Limit::per_minute(5);
     let key = format!("login:{}|{}", login.email, login.request().ip());
 

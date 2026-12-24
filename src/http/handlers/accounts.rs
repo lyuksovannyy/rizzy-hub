@@ -2,8 +2,9 @@ use laravel::hash::Password;
 use laravel::inertia;
 use laravel::model::create;
 use laravel::prelude::*;
+use laravel::validation::invalid;
 
-use crate::models::User;
+use crate::models::{SsoProvider, User};
 
 /// Any account may create another. Accounts are equal workspaces, not a security boundary.
 #[laravel::input]
@@ -19,6 +20,11 @@ pub struct NewAccount {
 }
 
 pub async fn store(Valid(form): Valid<NewAccount>) -> laravel::Result<Redirect> {
+    // A new account links a provider only after it has signed in, and it couldn't.
+    if SsoProvider::is_required().await? {
+        invalid!(email => "Password logins are off, so a new account could never sign in. Allow passwords in Settings › Sign-in first.");
+    }
+
     create!(User {
         name: &form.name,
         email: &form.email,

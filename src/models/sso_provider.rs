@@ -3,6 +3,7 @@ use laravel::db::{self, col};
 use laravel::model::{model, update};
 use laravel::str::Uuid;
 use laravel::time::{Timestamp, ToSpan};
+use ring::hmac;
 
 use crate::support::oidc::{self, Discovery};
 
@@ -23,6 +24,8 @@ pub struct SsoProvider {
     pub button_label: Option<String>,
     #[default]
     pub enabled: bool,
+    /// Set on the provider that password logins were turned off for. See [`SsoProvider::is_required`].
+    pub required_since: Option<Timestamp>,
     /// The provider's discovery document, kept for an hour. Use [`SsoProvider::current_discovery`].
     #[serde(skip)]
     pub discovery: Option<Discovery>,
@@ -33,6 +36,37 @@ pub struct SsoProvider {
 }
 
 impl SsoProvider {
+    /// Whether password logins are refused. It hangs on one provider that is on, so losing that
+    /// provider's row can't leave a hub nobody can sign in to. Decrypts nothing.
+    pub async fn is_required() -> laravel::Result<bool> {
+        Self::query()
+            .filter(Self::enabled.eq(true))
+            .filter(!Self::required_since.is_null())
+            .exists()
+            .await
+    }
+
+    /// Lets passwords log in again. Answers whether they were refused.
+    pub async fn stop_requiring() -> laravel::Result<bool> {
+        let changed = Self::query()
+            .filter(!Self::required_since.is_null())
+            .update()
+            .required_since(None::<Timestamp>)
+            .await?;
+
+        Ok(changed > 0)
+    }
+
+    /// Stands for everything a sign-in depends on, so a session can tell whether the provider is
+    /// still set up as it was when somebody last signed in. Keyed: it covers the client secret.
+    pub fn registration(&self) -> String {
+        let parts = serde_json::json!([self.issuer, self.client_id, &*self.client_secret, self.scopes]);
+        let app_key = laravel::config().app.key.clone().unwrap_or_default();
+        let key = hmac::Key::new(hmac::HMAC_SHA256, app_key.as_bytes());
+
+        hex::encode(hmac::sign(&key, parts.to_string().as_bytes()))
+    }
+
     /// The login page's buttons: each provider that is on, and what to call it. Reads these
     /// columns alone, because a client secret that no longer decrypts (a changed APP_KEY) fails
     /// the whole model, and that must not take the password form down with it.

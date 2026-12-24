@@ -4,7 +4,8 @@ use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    accounts, appearances, home_widgets, passkeys, settings, sso_identities, sso_provider_checks, sso_providers, totp,
+    accounts, appearances, home_widgets, passkeys, settings, sso_enforcements, sso_identities, sso_provider_checks,
+    sso_providers, totp,
 };
 
 pub fn routes(route: &mut Router) {
@@ -17,6 +18,8 @@ pub fn routes(route: &mut Router) {
     route.get("/settings", settings::show);
     route.put("/settings", settings::update);
     route.get("/settings/sign-in", sso_providers::index);
+    route.post("/settings/sso-enforcement", sso_enforcements::store);
+    route.delete("/settings/sso-enforcement", sso_enforcements::destroy);
     route.post("/settings/sso-providers", sso_providers::store);
     route.put("/settings/sso-providers/{sso_provider}", sso_providers::update);
     route.delete("/settings/sso-providers/{sso_provider}", sso_providers::destroy);

@@ -73,6 +73,7 @@ pub mod services;
 pub mod sessions;
 pub mod settings;
 pub mod sso;
+pub mod sso_enforcements;
 pub mod sso_identities;
 pub mod sso_logins;
 pub mod sso_provider_checks;

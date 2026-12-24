@@ -917,6 +917,185 @@ async fn a_connection_test_says_what_is_wrong(app: Application) -> laravel::Resu
     Ok(())
 }
 
+const ENFORCEMENT: &str = "/settings/sso-enforcement";
+
+/// Signs in through the provider, unlocks with the password and turns password logins off.
+async fn enforced(app: &Application, idp: &Idp, provider: &SsoProvider) -> TestResponse {
+    let session = signed_in_and_unlocked(app, idp, provider).await;
+    app.post(ENFORCEMENT)
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to(PAGE);
+
+    session
+}
+
+async fn signed_in_and_unlocked(app: &Application, idp: &Idp, provider: &SsoProvider) -> TestResponse {
+    let trip = idp.leave(app, provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    let login = come_back(app, &trip).await;
+    login.assert_redirect_to("/");
+
+    let unlock = app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await;
+    app.get(PAGE).with_cookies_from(&unlock).await.assert_ok();
+
+    unlock
+}
+
+#[laravel::test]
+async fn enforced_sign_in_refuses_passwords_until_the_console_allows_them(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    let user = account("egor@example.test").await?;
+    linked(&user, &provider).await?;
+    account("friend@example.test").await?;
+    let remembered = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+    remembered.assert_cookie_present("remember_web");
+    let log_in = |email| {
+        app.post("/login")
+            .form([("email", email), ("password", "correct-horse")])
+    };
+
+    let session = enforced(&app, &idp, &provider).await;
+    app.get(PAGE)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("enforcement.on", true)
+        .equals("enforcement.unlinked", json!(["friend@example.test"]));
+
+    for email in ["egor@example.test", "friend@example.test"] {
+        let refused = log_in(email).await;
+        assert_error(&app, &refused, "/login", "Password logins are off").await;
+        assert_guest(&app, &refused).await;
+    }
+    app.get("/login")
+        .await
+        .assert_inertia()
+        .equals("wayOut", "cargo run -- hub:sso-off");
+    assert!(User::find_or_fail(user.id).await?.remember_token.is_none());
+
+    // The provider still opens the startpage, and the password still unlocks.
+    signed_in_and_unlocked(&app, &idp, &provider).await;
+
+    // Even when nothing in the provider's row can be decrypted any more.
+    db::table("sso_providers")
+        .update(db::values! { client_secret: "made with another APP_KEY" })
+        .await?;
+    app.command("hub:sso-off")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Password logins are on again");
+    log_in("friend@example.test").await.assert_redirect_to("/");
+    app.command("hub:sso-off")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("already on");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn enforcing_needs_a_session_the_provider_opened_as_it_is_now(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let mut provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let refused = async |session: &TestResponse| -> laravel::Result<()> {
+        app.post(ENFORCEMENT)
+            .with_cookies_from(session)
+            .await
+            .assert_redirect_to(PAGE);
+        assert!(!SsoProvider::is_required().await?);
+        app.get(PAGE)
+            .with_cookies_from(session)
+            .await
+            .assert_inertia()
+            .equals("enforcement.proven", Value::Null);
+
+        Ok(())
+    };
+
+    refused(&unlocked(&app, "egor@example.test").await).await?;
+
+    let session = signed_in_and_unlocked(&app, &idp, &provider).await;
+    update!(provider {
+        client_secret: "a typo"
+    })
+    .await?;
+    refused(&session).await?;
+
+    update!(provider { client_secret: SECRET }).await?;
+    app.post(ENFORCEMENT).with_cookies_from(&session).await;
+    assert!(SsoProvider::is_required().await?);
+
+    app.delete(ENFORCEMENT)
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to(PAGE);
+    assert!(!SsoProvider::is_required().await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_only_way_in_stays_as_it_was_proven(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    let identity = linked(&account("egor@example.test").await?, &provider).await?;
+    let session = enforced(&app, &idp, &provider).await;
+    let path = format!("/settings/sso-providers/{}", provider.uuid);
+    let save = |changes: &[(&'static str, &'static str)]| {
+        app.put(&path)
+            .with_cookies_from(&session)
+            .from(PAGE)
+            .form(form(&[&[("issuer", ISSUER), ("enabled", "1")], changes].concat()))
+    };
+
+    for (field, value) in [
+        ("enabled", "0"),
+        ("issuer", "https://other.test"),
+        ("client_id", "other"),
+        ("client_secret", "a typo"),
+        ("scopes", "openid"),
+    ] {
+        save(&[(field, value)]).await.assert_redirect_back_with_errors(&[field]);
+    }
+    save(&[("name", "Home"), ("button_label", "Go")])
+        .await
+        .assert_redirect_to(PAGE);
+
+    for path in [path.clone(), format!("/settings/sso-identities/{}", identity.uuid)] {
+        app.delete(&path)
+            .with_cookies_from(&session)
+            .await
+            .assert_redirect_to(PAGE);
+    }
+    assert_eq!(SsoProvider::query().count().await?, 1);
+    assert_eq!(SsoIdentity::query().count().await?, 1);
+
+    app.post("/accounts")
+        .with_cookies_from(&session)
+        .from("/settings")
+        .form([
+            ("name", "Friend"),
+            ("email", "friend@example.test"),
+            ("password", "correct-horse"),
+            ("password_confirmation", "correct-horse"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["email"]);
+    assert_eq!(User::query().count().await?, 1);
+
+    Ok(())
+}
+
 fn rsa_signature(message: &[u8]) -> Vec<u8> {
     let part = |name: &str| URL_SAFE_NO_PAD.decode(&RSA[name]).unwrap();
     let key = RsaKeyPair::from_components(&KeyPairComponents {

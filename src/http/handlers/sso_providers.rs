@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
+use crate::http::handlers::sso_enforcements;
 use crate::models::{SsoIdentity, SsoProvider, User};
 use crate::support::oidc::{self, Discovery};
 
@@ -29,8 +30,31 @@ pub struct ProviderForm {
     pub enabled: bool,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
     let identities = SsoIdentity::query().get().await?;
+    let proven = sso_enforcements::proven(&session, &user).await?;
+    let on: Vec<_> = SsoProvider::query()
+        .filter(SsoProvider::enabled.eq(true))
+        .pluck(SsoProvider::id)
+        .await?;
+    let unlinked: Vec<_> = User::query()
+        .order_by(User::id.asc())
+        .get()
+        .await?
+        .into_iter()
+        .filter(|account| {
+            !identities
+                .iter()
+                .any(|i| i.user_id == account.id && on.contains(&i.sso_provider_id))
+        })
+        .map(|account| account.email)
+        .collect();
+    let enforcement = json!({
+        "on": SsoProvider::is_required().await?,
+        "proven": proven.map(|provider| provider.name),
+        "command": sso_enforcements::way_out(),
+        "unlinked": unlinked,
+    });
     let providers: Vec<_> = SsoProvider::query()
         .order_by(SsoProvider::name.asc())
         .order_by(SsoProvider::id.asc())
@@ -49,7 +73,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
     Ok(inertia::render(
         "Settings/SignIn",
-        props! { providers, redirect_uri => oidc::redirect_uri() },
+        props! { providers, enforcement, redirect_uri => oidc::redirect_uri() },
     ))
 }
 
@@ -81,6 +105,10 @@ pub async fn store(Valid(form): Valid<ProviderForm>) -> laravel::Result<Redirect
 }
 
 pub async fn update(mut provider: SsoProvider, Valid(form): Valid<ProviderForm>) -> laravel::Result<Redirect> {
+    if provider.required_since.is_some() {
+        refuse_a_way_out(&provider, &form)?;
+    }
+
     // The provider is asked only when its address changes, so it can be turned off while down.
     if form.issuer.trim() != provider.issuer {
         let discovery = discover(&form).await?;
@@ -117,11 +145,46 @@ pub async fn update(mut provider: SsoProvider, Valid(form): Valid<ProviderForm>)
 
 /// Takes every account's link with it. Passwords keep working.
 pub async fn destroy(provider: SsoProvider) -> laravel::Result<Redirect> {
+    if provider.required_since.is_some() {
+        inertia::flash(
+            "error",
+            format!(
+                "Password logins are off and rest on {}. Allow passwords first, then remove it.",
+                provider.name
+            ),
+        )?;
+        return Ok(redirect!(index));
+    }
+
     let name = provider.name.clone();
     provider.delete().await?;
     inertia::flash("toast", format!("{name} removed."))?;
 
     Ok(redirect!(index))
+}
+
+/// While password logins are off, the provider they rest on stays as it was when it was proven:
+/// a mistyped secret would shut everyone out.
+fn refuse_a_way_out(provider: &SsoProvider, form: &ProviderForm) -> laravel::Result<()> {
+    const WHY: &str = "Password logins are off and rest on this. Allow passwords first, then change it.";
+
+    if !form.enabled {
+        invalid!(enabled => WHY);
+    }
+    if form.issuer.trim() != provider.issuer {
+        invalid!(issuer => WHY);
+    }
+    if form.client_id.trim() != provider.client_id {
+        invalid!(client_id => WHY);
+    }
+    if secret(form).is_some_and(|secret| *secret != *provider.client_secret) {
+        invalid!(client_secret => WHY);
+    }
+    if scopes(form) != provider.scopes {
+        invalid!(scopes => WHY);
+    }
+
+    Ok(())
 }
 
 async fn discover(form: &ProviderForm) -> laravel::Result<Discovery> {

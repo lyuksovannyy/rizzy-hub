@@ -1,5 +1,6 @@
 mod hub_backup;
 mod hub_restore;
+mod sso_off;
 
 use laravel::config::Section;
 use laravel::schedule::{self, Schedule};

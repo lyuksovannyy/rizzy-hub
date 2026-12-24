@@ -91,6 +91,18 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, identity: SsoIden
         laravel::abort!(404);
     }
 
+    let provider = SsoProvider::find_or_fail(identity.sso_provider_id).await?;
+    if provider.enabled && provider.required_since.is_some() {
+        inertia::flash(
+            "error",
+            format!(
+                "Password logins are off, so {} is how you get in. Allow passwords first.",
+                provider.name
+            ),
+        )?;
+        return Ok(Redirect::to(PAGE));
+    }
+
     identity.delete().await?;
     tracing::info!(user = user.id, "unlinked a sign-in provider");
     inertia::flash("toast", "Unlinked. That login no longer opens your account.")?;

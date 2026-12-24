@@ -200,6 +200,7 @@ const SETTINGS: Area = Area {
     posts: &[
         "/accounts",
         "/settings/totp",
+        "/settings/sso-enforcement",
         "/settings/sso-providers",
         "/settings/sso-providers/{sso_provider}/checks",
         "/settings/sso-providers/{sso_provider}/identities",
@@ -213,6 +214,7 @@ const SETTINGS: Area = Area {
         "/settings/sso-providers/{sso_provider}",
     ],
     deletes: &[
+        "/settings/sso-enforcement",
         "/settings/sso-providers/{sso_provider}",
         "/settings/sso-identities/{sso_identity}",
         "/settings/totp",

@@ -10,7 +10,7 @@ use laravel::str::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::config::hub::Hub;
-use crate::http::handlers::{home, sso_identities};
+use crate::http::handlers::{home, sso_enforcements, sso_identities};
 use crate::models::{SsoIdentity, SsoProvider, User};
 use crate::support::oidc::{self, Flow, Registration};
 use crate::support::unlock;
@@ -50,7 +50,7 @@ pub async fn create(session: Session, mut provider: SsoProvider) -> laravel::Res
             tracing::warn!(provider = %provider.name, "couldn't start a sign-in: {error}");
             refuse(
                 "/login",
-                format!("{} can't be reached right now. Use your password.", provider.name),
+                format!("{} can't be reached right now. {}", provider.name, instead().await?),
             )
         }
     }
@@ -145,8 +145,9 @@ pub async fn store(
                 match linking {
                     Some(_) => error.to_string(),
                     None => format!(
-                        "Signing in with {} failed. The hub's log has the reason. Use your password.",
-                        provider.name
+                        "Signing in with {} failed. The hub's log has the reason. {}",
+                        provider.name,
+                        instead().await?
                     ),
                 },
             );
@@ -199,12 +200,14 @@ async fn sign_in(
 ) -> laravel::Result<Response> {
     let Some(mut identity) = SsoIdentity::of_subject(provider, &person.subject).await? else {
         tracing::warn!(provider = %provider.name, subject = %person.subject, "sign-in by an unlinked identity refused");
+        let how = if SsoProvider::is_required().await? {
+            "Password logins are off, so someone with a linked account has to allow them before you can link yours."
+        } else {
+            "Log in with your password, unlock, and link it in Settings › Sign-in."
+        };
         return refuse(
             "/login",
-            format!(
-                "This {} account isn't linked to a hub account. Log in with your password, unlock, and link it in Settings › Sign-in.",
-                provider.name
-            ),
+            format!("This {} account isn't linked to a hub account. {how}", provider.name),
         );
     };
     let user = User::find_or_fail(identity.user_id).await?;
@@ -212,6 +215,7 @@ async fn sign_in(
     unlock::revoke(session);
     // No remember cookie: the provider decides who may come back once the session ends.
     auth.login(&user).await?;
+    sso_enforcements::prove(session, &identity, provider);
     update!(identity {
         email: person.email,
         last_used_at: laravel::now().timestamp(),
@@ -222,6 +226,15 @@ async fn sign_in(
     Ok(Redirect::intended(home::show, ())
         .without_cookie(unlock::COOKIE)
         .into_response())
+}
+
+/// What to do when a provider let someone down.
+async fn instead() -> laravel::Result<&'static str> {
+    Ok(if SsoProvider::is_required().await? {
+        "Try again, or allow password logins from the hub's machine."
+    } else {
+        "Use your password."
+    })
 }
 
 fn refuse(to: &str, message: impl Into<String>) -> laravel::Result<Response> {
