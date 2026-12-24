@@ -17,6 +17,14 @@ const statuses = ['failed', UNTESTED, 'ok'];
 const statusOf = ({ status }: DestinationRow) => (status === 'new' ? UNTESTED : status);
 const placeOf = ({ server, warning }: DestinationRow) => (server || warning ? machineName(server) : OUTSIDE);
 
+/** Kept on one line while it is short: the reason of a failed test would take its room in the table. */
+const Address = ({ children }: { children: string }) =>
+    children.length <= 30 ? (
+        <span className="max-md:wrap-anywhere md:whitespace-nowrap">{children}</span>
+    ) : (
+        <Breakable>{children}</Breakable>
+    );
+
 const columns: Column<DestinationRow>[] = [
     {
         id: 'name',
@@ -48,9 +56,9 @@ const columns: Column<DestinationRow>[] = [
         value: ({ endpoint, bucket }) => `${endpoint}/${bucket}`,
         cell: ({ endpoint, bucket }) => (
             <span className="block">
-                <Breakable>{bucket}</Breakable>
+                <Address>{bucket}</Address>
                 <span className="block text-xs text-fg-muted">
-                    <Breakable>{endpoint}</Breakable>
+                    <Address>{endpoint.replace(/^https:\/\//, '')}</Address>
                 </span>
             </span>
         ),
