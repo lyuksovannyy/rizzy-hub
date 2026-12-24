@@ -24,6 +24,7 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 - Run app commands: `laravel <command>` (e.g. `laravel route:list`, `laravel list`, `laravel migrate`), or `cargo run -- <command>` if the `laravel` CLI is not installed
 - Lint Rust: `cargo clippy --all-targets`
 - Format Rust: `cargo fmt`
+- Run frontend tests: `npm test`
 - Typecheck frontend: `npm run types:check`
 - Lint/format frontend: `npm run check` / `npm run check:fix`
 - Build frontend assets: `npm run build` (or `npm run build:ssr` for SSR)
@@ -57,4 +58,4 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 - Every remote server joins the hub's WireGuard network (one gateway, everyone else dials it) and keeps its `wg_address` for life; apps address servers by that, never by the real IP. The only root access the hub has is `sudo -n /usr/local/sbin/rizzy-wg`, and that helper must keep refusing config keys that run commands.
 - Every page follows `DESIGN.md`. Every list of records is a `DataList` (`resources/js/components/ui/list/DataList.tsx`) that declares its columns, filters and, when it holds more than one kind of thing, a default grouping; never hand-build a table, a toolbar or paging.
 - `laravel-rust` is pinned with `=`; upgrade deliberately with the `upgrading-laravel-rust` skill.
-- Run `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `npm run check` and `npm run types:check` before pushing.
+- Run `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `npm test`, `npm run check` and `npm run types:check` before pushing.
