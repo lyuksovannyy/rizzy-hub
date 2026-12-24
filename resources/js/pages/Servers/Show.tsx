@@ -226,7 +226,7 @@ export default function ServerShow({
                     <StatusDot status={proxy.status} />
                     <span>This machine runs the reverse proxy.</span>
                     <Link href="/proxies" className="tap ml-auto text-accent-ink hover:underline">
-                        Manage it on the Proxy page
+                        Manage it on the Proxies page
                     </Link>
                 </div>
             )}

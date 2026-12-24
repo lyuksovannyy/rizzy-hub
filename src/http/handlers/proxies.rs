@@ -6,37 +6,37 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Proxy, Server, Service, ServiceDomain};
+use crate::models::{Proxy, Server, ServiceDomain};
 use crate::support::{authentik, proxies};
 
-/// Every proxy with the hostnames it routes, and the machines that could run one.
+/// Every proxy with how many hosts it serves, and the machines that could run one.
 pub async fn index() -> laravel::Result<Page> {
+    let domains = ServiceDomain::query().get().await?;
     let mut proxies = Vec::new();
     let mut taken = Vec::new();
-    for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
-        let server = Server::find_or_fail(proxy.server_id).await?;
+    for proxy in Proxy::query()
+        .with(Proxy::server)
+        .order_by(Proxy::id.asc())
+        .get()
+        .await?
+    {
+        let server = &proxy.server;
         taken.push(server.id);
-        let mut routes = Vec::new();
-        for domain in ServiceDomain::query()
-            .filter(ServiceDomain::proxy_id.eq(proxy.id))
-            .order_by(ServiceDomain::hostname.asc())
-            .get()
-            .await?
-        {
-            let service = match domain.service_id {
-                Some(id) => Service::find(id).await?,
-                None => None,
-            };
-            routes.push(json!({
-                "domain": domain,
-                "service": service.map(|s| json!({ "uuid": s.uuid, "name": s.name })),
-            }));
-        }
+        let hosts: Vec<_> = domains.iter().filter(|domain| domain.proxy_id == proxy.id).collect();
         proxies.push(json!({
-            "proxy": proxy,
-            "server": { "uuid": server.uuid, "name": server.name, "wg_address": server.wg_address },
-            "publicAddress": proxies::public_address(&server),
-            "routes": routes,
+            "uuid": proxy.uuid,
+            "status": proxy.status,
+            "status_detail": proxy.status_detail,
+            "synced_at": proxy.synced_at,
+            "acme_email": proxy.acme_email,
+            "public_address": proxies::public_address(server),
+            "lan_address": proxy.lan_address,
+            "wg_address": server.wg_address,
+            "dns": proxy.dns,
+            "server": { "uuid": server.uuid, "name": server.name },
+            "hosts": hosts.len(),
+            // Names the hub gave out itself don't hold a proxy back.
+            "in_use": hosts.iter().any(|domain| !domain.managed),
         }));
     }
     let machines: Vec<_> = Server::query()
@@ -45,7 +45,7 @@ pub async fn index() -> laravel::Result<Page> {
         .await?
         .into_iter()
         .filter(|server| server.wg_address.is_some() && !taken.contains(&server.id))
-        .map(|server| json!({ "uuid": server.uuid, "name": server.name, "host": server.host }))
+        .map(|server| json!({ "uuid": server.uuid, "name": server.name, "host": server.host, "docker": server.podman_only("The proxy").is_some() }))
         .collect();
 
     Ok(inertia::render("Proxies/Index", props! { proxies, machines }))

@@ -6,6 +6,7 @@ use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::{Timestamp, ToSpan};
 
 const ZONE: &str = "023e105f4ecef8ad9ca31a8372d0c353";
 
@@ -546,20 +547,151 @@ async fn the_hostname_decides_the_reach(_app: Application) -> laravel::Result<()
 #[laravel::test]
 async fn the_proxy_and_local_dns_tabs_list_every_proxy(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let Setup { proxy, .. } = setup(None).await?;
+    let Setup { proxy, service } = setup(None).await?;
     let spare = server("spare", "10.213.7.3", None).await?;
+    for (hostname, managed) in [("blog.internal", true), ("mail.example.com", false)] {
+        create!(ServiceDomain {
+            service_id: Some(service.id),
+            proxy: &proxy,
+            hostname: hostname,
+            protocol: "http",
+            scope: if managed { "internal" } else { "public" },
+            port: 8080,
+            public_port: 443,
+            managed: managed,
+        })
+        .await?;
+    }
 
     app.get("/proxies")
         .with_cookies_from(&session)
         .await
-        .assert_ok()
-        .assert_see(&proxy.uuid.to_string())
-        .assert_see(&spare.uuid.to_string());
+        .assert_inertia()
+        .component("Proxies/Index")
+        .has_count("proxies", 1)
+        .equals("proxies.0.uuid", proxy.uuid.to_string())
+        .equals("proxies.0.server.name", "vps")
+        .equals("proxies.0.public_address", "203.0.113.10")
+        .equals("proxies.0.hosts", 2)
+        .equals("proxies.0.in_use", true)
+        .equals("machines.0.uuid", spare.uuid.to_string());
     app.get("/local-dns")
         .with_cookies_from(&session)
         .await
-        .assert_ok()
-        .assert_see(&proxy.uuid.to_string());
+        .assert_inertia()
+        .component("LocalDns/Index");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_hosts_tab_lists_every_route_with_its_guard_and_certificate(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let Setup { proxy, service } = setup(None).await?;
+    let home = server("home", "10.213.7.2", None).await?;
+    let second = create!(Proxy {
+        server: &home,
+        lan_address: Some("192.168.1.5"),
+    })
+    .await?;
+    create!(Certificate {
+        name: "*.example.com",
+        kind: "wildcard",
+        domains: "*.example.com,example.com",
+        cert_pem: "BEGIN SECRET",
+        key_pem: "k",
+        expires_at: Some(Timestamp::now() + (5 * 24).hours()),
+    })
+    .await?;
+    // In the order the page lists them.
+    let closed = create!(ServiceDomain {
+        service_id: Some(service.id),
+        proxy: &proxy,
+        hostname: "a.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+        guarded: true,
+    })
+    .await?;
+    create!(ServiceDomain {
+        proxy: &second,
+        hostname: "b.lan",
+        protocol: "tcp",
+        scope: "lan",
+        port: 22,
+        public_port: 2222,
+        target_host: Some("192.168.1.1"),
+    })
+    .await?;
+    create!(ServiceDomain {
+        service_id: Some(service.id),
+        proxy: &proxy,
+        hostname: "c.example.org",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+    })
+    .await?;
+    let provider = cloudflare().await?;
+    create!(ManagedDnsRecord {
+        dns_provider: &provider,
+        zone_id: ZONE,
+        record_id: "rec",
+        name: "a.example.com",
+        record_type: "A",
+        owner: closed.dns_owner(),
+    })
+    .await?;
+    let _http = fake_cloudflare();
+
+    let page = app.get("/hosts").with_cookies_from(&session).await.assert_inertia();
+    page.component("Hosts/Index")
+        .has_count("hosts", 3)
+        .has_count("proxies", 2)
+        .equals("hosts.0.uuid", closed.uuid.to_string())
+        .equals("hosts.0.service.name", "Blog")
+        .equals("hosts.0.project.name", "Home lab")
+        .equals("hosts.0.server.name", "vps")
+        .equals("hosts.0.guard", "closed")
+        .equals("hosts.0.certificate.state", "expiring")
+        .equals("hosts.0.records.0", "A a.example.com")
+        .equals("hosts.1.server.name", "home")
+        .equals("hosts.1.service", json!(null))
+        .equals("hosts.1.target_host", "192.168.1.1")
+        .equals("hosts.1.certificate", json!(null))
+        .equals("hosts.2.guard", "open")
+        .equals("hosts.2.certificate.state", "proxy")
+        .deferred("default", &["zones"]);
+    page.load_deferred_props()
+        .await
+        .equals("zones.names.0", "example.com")
+        .has_count("zones.unread", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_account_that_does_not_answer_is_named_on_the_hosts_tab(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    cloudflare().await?;
+    let _http = client::fake().with(
+        "api.cloudflare.com/*",
+        client::response().status(403).json(json!({
+            "success": false, "errors": [{ "code": 9109, "message": "Invalid access token" }], "result": null,
+        })),
+    );
+
+    app.get("/hosts")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .has_count("zones.names", 0)
+        .equals("zones.unread.0", "Main");
 
     Ok(())
 }

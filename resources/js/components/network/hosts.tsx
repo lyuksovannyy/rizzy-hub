@@ -1,0 +1,369 @@
+import { Link } from '@inertiajs/react';
+
+import { domainOf, OTHER } from '@/components/network/domains';
+import Breakable from '@/components/ui/Breakable';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
+import Status, { statusLabel } from '@/components/ui/Status';
+import { reachLabel } from '@/lib/reach';
+import type { Reach } from '@/lib/reach';
+import { cn } from '@/lib/utils';
+
+export type Protocol = 'http' | 'tcp' | 'udp';
+
+/** `closed`: it should ask for a sign-in, but its Authentik can't answer, so it answers 503. */
+export type Guard = 'open' | 'guarded' | 'closed';
+
+interface Named {
+    uuid: string;
+    name: string;
+}
+
+/** A hostname a proxy serves, as the hosts page sends it. */
+export interface Host {
+    uuid: string;
+    hostname: string;
+    protocol: Protocol;
+    scope: Reach;
+    port: number;
+    public_port: number;
+    /** Where an outside route leads; a service's own host has none. */
+    target_host: string | null;
+    target_https: boolean;
+    srv_service: string | null;
+    proxied: boolean;
+    managed: boolean;
+    created_at: string;
+    guard: Guard;
+    /** The Authentik install that asks. */
+    authentik: string | null;
+    /** `proxy`: the proxy fetched it itself, so the hub can't tell how it is. Raw ports have none. */
+    certificate?: { state: string; expires_at: string | null } | null;
+    /** The DNS records the hub made for it. */
+    records: string[];
+    service: Named | null;
+    project: Named | null;
+    /** The machine its proxy runs on; the service page only knows its name. */
+    server: { uuid: string | null; name: string };
+    proxy_status: string;
+}
+
+export const protocolLabel: Record<Protocol, string> = { http: 'HTTPS', tcp: 'Raw TCP', udp: 'Raw UDP' };
+const guardLabel: Record<Guard, string> = {
+    open: 'No sign-in',
+    guarded: 'Authentik',
+    closed: 'Closed, no Authentik',
+};
+
+const OUTSIDE = 'outside';
+const reaches: Reach[] = ['public', 'lan', 'internal'];
+const protocols: Protocol[] = ['http', 'tcp', 'udp'];
+const guards: Guard[] = ['closed', 'guarded', 'open'];
+const certificateStates = ['expired', 'expiring', 'waiting', 'valid', 'proxy'];
+const certificateLabel = (state: string) => (state === 'proxy' ? 'Kept by the proxy' : statusLabel(state));
+
+/** What people type to reach it: raw ports are part of the address, 443 is not. */
+export const addressOf = (host: Host) =>
+    host.protocol === 'http' ? host.hostname : `${host.hostname}:${host.public_port}`;
+
+export const urlOf = (host: Host) => (host.protocol === 'http' ? `https://${host.hostname}` : null);
+
+function targetOf({ service, target_host, target_https }: Host): string {
+    if (service) return service.name;
+    const host = target_host ?? '';
+    return `${target_https ? 'https://' : ''}${host.includes(':') ? `[${host}]` : host}`;
+}
+
+const isAddress = (target: string | null) => /^[\d.]+$/.test(target ?? '');
+
+/** Who keeps its DNS up to date. */
+const dnsOf = ({ scope, records }: Host) => (scope !== 'public' ? 'local' : records.length > 0 ? 'hub' : 'you');
+
+const columns = {
+    host: {
+        id: 'host',
+        label: 'Host',
+        value: addressOf,
+        visibility: 'required',
+        mono: true,
+        // With the scheme, so an address pasted from the browser is found too.
+        searchable: (host) => (host.protocol === 'http' ? `https://${addressOf(host)}/` : addressOf(host)),
+        sortable: true,
+    },
+    target: {
+        id: 'target',
+        label: 'Target',
+        value: targetOf,
+        cell: (host) => (
+            <span>
+                {host.service ? (
+                    <Link href={`/services/${host.service.uuid}`} className="text-accent-ink hover:underline">
+                        <Breakable>{host.service.name}</Breakable>
+                    </Link>
+                ) : (
+                    // Half an IPv4 address on each line reads as two numbers.
+                    <span className={cn('font-mono', isAddress(host.target_host) && 'whitespace-nowrap')}>
+                        <Breakable>{targetOf(host)}</Breakable>
+                    </span>
+                )}
+                <span className="font-mono text-fg-muted">:{host.port}</span>
+            </span>
+        ),
+        searchable: (host) => `${targetOf(host)}:${host.port}`,
+        sortable: true,
+        mobile: 'secondary',
+    },
+    port: {
+        id: 'port',
+        label: 'Service port',
+        value: (host) => host.port,
+        sortable: true,
+        mobile: 'secondary',
+        cell: (host) => <span className="font-mono">:{host.port}</span>,
+    },
+    protocol: {
+        id: 'protocol',
+        label: 'Protocol',
+        value: (host) => host.protocol,
+        filter: { kind: 'multi', options: protocols.map((value) => ({ value, label: protocolLabel[value] })) },
+        sortable: true,
+        sortValue: (host) => protocols.indexOf(host.protocol),
+        nowrap: true,
+    },
+    guard: {
+        id: 'guard',
+        label: 'Sign-in',
+        value: (host) => host.guard,
+        cell: ({ guard }) =>
+            guard === 'closed' ? (
+                <Status value="failed" detail="no Authentik, answers 503" />
+            ) : (
+                <span className={guard === 'open' ? 'text-fg-muted' : undefined}>{guardLabel[guard]}</span>
+            ),
+        filter: { kind: 'multi', options: guards.map((value) => ({ value, label: guardLabel[value] })) },
+        sortable: true,
+        sortValue: (host) => guards.indexOf(host.guard),
+        mobile: 'secondary',
+    },
+    certificate: {
+        id: 'certificate',
+        label: 'Certificate',
+        value: (host) => host.certificate?.state,
+        cell: ({ certificate }) =>
+            !certificate ? (
+                <span className="text-fg-muted">None, raw port</span>
+            ) : certificate.state === 'proxy' ? (
+                <span className="text-fg-muted">{certificateLabel('proxy')}</span>
+            ) : (
+                <Status value={certificate.state} />
+            ),
+        filter: {
+            kind: 'multi',
+            options: certificateStates.map((value) => ({ value, label: certificateLabel(value) })),
+        },
+        sortable: true,
+        sortValue: (host) => (host.certificate ? certificateStates.indexOf(host.certificate.state) : null),
+        nowrap: true,
+    },
+    proxy: {
+        id: 'proxy',
+        label: 'Proxy',
+        value: (host) => host.server.name,
+        cell: ({ server, proxy_status }) => (
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                    <Breakable>{server.name}</Breakable>
+                </span>
+                {proxy_status === 'failed' && <Status value="failed" />}
+            </span>
+        ),
+        filter: { kind: 'multi' },
+        sortable: true,
+    },
+    reach: {
+        id: 'reach',
+        label: 'Reach',
+        value: (host) => host.scope,
+        filter: { kind: 'multi', options: reaches.map((value) => ({ value, label: reachLabel[value] })) },
+        sortable: true,
+        sortValue: (host) => reaches.indexOf(host.scope),
+        nowrap: true,
+    },
+    project: {
+        id: 'project',
+        label: 'Project',
+        value: (host) => host.project?.name,
+        filter: { kind: 'multi' },
+        searchable: true,
+        sortable: true,
+        visibility: 'optIn',
+    },
+    dns: {
+        id: 'dns',
+        label: 'DNS records',
+        value: dnsOf,
+        cell: (host) =>
+            host.records.length > 0 ? (
+                <span className="font-mono text-xs">
+                    <Breakable>{host.records.join(', ')}</Breakable>
+                </span>
+            ) : (
+                <span className="text-fg-muted">
+                    {host.scope === 'public' ? 'Kept by you' : 'Answered by the hub’s DNS'}
+                </span>
+            ),
+        filter: {
+            kind: 'multi',
+            options: [
+                { value: 'hub', label: 'Kept by the hub' },
+                { value: 'you', label: 'Kept by you' },
+                { value: 'local', label: 'Answered by the hub’s DNS' },
+            ],
+        },
+        visibility: 'optIn',
+    },
+    managed: {
+        id: 'managed',
+        label: 'Kept by the hub',
+        value: (host) => host.managed,
+        filter: { kind: 'boolean' },
+        visibility: 'optIn',
+        nowrap: true,
+    },
+    cloudflare: {
+        id: 'cloudflare',
+        label: 'Through Cloudflare',
+        value: (host) => host.proxied,
+        filter: { kind: 'boolean' },
+        visibility: 'optIn',
+    },
+    publicPort: {
+        id: 'public-port',
+        label: 'Public port',
+        value: (host) => host.public_port,
+        sortable: true,
+        align: 'end',
+        visibility: 'optIn',
+    },
+    srv: {
+        id: 'srv',
+        label: 'SRV record',
+        value: (host) => host.srv_service,
+        mono: true,
+        visibility: 'optIn',
+    },
+    added: {
+        id: 'added',
+        label: 'Added',
+        value: (host) => host.created_at,
+        filter: { kind: 'date' },
+        sortable: true,
+        visibility: 'optIn',
+        nowrap: true,
+    },
+} satisfies Record<string, Column<Host>>;
+
+/** The hosts of every proxy. `zones` are the DNS zones names are filed under, once they are known. */
+export function hostColumns(zones: string[] | undefined): Column<Host>[] {
+    const { host, target, protocol, guard, certificate, proxy, reach, project } = columns;
+    const { dns, managed, cloudflare, publicPort, srv, added } = columns;
+    const domain: Column<Host> = {
+        id: 'domain',
+        label: 'Domain',
+        value: ({ hostname }) => domainOf(hostname, zones),
+        filter: { kind: 'multi' },
+        sortable: true,
+        visibility: 'optIn',
+    };
+
+    return [
+        host,
+        target,
+        reach,
+        protocol,
+        guard,
+        certificate,
+        proxy,
+        domain,
+        project,
+        dns,
+        managed,
+        cloudflare,
+        publicPort,
+        srv,
+        added,
+    ];
+}
+
+/** The hosts of one service: its port instead of its name, and who keeps the DNS. */
+export const serviceHostColumns: Column<Host>[] = [
+    columns.host,
+    columns.port,
+    columns.protocol,
+    columns.guard,
+    columns.proxy,
+    { ...columns.dns, visibility: 'default' },
+    columns.reach,
+    columns.managed,
+    columns.cloudflare,
+    columns.publicPort,
+    columns.srv,
+    columns.added,
+];
+
+/** By who can reach it, which is what a person checks first. Outside wins, so no host is in two groups. */
+export const reachGrouping: ListGrouping<Host> = {
+    id: 'reach',
+    label: 'Reach',
+    // The name says the reach of an outside route too, because the Reach column is hidden here.
+    key: (host) => (host.service ? '' : `${OUTSIDE}-`) + host.scope,
+    groups: [
+        ...reaches.map((reach) => ({
+            key: `${OUTSIDE}-${reach}`,
+            label: `Outside routes, ${reachLabel[reach]}`,
+        })),
+        { key: 'public', label: reachLabel.public },
+        { key: 'lan', label: reachLabel.lan },
+        { key: 'internal', label: reachLabel.internal, collapsed: true },
+    ],
+};
+
+/** `unread` are the DNS accounts whose zones could not be read. */
+export function hostGroupings(hosts: Host[], zones: string[] | undefined, unread: string[]): ListGrouping<Host>[] {
+    const names = new Map<string | null, string>();
+    for (const { service, project, server } of hosts) {
+        for (const named of [service, project, server]) if (named) names.set(named.uuid, named.name);
+    }
+    const format = (key: string) => names.get(key) ?? key;
+    const outside = [{ key: OUTSIDE, label: 'Outside the hub' }];
+    const domains = [...new Set(hosts.map(({ hostname }) => domainOf(hostname, zones)))];
+    const other = unread.length > 0 ? `Could not read the zones of ${unread.join(' and ')}` : null;
+
+    return [
+        reachGrouping,
+        {
+            id: 'domain',
+            label: 'Domain',
+            key: ({ hostname }) => domainOf(hostname, zones),
+            groups: [
+                ...domains
+                    .filter((domain) => domain !== OTHER && !domain.startsWith('.'))
+                    .sort()
+                    .map((key) => ({ key, label: key })),
+                { key: OTHER, label: zones ? 'Other domains' : 'Reading the DNS zones…' },
+                { key: '.lan', label: '.lan' },
+                { key: '.home', label: '.home' },
+                { key: '.internal', label: '.internal', collapsed: true },
+            ],
+            detail: ({ key }) => key === OTHER && other,
+        },
+        { id: 'proxy', label: 'Proxy', key: (host) => host.server.uuid ?? host.server.name, format },
+        { id: 'project', label: 'Project', key: (host) => host.project?.uuid ?? OUTSIDE, groups: outside, format },
+        { id: 'service', label: 'Service', key: (host) => host.service?.uuid ?? OUTSIDE, groups: outside, format },
+        {
+            id: 'protocol',
+            label: 'Protocol',
+            key: (host) => host.protocol,
+            groups: protocols.map((key) => ({ key, label: protocolLabel[key] })),
+        },
+    ];
+}

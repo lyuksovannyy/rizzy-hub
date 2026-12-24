@@ -238,7 +238,7 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
 /// Who is asked about a guarded domain's requests. Without an Authentik the proxy can reach
 /// the domain stays closed: a guard that got lost must never publish what it guarded. Any other
 /// app at that address might answer every question with 200, which lets everyone in.
-async fn sign_in(domain: &ServiceDomain) -> laravel::Result<SignIn> {
+pub async fn sign_in(domain: &ServiceDomain) -> laravel::Result<SignIn> {
     let authentik = match domain.authentik_id {
         Some(id) => Service::find(id).await?,
         None => None,
@@ -394,7 +394,7 @@ pub async fn attach(
             invalid!(hostname => "LAN names end in .lan or .home, such as mail.lan.");
         }
         Scope::Lan if proxy.lan_ip().is_none() => {
-            invalid!(proxy => "Give this proxy its LAN address on the Proxy page first.");
+            invalid!(proxy => "Give this proxy its LAN address on the Proxies page first.");
         }
         _ => {}
     }

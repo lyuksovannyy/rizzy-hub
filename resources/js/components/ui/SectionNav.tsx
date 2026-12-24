@@ -7,7 +7,8 @@ import { cn } from '@/lib/utils';
 
 export const sections = {
     network: [
-        { href: '/proxies', label: 'Proxy', icon: 'proxy' },
+        { href: '/hosts', label: 'Hosts', icon: 'link' },
+        { href: '/proxies', label: 'Proxies', icon: 'proxy' },
         { href: '/domains', label: 'Domains', icon: 'domains' },
         { href: '/local-dns', label: 'Local DNS', icon: 'localDns' },
     ],
