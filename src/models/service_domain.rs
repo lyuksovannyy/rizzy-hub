@@ -35,6 +35,10 @@ pub struct ServiceDomain {
     /// Authentik, so a domain that lost it stays closed until the guard is taken away.
     #[default]
     pub guarded: bool,
+    /// What the guard's provider and application are called in Authentik. Null for guards from
+    /// before this was stored, whose name follows from the hostname alone.
+    #[serde(skip)]
+    pub guard_slug: Option<String>,
     /// The `.internal` name the hub attached itself; removed only with its service.
     #[default]
     pub managed: bool,

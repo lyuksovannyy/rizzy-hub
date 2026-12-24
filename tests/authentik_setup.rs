@@ -575,3 +575,66 @@ async fn without_a_way_to_check_authentik_no_setup_becomes_ready(app: Applicatio
 
     Ok(())
 }
+
+#[laravel::test]
+async fn guards_of_look_alike_hostnames_stay_apart(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let lab = lab().await?;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    // Both were guarded by an earlier hub, which gave them one provider.
+    let mut guarded = Vec::new();
+    for hostname in ["a-b.example.com", "a.b.example.com"] {
+        guarded.push(
+            create!(ServiceDomain {
+                service_id: Some(lab.grafana.id),
+                proxy_id: lab.domain.proxy_id,
+                hostname,
+                protocol: "http",
+                scope: "public",
+                port: 3000,
+                public_port: 443,
+                authentik_id: Some(lab.authentik.id),
+                guarded: true,
+            })
+            .await?,
+        );
+    }
+    let old = "rizzy-a-b-example-com";
+    assert!(guarded.iter().all(|domain| authentik::slug_of_guard(domain) == old));
+
+    authentik::deployed(&hub(&app), &lab.authentik).await?;
+
+    for domain in &mut guarded {
+        domain.refresh().await?;
+    }
+    let slugs: Vec<String> = guarded.iter().map(authentik::slug_of_guard).collect();
+    assert_ne!(slugs[0], slugs[1]);
+    assert!(
+        slugs.contains(&old.to_owned()),
+        "one of them keeps the provider there is"
+    );
+    for (domain, slug) in guarded.iter().zip(&slugs) {
+        let script = authentik_itself
+            .scripts()
+            .into_iter()
+            .find(|script| script.contains(&format!("https://{}", domain.hostname)))
+            .expect("its own provider");
+        assert!(script.contains(slug));
+    }
+
+    let pushed = authentik_itself.scripts().len();
+    authentik::forget_guard(&hub(&app), &slugs[0], &lab.authentik)
+        .await
+        .unwrap();
+    assert_eq!(authentik_itself.scripts().len(), pushed, "a guard in use stays");
+    let first = &mut guarded[0];
+    update!(first { authentik_id: None }).await?;
+    authentik::forget_guard(&hub(&app), &slugs[0], &lab.authentik)
+        .await
+        .unwrap();
+    let removal = authentik_itself.scripts().pop().expect("a removal");
+    assert!(removal.contains("absent") && removal.contains(&slugs[0]));
+    assert!(!removal.contains(&format!("\\\"{}\\\"", slugs[1])));
+
+    Ok(())
+}

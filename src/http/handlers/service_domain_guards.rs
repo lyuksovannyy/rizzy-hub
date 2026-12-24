@@ -37,6 +37,7 @@ pub async fn update(
         },
     };
     let previous = service_domain.authentik_id;
+    let old_slug = authentik::slug_of_guard(&service_domain);
     let next = chosen.as_ref().map(|a| a.id);
     if previous == next && service_domain.is_guarded() == next.is_some() {
         return Ok(Redirect::back());
@@ -57,6 +58,7 @@ pub async fn update(
     update!(service_domain {
         authentik_id: next,
         guarded: next.is_some(),
+        guard_slug: next.map(|_| authentik::guard_slug(&service_domain.hostname)),
     })
     .await?;
     let synced = proxies::sync_affected(&hub, service_domain.proxy_id).await?;
@@ -65,7 +67,7 @@ pub async fn update(
     task::background(async move {
         if let Some(old) = previous.filter(|id| Some(*id) != next)
             && let Some(old) = Service::find(old).await?
-            && let Err(error) = authentik::forget_guard(&hub, &domain.hostname, &old).await
+            && let Err(error) = authentik::forget_guard(&hub, &old_slug, &old).await
         {
             tracing::warn!(%error, domain = %domain.hostname, "couldn't remove the domain from Authentik");
         }

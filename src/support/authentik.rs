@@ -16,6 +16,7 @@ use std::net::SocketAddrV4;
 use hub_ops::Containers;
 use laravel::model::update;
 use laravel::str::random;
+use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain, parse_env};
@@ -114,8 +115,27 @@ fn root_url(service: &Service) -> Option<String> {
     })
 }
 
-/// Authentik's names for one app: the application slug and the provider name.
+/// The longest slug the hub gives Authentik.
+const SLUG_LENGTH: usize = 50;
+
+/// Authentik's names for one app or domain: the application slug and the provider name. A name
+/// that doesn't fit as it is gets a piece of its hash, so `a-b.com` and `a.b.com` stay apart.
 fn slug_for(name: &str) -> String {
+    let fits = name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let slug = plain_slug(name);
+    if fits && slug == format!("rizzy-{name}") {
+        return slug;
+    }
+    let hash = hex::encode(&Sha256::digest(name)[..4]);
+    let kept: String = slug.chars().take(SLUG_LENGTH - hash.len() - 1).collect();
+
+    format!("{}-{hash}", kept.trim_end_matches('-'))
+}
+
+/// The slug alone, as guards got it before hashes: different names can share one.
+fn plain_slug(name: &str) -> String {
     let slug: String = format!("rizzy-{name}")
         .chars()
         .map(|c| {
@@ -125,13 +145,24 @@ fn slug_for(name: &str) -> String {
                 '-'
             }
         })
+        .take(SLUG_LENGTH)
         .collect();
 
-    slug.chars()
-        .take(50)
-        .collect::<String>()
-        .trim_end_matches('-')
-        .to_owned()
+    slug.trim_end_matches('-').to_owned()
+}
+
+/// What a new guard for `hostname` is called in Authentik.
+pub fn guard_slug(hostname: &str) -> String {
+    slug_for(hostname)
+}
+
+/// What the domain's guard is called in Authentik; one from before slugs were stored keeps its
+/// old name.
+pub fn slug_of_guard(domain: &ServiceDomain) -> String {
+    domain
+        .guard_slug
+        .clone()
+        .unwrap_or_else(|| plain_slug(&domain.hostname))
 }
 
 /// Points `client` at `authentik`: fresh client credentials in its environment, refreshed
@@ -147,7 +178,11 @@ pub async fn link(client: &mut Service, authentik: &ReadyAuthentik) -> Result<Cl
         return Err(format!("{} has no ROOT_URL in its environment.", authentik.name));
     };
 
-    let slug = slug_for(&client.app_name);
+    // A link made before keeps its name in Authentik...
+    let slug = match client.variables().remove("SSO_SLUG") {
+        Some(slug) if client.authentik_id == Some(authentik.id) => slug,
+        _ => slug_for(&client.app_name),
+    };
     let variables = [
         ("SSO_ENABLED", "true".to_owned()),
         ("SSO_CLIENT_ID", random(40)),
@@ -428,15 +463,58 @@ pub async fn forget_client(hub: &Hub, client: &Service, authentik: &Service, slu
 /// land there.
 pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuthentik) -> Result<String, String> {
     let url = root_url(authentik).ok_or("Authentik has no ROOT_URL")?;
-    let slug = slug_for(&domain.hostname);
+    let slug = own_slug(domain).await.map_err(|e| e.to_string())?;
     let blueprint = guard_blueprint(&slug, &domain.hostname);
     import(hub, authentik, &apply_script(&blueprint, Some((&slug, &url)))).await?;
 
     Ok(format!("{} asks everyone to sign in first.", authentik.name))
 }
 
-pub async fn forget_guard(hub: &Hub, hostname: &str, authentik: &Service) -> Result<(), String> {
-    let blueprint = removal_blueprint(&slug_for(hostname), Kind::Proxy);
+/// The slug of the domain's guard, renamed first if another domain's guard has the same one.
+async fn own_slug(domain: &ServiceDomain) -> laravel::Result<String> {
+    let slug = slug_of_guard(domain);
+    let shared = guards_called(domain.authentik_id, &slug)
+        .await?
+        .iter()
+        .any(|other| other.hostname != domain.hostname);
+    if !shared {
+        return Ok(slug);
+    }
+
+    let slug = guard_slug(&domain.hostname);
+    let mut domain = domain.clone();
+    update!(domain {
+        guard_slug: Some(slug.clone())
+    })
+    .await?;
+
+    Ok(slug)
+}
+
+/// The domains whose guard in this Authentik is called `slug`.
+async fn guards_called(authentik_id: Option<u64>, slug: &str) -> laravel::Result<Vec<ServiceDomain>> {
+    let Some(authentik_id) = authentik_id else {
+        return Ok(Vec::new());
+    };
+
+    Ok(ServiceDomain::query()
+        .filter(ServiceDomain::authentik_id.eq(authentik_id))
+        .get()
+        .await?
+        .into_iter()
+        .filter(|domain| slug_of_guard(domain) == slug)
+        .collect())
+}
+
+/// Takes the guard called `slug` out of Authentik, unless a domain still uses it.
+pub async fn forget_guard(hub: &Hub, slug: &str, authentik: &Service) -> Result<(), String> {
+    let used = guards_called(Some(authentik.id), slug)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !used.is_empty() {
+        return Ok(());
+    }
+    let blueprint = removal_blueprint(slug, Kind::Proxy);
     shell()
         .await?
         .run(hub, authentik, &apply_script(&blueprint, None))
@@ -721,9 +799,26 @@ mod tests {
 
     #[test]
     fn slugs_are_short_lowercase_and_dashed() {
-        assert_eq!(slug_for("home-Grafana"), "rizzy-home-grafana");
-        assert_eq!(slug_for("app.example.com"), "rizzy-app-example-com");
-        assert!(slug_for(&"x".repeat(80)).len() <= 50);
+        assert_eq!(slug_for("grafana-1skc61"), "rizzy-grafana-1skc61");
+        assert_eq!(plain_slug("app.example.com"), "rizzy-app-example-com");
+        for name in ["app.example.com".to_owned(), "x".repeat(80), "Блог".to_owned()] {
+            let slug = slug_for(&name);
+            assert!(slug.len() <= SLUG_LENGTH, "{slug}");
+            assert!(
+                slug.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{slug}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_that_look_alike_get_different_slugs() {
+        assert_ne!(slug_for("a-b.com"), slug_for("a.b.com"));
+        assert_ne!(
+            slug_for(&format!("{}a", "x".repeat(60))),
+            slug_for(&format!("{}b", "x".repeat(60)))
+        );
     }
 
     #[test]
