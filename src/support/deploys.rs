@@ -293,6 +293,7 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     if succeeded && matches!(action, Action::Remove { .. }) {
         let removed = service.clone();
         service.delete().await?;
+        authentik::forget_removed_later(&hub, &removed)?;
         proxy_logs::grafana_changed(&hub, &removed).await?;
         return Ok(());
     }

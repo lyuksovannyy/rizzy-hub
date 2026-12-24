@@ -379,6 +379,7 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
     if form.forget {
         let removed = service.clone();
         service.delete().await?;
+        authentik::forget_removed_later(&hub, &removed)?;
         proxy_logs::grafana_changed(&hub, &removed).await?;
         return Ok(redirect!(super::projects::show, &project));
     }

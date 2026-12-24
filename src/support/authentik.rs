@@ -17,6 +17,7 @@ use std::net::SocketAddrV4;
 use hub_ops::{Action, Containers};
 use laravel::model::update;
 use laravel::str::random;
+use laravel::task;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -474,13 +475,17 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik
 
 /// Takes the app out of Authentik and, for Forgejo, its login source out of Forgejo.
 pub async fn forget_client(hub: &Hub, client: &Service, authentik: &Service, slug: &str) -> Result<(), String> {
-    let removal = apply_script(&removal_blueprint(slug, Kind::Oidc), None);
-    shell().await?.run(hub, authentik, &removal).await?;
+    forget_provider(hub, authentik, slug).await?;
     if Client::of(client) == Some(Client::Forgejo) {
         forgejo_source(hub, client, None).await?;
     }
 
     Ok(())
+}
+
+async fn forget_provider(hub: &Hub, authentik: &Service, slug: &str) -> Result<(), String> {
+    let removal = apply_script(&removal_blueprint(slug, Kind::Oidc), None);
+    shell().await?.run(hub, authentik, &removal).await
 }
 
 /// Makes Authentik's embedded outpost answer for the domain: a forward-auth proxy provider for
@@ -544,6 +549,50 @@ pub async fn forget_guard(hub: &Hub, slug: &str, authentik: &Service) -> Result<
         .await?
         .run(hub, authentik, &apply_script(&blueprint, None))
         .await
+}
+
+/// Takes the guards of domains that were just removed out of their Authentik, in the background.
+pub fn forget_guards_later(hub: &Hub, removed: Vec<ServiceDomain>) -> laravel::Result<()> {
+    let guards: Vec<_> = removed
+        .into_iter()
+        .filter_map(|domain| Some((domain.authentik_id?, domain)))
+        .collect();
+    if guards.is_empty() {
+        return Ok(());
+    }
+
+    let hub = hub.clone();
+    task::background(async move {
+        for (authentik, domain) in guards {
+            if let Some(authentik) = Service::find(authentik).await?
+                && let Err(error) = forget_guard(&hub, &slug_of_guard(&domain), &authentik).await
+            {
+                tracing::warn!(%error, domain = %domain.hostname, "couldn't remove the domain from Authentik");
+            }
+        }
+        Ok(())
+    })?;
+
+    Ok(())
+}
+
+/// Takes an app whose service was just removed out of its Authentik, in the background.
+pub fn forget_removed_later(hub: &Hub, removed: &Service) -> laravel::Result<()> {
+    let (Some(authentik), Some(slug)) = (removed.authentik_id, removed.variables().remove("SSO_SLUG")) else {
+        return Ok(());
+    };
+
+    let (hub, name) = (hub.clone(), removed.name.clone());
+    task::background(async move {
+        if let Some(authentik) = Service::find(authentik).await?
+            && let Err(error) = forget_provider(&hub, &authentik, &slug).await
+        {
+            tracing::warn!(%error, service = %name, "couldn't remove the app from Authentik");
+        }
+        Ok(())
+    })?;
+
+    Ok(())
 }
 
 /// Where Traefik reaches Authentik's embedded outpost: the install's web port on its machine.

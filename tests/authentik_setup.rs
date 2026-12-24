@@ -654,3 +654,67 @@ async fn guards_of_look_alike_hostnames_stay_apart(app: Application) -> laravel:
 
     Ok(())
 }
+
+/// What was run inside Authentik once `count` scripts were, from background work.
+async fn scripts_after(authentik_itself: &FakeAuthentik, count: usize) -> Vec<String> {
+    for _ in 0..50 {
+        if authentik_itself.scripts().len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    authentik_itself.scripts()
+}
+
+#[laravel::test]
+async fn removing_a_guarded_domain_removes_its_guard_from_authentik(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+
+    app.delete(format!("/service-domains/{}", lab.domain.uuid))
+        .with_cookies_from(&session)
+        .from("/")
+        .await
+        .assert_redirect();
+
+    app.assert_model_missing(&lab.domain).await;
+    let scripts = scripts_after(&authentik_itself, 1).await;
+    assert_eq!(scripts.len(), 1);
+    assert!(scripts[0].contains("proxyprovider") && scripts[0].contains("absent"));
+    assert!(scripts[0].contains("rizzy-grafana-example-com"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn removing_a_linked_app_removes_it_and_its_guards_from_authentik(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+
+    app.delete(format!("/services/{}", lab.grafana.uuid))
+        .with_cookies_from(&session)
+        .form([("forget", "1")])
+        .await
+        .assert_redirect();
+
+    app.assert_model_missing(&lab.grafana).await;
+    let scripts = scripts_after(&authentik_itself, 2).await;
+    assert_eq!(scripts.len(), 2);
+    assert!(scripts.iter().all(|script| script.contains("absent")));
+    assert!(
+        scripts
+            .iter()
+            .any(|script| script.contains("oauth2provider") && script.contains("rizzy-grafana-abc123"))
+    );
+    assert!(
+        scripts
+            .iter()
+            .any(|script| script.contains("proxyprovider") && script.contains("rizzy-grafana-example-com"))
+    );
+
+    Ok(())
+}

@@ -6,6 +6,7 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Service, ServiceDomain};
+use crate::support::authentik;
 use crate::support::dns;
 use crate::support::proxies::{self, Attachment, Target};
 
@@ -89,7 +90,9 @@ pub async fn destroy(hub: Section<Hub>, service_domain: ServiceDomain) -> larave
     }
 
     let proxy_id = service_domain.proxy_id;
+    let removed = service_domain.clone();
     service_domain.delete().await?;
+    authentik::forget_guards_later(&hub, vec![removed])?;
 
     match proxies::sync_affected(&hub, proxy_id).await? {
         Ok(_) => inertia::flash("toast", "Domain removed.")?,

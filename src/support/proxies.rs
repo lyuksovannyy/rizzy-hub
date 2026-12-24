@@ -106,7 +106,8 @@ pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<S
     Ok(outcome)
 }
 
-/// Drops a service's domains and their DNS records, then updates the proxies that served them.
+/// Drops a service's domains, their DNS records and their guards in Authentik, then updates the
+/// proxies that served them.
 pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
@@ -116,10 +117,12 @@ pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
     proxy_ids.sort_unstable();
     proxy_ids.dedup();
 
+    let removed = domains.clone();
     for domain in domains {
         dns::release_all(&domain.dns_owner()).await?;
         domain.delete().await?;
     }
+    authentik::forget_guards_later(hub, removed)?;
     for id in proxy_ids {
         let _ = sync_affected(hub, id).await?;
     }

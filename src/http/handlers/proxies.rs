@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server, Service, ServiceDomain};
-use crate::support::proxies;
+use crate::support::{authentik, proxies};
 
 /// Every proxy with the hostnames it routes, and the machines that could run one.
 pub async fn index() -> laravel::Result<Page> {
@@ -143,13 +143,15 @@ pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirec
     }
     // The services' own .internal names move to another proxy on their next deploy.
     let proxy_id = proxy.id;
-    for domain in ServiceDomain::query()
+    let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy_id))
         .get()
-        .await?
-    {
+        .await?;
+    let removed = domains.clone();
+    for domain in domains {
         domain.delete().await?;
     }
+    authentik::forget_guards_later(&hub, removed)?;
     proxy.delete().await?;
     let _ = proxies::sync_affected(&hub, proxy_id).await?;
     inertia::flash("toast", "Proxy removed.")?;
