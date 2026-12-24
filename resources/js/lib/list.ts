@@ -401,7 +401,7 @@ export interface ServerPage<T> {
     total: number;
     /** Totals per group, in the order the rows come in. */
     groups?: { key: string; label?: string; count: number }[];
-    /** The page the server answered with, when it moved an out-of-range one. */
+    /** The page the server answered with. Only needed when it moved an out-of-range one, but safe to always send. */
     page?: number;
 }
 
@@ -587,6 +587,38 @@ export function writeQuery<T>(params: URLSearchParams, id: string, spec: Spec<T>
     if (query.group !== initial.group) params.set(`${id}.group`, query.group ?? 'none');
     if (query.page > 1) params.set(`${id}.page`, String(query.page));
     if (spec.server && query.size !== initial.size) params.set(`${id}.size`, String(query.size));
+}
+
+/** What a URL asks of one list, written one way, so two URLs can be compared. */
+export function askedIn<T>(params: URLSearchParams, id: string, spec: Spec<T>): string {
+    const mine = new URLSearchParams();
+    writeQuery(mine, id, spec, readQuery(params, id, spec));
+    mine.sort();
+    return mine.toString();
+}
+
+/** Whether choosing between the two filters took typing, so more of it may follow at once. */
+export const isTyped = <T>(fields: Field<T>[], before: Query['filters'], after: Query['filters']) =>
+    fields.some(
+        ({ id, filter }) =>
+            filter && ['text', 'number', 'date'].includes(filter.kind) && !Object.is(before[id], after[id]),
+    );
+
+/**
+ * What an answer brings a server list. Answers can overtake each other, and one may belong to a query
+ * the reader has already left: then `answer` gets the `shown` props in `only` back.
+ */
+export function receive(
+    answer: { url: string; props: Record<string, unknown> },
+    shown: Record<string, unknown>,
+    only: string[],
+    isAsked: (params: URLSearchParams) => boolean,
+): 'nothing' | 'current' | 'stale' {
+    const names = only.map((name) => name.split('.')[0]).filter((name) => name in shown);
+    if (names.every((name) => answer.props[name] === shown[name])) return 'nothing';
+    if (isAsked(new URL(answer.url, 'http://hub').searchParams)) return 'current';
+    for (const name of names) answer.props[name] = shown[name];
+    return 'stale';
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

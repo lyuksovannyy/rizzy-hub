@@ -2,15 +2,18 @@ import { describe, expect, test } from 'vite-plus/test';
 
 import {
     arrange,
+    askedIn,
     arrangeServer,
     cleanFilter,
     describeFilter,
     filterRows,
     initialQuery,
+    isTyped,
     nextSort,
     optionsFor,
     readPrefs,
     readQuery,
+    receive,
     sortRows,
     writeQuery,
 } from './list';
@@ -308,6 +311,45 @@ describe('the query in a URL', () => {
         expect(write({ size: 50 }).toString()).toBe('');
         expect(readQuery(write({ size: 50 }, server), 'hosts', server).size).toBe(50);
     });
+});
+
+describe('answers to a server list', () => {
+    const server = { ...spec, server: true };
+    const isAsked = (query: string) => {
+        const asked = askedIn(new URLSearchParams(query), 'd', server);
+        return (params: URLSearchParams) => askedIn(params, 'd', server) === asked;
+    };
+    const [first, second] = [{ rows: ['page 1'] }, { rows: ['page 2'] }];
+
+    test('a poll that left before the page changed keeps its rows to itself', () => {
+        const onSecond = isAsked('d.page=2');
+        const answer = { url: '/things?d.page=2', props: { d: second, status: 'running' } };
+        expect(receive(answer, { d: first, status: 'running' }, ['d'], onSecond)).toBe('current');
+        expect(answer.props.d).toBe(second);
+
+        const late = { url: '/things', props: { d: first, status: 'stopped' } };
+        expect(receive(late, { d: second, status: 'running' }, ['d.rows', 'd.total'], onSecond)).toBe('stale');
+        expect(late.props).toEqual({ d: second, status: 'stopped' });
+    });
+
+    test('an answer without the list says nothing about it', () => {
+        const answer = { url: '/things', props: { d: second, status: 'stopped' } };
+        expect(receive(answer, { d: second, status: 'running' }, ['d'], isAsked('d.page=2'))).toBe('nothing');
+    });
+
+    test('another spelling, order or list in the URL is the same question', () => {
+        const asked = isAsked('d.q=a&d.f.reach=lan&d.page=1');
+        expect(asked(new URLSearchParams('zones.page=4&d.f.reach=lan&d.q=a&tab=x'))).toBe(true);
+        expect(asked(new URLSearchParams('d.f.reach=lan'))).toBe(false);
+    });
+});
+
+test('only filters that are typed into wait for more', () => {
+    const typed = (after: Query['filters']) => isTyped(fields, { reach: ['lan'], name: 'x' }, after);
+    expect(typed({ reach: ['lan'], name: 'xy' })).toBe(true);
+    expect(typed({ reach: ['lan'], name: 'x', port: { from: '8' } })).toBe(true);
+    expect(typed({ reach: ['lan', 'public'], name: 'x' })).toBe(false);
+    expect(typed({ reach: ['lan'], name: 'x', managed: true })).toBe(false);
 });
 
 describe('stored preferences', () => {

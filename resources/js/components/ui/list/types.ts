@@ -54,6 +54,7 @@ export type Source<T> =
     /**
      * One page of it. Every change goes to the URL and asks the server for the props in `only`;
      * the handler reads the same `{id}.q`, `{id}.f.*`, `{id}.sort`, `{id}.group`, `{id}.page` and `{id}.size`.
+     * With `onChange` the page asks instead, and sets `loading` until the answer is in.
      */
     | ({ kind: 'server'; only: string[]; onChange?: (query: Query) => void } & ServerPage<T>);
 

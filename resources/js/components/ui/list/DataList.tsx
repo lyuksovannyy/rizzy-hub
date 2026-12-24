@@ -81,10 +81,12 @@ export default function DataList<T>({
 
     const rows = source.rows;
     // Not memoized: pages write columns inline, so they are new on every render anyway.
-    const page = server ? arrangeServer(server, spec, query, folded) : arrange(rows, spec, query, folded);
+    const page = server
+        ? arrangeServer(state.settled ? server : { ...server, page: undefined }, spec, query, folded)
+        : arrange(rows, spec, query, folded);
 
     // Rows were deleted from the last page: the URL follows to the page that is shown.
-    const waiting = loading || state.busy;
+    const waiting = loading || state.busy || !state.settled;
     useEffect(() => {
         if (!waiting && page.page !== query.page) setQuery({ page: page.page });
     }, [waiting, page.page, query.page, setQuery]);
@@ -98,7 +100,8 @@ export default function DataList<T>({
     const grouping = order ? undefined : groupings.find((candidate) => candidate.id === query.group);
 
     const all = server ? server.total : rows.length;
-    const nothing = all === 0 && !narrowed;
+    // The total of a server list may still be that of the search just cleared.
+    const nothing = all === 0 && !narrowed && !(server && waiting);
     const customised =
         Object.keys(prefs.columns).length > 0 || (wanted !== null && wanted !== (initial?.view ?? views[0]));
     const arranged = query.group !== (order ? null : (initial?.group ?? null));

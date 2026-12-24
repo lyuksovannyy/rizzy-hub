@@ -2,7 +2,7 @@ import { router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { storageKey } from '@/components/ui/Pagination';
-import { isNarrowed, readPrefs, readQuery, writeQuery } from '@/lib/list';
+import { askedIn, isNarrowed, isTyped, readPrefs, receive, readQuery, writeQuery } from '@/lib/list';
 import type { Prefs, Query, Spec } from '@/lib/list';
 import type { SharedProps } from '@/types';
 
@@ -33,7 +33,8 @@ export function useListState<T>(
     known: Known,
     server: { only: string[]; onChange?: (query: Query) => void } | null,
 ) {
-    const { auth } = usePage<SharedProps>().props;
+    const { props } = usePage<SharedProps>();
+    const { auth } = props;
     const prefsKey = `rizzy:list:v1:${auth?.id ?? 'guest'}:${id}`;
 
     const [prefs, setPrefsState] = useState<Prefs>(() => readPrefs(read(prefsKey), read(storageKey(id)), known));
@@ -43,9 +44,17 @@ export function useListState<T>(
     /** Groups folded while searching. Every group with a hit starts open then, and none of it is remembered. */
     const [searchFolds, setSearchFolds] = useState<Record<string, boolean>>({});
     const [busy, setBusy] = useState(false);
+    /** Whether the rows on screen answer the current query. Always true for a client list. */
+    const [settled, setSettled] = useState(
+        () => !server || readQuery(new URLSearchParams(window.location.search), id, spec).size === query.size,
+    );
 
-    const latest = useRef({ query, spec, server });
-    latest.current = { query, spec, server };
+    const latest = useRef({ query, spec, server, props });
+    latest.current = { query, spec, server, props };
+    /** What the last request asked for; typing may be ahead of it. */
+    const asked = useRef<string>(undefined);
+    asked.current ??= askedIn(new URLSearchParams(window.location.search), id, spec);
+    const landed = useRef<ReturnType<typeof receive>>('nothing');
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
     const cancel = useRef<(() => void) | null>(null);
 
@@ -60,14 +69,19 @@ export function useListState<T>(
     const commit = useCallback(() => {
         timer.current = undefined;
         syncUrl();
-        const { server: remote, query: wanted } = latest.current;
+        const { server: remote, query: wanted, spec: allowed } = latest.current;
         if (!remote) return;
+        asked.current = askedIn(new URLSearchParams(window.location.search), id, allowed);
+        landed.current = 'nothing';
         if (remote.onChange) {
             remote.onChange(wanted);
+            setSettled(true);
             return;
         }
+        setSettled(false);
         cancel.current?.();
         let mine: (() => void) | null = null;
+        let answered = false;
         router.reload({
             only: remote.only,
             replace: true,
@@ -76,23 +90,32 @@ export function useListState<T>(
                 cancel.current = mine;
             },
             onStart: () => setBusy(true),
+            onBeforeUpdate: () => {
+                answered = true;
+            },
             onFinish: () => {
                 if (cancel.current !== mine) return;
                 cancel.current = null;
                 setBusy(false);
+                // A failed request leaves the old rows, and typing may be ahead of this one again.
+                if (answered && timer.current === undefined) setSettled(true);
             },
         });
-    }, [syncUrl]);
+    }, [id, syncUrl]);
 
     const setQuery = useCallback(
         (change: Partial<Query>) => {
-            const next = { ...latest.current.query, page: 1, ...change };
-            if (isNarrowed(next) !== isNarrowed(latest.current.query)) setSearchFolds({});
+            const { query: before, spec: allowed, server: remote } = latest.current;
+            const next = { ...before, page: 1, ...change };
+            if (isNarrowed(next) !== isNarrowed(before)) setSearchFolds({});
+            if (remote) setSettled(false);
+            landed.current = 'nothing';
             latest.current.query = next;
             setQueryState(next);
             clearTimeout(timer.current);
             // Typing settles first: browsers limit how often the address may change, and a server list asks each time.
-            if ('q' in change) timer.current = setTimeout(commit, 250);
+            if ('q' in change || isTyped(allowed.fields, before.filters, next.filters))
+                timer.current = setTimeout(commit, 250);
             else commit();
         },
         [commit],
@@ -125,7 +148,7 @@ export function useListState<T>(
      * Inertia puts each answer's URL in the address bar, and an answer to a poll that left before the
      * last change carries the old one: it would undo the change and add a history entry. Answers to
      * this page get this list's current state written into their URL first. A plain link to the same
-     * page is left alone, so it opens the list fresh.
+     * page is left alone, so it opens the list fresh. Its rows are the old query's too: see `receive`.
      */
     useEffect(() => {
         const path = window.location.pathname;
@@ -143,10 +166,21 @@ export function useListState<T>(
             }),
             router.on('finish', ({ detail: { visit } }) => {
                 fresh.delete(visit.id);
+                const outcome = landed.current;
+                landed.current = 'nothing';
+                if (timer.current !== undefined || cancel.current) return;
+                if (outcome === 'current') setSettled(true);
+                // It may have followed an action, so the rows that were kept can be out of date.
+                if (outcome === 'stale') commit();
             }),
             router.on('beforeUpdate', ({ detail: { page } }) => {
                 const url = new URL(page.url, window.location.origin);
                 if (fresh.size > 0 || url.pathname !== path || window.location.pathname !== path) return;
+                const { server: remote, spec: allowed, props: shown } = latest.current;
+                if (remote) {
+                    const isAsked = (params: URLSearchParams) => askedIn(params, id, allowed) === asked.current;
+                    landed.current = receive(page, shown, remote.only, isAsked);
+                }
                 // Typing that hasn't reached the address bar yet goes there now, or the two would differ.
                 syncUrl();
                 const before = canonical(url.searchParams);
@@ -165,7 +199,7 @@ export function useListState<T>(
             clearTimeout(timer.current);
             for (const off of stop) off();
         };
-    }, [id, syncUrl]);
+    }, [id, syncUrl, commit]);
 
     const narrowed = isNarrowed(query);
     const grouping = spec.groupings?.find((candidate) => candidate.id === query.group);
@@ -189,5 +223,5 @@ export function useListState<T>(
         }));
     };
 
-    return { query, setQuery, prefs, setPrefs, folded, fold, narrowed, busy };
+    return { query, setQuery, prefs, setPrefs, folded, fold, narrowed, busy, settled };
 }
