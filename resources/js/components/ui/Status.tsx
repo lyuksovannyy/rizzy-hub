@@ -32,6 +32,11 @@ const states: Record<string, State> = {
     checking: now('Checking'),
     installing: now('Installing'),
     restarting: now('Restarting'),
+    restoring: now('Restoring'),
+    backing_up: now('Backing up'),
+    starting: now('Starting'),
+    stopping: now('Stopping'),
+    deleting: now('Deleting'),
     creating_admin: now('Creating the admin'),
     verifying: now('Verifying'),
 
@@ -44,6 +49,7 @@ const states: Record<string, State> = {
 
     failed: { label: 'Failed', tone: 'danger' },
     fail: { label: 'Failed', tone: 'danger' },
+    dead: { label: 'Dead', tone: 'danger' },
     unreachable: { label: 'Unreachable', tone: 'danger' },
     expired: { label: 'Expired', tone: 'danger' },
     suspended: { label: 'Suspended', tone: 'danger' },

@@ -101,6 +101,9 @@ import {
     GripVerticalDuotone,
     GripVerticalPixelated,
     House,
+    Images,
+    ImagesDuotone,
+    ImagesPixelated,
     Info,
     InfoDuotone,
     InfoFill,
@@ -214,6 +217,61 @@ const EllipsisPixelated: IconComponent = ({ size = 24 }: IconProps) => (
     </svg>
 );
 
+// The set only has a crossed-out bell.
+const bell = (fill: string): IconComponent =>
+    function Bell({ size = 24 }: IconProps) {
+        return (
+            <svg
+                width={size}
+                height={size}
+                viewBox="0 0 24 24"
+                fill={fill}
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            >
+                <path d="M6 9.5a6 6 0 0 1 12 0c0 5 2 6.5 2 7.5H4c0-1 2-2.5 2-7.5Z" />
+                <path d="M9.75 20a2.5 2.5 0 0 0 4.5 0" fill="none" />
+            </svg>
+        );
+    };
+// Nor has it a drive or a database.
+const Drive: IconComponent = ({ size = 24 }: IconProps) => (
+    <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+    >
+        <path d="M6.5 5h11l3.5 8v4.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V13l3.5-8ZM3 13h18" />
+        <path d="M7 16.25h.01M10.5 16.25h.01" />
+    </svg>
+);
+
+const Cylinder: IconComponent = ({ size = 24 }: IconProps) => (
+    <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+    >
+        <ellipse cx="12" cy="6" rx="7.5" ry="2.75" />
+        <path d="M4.5 6v12c0 1.5 3.4 2.75 7.5 2.75s7.5-1.25 7.5-2.75V6" />
+        <path d="M4.5 12c0 1.5 3.4 2.75 7.5 2.75s7.5-1.25 7.5-2.75" />
+    </svg>
+);
+
+const Bell = bell('none');
+const BellFill = bell('currentColor');
+
 /**
  * The only file that imports an icon set. Pages ask for icons by name, so switching
  * sets later means remapping this table and nothing else. A style an icon lacks falls
@@ -226,6 +284,7 @@ const icons = {
     ai: { normal: Sparkles, duotone: SparklesDuotone, fill: SparklesFill, pixelated: SparklesPixelated },
     back: { normal: ArrowLeft, duotone: ArrowLeftDuotone, pixelated: ArrowLeftPixelated },
     backups: { normal: Archive, duotone: ArchiveDuotone, fill: ArchiveFill, pixelated: ArchivePixelated },
+    bell: { normal: Bell, fill: BellFill },
     bookmark: { normal: Bookmark, duotone: BookmarkDuotone, fill: BookmarkFill, pixelated: BookmarkPixelated },
     check: { normal: Check, duotone: CheckDuotone, pixelated: CheckPixelated },
     chevronRight: { normal: ChevronRight, duotone: ChevronRightDuotone, pixelated: ChevronRightPixelated },
@@ -237,6 +296,7 @@ const icons = {
     copy: { normal: Copy, duotone: CopyDuotone, fill: CopyFill, pixelated: CopyPixelated },
     containers: { normal: Box, duotone: BoxDuotone, fill: BoxFill, pixelated: BoxPixelated },
     dark: { normal: Moon, duotone: MoonDuotone, fill: MoonFill, pixelated: MoonPixelated },
+    databases: { normal: Cylinder },
     delete: { normal: Trash2, duotone: Trash2Duotone, fill: Trash2Fill, pixelated: Trash2Pixelated },
     domains: { normal: Globe, duotone: GlobeDuotone, pixelated: GlobePixelated },
     down: { normal: ArrowDown, duotone: ArrowDownDuotone, pixelated: ArrowDownPixelated },
@@ -248,6 +308,7 @@ const icons = {
     grip: { normal: GripVertical, duotone: GripVerticalDuotone, pixelated: GripVerticalPixelated },
     home: { normal: House, duotone: HouseDuotone, fill: HouseFill, pixelated: HousePixelated },
     image: { normal: ImageIcon, duotone: ImageDuotone, pixelated: ImagePixelated },
+    images: { normal: Images, duotone: ImagesDuotone, pixelated: ImagesPixelated },
     info: { normal: Info, duotone: InfoDuotone, fill: InfoFill, pixelated: InfoPixelated },
     light: { normal: Sun, duotone: SunDuotone, fill: SunFill, pixelated: SunPixelated },
     link: {
@@ -276,6 +337,7 @@ const icons = {
     unlock: { normal: LockOpen, duotone: LockOpenDuotone, fill: LockOpenFill, pixelated: LockOpenPixelated },
     user: { normal: CircleUser, duotone: CircleUserDuotone, fill: CircleUserFill, pixelated: CircleUserPixelated },
     up: { normal: ArrowUp, duotone: ArrowUpDuotone, pixelated: ArrowUpPixelated },
+    volumes: { normal: Drive },
     warning: {
         normal: CircleAlert,
         duotone: CircleAlertDuotone,
