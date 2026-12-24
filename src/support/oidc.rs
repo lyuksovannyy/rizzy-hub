@@ -42,6 +42,8 @@ pub enum Error {
         "The provider signs ID tokens with {0}, which the hub doesn't accept. Pick an RSA, EC or Ed25519 signing key there."
     )]
     Algorithm(String),
+    #[error("{0} lists no signing key the hub can use. Pick an RSA, EC or Ed25519 signing key at the provider.")]
+    NoKeys(String),
     #[error("The ID token isn't valid: {0}.")]
     Token(&'static str),
 }
@@ -55,6 +57,8 @@ pub struct Discovery {
     pub jwks_uri: String,
     #[serde(default)]
     pub token_endpoint_auth_methods_supported: Vec<String>,
+    #[serde(default)]
+    pub id_token_signing_alg_values_supported: Vec<String>,
     /// The provider names itself in the callback (RFC 9207), so an answer without it is refused.
     #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
@@ -121,6 +125,32 @@ pub async fn discover(issuer: &str) -> Result<Discovery, Error> {
     }
 
     Ok(discovery)
+}
+
+/// Asks again for both documents a sign-in needs, and answers how many of the provider's keys the
+/// hub could check a token with. The client ID and secret only come into play when someone signs in.
+pub async fn probe(issuer: &str) -> Result<usize, Error> {
+    let discovery = discover(issuer).await?;
+    if discovery.issuer != issuer {
+        return Err(Error::IssuerChanged(discovery.issuer));
+    }
+    let signs_with = &discovery.id_token_signing_alg_values_supported;
+    if !signs_with.is_empty() && signs_with.iter().all(|name| Algorithm::named(name).is_none()) {
+        return Err(Error::Algorithm(signs_with.join(", ")));
+    }
+
+    let keys: KeySet = fetch(&discovery.jwks_uri).await?;
+    let usable = keys
+        .keys
+        .iter()
+        .filter_map(|key| Key::deserialize(key).ok())
+        .filter(Key::is_usable)
+        .count();
+    if usable == 0 {
+        return Err(Error::NoKeys(discovery.jwks_uri));
+    }
+
+    Ok(usable)
 }
 
 impl Flow {
@@ -277,6 +307,7 @@ async fn send(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), Erro
 /// Keys stay raw until one is needed: a provider may publish kinds the hub doesn't know.
 #[derive(Deserialize)]
 struct KeySet {
+    #[serde(default)]
     keys: Vec<Value>,
 }
 
@@ -292,6 +323,22 @@ struct Key {
     e: Option<String>,
     x: Option<String>,
     y: Option<String>,
+}
+
+impl Key {
+    /// Whether it signs, and with a kind of key the hub can check.
+    fn is_usable(&self) -> bool {
+        let known = match (self.kty.as_str(), self.crv.as_deref()) {
+            ("RSA", _) => self.n.is_some() && self.e.is_some(),
+            ("EC", Some("P-256" | "P-384")) => self.x.is_some() && self.y.is_some(),
+            ("OKP", Some("Ed25519")) => self.x.is_some(),
+            _ => false,
+        };
+
+        known
+            && self.usage.as_deref().is_none_or(|usage| usage == "sig")
+            && self.alg.as_deref().is_none_or(|alg| Algorithm::named(alg).is_some())
+    }
 }
 
 #[derive(Deserialize)]

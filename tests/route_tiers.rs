@@ -201,6 +201,7 @@ const SETTINGS: Area = Area {
         "/accounts",
         "/settings/totp",
         "/settings/sso-providers",
+        "/settings/sso-providers/{sso_provider}/checks",
         "/settings/sso-providers/{sso_provider}/identities",
         "/passkeys/options",
         "/passkeys",

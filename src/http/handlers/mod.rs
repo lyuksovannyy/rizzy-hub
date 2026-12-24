@@ -75,6 +75,7 @@ pub mod settings;
 pub mod sso;
 pub mod sso_identities;
 pub mod sso_logins;
+pub mod sso_provider_checks;
 pub mod sso_providers;
 pub mod terminal_sockets;
 pub mod totp;

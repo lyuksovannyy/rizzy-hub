@@ -852,6 +852,71 @@ async fn an_issuer_with_linked_accounts_stays(app: Application) -> laravel::Resu
     Ok(())
 }
 
+#[laravel::test]
+async fn a_connection_test_says_what_is_wrong(app: Application) -> laravel::Result<()> {
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let discovery = |extra: Value| {
+        let mut discovery = json!({
+            "issuer": ISSUER,
+            "authorization_endpoint": "https://idp.test/authorize",
+            "token_endpoint": "https://idp.test/token",
+            "jwks_uri": "https://idp.test/keys",
+        });
+        discovery
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        discovery
+    };
+    let rsa = json!({ "keys": [{ "kty": "RSA", "n": &RSA["n"], "e": &RSA["e"] }] });
+
+    for (discovery, keys, answer) in [
+        (
+            discovery(json!({})),
+            rsa.clone(),
+            "with 1 signing key the hub can check",
+        ),
+        (json!({}), rsa.clone(), "didn't answer with the JSON"),
+        (
+            discovery(json!({ "issuer": "https://idp.test/hub" })),
+            rsa.clone(),
+            "calls itself https://idp.test/hub.",
+        ),
+        (
+            discovery(json!({ "id_token_signing_alg_values_supported": ["HS256"] })),
+            rsa,
+            "signs ID tokens with HS256",
+        ),
+        (
+            discovery(json!({})),
+            json!({}),
+            "https://idp.test/keys lists no signing key",
+        ),
+        (
+            discovery(json!({})),
+            json!({ "keys": [{ "kty": "RSA", "use": "enc", "n": &RSA["n"], "e": &RSA["e"] }] }),
+            "https://idp.test/keys lists no signing key",
+        ),
+    ] {
+        let _idp = client::fake()
+            .with("https://idp.test/hub/.well-known/openid-configuration", discovery)
+            .with("https://idp.test/keys", keys)
+            .prevent_stray_requests();
+        let tested = app
+            .post(format!("/settings/sso-providers/{}/checks", provider.uuid))
+            .with_cookies_from(&session)
+            .await;
+        tested.assert_redirect_to(PAGE);
+        let page = app.get(PAGE).with_cookies_from(&session).await;
+        let shown = json!(page.assert_inertia().page()).to_string();
+        assert!(shown.contains(answer), "expected {answer:?} in {shown}");
+    }
+
+    Ok(())
+}
+
 fn rsa_signature(message: &[u8]) -> Vec<u8> {
     let part = |name: &str| URL_SAFE_NO_PAD.decode(&RSA[name]).unwrap();
     let key = RsaKeyPair::from_components(&KeyPairComponents {
