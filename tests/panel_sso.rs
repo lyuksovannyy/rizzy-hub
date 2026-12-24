@@ -465,6 +465,46 @@ async fn a_callback_nobody_started_is_refused(app: Application) -> laravel::Resu
     Ok(())
 }
 
+/// Behind the hub's own proxy every guest has the same address, so one of them must not be able to
+/// use up the way in for the others.
+#[laravel::test]
+async fn a_flood_of_guests_leaves_the_way_in_open(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+
+    for _ in 0..40 {
+        app.get("/auth/sso/callback?state=forged")
+            .await
+            .assert_redirect_to("/login");
+        idp.leave(&app, &provider).await;
+    }
+
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    come_back(&app, &trip).await.assert_redirect_to("/");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_provider_that_is_down_is_not_asked_on_every_click(app: Application) -> laravel::Result<()> {
+    let provider = provider().await?;
+    let path = format!("/auth/sso/{}/redirect", provider.uuid);
+    let down = client::fake().with("https://idp.test/*", client::response().status(502));
+    for _ in 0..40 {
+        app.get(&path).await.assert_redirect_to("/login");
+    }
+    down.assert_sent_count(6);
+    drop(down);
+
+    app.travel(11.seconds());
+    let idp = Idp::start();
+    idp.leave(&app, &provider).await;
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn another_state_or_a_late_answer_is_refused(app: Application) -> laravel::Result<()> {
     let idp = Idp::start();

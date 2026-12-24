@@ -1,6 +1,5 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::MiddlewareGroup;
-use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
@@ -27,9 +26,9 @@ pub fn routes(route: &mut Router) {
 
     // Where sign-in providers send people back: guests logging in and accounts linking themselves.
     // It counts only for a trip this session started, and checks the unlock itself before linking.
-    route
-        .get("/auth/sso/callback", sso_logins::store)
-        .middleware(Throttle::per_minute(30).bucket("sso"));
+    // No throttle by address here or on the redirect: behind the hub's proxy all guests share one,
+    // so a single visitor could shut everyone out.
+    route.get("/auth/sso/callback", sso_logins::store);
 
     route.middleware(RedirectIfAuthenticated).group(guest);
     route.middleware(Authenticate).group(signed_in);
@@ -47,9 +46,7 @@ fn guest(route: &mut Router) {
     route.post("/setup", first_run::store);
     route.get("/login", sessions::create);
     route.post("/login", sessions::store);
-    route
-        .get("/auth/sso/{sso_provider}/redirect", sso_logins::create)
-        .middleware(Throttle::per_minute(30).bucket("sso"));
+    route.get("/auth/sso/{sso_provider}/redirect", sso_logins::create);
 }
 
 /// Logged in, not unlocked: the startpage and personal, low-stakes data.

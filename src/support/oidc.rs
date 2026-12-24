@@ -30,6 +30,8 @@ pub enum Error {
     Endpoint(&'static str),
     #[error("Couldn't reach {url}: {source}")]
     Unreachable { url: String, source: client::Error },
+    #[error("It didn't answer just now. Try again in a few seconds.")]
+    Resting,
     #[error("{url} answered {status}. The hub doesn't follow redirects here.")]
     Status { url: String, status: u16 },
     #[error("{0} didn't answer with the JSON an OpenID Connect provider sends.")]

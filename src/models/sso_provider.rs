@@ -1,6 +1,7 @@
 use laravel::crypt::Encrypted;
 use laravel::db::{self, col};
 use laravel::model::{model, update};
+use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use laravel::time::{Timestamp, ToSpan};
 use ring::hmac;
@@ -86,7 +87,8 @@ impl SsoProvider {
     }
 
     /// Where the provider's endpoints are, asked again once the kept answer is an hour old, so
-    /// guests opening the sign-in link can't make the hub call the provider every time.
+    /// guests opening the sign-in link can't make the hub call the provider every time. One that
+    /// fails is asked six times a minute at most.
     pub async fn current_discovery(&mut self) -> laravel::Result<Result<Discovery, oidc::Error>> {
         let hour_ago = laravel::now().timestamp() - 1.hour();
         if let Some(discovery) = &self.discovery
@@ -95,10 +97,20 @@ impl SsoProvider {
             return Ok(Ok(discovery.clone()));
         }
 
-        let discovery = match oidc::discover(&self.issuer).await {
-            Ok(discovery) if discovery.issuer == self.issuer => discovery,
-            Ok(discovery) => return Ok(Err(oidc::Error::IssuerChanged(discovery.issuer))),
-            Err(error) => return Ok(Err(error)),
+        let (failures, limit) = (format!("sso-discovery:{}", self.uuid), Limit::per_minute(6));
+        if rate_limit::check(&failures, limit).await?.is_err() {
+            return Ok(Err(oidc::Error::Resting));
+        }
+        let answer = match oidc::discover(&self.issuer).await {
+            Ok(discovery) if discovery.issuer != self.issuer => Err(oidc::Error::IssuerChanged(discovery.issuer)),
+            answer => answer,
+        };
+        let discovery = match answer {
+            Ok(discovery) => discovery,
+            Err(error) => {
+                rate_limit::hit(&failures, limit).await?;
+                return Ok(Err(error));
+            }
         };
         update!(self {
             discovery: Some(discovery.clone()),
