@@ -65,9 +65,10 @@ Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostna
 **Every list of records is a `DataList`** (`components/ui/list/DataList.tsx`). No hand-made tables, card stacks or `usePagination` in new code. Exceptions: Home widgets, key/value blocks, and a fixed set of at most 5 lines that cannot grow.
 
 - **Categorise.** Every list that holds more than one kind of thing declares a default grouping (`initial.group`) that names the kinds. Hosts group by reach, containers by stack, records by type. Groups keep a fixed order, the most important first; noise the hub manages itself is collapsed by default. A row belongs to exactly one group.
-- **Toolbar.** `DataList` shows it from 11 rows, or whenever a search, filter or view choice is active. Pages do not decide this.
+- **Toolbar.** `DataList` shows it from 11 rows, whenever a search, filter or regrouping is active, and always when the list has more than one view. Pages do not decide this. A shorter table keeps its `optIn` columns behind a small button at the end of its headings; a shorter list on a phone shows them all behind Details.
 - **Never say the group twice.** A column that repeats the group's name is hidden while that grouping is active: by default the one with the grouping's own id, else name them in `hides`. If a grouping merges cases the column tells apart, split the groups ("Outside routes, Internet") rather than keep the column.
 - **Columns.** The identity column is `required` and comes first. Show at most 6 by default; everything else useful is `optIn`. Do not drop data the operator may need, offer it.
+- **Columns that do not fit.** A table never scrolls sideways and never cuts off its actions. When its columns do not fit, `DataList` moves the least important ones into the row's details: first `mobile: 'hidden'`, then `detail`, then `secondary`, each from the right, and last the columns the reader turned on. `required` columns and the actions stay; if even those do not fit, the list is drawn as rows. Text keeps room for its value or for 20 characters, so it wraps to two lines, not six. A page's part is to give `mobile` honestly, keep headings short, and add no `min-w-*`.
 - **Filters.** Every column with a small set of values has a filter. A table shows it as a funnel in that column's heading; the toolbar's Filter button holds all of them, also for hidden columns, rows, cards and phones. Dates get a range. Search covers what a person would type: names, addresses, tags.
 - **Row actions.** At most **one** visible action per row, the one used most. The rest go in the row menu, destructive last, in the danger style, always confirmed. A row has a real link on its name if it has a page.
 - **Slow actions.** While something is being done to a row, `pending` names it next to the row's name ("Removing"). Nothing else in the panel shows that a request is running. Send it with `async: true` and keep a set of ids, as `HostList` does: a second visit cancels the answer to the first, and people remove several rows in a row.
@@ -132,7 +133,7 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 ## 10. Text that does not fit
 
 - Latin and Cyrillic both wrap. Design with "Резервное копирование" and `a-very-long-service-name-3f9a1c.internal`, not "Test".
-- Addresses, paths and image names wrap after a dot, slash, colon or dash, never inside a word: `ui/Breakable`. `DataList` does this for every plain value; use it inside a custom `cell`. Do not put `wrap-anywhere` or a `min-w-*` on a table cell: the first lets the table crush the column.
+- Addresses, paths and image names wrap after a dot, slash, colon or dash, never inside a word: `ui/Breakable`. `DataList` does this for every plain value; use it inside a custom `cell`. Do not put `wrap-anywhere` or a `min-w-*` on a table cell: the first lets the table crush the column, the second pushes others out.
 - Prefer wrapping to cutting. If a value must be cut, `truncate` it, put the whole value in `title`, and show it in full somewhere reachable by touch.
 - Flex children that hold text get `min-w-0`; icons and buttons beside them get `shrink-0`. Never a fixed height on something with text.
 
@@ -293,7 +294,7 @@ export function Hosts({ hosts, onEdit }: { hosts: Host[]; onEdit: (host: Host) =
 8. Slow actions: `async: true`, a set of ids, `pending`.
 9. Creation is a button that opens a dialog; the first-use `empty` has the same button.
 10. A real cause in `error`; `loading` only for deferred props. An account or machine that could not be read keeps its header: `keepEmpty` with the reason in `detail`.
-11. Look at 0, 3 and 30 rows, 1440 and 390px, dark and light; then filter, fold, remove a row and go Back with the keyboard only.
+11. Look at 0, 3 and 30 rows, 1440, 1280 and 390px, dark and light; then filter, fold, remove a row and go Back with the keyboard only.
 12. Delete the old table, search box, `usePagination` and status map in the same commit.
 
 **Where state lives.** The URL holds `{id}.q`, `{id}.f.{column}`, `{id}.sort`, `{id}.group` and `{id}.page`; this browser holds columns, page size, view and folded groups. So `id` is unique on the page and never renamed. Keep the `usePagination` id when migrating a list, and its stored page size carries over. Open rows are remembered by `rowId`, so polling is safe. While a search or filter is on, every group with a hit starts open.

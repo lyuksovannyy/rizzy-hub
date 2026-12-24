@@ -2,7 +2,7 @@ import { useId } from 'react';
 import type { ReactNode } from 'react';
 
 import GroupHeader from '@/components/ui/list/GroupHeader';
-import { ActionCell, Cell, ExpandButton, NameCell, nameOf, OrderCell } from '@/components/ui/list/cells';
+import { ActionCell, Cell, ExpandButton, NameCell, nameOf, OrderCell, Values } from '@/components/ui/list/cells';
 import type { RowParts } from '@/components/ui/list/cells';
 import { sectionsOf } from '@/components/ui/list/sections';
 import type { Column, ListGrouping } from '@/components/ui/list/types';
@@ -105,18 +105,7 @@ function Item<T>({
     const detail = of('detail');
     const foldable = parts.expand !== undefined || (!card && detail.length > 0);
     const open = foldable && parts.isOpen(row);
-    const values = detail.length > 0 && (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm [&_a]:relative [&_button]:relative">
-            {detail.map((column) => (
-                <div key={column.id} className="contents">
-                    <dt className="text-fg-muted">{column.label}</dt>
-                    <dd className={cn('min-w-0', column.mono && 'font-mono')}>
-                        <Cell column={column} row={row} />
-                    </dd>
-                </div>
-            ))}
-        </dl>
-    );
+    const values = detail.length > 0 && <Values columns={detail} row={row} />;
 
     return (
         <div className={cn('relative space-y-3', card ? 'card h-full' : 'px-4 py-2.5')}>

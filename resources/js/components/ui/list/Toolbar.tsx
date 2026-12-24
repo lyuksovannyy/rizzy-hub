@@ -2,58 +2,42 @@ import type { RefObject } from 'react';
 
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
-import Menu, { MenuCheck, MenuChoice, MenuHeading, MenuItem, MenuSeparator } from '@/components/ui/Menu';
+import Menu, { MenuChoice, MenuSeparator } from '@/components/ui/Menu';
+import ColumnsMenu from '@/components/ui/list/ColumnsMenu';
+import type { ColumnChoice } from '@/components/ui/list/ColumnsMenu';
 import FilterPopover from '@/components/ui/list/FilterPopover';
-import type { Column, ListGrouping, View } from '@/components/ui/list/types';
+import type { ListGrouping } from '@/components/ui/list/types';
 import { describeFilter } from '@/lib/list';
 import type { Query } from '@/lib/list';
 import { cn } from '@/lib/utils';
-
-const viewLabels: Record<View, string> = { table: 'Table', rows: 'Rows', cards: 'Cards' };
 
 export default function Toolbar<T>({
     root,
     label,
     compact,
-    columns,
+    choice,
     rows,
     counted,
     query,
     onQuery,
     groupings,
     sorting,
-    views,
-    view,
-    onView,
-    isShown,
-    repeated,
-    onShow,
-    customised,
-    onReset,
     summary,
 }: {
     root: RefObject<HTMLDivElement | null>;
     label: string;
     compact: boolean;
-    columns: Column<T>[];
+    choice: ColumnChoice<T>;
     rows: T[];
     counted: boolean;
     query: Query;
     onQuery: (change: Partial<Query>) => void;
     groupings: ListGrouping<T>[];
-    /** Offers sorting here, because no table header does. */
+    /** Offers sorting here, because not every sortable column has a heading to click. */
     sorting: boolean;
-    views: View[];
-    view: View;
-    onView: (view: View) => void;
-    isShown: (column: Column<T>) => boolean;
-    /** Hidden for now, because the group's name already says it. */
-    repeated: (column: Column<T>) => boolean;
-    onShow: (column: Column<T>, shown: boolean) => void;
-    customised: boolean;
-    onReset: () => void;
     summary: string;
 }) {
+    const { columns, views } = choice;
     const searchable = columns.some((column) => column.searchable);
     const filterable = columns.filter((column) => column.filter);
     const sortable = columns.filter((column) => column.sortable);
@@ -176,52 +160,7 @@ export default function Toolbar<T>({
                         )}
                     </Menu>
                 )}
-                {(hideable || views.length > 1) && (
-                    <Menu
-                        label="Columns and view"
-                        align="start"
-                        className={square}
-                        trigger={trigger('columns', 'Columns')}
-                    >
-                        {() => (
-                            <>
-                                {views.length > 1 && (
-                                    <>
-                                        <MenuChoice
-                                            label="View"
-                                            value={view}
-                                            options={views.map((value) => ({ value, label: viewLabels[value] }))}
-                                            onChange={onView}
-                                        />
-                                        <MenuSeparator />
-                                    </>
-                                )}
-                                <MenuHeading>Columns</MenuHeading>
-                                {columns.map((column) => (
-                                    <MenuCheck
-                                        key={column.id}
-                                        checked={isShown(column)}
-                                        disabled={column.visibility === 'required' || repeated(column)}
-                                        hint={
-                                            column.visibility === 'required'
-                                                ? 'Always shown'
-                                                : repeated(column)
-                                                  ? 'In the group name'
-                                                  : undefined
-                                        }
-                                        onChange={(shown) => onShow(column, shown)}
-                                    >
-                                        {column.label}
-                                    </MenuCheck>
-                                ))}
-                                <MenuSeparator />
-                                <MenuItem disabled={!customised} onSelect={onReset}>
-                                    Reset columns
-                                </MenuItem>
-                            </>
-                        )}
-                    </Menu>
-                )}
+                {(hideable || views.length > 1) && <ColumnsMenu {...choice} compact={compact} />}
                 <p className="ml-auto text-sm text-fg-muted tabular-nums">{summary}</p>
             </div>
 

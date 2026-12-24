@@ -25,6 +25,7 @@ export default function Menu({
     label,
     trigger,
     primary = false,
+    plain = false,
     align,
     className,
     children,
@@ -33,6 +34,8 @@ export default function Menu({
     trigger?: ReactNode;
     /** Styles the trigger as the page's main button. */
     primary?: boolean;
+    /** Leaves the edge off a trigger of its own, as the three dots have none. */
+    plain?: boolean;
     /** Which edge of the trigger the panel lines up with; its end by default. */
     align?: 'start' | 'end';
     /** Extra classes for the trigger. */
@@ -50,7 +53,7 @@ export default function Menu({
                     event.stopPropagation();
                 }}
                 className={cn(
-                    buttonVariants({ variant: trigger ? (primary ? 'default' : 'secondary') : 'plain' }),
+                    buttonVariants({ variant: trigger && !plain ? (primary ? 'default' : 'secondary') : 'plain' }),
                     className,
                 )}
             >

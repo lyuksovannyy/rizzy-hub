@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Pagination from '@/components/ui/Pagination';
 import Icon from '@/components/ui/Icon';
 import Skeleton from '@/components/ui/Skeleton';
+import ColumnsMenu from '@/components/ui/list/ColumnsMenu';
+import type { ColumnChoice } from '@/components/ui/list/ColumnsMenu';
 import type { Filtering } from '@/components/ui/list/FilterPopover';
 import RowsView from '@/components/ui/list/RowsView';
 import TableView from '@/components/ui/list/TableView';
@@ -10,9 +12,10 @@ import Toolbar from '@/components/ui/list/Toolbar';
 import { nameOf } from '@/components/ui/list/cells';
 import type { RowParts } from '@/components/ui/list/cells';
 import type { Column, DataListProps, View } from '@/components/ui/list/types';
+import { useColumnFit } from '@/components/ui/list/useColumnFit';
 import { useFocusAfterRemoval } from '@/components/ui/list/useFocusAfterRemoval';
 import { useListState } from '@/components/ui/list/useListState';
-import { arrange, arrangeServer, nextSort, PAGE_SIZES } from '@/lib/list';
+import { arrange, arrangeServer, givingWay, nextSort, PAGE_SIZES } from '@/lib/list';
 import type { PageSize, Query, Spec } from '@/lib/list';
 import { cn } from '@/lib/utils';
 
@@ -105,7 +108,6 @@ export default function DataList<T>({
     const name = columns.find((column) => column.visibility === 'required') ?? columns[0];
     const wanted = prefs.view as View | null;
     const view = wanted ?? initial?.view ?? views[0];
-    const shownView: View = compact && view === 'table' ? 'rows' : view;
 
     const all = server ? server.total : rows.length;
     // The total of a server list may still be that of the search just cleared.
@@ -115,8 +117,18 @@ export default function DataList<T>({
     const arranged = query.group !== (order ? null : (initial?.group ?? null));
     // Once it is there it stays, so clearing a filter on a short list doesn't pull the search box away.
     const [hadToolbar, setHadToolbar] = useState(false);
-    const hasToolbar = hadToolbar || all > PAGE_SIZES[0] || narrowed || customised || arranged;
+    const hasToolbar = hadToolbar || all > PAGE_SIZES[0] || narrowed || arranged || (views.length > 1 && !nothing);
     if (hasToolbar && !hadToolbar) setHadToolbar(true);
+
+    // A short list on a phone has no column picker, so its details hold everything there is.
+    const visible = columns.filter((column) => (isShown(column) || (compact && !hasToolbar)) && !repeated(column));
+    const spare = givingWay(visible, prefs.columns);
+    const given = useColumnFit(root, visible.map((column) => column.id).join(), spare.length);
+    const tucked = new Set(spare.slice(0, given));
+    // Not even the columns that must stay fit beside the actions, so it is drawn as on a phone.
+    const crowded = given > spare.length;
+    const shownView: View = (compact || crowded) && view === 'table' ? 'rows' : view;
+    const isTucked = (column: Column<T>) => shownView === 'table' && tucked.has(column);
 
     const count = (n: number) => `${n} ${n === 1 ? noun[0] : noun[1]}`;
     const summary =
@@ -152,7 +164,8 @@ export default function DataList<T>({
 
     const isOpen = (row: T) => toggled[rowId(row)] ?? openInitially?.(row) ?? false;
     const parts: RowParts<T> = {
-        columns: columns.filter((column) => isShown(column) && !repeated(column)),
+        columns: visible.filter((column) => !isTucked(column)),
+        tucked: visible.filter(isTucked),
         name,
         rowId,
         href,
@@ -209,6 +222,19 @@ export default function DataList<T>({
         filters: query.filters,
         onChange: (filters) => change({ filters }),
     };
+    const choice: ColumnChoice<T> = {
+        columns,
+        isShown,
+        repeated,
+        tucked: isTucked,
+        onShow: (column, shown) =>
+            setPrefs((current) => ({ ...current, columns: { ...current.columns, [column.id]: shown } })),
+        customised,
+        onReset: () => setPrefs((current) => ({ ...current, columns: {}, view: null })),
+        views,
+        view,
+        onView: (next) => setPrefs((current) => ({ ...current, view: next })),
+    };
     // An answer on its way may well have rows, so it is too early to say that none match.
     const none = waiting ? (
         <Loading label={label} />
@@ -233,26 +259,17 @@ export default function DataList<T>({
                                 root={tools}
                                 label={label}
                                 compact={compact}
-                                columns={columns}
+                                choice={choice}
                                 rows={rows}
                                 counted={!server}
                                 query={query}
                                 onQuery={change}
                                 groupings={order ? [] : groupings}
-                                sorting={shownView !== 'table' && !order}
-                                views={views}
-                                view={view}
-                                onView={(next) => setPrefs((current) => ({ ...current, view: next }))}
-                                isShown={isShown}
-                                repeated={repeated}
-                                onShow={(column, shown) =>
-                                    setPrefs((current) => ({
-                                        ...current,
-                                        columns: { ...current.columns, [column.id]: shown },
-                                    }))
+                                sorting={
+                                    (shownView !== 'table' ||
+                                        visible.some((column) => column.sortable && isTucked(column))) &&
+                                    !order
                                 }
-                                customised={customised}
-                                onReset={() => setPrefs((current) => ({ ...current, columns: {}, view: null }))}
                                 // Neither the old total nor the old page is an answer to what was asked.
                                 summary={failed ? '' : summary}
                             />
@@ -318,6 +335,12 @@ export default function DataList<T>({
                             sort={query.sort}
                             onSort={(column, add) => change({ sort: nextSort(query.sort, column, add) })}
                             filtering={hasToolbar && !nothing ? filtering : undefined}
+                            corner={
+                                !hasToolbar &&
+                                columns.some((column) => column.visibility === 'optIn') && (
+                                    <ColumnsMenu {...choice} corner />
+                                )
+                            }
                             none={page.lines.length === 0 ? none : undefined}
                         />
                     ) : (

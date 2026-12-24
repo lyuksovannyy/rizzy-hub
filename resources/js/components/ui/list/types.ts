@@ -10,7 +10,7 @@ export interface Column<T> extends Field<T> {
     cell?: (row: T) => ReactNode;
     /** `required` can't be hidden, `optIn` starts hidden. The first required column names the row. */
     visibility?: 'required' | 'default' | 'optIn';
-    /** On a phone, and in rows and cards: the name, the line under it, behind Details, or left out. */
+    /** On a phone, and in rows and cards: the name, the line under it, behind Details, or left out. Also which columns a narrow table gives up first. */
     mobile?: 'primary' | 'secondary' | 'detail' | 'hidden';
     align?: 'start' | 'end';
     /** Hostnames, addresses, paths, images. */

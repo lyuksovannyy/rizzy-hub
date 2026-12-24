@@ -729,3 +729,22 @@ export function readPrefs(
         ),
     };
 }
+
+/* ---- Columns that do not fit ---- */
+
+const ROOM = { hidden: 0, detail: 1, secondary: 2, primary: 3 };
+
+/**
+ * The columns a table may move behind a row's details when it is too narrow, the first to go first:
+ * what a phone would show least, from the end; what the reader turned on themselves goes last.
+ */
+export function givingWay<C extends { id: string; visibility?: string; mobile?: keyof typeof ROOM }>(
+    columns: C[],
+    chosen: Record<string, boolean>,
+): C[] {
+    const worth = (column: C) => (chosen[column.id] ? 4 : ROOM[column.mobile ?? 'detail']);
+    return columns
+        .filter((column) => column.visibility !== 'required')
+        .reverse()
+        .sort((a, b) => worth(a) - worth(b));
+}

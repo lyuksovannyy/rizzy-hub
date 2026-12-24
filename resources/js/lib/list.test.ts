@@ -7,6 +7,7 @@ import {
     cleanFilter,
     describeFilter,
     filterRows,
+    givingWay,
     initialQuery,
     isTyped,
     nextSort,
@@ -466,4 +467,18 @@ test('groups declared keepEmpty keep their header without a single row, in both 
     const second = arrangeServer({ rows: [host('c')], total: 11, groups }, custom, { ...asked, page: 2 });
     expect(drawn(second)).toEqual(['# Last 1', 'c']);
     expect(drawn(arrangeServer({ rows: [], total: 0, groups: [groups[1]] }, custom, { ...asked, q: 'z' }))).toEqual([]);
+});
+
+test("columns that do not fit leave from the least important, and the reader's own choice last", () => {
+    const columns = [
+        { id: 'name', visibility: 'required' },
+        { id: 'status', mobile: 'secondary' as const },
+        { id: 'used' },
+        { id: 'note', mobile: 'hidden' as const },
+        { id: 'accounts' },
+        { id: 'issuer', visibility: 'optIn' },
+    ];
+    const ids = (chosen: Record<string, boolean>) => givingWay(columns, chosen).map((column) => column.id);
+    expect(ids({})).toEqual(['note', 'issuer', 'accounts', 'used', 'status']);
+    expect(ids({ issuer: true })).toEqual(['note', 'accounts', 'used', 'status', 'issuer']);
 });

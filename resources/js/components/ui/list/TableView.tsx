@@ -5,7 +5,7 @@ import Icon from '@/components/ui/Icon';
 import { ColumnFilter } from '@/components/ui/list/FilterPopover';
 import type { Filtering } from '@/components/ui/list/FilterPopover';
 import GroupHeader from '@/components/ui/list/GroupHeader';
-import { ActionCell, Cell, ExpandButton, NameCell, nameOf, OrderCell } from '@/components/ui/list/cells';
+import { ActionCell, Cell, ExpandButton, NameCell, nameOf, OrderCell, Values } from '@/components/ui/list/cells';
 import type { RowParts } from '@/components/ui/list/cells';
 import { sectionsOf } from '@/components/ui/list/sections';
 import type { Column, ListGrouping } from '@/components/ui/list/types';
@@ -20,6 +20,7 @@ export default function TableView<T>({
     sort,
     onSort,
     filtering,
+    corner,
     none,
     grouping,
     onFold,
@@ -32,6 +33,8 @@ export default function TableView<T>({
     onSort: (id: string, add: boolean) => void;
     /** Puts a filter in the headings of the columns that have one. */
     filtering?: Filtering<T>;
+    /** Stands at the end of the headings: the column picker of a list without a toolbar. */
+    corner?: ReactNode;
     /** Shown under the headings when nothing matches, so the filter that did it stays where it is. */
     none?: ReactNode;
     grouping?: ListGrouping<T>;
@@ -40,16 +43,18 @@ export default function TableView<T>({
     fades: (key: string) => boolean;
 }) {
     const base = useId();
-    const { columns, order, expand } = parts;
-    const span = columns.length + (order ? 1 : 0) + (expand ? 1 : 0) + (parts.actions ? 1 : 0);
+    const { columns, order, expand, tucked = [] } = parts;
+    const opens = expand !== undefined || tucked.length > 0;
+    const ends = parts.actions !== undefined || !!corner;
+    const span = columns.length + (order ? 1 : 0) + (opens ? 1 : 0) + (ends ? 1 : 0);
 
     return (
-        <div className="@container overflow-x-auto">
+        <div data-list-table className="@container overflow-x-auto">
             {/* Beside the sidebar on a small laptop, tighter cells keep the row's actions in view. */}
             <table className="data-table @max-3xl:[&_td]:px-2.5 @max-3xl:[&_th]:px-2.5" aria-label={label}>
                 <thead>
                     <tr>
-                        {expand && (
+                        {opens && (
                             <th scope="col" className="w-px pr-0">
                                 <span className="sr-only">Details</span>
                             </th>
@@ -68,9 +73,10 @@ export default function TableView<T>({
                                 filtering={column.filter && filtering}
                             />
                         ))}
-                        {parts.actions && (
-                            <th scope="col" className="w-px">
-                                <span className="sr-only">Actions</span>
+                        {ends && (
+                            <th scope="col" className="w-px py-1! text-right">
+                                {parts.actions && <span className="sr-only">Actions</span>}
+                                {corner}
                             </th>
                         )}
                     </tr>
@@ -100,7 +106,7 @@ export default function TableView<T>({
                         )}
                         {rows.map(({ row, index }) => {
                             const id = parts.rowId(row);
-                            const open = expand !== undefined && parts.isOpen(row);
+                            const open = opens && parts.isOpen(row);
                             return (
                                 <Fragment key={id}>
                                     <tr
@@ -110,7 +116,7 @@ export default function TableView<T>({
                                             header && fades(header.group.key) && 'animate-fade',
                                         )}
                                     >
-                                        {expand && (
+                                        {opens && (
                                             <td className="py-1.5 pr-0">
                                                 <ExpandButton
                                                     open={open}
@@ -134,16 +140,16 @@ export default function TableView<T>({
                                                     column.mono && column.id !== parts.name.id && 'font-mono',
                                                 )}
                                             >
-                                                {column.id === parts.name.id ? (
-                                                    <div className="min-w-40">
+                                                <div style={roomFor(column, row)}>
+                                                    {column.id === parts.name.id ? (
                                                         <NameCell parts={parts} row={row} />
-                                                    </div>
-                                                ) : (
-                                                    <Cell column={column} row={row} />
-                                                )}
+                                                    ) : (
+                                                        <Cell column={column} row={row} />
+                                                    )}
+                                                </div>
                                             </td>
                                         ))}
-                                        {parts.actions && (
+                                        {ends && (
                                             <td className="py-1.5 text-right whitespace-nowrap">
                                                 <ActionCell parts={parts} row={row} />
                                             </td>
@@ -152,8 +158,19 @@ export default function TableView<T>({
                                     {open && (
                                         <tr id={`${base}-${id}`}>
                                             <td colSpan={span} className="border-t-0! bg-surface">
-                                                <div className={cn(parts.wasToggled(id) && 'animate-fade')}>
-                                                    {expand(row)}
+                                                {/* As wide as the table, never wider: a long log line must not cost it its columns. */}
+                                                <div
+                                                    className={cn(
+                                                        'w-0 min-w-full space-y-3',
+                                                        parts.wasToggled(id) && 'animate-fade',
+                                                    )}
+                                                >
+                                                    {tucked.length > 0 && (
+                                                        <div className="pl-11">
+                                                            <Values columns={tucked} row={row} />
+                                                        </div>
+                                                    )}
+                                                    {expand?.(row)}
                                                 </div>
                                             </td>
                                         </tr>
@@ -166,6 +183,15 @@ export default function TableView<T>({
             </table>
         </div>
     );
+}
+
+/**
+ * Text wraps, but not into a tower of single words: a cell keeps room for its text or for 20
+ * characters. When a table can't give every column that much, the least important one leaves.
+ */
+function roomFor<T>(column: Column<T>, row: T) {
+    const value = column.nowrap ? null : column.value(row);
+    return typeof value === 'string' ? { minWidth: `${Math.min(value.length, 20)}ch` } : undefined;
 }
 
 function HeaderCell<T>({
@@ -191,26 +217,20 @@ function HeaderCell<T>({
             className={cn('whitespace-nowrap', (onSort || filtering) && 'py-1!', end && 'text-right')}
         >
             {/* What is not the label sits on the inner side, so a right-aligned one lines up with its numbers. */}
-            <span className={cn('inline-flex items-center gap-0.5 align-middle', end && 'flex-row-reverse')}>
+            <span className={cn('flex items-center gap-0.5', end && 'flex-row-reverse')}>
                 {onSort ? (
                     <button
                         type="button"
                         title="Shift-click to sort by several columns"
                         onClick={(event) => onSort(column.id, event.shiftKey)}
                         className={cn(
-                            'tap group gap-1 py-1 hover:bg-hover hover:text-fg',
+                            'tap gap-1 py-1 hover:bg-hover hover:text-fg',
                             end ? '-mr-2 flex-row-reverse pr-2 pl-1' : '-ml-2 pr-1 pl-2',
                             current && 'text-fg',
                         )}
                     >
                         {column.label}
-                        <Icon
-                            name={current ? (current.desc ? 'down' : 'up') : 'sort'}
-                            size={12}
-                            className={cn(
-                                !current && 'opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60',
-                            )}
-                        />
+                        {current && <Icon name={current.desc ? 'down' : 'up'} size={12} />}
                         {sort.length > 1 && current && <span className="tabular-nums">{place + 1}</span>}
                     </button>
                 ) : (

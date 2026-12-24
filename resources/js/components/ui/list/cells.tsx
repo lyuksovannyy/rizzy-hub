@@ -17,6 +17,8 @@ import { cn } from '@/lib/utils';
 export interface RowParts<T> {
     columns: Column<T>[];
     name: Column<T>;
+    /** Columns a table had no room for; they are shown with the row's details. */
+    tucked?: Column<T>[];
     rowId: (row: T) => string;
     href?: (row: T) => string | null;
     actions?: (row: T) => RowActions;
@@ -59,6 +61,22 @@ export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
     if (typeof value === 'boolean') return describeFilter(column.filter ?? { kind: 'boolean' }, value);
     if (typeof value === 'number') return <span className="tabular-nums">{value}</span>;
     return <Breakable>{column.filter ? describeFilter(column.filter, value) : value}</Breakable>;
+}
+
+/** Columns as a list of names and values, for a row's details. */
+export function Values<T>({ columns, row }: { columns: Column<T>[]; row: T }) {
+    return (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm [&_a]:relative [&_button]:relative">
+            {columns.map((column) => (
+                <div key={column.id} className="contents">
+                    <dt className="text-fg-muted">{column.label}</dt>
+                    <dd className={cn('min-w-0', column.mono && 'font-mono')}>
+                        <Cell column={column} row={row} />
+                    </dd>
+                </div>
+            ))}
+        </dl>
+    );
 }
 
 /** The naming cell, linked to the row's page when it has one. `stretch` widens its target to its positioned parent. */
