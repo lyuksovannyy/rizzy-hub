@@ -1,93 +1,170 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { buttonVariants } from '@/components/ui/base/button';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/base/popover';
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/base/sheet';
 import Icon from '@/components/ui/Icon';
 import Segmented from '@/components/ui/Segmented';
 import SelectField from '@/components/ui/SelectField';
 import type { Column } from '@/components/ui/list/types';
-import { cleanFilter, optionsFor } from '@/lib/list';
+import { cleanFilter, describeFilter, optionsFor } from '@/lib/list';
 import type { FilterValue, Query, Range } from '@/lib/list';
+import { phoneQuery, useMedia } from '@/lib/media';
+import { cn } from '@/lib/utils';
 
-/** Every filterable column in one panel. Changes apply at once; the chips below the toolbar show them. */
-export default function FilterPopover<T>({
-    columns,
-    rows,
-    counted,
-    filters,
-    onChange,
-}: {
-    columns: Column<T>[];
+/** What every filter control needs, wherever it is drawn. */
+export interface Filtering<T> {
     /** Where undeclared options and their counts come from. */
     rows: T[];
     /** Whether `rows` is the whole list, so the counts mean something. */
     counted: boolean;
     filters: Query['filters'];
     onChange: (filters: Query['filters']) => void;
-}) {
-    const active = Object.keys(filters).length;
-    const set = (column: Column<T>, value: unknown) => {
-        const { [column.id]: _, ...others } = filters;
-        const clean = cleanFilter(column.filter!, value);
-        onChange(clean === null ? others : { ...others, [column.id]: clean });
-    };
+}
 
-    return (
-        <Popover>
-            <PopoverTrigger
-                data-list-filter
-                className={buttonVariants({ variant: 'secondary' })}
-                aria-label={active > 0 ? `Filter, ${active} active` : 'Filter'}
-            >
+/** More options than this get a box to find one in. */
+const MANY = 8;
+
+function changed<T>(filters: Query['filters'], column: Column<T>, value: unknown): Query['filters'] {
+    const { [column.id]: _, ...others } = filters;
+    const clean = cleanFilter(column.filter!, value);
+    return clean === null ? others : { ...others, [column.id]: clean };
+}
+
+const clearClass = 'btn-ghost min-h-8 px-3 py-1 text-[13px]/5';
+const doneClass = 'btn min-h-8 px-3 py-1 text-[13px]/5';
+
+/**
+ * Every filterable column in one panel beside its button, or in a sheet on a phone. Changes apply at
+ * once; the chips below the toolbar show them.
+ */
+export default function FilterPopover<T>({ columns, ...filtering }: Filtering<T> & { columns: Column<T>[] }) {
+    const phone = useMedia(phoneQuery);
+    const { filters, onChange } = filtering;
+    const active = Object.keys(filters).length;
+    // Tall lists of choices sit side by side where there is room, so the panel stays short.
+    const wide = columns.length > 2;
+    const trigger = {
+        'data-list-filter': true,
+        className: buttonVariants({ variant: 'secondary' }),
+        'aria-label': active > 0 ? `Filter, ${active} active` : 'Filter',
+        children: (
+            <>
                 <Icon name="filter" />
                 Filter
                 {active > 0 && (
                     <span className="rounded-full bg-surface-2 px-1.5 text-xs/5 tabular-nums">{active}</span>
                 )}
-            </PopoverTrigger>
-            <PopoverContent aria-label="Filters" className="space-y-4">
-                {columns.map((column) => (
-                    <FilterField
-                        key={column.id}
-                        column={column}
-                        rows={rows}
-                        counted={counted}
-                        value={filters[column.id]}
-                        onChange={(value) => set(column, value)}
-                    />
-                ))}
-                <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
-                    <button
-                        type="button"
-                        className="btn-ghost"
-                        aria-disabled={active === 0 || undefined}
-                        onClick={() => onChange({})}
-                    >
-                        Clear all
-                    </button>
-                    <PopoverClose className="btn">Done</PopoverClose>
+            </>
+        ),
+    };
+    const fields = columns.map((column) => (
+        <div key={column.id} className="break-inside-avoid pb-4 empty:hidden">
+            <FilterField column={column} {...filtering} />
+        </div>
+    ));
+    const clear = (
+        <button
+            type="button"
+            className={clearClass}
+            aria-disabled={active === 0 || undefined}
+            onClick={() => onChange({})}
+        >
+            Clear all
+        </button>
+    );
+
+    if (phone) {
+        return (
+            <Sheet>
+                <SheetTrigger {...trigger} />
+                <SheetContent className="flex flex-col overflow-hidden">
+                    <SheetTitle className="px-4 pt-4 pb-3">Filters</SheetTitle>
+                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">{fields}</div>
+                    <div className="flex items-center justify-between gap-2 border-t border-line px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                        {clear}
+                        <SheetClose className={doneClass}>Done</SheetClose>
+                    </div>
+                </SheetContent>
+            </Sheet>
+        );
+    }
+
+    return (
+        <Popover>
+            <PopoverTrigger {...trigger} />
+            <PopoverContent
+                aria-label="Filters"
+                className={cn(
+                    'flex max-h-[min(30rem,var(--available-height))] flex-col overflow-hidden p-0',
+                    wide && 'w-[36rem]',
+                )}
+            >
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                    <div className={cn('px-4 pt-4', wide && 'columns-2 gap-6')}>{fields}</div>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-2.5">
+                    {clear}
+                    <PopoverClose className={doneClass}>Done</PopoverClose>
                 </div>
             </PopoverContent>
         </Popover>
     );
 }
 
-function FilterField<T>({
-    column,
-    rows,
-    counted,
-    value,
-    onChange,
-}: {
-    column: Column<T>;
-    rows: T[];
-    counted: boolean;
-    value: FilterValue | undefined;
-    onChange: (value: unknown) => void;
-}) {
+/** The funnel in a column's heading: that column's filter alone, opened where it applies. */
+export function ColumnFilter<T>({ column, ...filtering }: Filtering<T> & { column: Column<T> }) {
+    const { filters, onChange } = filtering;
+    const value = filters[column.id];
+    const active = value !== undefined;
+
+    return (
+        <Popover>
+            <PopoverTrigger
+                aria-label={
+                    active
+                        ? `Filter by ${column.label}, now ${describeFilter(column.filter!, value)}`
+                        : `Filter by ${column.label}`
+                }
+                title={`Filter by ${column.label}`}
+                className={cn(
+                    'tap justify-center p-1.5',
+                    active
+                        ? 'bg-surface-2 text-accent-ink'
+                        : 'text-fg-subtle hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg',
+                )}
+            >
+                <Icon name="filter" size={12} />
+            </PopoverTrigger>
+            <PopoverContent
+                aria-label={`Filter by ${column.label}`}
+                className="flex max-h-[min(24rem,var(--available-height))] w-64 flex-col overflow-hidden p-0 font-normal text-fg"
+            >
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
+                    <FilterField column={column} {...filtering} />
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-2">
+                    <button
+                        type="button"
+                        className={clearClass}
+                        aria-disabled={!active || undefined}
+                        onClick={() => onChange(changed(filters, column, null))}
+                    >
+                        Clear
+                    </button>
+                    <PopoverClose className={doneClass}>Done</PopoverClose>
+                </div>
+            </PopoverContent>
+        </Popover>
+    );
+}
+
+function FilterField<T>({ column, rows, counted, filters, onChange: onFilters }: Filtering<T> & { column: Column<T> }) {
     const id = useId();
+    const value: FilterValue | undefined = filters[column.id];
+    const onChange = (next: unknown) => onFilters(changed(filters, column, next));
     const filter = column.filter!;
 
     switch (filter.kind) {
@@ -123,32 +200,7 @@ function FilterField<T>({
         case 'multi': {
             const chosen = Array.isArray(value) ? value : [];
             const options = optionsFor(rows, column, chosen);
-            if (options.length === 0) return null;
-            return (
-                <Fieldset label={column.label}>
-                    <div className="-mx-2 max-h-52 overflow-y-auto overscroll-contain">
-                        {options.map((option) => (
-                            <label
-                                key={option.value}
-                                className="tap-line flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1 hover:bg-hover"
-                            >
-                                <Checkbox
-                                    checked={chosen.includes(option.value)}
-                                    onCheckedChange={(checked) =>
-                                        onChange(
-                                            checked
-                                                ? [...chosen, option.value]
-                                                : chosen.filter((other) => other !== option.value),
-                                        )
-                                    }
-                                />
-                                <span className="min-w-0 flex-1 wrap-anywhere">{option.label}</span>
-                                {counted && <span className="text-xs text-fg-muted tabular-nums">{option.count}</span>}
-                            </label>
-                        ))}
-                    </div>
-                </Fieldset>
-            );
+            return <Choices label={column.label} {...{ options, chosen, counted, onChange }} />;
         }
         case 'boolean': {
             const { yes = 'Yes', no = 'No' } = filter;
@@ -202,5 +254,61 @@ function Fieldset({ label, children }: { label: string; children: ReactNode }) {
             <legend className="label">{label}</legend>
             {children}
         </fieldset>
+    );
+}
+
+function Choices({
+    label,
+    options,
+    chosen,
+    counted,
+    onChange,
+}: {
+    label: string;
+    options: ReturnType<typeof optionsFor>;
+    chosen: string[];
+    counted: boolean;
+    onChange: (chosen: string[]) => void;
+}) {
+    const [wanted, setWanted] = useState('');
+    const shown = options.filter((option) => option.label.toLowerCase().includes(wanted.trim().toLowerCase()));
+
+    return (
+        <Fieldset label={label}>
+            {options.length > MANY && (
+                <input
+                    className="input mb-1"
+                    aria-label={`Find in ${label}`}
+                    placeholder="Find…"
+                    autoComplete="off"
+                    value={wanted}
+                    onChange={(event) => setWanted(event.target.value)}
+                />
+            )}
+            <div className={cn('-mx-2', options.length > MANY && 'max-h-52 overflow-y-auto overscroll-contain')}>
+                {shown.map((option) => (
+                    <label
+                        key={option.value}
+                        className="tap-line flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1 hover:bg-hover"
+                    >
+                        <Checkbox
+                            checked={chosen.includes(option.value)}
+                            onCheckedChange={(checked) =>
+                                onChange(
+                                    checked
+                                        ? [...chosen, option.value]
+                                        : chosen.filter((other) => other !== option.value),
+                                )
+                            }
+                        />
+                        <span className="min-w-0 flex-1 wrap-anywhere">{option.label}</span>
+                        {counted && <span className="text-xs text-fg-muted tabular-nums">{option.count}</span>}
+                    </label>
+                ))}
+                {shown.length === 0 && (
+                    <p className="px-2 py-1 text-fg-muted">{options.length === 0 ? 'No values yet' : 'None match'}</p>
+                )}
+            </div>
+        </Fieldset>
     );
 }

@@ -3,15 +3,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Pagination from '@/components/ui/Pagination';
 import Icon from '@/components/ui/Icon';
 import Skeleton from '@/components/ui/Skeleton';
+import type { Filtering } from '@/components/ui/list/FilterPopover';
 import RowsView from '@/components/ui/list/RowsView';
 import TableView from '@/components/ui/list/TableView';
 import Toolbar from '@/components/ui/list/Toolbar';
 import { nameOf } from '@/components/ui/list/cells';
 import type { RowParts } from '@/components/ui/list/cells';
 import type { Column, DataListProps, View } from '@/components/ui/list/types';
+import { useFocusAfterRemoval } from '@/components/ui/list/useFocusAfterRemoval';
 import { useListState } from '@/components/ui/list/useListState';
 import { arrange, arrangeServer, nextSort, PAGE_SIZES } from '@/lib/list';
-import type { PageSize, Spec } from '@/lib/list';
+import type { PageSize, Query, Spec } from '@/lib/list';
 import { cn } from '@/lib/utils';
 
 export type { Column, DataListProps, ListGrouping, RowAction, RowActions, Source, View } from './types';
@@ -73,35 +75,41 @@ export default function DataList<T>({
         { columns: columns.map((column) => column.id), views, groupings: groupings.map((grouping) => grouping.id) },
         server,
     );
-    const { query, setQuery, prefs, setPrefs, folded, fold, narrowed } = state;
+    const { query, setQuery, prefs, setPrefs, folded, fold, narrowed, failed } = state;
 
     /* What the reader opened or closed, by row and group id, so new data never closes or replays anything. */
     const [toggled, setToggled] = useState<Record<string, boolean>>({});
     const [unfolded, setUnfolded] = useState<string | null>(null);
+    /* Groups opened since the last search or regrouping. The page they were opened on makes room for them. */
+    const [grown, setGrown] = useState<string[]>([]);
 
     const rows = source.rows;
     // Not memoized: pages write columns inline, so they are new on every render anyway.
     const page = server
         ? arrangeServer(state.settled ? server : { ...server, page: undefined }, spec, query, folded)
-        : arrange(rows, spec, query, folded);
+        : arrange(rows, spec, query, folded, grown);
 
     // Rows were deleted from the last page: the URL follows to the page that is shown.
-    const waiting = loading || state.busy || !state.settled;
+    const waiting = loading || state.busy || !(state.settled || failed);
     useEffect(() => {
-        if (!waiting && page.page !== query.page) setQuery({ page: page.page });
-    }, [waiting, page.page, query.page, setQuery]);
+        if (!waiting && !failed && page.page !== query.page) setQuery({ page: page.page });
+    }, [waiting, failed, page.page, query.page, setQuery]);
 
+    const grouping = order ? undefined : groupings.find((candidate) => candidate.id === query.group);
+    const repeated = (column: Column<T>) =>
+        column.visibility !== 'required' &&
+        grouping !== undefined &&
+        (grouping.hides ?? [grouping.id]).includes(column.id);
     const isShown = (column: Column<T>) =>
         column.visibility === 'required' || (prefs.columns[column.id] ?? column.visibility !== 'optIn');
     const name = columns.find((column) => column.visibility === 'required') ?? columns[0];
     const wanted = prefs.view as View | null;
     const view = wanted ?? initial?.view ?? views[0];
     const shownView: View = compact && view === 'table' ? 'rows' : view;
-    const grouping = order ? undefined : groupings.find((candidate) => candidate.id === query.group);
 
     const all = server ? server.total : rows.length;
     // The total of a server list may still be that of the search just cleared.
-    const nothing = all === 0 && !narrowed && !(server && waiting);
+    const nothing = all === 0 && !narrowed && !(server && (waiting || failed));
     const customised =
         Object.keys(prefs.columns).length > 0 || (wanted !== null && wanted !== (initial?.view ?? views[0]));
     const arranged = query.group !== (order ? null : (initial?.group ?? null));
@@ -116,8 +124,7 @@ export default function DataList<T>({
             ? `${page.matched} of ${count(all)}`
             : narrowed
               ? `${count(page.matched)} found`
-              : count(page.matched) +
-                (page.paged < page.matched && !compact ? `, ${page.matched - page.paged} folded` : '');
+              : count(page.matched) + (page.paged < page.matched ? `, ${page.matched - page.paged} folded` : '');
     const announcement = useAnnouncement(narrowed ? summary : `${summary}, nothing filtered`, waiting, [
         query.q,
         query.filters,
@@ -141,9 +148,11 @@ export default function DataList<T>({
         pendingFocus.current = null;
     }, [rows, root]);
 
+    useFocusAfterRemoval(root);
+
     const isOpen = (row: T) => toggled[rowId(row)] ?? openInitially?.(row) ?? false;
     const parts: RowParts<T> = {
-        columns: columns.filter(isShown),
+        columns: columns.filter((column) => isShown(column) && !repeated(column)),
         name,
         rowId,
         href,
@@ -171,8 +180,11 @@ export default function DataList<T>({
         setUnfolded(collapsed ? null : key);
         fold(key, collapsed);
         if (server) return;
-        // Folding changes what is on each page, so follow the group to the page it starts on now.
-        const after = arrange(rows, spec, query, { ...folded, [key]: collapsed });
+        // Folding a group that began on an earlier page takes the reader back to its header.
+        const others = grown.filter((other) => other !== key);
+        const next = collapsed ? others : [...others, key];
+        setGrown(next);
+        const after = arrange(rows, spec, query, { ...folded, [key]: collapsed }, next);
         const start = after.groups.find((group) => group.key === key)?.page ?? 1;
         if (start !== query.page) setQuery({ page: start });
     };
@@ -185,10 +197,34 @@ export default function DataList<T>({
         if ((root.current?.getBoundingClientRect().top ?? 0) < 0) root.current?.scrollIntoView({ block: 'start' });
     };
 
+    const change = (part: Partial<Query>) => {
+        setUnfolded(null);
+        setGrown([]);
+        setMoved('');
+        setQuery(part);
+    };
+    const filtering: Filtering<T> = {
+        rows,
+        counted: !server,
+        filters: query.filters,
+        onChange: (filters) => change({ filters }),
+    };
+    // An answer on its way may well have rows, so it is too early to say that none match.
+    const none = waiting ? (
+        <Loading label={label} />
+    ) : (
+        <div className="flex flex-col items-center gap-3 py-8 text-center text-sm">
+            <p>No {noun[1]} match.</p>
+            <button type="button" className="btn-ghost" onClick={clear}>
+                Clear search and filters
+            </button>
+        </div>
+    );
+
     const shared = { label, lines: page.lines, parts, grouping, onFold, fades };
 
     return (
-        <div ref={root} className="scroll-mt-16 space-y-3" aria-busy={waiting || undefined}>
+        <div ref={root} tabIndex={-1} className="scroll-mt-16 space-y-3 outline-none" aria-busy={waiting || undefined}>
             {(toolbar || (hasToolbar && !nothing)) && (
                 <div className="flex flex-wrap items-start gap-2">
                     {hasToolbar && !nothing && (
@@ -201,17 +237,14 @@ export default function DataList<T>({
                                 rows={rows}
                                 counted={!server}
                                 query={query}
-                                onQuery={(change) => {
-                                    setUnfolded(null);
-                                    setMoved('');
-                                    setQuery(change);
-                                }}
+                                onQuery={change}
                                 groupings={order ? [] : groupings}
                                 sorting={shownView !== 'table' && !order}
                                 views={views}
                                 view={view}
                                 onView={(next) => setPrefs((current) => ({ ...current, view: next }))}
                                 isShown={isShown}
+                                repeated={repeated}
                                 onShow={(column, shown) =>
                                     setPrefs((current) => ({
                                         ...current,
@@ -220,7 +253,8 @@ export default function DataList<T>({
                                 }
                                 customised={customised}
                                 onReset={() => setPrefs((current) => ({ ...current, columns: {}, view: null }))}
-                                summary={summary}
+                                // Neither the old total nor the old page is an answer to what was asked.
+                                summary={failed ? '' : summary}
                             />
                         </div>
                     )}
@@ -238,17 +272,37 @@ export default function DataList<T>({
                 </div>
             )}
 
-            {loading && rows.length === 0 ? (
-                <Loading label={label} />
-            ) : nothing ? (
-                !error && empty
-            ) : page.matched === 0 && page.lines.length === 0 ? (
-                <div className="card flex flex-col items-center gap-3 py-10 text-center text-sm">
-                    <p>No {noun[1]} match.</p>
-                    <button type="button" className="btn-ghost" onClick={clear}>
-                        Clear search and filters
+            {failed && (
+                <div
+                    role="alert"
+                    className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-danger/40 bg-danger/10 px-4 py-3 text-sm"
+                >
+                    <Icon name="warning" className="text-danger" />
+                    <p className="min-w-0 flex-1 basis-60">
+                        Could not load these {noun[1]}: the hub did not answer.
+                        {rows.length > 0 && ' The rows below are from before the last change.'}
+                    </p>
+                    <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => {
+                            root.current?.focus();
+                            state.retry();
+                        }}
+                    >
+                        Try again
                     </button>
                 </div>
+            )}
+
+            {loading && rows.length === 0 && page.lines.length === 0 ? (
+                <div className="card p-0">
+                    <Loading label={label} />
+                </div>
+            ) : nothing && page.lines.length === 0 ? (
+                !error && empty
+            ) : failed && page.lines.length === 0 ? null : page.lines.length === 0 && shownView !== 'table' ? (
+                <div className="card p-0">{none}</div>
             ) : (
                 <div
                     className={cn(
@@ -262,7 +316,9 @@ export default function DataList<T>({
                         <TableView
                             {...shared}
                             sort={query.sort}
-                            onSort={(column, add) => setQuery({ sort: nextSort(query.sort, column, add) })}
+                            onSort={(column, add) => change({ sort: nextSort(query.sort, column, add) })}
+                            filtering={hasToolbar && !nothing ? filtering : undefined}
+                            none={page.lines.length === 0 ? none : undefined}
                         />
                     ) : (
                         <RowsView {...shared} cards={shownView === 'cards'} compact={compact} renderCard={renderCard} />
@@ -272,6 +328,7 @@ export default function DataList<T>({
 
             <Pagination
                 label={label}
+                place={page.pages > 1 && page.to > 0 && !failed ? `Rows ${page.from}–${page.to}` : ''}
                 state={{
                     items: [],
                     total: page.paged,
@@ -283,7 +340,7 @@ export default function DataList<T>({
                         const size = next as PageSize;
                         setPrefs((current) => ({ ...current, size }));
                         // The first visible row stays on screen.
-                        setQuery({ size, page: Math.floor(((page.page - 1) * query.size) / size) + 1 });
+                        setQuery({ size, page: Math.floor(Math.max(0, page.from - 1) / size) + 1 });
                     },
                 }}
             />
@@ -317,7 +374,8 @@ function useAnnouncement(text: string, waiting: boolean, causes: [string, unknow
 
 function Loading({ label }: { label: string }) {
     return (
-        <div className="card divide-y divide-line p-0" role="status">
+        // Held back a moment, so a quick answer never flashes a skeleton.
+        <div className="animate-fade divide-y divide-line [animation-delay:300ms]" role="status">
             <span className="sr-only">Loading {label}</span>
             {[52, 38, 60, 44, 50].map((width) => (
                 <div key={width} className="flex h-11 items-center gap-4 px-4">

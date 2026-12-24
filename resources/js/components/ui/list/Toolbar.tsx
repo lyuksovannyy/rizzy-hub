@@ -26,6 +26,7 @@ export default function Toolbar<T>({
     view,
     onView,
     isShown,
+    repeated,
     onShow,
     customised,
     onReset,
@@ -46,6 +47,8 @@ export default function Toolbar<T>({
     view: View;
     onView: (view: View) => void;
     isShown: (column: Column<T>) => boolean;
+    /** Hidden for now, because the group's name already says it. */
+    repeated: (column: Column<T>) => boolean;
     onShow: (column: Column<T>, shown: boolean) => void;
     customised: boolean;
     onReset: () => void;
@@ -198,8 +201,14 @@ export default function Toolbar<T>({
                                     <MenuCheck
                                         key={column.id}
                                         checked={isShown(column)}
-                                        disabled={column.visibility === 'required'}
-                                        hint={column.visibility === 'required' ? 'Always shown' : undefined}
+                                        disabled={column.visibility === 'required' || repeated(column)}
+                                        hint={
+                                            column.visibility === 'required'
+                                                ? 'Always shown'
+                                                : repeated(column)
+                                                  ? 'In the group name'
+                                                  : undefined
+                                        }
                                         onChange={(shown) => onShow(column, shown)}
                                     >
                                         {column.label}

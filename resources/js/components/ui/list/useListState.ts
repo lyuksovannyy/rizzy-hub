@@ -49,6 +49,9 @@ export function useListState<T>(
         () => !server || readQuery(new URLSearchParams(window.location.search), id, spec).size === query.size,
     );
 
+    /** The last request got no answer, so the rows are still those of an earlier query. */
+    const [failed, setFailed] = useState(false);
+
     const latest = useRef({ query, spec, server, props });
     latest.current = { query, spec, server, props };
     /** What the last request asked for; typing may be ahead of it. */
@@ -79,6 +82,7 @@ export function useListState<T>(
             return;
         }
         setSettled(false);
+        setFailed(false);
         cancel.current?.();
         let mine: (() => void) | null = null;
         let answered = false;
@@ -93,10 +97,14 @@ export function useListState<T>(
             onBeforeUpdate: () => {
                 answered = true;
             },
+            // The list says it itself, next to the rows it is about, instead of a dialog over the page.
+            onHttpException: () => false,
+            onNetworkError: () => false,
             onFinish: () => {
                 if (cancel.current !== mine) return;
                 cancel.current = null;
                 setBusy(false);
+                setFailed(!answered);
                 // A failed request leaves the old rows, and typing may be ahead of this one again.
                 if (answered && timer.current === undefined) setSettled(true);
             },
@@ -109,6 +117,7 @@ export function useListState<T>(
             const next = { ...before, page: 1, ...change };
             if (isNarrowed(next) !== isNarrowed(before)) setSearchFolds({});
             if (remote) setSettled(false);
+            setFailed(false);
             landed.current = 'nothing';
             latest.current.query = next;
             setQueryState(next);
@@ -169,7 +178,10 @@ export function useListState<T>(
                 const outcome = landed.current;
                 landed.current = 'nothing';
                 if (timer.current !== undefined || cancel.current) return;
-                if (outcome === 'current') setSettled(true);
+                if (outcome === 'current') {
+                    setSettled(true);
+                    setFailed(false);
+                }
                 // It may have followed an action, so the rows that were kept can be out of date.
                 if (outcome === 'stale') commit();
             }),
@@ -223,5 +235,5 @@ export function useListState<T>(
         }));
     };
 
-    return { query, setQuery, prefs, setPrefs, folded, fold, narrowed, busy, settled };
+    return { query, setQuery, prefs, setPrefs, folded, fold, narrowed, busy, settled, failed, retry: commit };
 }

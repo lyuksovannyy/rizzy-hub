@@ -20,6 +20,11 @@ export interface Column<T> extends Field<T> {
 }
 
 export interface ListGrouping<T> extends Grouping<T> {
+    /**
+     * Columns that only repeat the group's name, hidden while this grouping is active. By default the
+     * column with the grouping's own id. Give `[]` when that column says more than the header does.
+     */
+    hides?: string[];
     /** Shown at the end of a group's header: a note, an error or a button about the whole group. */
     detail?: (group: Group) => ReactNode;
 }

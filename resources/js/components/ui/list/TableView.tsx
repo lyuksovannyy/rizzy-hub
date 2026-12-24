@@ -1,6 +1,9 @@
 import { Fragment, useId } from 'react';
+import type { ReactNode } from 'react';
 
 import Icon from '@/components/ui/Icon';
+import { ColumnFilter } from '@/components/ui/list/FilterPopover';
+import type { Filtering } from '@/components/ui/list/FilterPopover';
 import GroupHeader from '@/components/ui/list/GroupHeader';
 import { ActionCell, Cell, ExpandButton, NameCell, nameOf, OrderCell } from '@/components/ui/list/cells';
 import type { RowParts } from '@/components/ui/list/cells';
@@ -16,6 +19,8 @@ export default function TableView<T>({
     parts,
     sort,
     onSort,
+    filtering,
+    none,
     grouping,
     onFold,
     fades,
@@ -25,6 +30,10 @@ export default function TableView<T>({
     parts: RowParts<T>;
     sort: Sort[];
     onSort: (id: string, add: boolean) => void;
+    /** Puts a filter in the headings of the columns that have one. */
+    filtering?: Filtering<T>;
+    /** Shown under the headings when nothing matches, so the filter that did it stays where it is. */
+    none?: ReactNode;
     grouping?: ListGrouping<T>;
     onFold: (key: string, folded: boolean) => void;
     /** Whether this group was just opened, so its rows fade in. */
@@ -56,6 +65,7 @@ export default function TableView<T>({
                                 column={column}
                                 sort={sort}
                                 onSort={column.sortable && !order ? onSort : undefined}
+                                filtering={column.filter && filtering}
                             />
                         ))}
                         {parts.actions && (
@@ -65,6 +75,15 @@ export default function TableView<T>({
                         )}
                     </tr>
                 </thead>
+                {none && (
+                    <tbody>
+                        <tr>
+                            <td colSpan={span} className="p-0!">
+                                {none}
+                            </td>
+                        </tr>
+                    </tbody>
+                )}
                 {sectionsOf(lines).map(({ header, rows }) => (
                     <tbody key={header?.group.key ?? ''}>
                         {header && (
@@ -116,7 +135,7 @@ export default function TableView<T>({
                                                 )}
                                             >
                                                 {column.id === parts.name.id ? (
-                                                    <div className="min-w-40 wrap-anywhere">
+                                                    <div className="min-w-40">
                                                         <NameCell parts={parts} row={row} />
                                                     </div>
                                                 ) : (
@@ -153,48 +172,52 @@ function HeaderCell<T>({
     column,
     sort,
     onSort,
+    filtering,
 }: {
     column: Column<T>;
     sort: Sort[];
     onSort?: (id: string, add: boolean) => void;
+    filtering?: Filtering<T>;
 }) {
     const place = sort.findIndex((entry) => entry.id === column.id);
-    const current = place === -1 ? null : sort[place];
+    const current = onSort && place !== -1 ? sort[place] : null;
     const end = column.align === 'end';
-    if (!onSort) {
-        return (
-            <th scope="col" className={cn('whitespace-nowrap', end && 'text-right')}>
-                {column.label}
-            </th>
-        );
-    }
 
     return (
         <th
             scope="col"
             // ARIA allows one sorted column at a time; the others say it with their number.
-            aria-sort={place === 0 ? (current?.desc ? 'descending' : 'ascending') : undefined}
-            className={cn('py-1!', end && 'text-right')}
+            aria-sort={current && place === 0 ? (current.desc ? 'descending' : 'ascending') : undefined}
+            className={cn('whitespace-nowrap', (onSort || filtering) && 'py-1!', end && 'text-right')}
         >
-            <button
-                type="button"
-                title="Shift-click to sort by several columns"
-                onClick={(event) => onSort(column.id, event.shiftKey)}
-                className={cn(
-                    'tap group -mx-2 gap-1 px-2 py-1 whitespace-nowrap hover:bg-hover hover:text-fg',
-                    // The arrow sits on the inner side, so a right-aligned label lines up with its numbers.
-                    end && 'flex-row-reverse',
-                    current && 'text-fg',
+            {/* What is not the label sits on the inner side, so a right-aligned one lines up with its numbers. */}
+            <span className={cn('inline-flex items-center gap-0.5 align-middle', end && 'flex-row-reverse')}>
+                {onSort ? (
+                    <button
+                        type="button"
+                        title="Shift-click to sort by several columns"
+                        onClick={(event) => onSort(column.id, event.shiftKey)}
+                        className={cn(
+                            'tap group gap-1 py-1 hover:bg-hover hover:text-fg',
+                            end ? '-mr-2 flex-row-reverse pr-2 pl-1' : '-ml-2 pr-1 pl-2',
+                            current && 'text-fg',
+                        )}
+                    >
+                        {column.label}
+                        <Icon
+                            name={current ? (current.desc ? 'down' : 'up') : 'sort'}
+                            size={12}
+                            className={cn(
+                                !current && 'opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60',
+                            )}
+                        />
+                        {sort.length > 1 && current && <span className="tabular-nums">{place + 1}</span>}
+                    </button>
+                ) : (
+                    column.label
                 )}
-            >
-                {column.label}
-                <Icon
-                    name={current ? (current.desc ? 'down' : 'up') : 'sort'}
-                    size={12}
-                    className={cn(!current && 'opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60')}
-                />
-                {sort.length > 1 && current && <span className="tabular-nums">{place + 1}</span>}
-            </button>
+                {filtering && <ColumnFilter column={column} {...filtering} />}
+            </span>
         </th>
     );
 }

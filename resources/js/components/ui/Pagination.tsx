@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
 import { PAGE_SIZES } from '@/lib/list';
+import { cn } from '@/lib/utils';
 
 export interface Paged<T> {
     items: T[];
@@ -69,7 +70,16 @@ function pageNumbers(page: number, pages: number): (number | 'gap')[] {
  * The controls under a paginated list: where you are, page buttons, rows per page and a
  * page number to jump to. Hidden while everything fits on the smallest page.
  */
-export default function Pagination<T>({ state, label }: { state: Paged<T>; label: string }) {
+export default function Pagination<T>({
+    state,
+    label,
+    place,
+}: {
+    state: Paged<T>;
+    label: string;
+    /** Where the reader is, when the list already shows its own total above. */
+    place?: string;
+}) {
     const [jump, setJump] = useState('');
     const jumpId = useId();
 
@@ -85,23 +95,22 @@ export default function Pagination<T>({ state, label }: { state: Paged<T>; label
         setJump('');
     };
     const button =
-        'tap inline-flex min-w-8 items-center justify-center rounded-md px-2 py-1 text-sm tabular-nums transition-colors duration-[var(--motion-fast)] disabled:opacity-40';
+        'tap inline-flex min-w-8 items-center justify-center rounded-md px-2 py-1 text-sm tabular-nums transition-colors duration-[var(--motion-fast)] off:cursor-default off:opacity-40';
 
     return (
         <nav
             aria-label={`${label} pages`}
             className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-sm text-fg-muted"
         >
-            <span className="tabular-nums">
-                {first}–{last} of {state.total}
-            </span>
+            <span className="tabular-nums empty:hidden">{place ?? `${first}–${last} of ${state.total}`}</span>
 
-            <div className="flex items-center gap-1">
+            <div className={cn('flex items-center gap-1', place !== undefined && state.pages === 1 && 'hidden')}>
                 <button
                     type="button"
-                    className={`${button} hover:bg-surface-2`}
-                    onClick={() => state.setPage(state.page - 1)}
-                    disabled={state.page === 1}
+                    className={`${button} not-off:hover:bg-surface-2`}
+                    onClick={() => state.page > 1 && state.setPage(state.page - 1)}
+                    // Not `disabled`: on the first page the button would drop the focus it was just pressed with.
+                    aria-disabled={state.page === 1 || undefined}
                     aria-label="Previous page"
                 >
                     <Icon name="chevronRight" className="rotate-180" />
@@ -125,9 +134,9 @@ export default function Pagination<T>({ state, label }: { state: Paged<T>; label
                 )}
                 <button
                     type="button"
-                    className={`${button} hover:bg-surface-2`}
-                    onClick={() => state.setPage(state.page + 1)}
-                    disabled={state.page === state.pages}
+                    className={`${button} not-off:hover:bg-surface-2`}
+                    onClick={() => state.page < state.pages && state.setPage(state.page + 1)}
+                    aria-disabled={state.page === state.pages || undefined}
                     aria-label="Next page"
                 >
                     <Icon name="chevronRight" />

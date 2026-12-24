@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import { TagBadge } from '@/components/ui/Badge';
+import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Icon from '@/components/ui/Icon';
 import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
@@ -57,7 +58,7 @@ export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
     if (column.filter?.kind === 'date' && typeof value === 'string') return <Time value={value} />;
     if (typeof value === 'boolean') return describeFilter(column.filter ?? { kind: 'boolean' }, value);
     if (typeof value === 'number') return <span className="tabular-nums">{value}</span>;
-    return column.filter ? describeFilter(column.filter, value) : value;
+    return <Breakable>{column.filter ? describeFilter(column.filter, value) : value}</Breakable>;
 }
 
 /** The naming cell, linked to the row's page when it has one. `stretch` widens its target to its positioned parent. */
