@@ -261,6 +261,7 @@ export default function AppLayout({
                     <SectionTrail path={path} crumbs={crumbs} locked={locked} />
                     <div className="ml-auto flex shrink-0 items-center gap-1">
                         <UnlockBadge />
+                        <TopBarNotifications />
                         {/* A phone needs the room for the page's name, so the theme moves into the account menu. */}
                         {!phone && <ThemeToggle />}
                         {auth && <AccountMenu name={auth.name} email={auth.email} locked={locked} withTheme={phone} />}
@@ -290,6 +291,11 @@ export default function AppLayout({
             </div>
         </div>
     );
+}
+
+/** The slot for the notification bell, between the unlock badge and the theme. Mount it here and nowhere else. */
+function TopBarNotifications() {
+    return null;
 }
 
 /**
