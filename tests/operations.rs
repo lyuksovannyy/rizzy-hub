@@ -7,8 +7,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use app::config::hub::Hub;
-use app::models::{Backup, BackupCopy, Deployment, Project, S3Destination, Service, User};
-use app::support::{backups, deploys, operations};
+use app::models::{Backup, BackupCopy, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service, User};
+use app::support::{backups, deploys, hub_backups, operations};
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -313,6 +313,38 @@ async fn a_container_that_will_not_stop_leaves_the_others_running(app: Applicati
         ],
         "nothing is archived while a container may still write"
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_cut_off_by_a_restart_stops_blocking_and_says_what_may_be_down(
+    app: Application,
+) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let machine = Machine::new().await?;
+    destination().await?;
+    create!(RecoveryKey { recipient: "age1test" }).await?;
+    let mut backup = backups::create(&machine.service, "schedule").await?;
+    update!(backup { status: "running" }).await?;
+    let hub_backup = hub_backups::create("schedule").await?;
+    let page = format!("/services/{}", machine.service.uuid);
+
+    app.get(&page).with_cookies_from(&session).await.assert_ok();
+    assert!(backups::busy(&machine.service).await?);
+    assert!(hub_backups::busy().await?);
+
+    app.travel(3.minutes());
+    app.get(&page).with_cookies_from(&session).await.assert_ok();
+
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(backup.status, "failed");
+    assert!(backup.log.unwrap_or_default().contains("may still be down"));
+    let copy = BackupCopy::query().first().await?.expect("one copy per destination");
+    assert_eq!(copy.status, "failed");
+    assert!(!backups::busy(&machine.service).await?);
+    assert!(!hub_backups::busy().await?);
+    assert_eq!(HubBackup::find_or_fail(hub_backup.id).await?.status, "failed");
 
     Ok(())
 }

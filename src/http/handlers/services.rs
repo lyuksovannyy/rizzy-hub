@@ -150,6 +150,7 @@ fn saved_message(adopted: &[String]) -> String {
 
 pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Page> {
     deploys::recover().await?;
+    backups::recover().await?;
     proxies::internal_host(&service).await?;
     service.refresh().await?;
     let project = Project::find_or_fail(service.project_id).await?;

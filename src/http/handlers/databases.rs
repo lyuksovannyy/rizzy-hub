@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Database, DatabaseBackup, Project, S3Destination, Server, Service};
+use crate::support::database_backups;
 use crate::support::databases::{self, Action};
 
 #[laravel::input]
@@ -22,6 +23,7 @@ pub struct Removal {
 
 pub async fn show(hub: Section<Hub>, mut database: Database) -> laravel::Result<Page> {
     databases::recover(&mut database).await?;
+    database_backups::recover().await?;
     let project = Project::find_or_fail(database.project_id).await?;
     let server = Server::machine(database.server_id).await?;
     let service = match database.service_id {
