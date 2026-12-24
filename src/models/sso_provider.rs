@@ -1,4 +1,5 @@
 use laravel::crypt::Encrypted;
+use laravel::db::{self, col};
 use laravel::model::{model, update};
 use laravel::str::Uuid;
 use laravel::time::{Timestamp, ToSpan};
@@ -32,10 +33,22 @@ pub struct SsoProvider {
 }
 
 impl SsoProvider {
-    pub fn label(&self) -> String {
-        self.button_label
-            .clone()
-            .unwrap_or_else(|| format!("Continue with {}", self.name))
+    /// The login page's buttons: each provider that is on, and what to call it. Reads these
+    /// columns alone, because a client secret that no longer decrypts (a changed APP_KEY) fails
+    /// the whole model, and that must not take the password form down with it.
+    pub async fn buttons() -> laravel::Result<Vec<(Uuid, String)>> {
+        let rows: Vec<(Uuid, String, Option<String>)> = db::table("sso_providers")
+            .select(["uuid", "name", "button_label"])
+            .filter(col("enabled").eq(true))
+            .order_by("name")
+            .order_by("id")
+            .get()
+            .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(uuid, name, label)| (uuid, label.unwrap_or_else(|| format!("Continue with {name}"))))
+            .collect())
     }
 
     /// Where the provider's endpoints are, asked again once the kept answer is an hour old, so

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use app::models::{SsoIdentity, SsoProvider, User};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use laravel::db;
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -310,6 +311,27 @@ async fn a_linked_identity_signs_in_and_leaves_full_access_locked(app: Applicati
     let identity = SsoIdentity::find_or_fail(identity.id).await?;
     assert_eq!(identity.email.as_deref(), Some("egor@idp.test"));
     assert!(identity.last_used_at.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_secret_that_no_longer_decrypts_leaves_the_password_login_working(app: Application) -> laravel::Result<()> {
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    db::table("sso_providers")
+        .update(db::values! { client_secret: "made with another APP_KEY" })
+        .await?;
+
+    app.get("/login")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("providers.0.uuid", provider.uuid);
+    app.post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await
+        .assert_redirect_to("/");
 
     Ok(())
 }

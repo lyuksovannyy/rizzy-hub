@@ -26,13 +26,10 @@ pub async fn create() -> laravel::Result<Response> {
         return Ok(Redirect::to("/setup").into_response());
     }
 
-    let providers: Vec<_> = SsoProvider::query()
-        .filter(SsoProvider::enabled.eq(true))
-        .order_by(SsoProvider::name.asc())
-        .get()
+    let providers: Vec<_> = SsoProvider::buttons()
         .await?
-        .iter()
-        .map(|provider| json!({ "uuid": provider.uuid, "label": provider.label() }))
+        .into_iter()
+        .map(|(uuid, label)| json!({ "uuid": uuid, "label": label }))
         .collect();
 
     Ok(inertia::render("auth/Login", props! { providers }).into_response())
