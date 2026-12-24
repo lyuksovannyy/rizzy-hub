@@ -5,7 +5,7 @@ import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 
 import PageHeader from '@/components/ui/PageHeader';
-import { statusLabel } from '@/components/StatusDot';
+import { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import type { Server } from '@/types';
 

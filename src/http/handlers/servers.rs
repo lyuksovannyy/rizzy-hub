@@ -1,11 +1,17 @@
+use std::collections::HashMap;
+
 use laravel::config::Section;
+use laravel::db::{self, col};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::validation::invalid;
+use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
-use crate::models::{Backup, Database, DatabaseBackup, Proxy, Server, Service, ServiceDomain};
+use crate::http::handlers::s3_destinations;
+use crate::models::{Backup, Database, DatabaseBackup, Proxy, S3Destination, Server, Service, ServiceDomain};
 use crate::support::network;
 
 #[laravel::input]
@@ -25,7 +31,42 @@ pub struct ServerForm {
 }
 
 pub async fn index() -> laravel::Result<Page> {
-    let servers = Server::query().order_by(Server::name.asc()).get().await?;
+    // What runs on the hub's own machine has no server, so it is counted under `None`...
+    let mut hosted: HashMap<Option<u64>, usize> = HashMap::new();
+    let services = db::table("services").pluck::<Option<u64>>("server_id").await?;
+    let databases = Database::query()
+        .filter(Database::service_id.is_null())
+        .pluck(Database::server_id)
+        .await?;
+    for server_id in services.into_iter().chain(databases) {
+        *hosted.entry(server_id).or_default() += 1;
+    }
+    let proxies = Proxy::query().pluck(Proxy::server_id).await?;
+    let servers: Vec<_> = Server::query()
+        .order_by(Server::name.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|server| {
+            json!({
+                "uuid": server.uuid,
+                "name": server.name,
+                "host": server.host,
+                "port": server.port,
+                "username": server.username,
+                "runtime": server.runtime,
+                "status": server.status,
+                "checked_at": server.checked_at,
+                "wg_address": server.wg_address,
+                "wg_gateway": server.wg_gateway,
+                "wg_endpoint": server.wg_endpoint,
+                "local": server.local,
+                "hosted": hosted.get(&server.placement()).copied().unwrap_or_default(),
+                "proxy": proxies.contains(&server.id),
+                "created_at": server.created_at,
+            })
+        })
+        .collect();
     let local_user = std::env::var("HUB_HOST_USER")
         .or_else(|_| std::env::var("USER"))
         .ok()
@@ -61,16 +102,69 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<ServerForm>) -> laravel
 
 pub async fn show(server: Server) -> laravel::Result<Page> {
     let preflight = server.preflight_report();
-    let gateway = network::gateway().await?;
+    let gateway = network::gateway()
+        .await?
+        .map(|gateway| json!({ "uuid": gateway.uuid, "name": gateway.name, "endpoint": gateway.wg_endpoint.unwrap_or(gateway.host) }));
     let bootstrap = hub_ops::wireguard::bootstrap_command(&server.username);
     let bootstrap_script = hub_ops::wireguard::bootstrap_script();
     let restorable = restorable(&server).await?;
     let proxy = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await?;
+    let proxy = proxy.map(|proxy| json!({ "uuid": proxy.uuid, "status": proxy.status }));
+    let hosted = hosted(&server).await?;
+    let destinations: Vec<_> = S3Destination::by_priority()
+        .await?
+        .iter()
+        .filter(|destination| destination.is_on(Some(&server)))
+        .map(|destination| s3_destinations::row(destination, std::slice::from_ref(&server)))
+        .collect();
+    let kept = why_kept(&server).await?;
 
     Ok(inertia::render(
         "Servers/Show",
-        props! { server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, restorable },
+        props! {
+            server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, restorable, hosted,
+            destinations, kept
+        },
     ))
+}
+
+/// The services and the hub's own databases that run on this server, with their projects.
+async fn hosted(server: &Server) -> laravel::Result<Vec<Value>> {
+    let projects: HashMap<u64, (Uuid, String)> = db::table("projects")
+        .select(["id", "uuid", "name"])
+        .get::<(u64, Uuid, String)>()
+        .await?
+        .into_iter()
+        .map(|(id, uuid, name)| (id, (uuid, name)))
+        .collect();
+    let here = match server.placement() {
+        Some(id) => col("server_id").eq(id),
+        None => col("server_id").is_null(),
+    };
+    let services: Vec<(Uuid, String, String, u64)> = db::table("services")
+        .select(["uuid", "name", "status", "project_id"])
+        .filter(here.clone())
+        .get()
+        .await?;
+    let databases: Vec<(Uuid, String, String, u64)> = db::table("databases")
+        .select(["uuid", "name", "status", "project_id"])
+        .filter(here & col("service_id").is_null())
+        .get()
+        .await?;
+
+    let rows = |kind: &'static str, found: Vec<(Uuid, String, String, u64)>| {
+        found
+            .into_iter()
+            .map(|(uuid, name, status, project)| {
+                let project = projects
+                    .get(&project)
+                    .map(|(uuid, name)| json!({ "uuid": uuid, "name": name }));
+                json!({ "kind": kind, "uuid": uuid, "name": name, "status": status, "project": project })
+            })
+            .collect::<Vec<_>>()
+    };
+
+    Ok([rows("service", services), rows("database", databases)].concat())
 }
 
 /// Names of the services and databases on this server that have a backup to restore.
@@ -149,25 +243,8 @@ pub async fn update(
 }
 
 pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redirect> {
-    let in_use = in_use(&server).await?;
-    if in_use {
-        inertia::flash(
-            "error",
-            "Services or databases are deployed on this server. Remove them first.",
-        )?;
-        return Ok(Redirect::back());
-    }
-
-    if Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await? {
-        inertia::flash("error", "A reverse proxy runs on this server. Remove it first.")?;
-        return Ok(Redirect::back());
-    }
-
-    if server.local && local_services_have_domains().await? {
-        inertia::flash(
-            "error",
-            "Domains route to services on this machine over WireGuard. Remove those domains first.",
-        )?;
+    if let Some(reason) = why_kept(&server).await? {
+        inertia::flash("error", reason)?;
         return Ok(Redirect::back());
     }
 
@@ -188,6 +265,19 @@ pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redir
     }
 
     Ok(redirect!(index))
+}
+
+/// What stands in the way of removing this server, if anything does.
+async fn why_kept(server: &Server) -> laravel::Result<Option<&'static str>> {
+    Ok(if in_use(server).await? {
+        Some("Services or databases are deployed on this server. Remove them first.")
+    } else if Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await? {
+        Some("A reverse proxy runs on this server. Remove it first.")
+    } else if server.local && local_services_have_domains().await? {
+        Some("Domains route to services on this machine over WireGuard. Remove those domains first.")
+    } else {
+        None
+    })
 }
 
 async fn local_services_have_domains() -> laravel::Result<bool> {
