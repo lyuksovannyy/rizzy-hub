@@ -880,6 +880,52 @@ async fn a_trip_ends_when_its_provider_changes_on_the_way(app: Application) -> l
     Ok(())
 }
 
+/// The kept secret would go to whatever token endpoint the new issuer names.
+#[laravel::test]
+async fn another_issuer_or_client_needs_its_own_secret(app: Application) -> laravel::Result<()> {
+    let _idp = Idp::start().http.with(
+        "https://other.test/.well-known/openid-configuration",
+        json!({
+            "issuer": "https://other.test",
+            "authorization_endpoint": "https://other.test/authorize",
+            "token_endpoint": "https://other.test/token",
+            "jwks_uri": "https://other.test/keys",
+        }),
+    );
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let save = |changes: &[(&'static str, &'static str)]| {
+        app.put(format!("/settings/sso-providers/{}", provider.uuid))
+            .with_cookies_from(&session)
+            .from(PAGE)
+            .form(form(changes))
+    };
+
+    for change in [("issuer", "https://other.test"), ("client_id", "other")] {
+        save(&[change, ("client_secret", "")])
+            .await
+            .assert_redirect_back_with_errors(&["client_secret"]);
+    }
+    let kept = SsoProvider::find_or_fail(provider.id).await?;
+    assert_eq!((kept.issuer.as_str(), kept.client_id.as_str()), (ISSUER, CLIENT));
+
+    // Another spelling of the same issuer is no other issuer.
+    save(&[("client_secret", "")])
+        .await
+        .assert_redirect_to(PAGE)
+        .assert_session_missing("errors");
+    save(&[("issuer", "https://other.test"), ("client_secret", "fresh")])
+        .await
+        .assert_redirect_to(PAGE)
+        .assert_session_missing("errors");
+    let moved = SsoProvider::find_or_fail(provider.id).await?;
+    assert_eq!(moved.issuer, "https://other.test");
+    assert_eq!(moved.client_secret.reveal().as_deref(), Some("fresh"));
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_identity_belongs_to_one_account(app: Application) -> laravel::Result<()> {
     let idp = Idp::start();

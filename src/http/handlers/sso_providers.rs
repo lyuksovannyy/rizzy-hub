@@ -161,8 +161,13 @@ async fn save(mut provider: SsoProvider, form: &ProviderForm, issuer: String) ->
             invalid!(issuer => "Accounts are linked through this issuer. Add the new one as its own provider.");
         }
     }
+    let moved = issuer != provider.issuer || form.client_id.trim() != provider.client_id;
     let client_secret = match secret(form) {
         Some(secret) => FillValue::<ClientSecret>::fill(secret).await?,
+        // The next sign-in sends it to the token endpoint that the new issuer names.
+        None if moved => {
+            invalid!(client_secret => "The stored secret belongs to the old issuer and client ID. Enter the new one.")
+        }
         None => provider.client_secret.clone(),
     };
 
