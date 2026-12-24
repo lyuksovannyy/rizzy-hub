@@ -196,6 +196,30 @@ describe('arrange', () => {
         expect([open.pages, open.paged]).toEqual([4, 33]);
     });
 
+    test('a group opened at the end of a full page opens there, and nothing is repeated on the next', () => {
+        const rows = [...many(10), ...many(14, { reach: 'internal' }, 'wg')];
+        const asked = query({ group: 'reach', size: 10 });
+        const before = arrange(rows, spec, asked);
+        expect([before.pages, before.groups[1].page]).toEqual([1, 1]);
+
+        const first = arrange(rows, spec, asked, { internal: false }, ['internal']);
+        expect([first.groups[1].page, first.lines.length, first.from, first.to]).toEqual([1, 22, 1, 20]);
+        const second = arrange(rows, spec, { ...asked, page: 2 }, { internal: false }, ['internal']);
+        expect(drawn(second)).toEqual(['# WireGuard only 14 (continued)', 'wg11', 'wg12', 'wg13', 'wg14']);
+        expect([second.from, second.to, second.pages]).toEqual([21, 24, 2]);
+    });
+
+    test('a folded group stays with the row before it, whatever follows', () => {
+        const rows = [...many(10), ...many(4, { reach: 'lan' }, 'lan'), ...many(3, { reach: 'internal' }, 'wg')];
+        const asked = query({ group: 'reach', size: 10 });
+        const folded = { lan: true, internal: false };
+        expect(drawn(arrange(rows, spec, asked, folded)).at(-1)).toBe('# LAN only 4');
+        expect(drawn(arrange(rows, spec, { ...asked, page: 2 }, folded))[0]).toBe('# WireGuard only 3');
+        expect(arrange(rows, spec, asked, { internal: false }, ['lan']).groups.map((group) => group.page)).toEqual([
+            1, 1, 2,
+        ]);
+    });
+
     test('header counts follow the filters', () => {
         const rows = [host('git'), host('web'), host('nas', { reach: 'lan' })];
         expect(drawn(arrange(rows, spec, query({ group: 'reach', q: 'git' })))).toEqual(['# Internet 1', 'git']);
@@ -410,4 +434,36 @@ test('filters are described in the words the page uses', () => {
     expect(describeFilter({ kind: 'boolean', yes: 'By the hub' }, true)).toBe('By the hub');
     expect(describeFilter({ kind: 'number', unit: 'MB' }, { from: '5' })).toBe('from 5 MB');
     expect(cleanFilter({ kind: 'multi' }, [])).toBeNull();
+});
+
+test('groups declared keepEmpty keep their header without a single row, in both sources', () => {
+    const grouping: Grouping<Host> = {
+        id: 'account',
+        label: 'Account',
+        key: (row) => row.name[0],
+        groups: [
+            { key: 'a', label: 'First' },
+            { key: 'b', label: 'Broken', keepEmpty: true },
+            { key: 'c', label: 'Last' },
+        ],
+    };
+    const custom = { fields, groupings: [grouping] };
+    const asked = query({ group: 'account', size: 10 });
+    expect(drawn(arrange([], custom, asked))).toEqual(['# Broken 0']);
+    expect(drawn(arrangeServer({ rows: [], total: 0 }, custom, asked))).toEqual(['# Broken 0']);
+    expect(drawn(arrangeServer({ rows: [host('c'), host('d')], total: 2 }, custom, asked))).toEqual([
+        '# Broken 0',
+        '# Last 1',
+        'c',
+        '# d 1',
+        'd',
+    ]);
+    const groups = [
+        { key: 'a', count: 10 },
+        { key: 'x', label: 'Unread', count: 0 },
+        { key: 'c', count: 1 },
+    ];
+    const second = arrangeServer({ rows: [host('c')], total: 11, groups }, custom, { ...asked, page: 2 });
+    expect(drawn(second)).toEqual(['# Last 1', 'c']);
+    expect(drawn(arrangeServer({ rows: [], total: 0, groups: [groups[1]] }, custom, { ...asked, q: 'z' }))).toEqual([]);
 });

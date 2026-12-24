@@ -122,6 +122,9 @@ export interface Arranged<T> {
     matched: number;
     /** Rows that take up space on pages: `matched` without the members of folded groups. */
     paged: number;
+    /** The first and last of those on this page, counted from 1; both 0 when there are none. */
+    from: number;
+    to: number;
     page: number;
     pages: number;
 }
@@ -324,11 +327,56 @@ function groupOrder<T>(grouping: Grouping<T>, found: Iterable<string>): string[]
     return [...declared, ...rest];
 }
 
+/** Which of a section's rows go on which page. */
+interface Piece {
+    page: number;
+    from: number;
+    to: number;
+}
+
+/**
+ * Lays sections out on pages of `size` rows. A section without rows stays with the row before it. One
+ * the reader has `grown` opens where its header is: the page takes its rows on top of its own.
+ */
+function layOut(sections: { key: string; rows: number }[], size: number, grown: readonly string[]) {
+    let page = 1;
+    let used = 0;
+    const placed = sections.map(({ key, rows }) => {
+        const pieces: Piece[] = [];
+        const done = () => pieces.at(-1)?.to ?? 0;
+        const take = (count: number) => {
+            if (count === 0) return;
+            const from = done();
+            pieces.push({ page, from, to: from + count });
+            used += count;
+        };
+        const here = page;
+        const room = size - used;
+        if (grown.includes(key)) take(Math.min(rows, room >= PAGE_SIZES[0] ? room : size));
+        for (let left = rows - done(); left > 0; left = rows - done()) {
+            if (used >= size) {
+                page += 1;
+                used = 0;
+            }
+            take(Math.min(left, size - used));
+        }
+        return { page: pieces[0]?.page ?? here, pieces };
+    });
+    return { placed, pages: page };
+}
+
 /**
  * One page of a client list: filter, group, sort, then page. A group that runs over a page break
- * repeats its header; a folded one takes no room, so no page is ever just headers.
+ * repeats its header; a folded one takes no room, so no page is ever just headers. `grown` names the
+ * groups the reader opened on the page they are reading, which must not send them to another one.
  */
-export function arrange<T>(rows: T[], spec: Spec<T>, query: Query, folded: Folded = {}): Arranged<T> {
+export function arrange<T>(
+    rows: T[],
+    spec: Spec<T>,
+    query: Query,
+    folded: Folded = {},
+    grown: readonly string[] = [],
+): Arranged<T> {
     const place = new Map(rows.map((row, index) => [row, index]));
     const matching = filterRows(rows, spec.fields, query);
     const sorted = spec.order ? matching : sortRows(matching, spec.fields, query.sort);
@@ -338,11 +386,13 @@ export function arrange<T>(rows: T[], spec: Spec<T>, query: Query, folded: Folde
     if (!grouping) {
         const pages = pageCount(sorted.length, query.size);
         const page = clampPage(query.page, pages);
+        const lines = sorted.slice((page - 1) * query.size, page * query.size).map(line);
         return {
-            lines: sorted.slice((page - 1) * query.size, page * query.size).map(line),
+            lines,
             groups: [],
             matched: sorted.length,
             paged: sorted.length,
+            ...span((page - 1) * query.size, lines.length),
             page,
             pages,
         };
@@ -365,34 +415,45 @@ export function arrange<T>(rows: T[], spec: Spec<T>, query: Query, folded: Folde
         return [{ key, all, collapsed, shown: collapsed ? [] : all }];
     });
 
-    const paged = sections.reduce((sum, section) => sum + section.shown.length, 0);
-    const pages = pageCount(paged, query.size);
+    const { placed, pages } = layOut(
+        sections.map(({ key, shown }) => ({ key, rows: shown.length })),
+        query.size,
+        grown,
+    );
     const page = clampPage(query.page, pages);
-    const first = (page - 1) * query.size;
-    const end = first + query.size;
 
     const groups: Group[] = [];
     const lines: Line<T>[] = [];
-    let start = 0;
-    for (const { key, all, collapsed, shown } of sections) {
+    let before = 0;
+    let here = 0;
+    let paged = 0;
+    sections.forEach(({ key, all, collapsed, shown }, index) => {
+        const { page: first, pieces } = placed[index];
         const group: Group = {
             key,
             label: groupLabel(grouping, key),
             count: all.length,
             collapsed,
-            page: clampPage(Math.floor(start / query.size) + 1, pages),
+            page: first,
         };
         groups.push(group);
+        paged += shown.length;
+        for (const piece of pieces) if (piece.page < page) before += piece.to - piece.from;
 
-        const here = shown.slice(Math.max(0, first - start), Math.max(0, end - start));
-        if (here.length > 0 || (shown.length === 0 && group.page === page)) {
-            lines.push({ kind: 'group', group, continued: start < first && here.length > 0 }, ...here.map(line));
+        const mine = pieces.filter((piece) => piece.page === page);
+        if (mine.length > 0 || (shown.length === 0 && first === page)) {
+            const from = mine[0]?.from ?? 0;
+            const cut = shown.slice(from, mine.at(-1)?.to ?? 0);
+            here += cut.length;
+            lines.push({ kind: 'group', group, continued: from > 0 }, ...cut.map(line));
         }
-        start += shown.length;
-    }
+    });
 
-    return { lines, groups, matched: sorted.length, paged, page, pages };
+    return { lines, groups, matched: sorted.length, paged, ...span(before, here), page, pages };
 }
+
+const span = (before: number, count: number) =>
+    count === 0 ? { from: 0, to: 0 } : { from: before + 1, to: before + count };
 
 export interface ServerPage<T> {
     /** Already filtered, sorted (by group first) and cut to one page. */
@@ -409,9 +470,10 @@ export interface ServerPage<T> {
 export function arrangeServer<T>(answer: ServerPage<T>, spec: Spec<T>, query: Query, folded: Folded = {}): Arranged<T> {
     const pages = pageCount(answer.total, query.size);
     const page = clampPage(answer.page ?? query.page, pages);
+    const before = (page - 1) * query.size;
     const grouping = spec.groupings?.find((candidate) => candidate.id === query.group);
-    const base = { matched: answer.total, paged: answer.total, page, pages };
-    const line = (row: T, index: number): Line<T> => ({ kind: 'row', row, index: (page - 1) * query.size + index });
+    const base = { matched: answer.total, paged: answer.total, ...span(before, answer.rows.length), page, pages };
+    const line = (row: T, index: number): Line<T> => ({ kind: 'row', row, index: before + index });
     if (!grouping) return { ...base, groups: [], lines: answer.rows.map(line) };
 
     const here = new Map<string, Line<T>[]>();
@@ -420,41 +482,50 @@ export function arrangeServer<T>(answer: ServerPage<T>, spec: Spec<T>, query: Qu
         here.set(key, [...(here.get(key) ?? []), line(row, index)]);
     });
 
+    const totals: { key: string; label?: string; count: number }[] = (answer.groups ?? []).filter(
+        ({ count }) => count > 0 || !isNarrowed(query),
+    );
+    for (const [key, lines] of here) {
+        if (!totals.some((group) => group.key === key)) totals.push({ key, count: lines.length });
+    }
+    if (!isNarrowed(query)) keepEmptyIn(totals, grouping);
+
     let start = 0;
-    const totals = answer.groups ?? [...here].map(([key, lines]) => ({ key, count: lines.length }));
-    const groups = totals.map(({ key, count, label }: { key: string; count: number; label?: string }) => {
-        const group = {
+    const groups: Group[] = [];
+    const lines: Line<T>[] = [];
+    for (const { key, count, label } of totals) {
+        const group: Group = {
             key,
             label: label ?? groupLabel(grouping, key),
             count,
             collapsed: isFolded(grouping, key, folded),
-            page: clampPage(Math.floor(start / query.size) + 1, pages),
-            start,
+            // Without rows it stays with the row before it, as in `layOut`.
+            page: clampPage(count > 0 ? Math.floor(start / query.size) + 1 : Math.ceil(start / query.size), pages),
         };
+        const continued = answer.groups !== undefined && start < before;
         start += count;
-        return group;
-    });
+        groups.push(group);
 
-    return {
-        ...base,
-        groups,
-        lines: [...here].flatMap(([key, rows]) => {
-            const group = groups.find((candidate) => candidate.key === key) ?? {
-                key,
-                label: groupLabel(grouping, key),
-                count: rows.length,
-                collapsed: isFolded(grouping, key, folded),
-                page,
-                start: (page - 1) * query.size,
-            };
-            const header: Line<T> = {
-                kind: 'group',
-                group,
-                continued: answer.groups !== undefined && group.start < (page - 1) * query.size,
-            };
-            return group.collapsed ? [header] : [header, ...rows];
-        }),
-    };
+        const mine = here.get(key);
+        if (!mine && (count > 0 || group.page !== page)) continue;
+        lines.push({ kind: 'group', group, continued: continued && !!mine });
+        if (mine && !group.collapsed) lines.push(...mine);
+    }
+
+    return { ...base, groups, lines };
+}
+
+/** Adds the declared `keepEmpty` groups a server had no rows for, each before the next declared one. */
+function keepEmptyIn<T>(totals: { key: string; count: number }[], grouping: Grouping<T>) {
+    const declared = grouping.groups ?? [];
+    declared.forEach(({ key, keepEmpty }, index) => {
+        if (!keepEmpty || totals.some((group) => group.key === key)) return;
+        const next = totals.findIndex((group) => {
+            const place = declared.findIndex((other) => other.key === group.key);
+            return place === -1 || place > index;
+        });
+        totals.splice(next === -1 ? totals.length : next, 0, { key, count: 0 });
+    });
 }
 
 /* ---- State from outside ---- */
