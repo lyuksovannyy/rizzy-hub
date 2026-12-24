@@ -4,10 +4,12 @@
 
 from authentik.blueprints.v1.common import EntryInvalidError
 from authentik.blueprints.v1.importer import Importer
+from authentik.brands.models import Brand
 from authentik.core.models import User, UserTypes
 
 NONCE = "rizzy-hub-setup"
 ATTEMPT = "rizzy-hub-attempt"
+COMPLETED = "rizzy-hub-setup-completed"
 
 
 def refuse(why):
@@ -29,6 +31,18 @@ def apply(blueprint):
         refuse(error)
     if not valid or not importer.apply():
         refuse("Authentik did not apply the hub's blueprint.")
+
+
+def is_completed():
+    """Whether the hub ever finished a setup here. Nothing the hub does undoes that, also when an
+    older copy of the hub comes back that doesn't know of it."""
+    # Only the end of a setup, or an admin, deactivates akadmin: this covers the setups that
+    # ended before there was a mark.
+    return (
+        User.objects.filter(attributes__has_key=COMPLETED).exists()
+        or Brand.objects.filter(attributes__has_key=COMPLETED).exists()
+        or User.objects.filter(username="akadmin", is_active=False).exists()
+    )
 
 
 def made_by_hub(nonce):

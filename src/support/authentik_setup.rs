@@ -9,6 +9,9 @@
 //!      └──────────────┴─────────────┴→ incomplete → (finish, while nobody uses it) creating admin
 //! ```
 //!
+//! Authentik itself remembers that its setup was completed. A hub restored from a backup made
+//! before that takes the proven admin over again, and changes nothing in Authentik.
+//!
 //! `ReadyAuthentik` is the proof the rest of the hub works with. Only `ready` hands one out, and
 //! everything that connects an app or a domain to Authentik asks for one.
 
@@ -22,7 +25,7 @@ use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState};
-use crate::support::authentik_shell::{Identity, shell};
+use crate::support::authentik_shell::{Completion, Identity, ProvenAdmin, shell};
 use crate::support::operations::{self, BEAT, runner};
 use crate::support::{authentik, deploys};
 
@@ -167,7 +170,12 @@ pub async fn deployed(hub: &Hub, authentik: &Service) -> laravel::Result<Option<
         SetupState::Ready | SetupState::Suspended => recheck(hub, authentik, setup)
             .await
             .map(|()| "the admin made during setup is still its admin.".to_owned()),
-        SetupState::CreatingAdmin | SetupState::Verifying | SetupState::Incomplete => return Ok(None),
+        SetupState::Incomplete => match take_back(hub, authentik, &setup).await? {
+            Ok(Completion::By(admin)) => Ok(taken_back(&admin)),
+            Ok(Completion::Never | Completion::Lost) => return Ok(None),
+            Err(error) => Err(error),
+        },
+        SetupState::CreatingAdmin | SetupState::Verifying => return Ok(None),
     };
 
     Ok(Some(match outcome {
@@ -196,7 +204,7 @@ async fn prove(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> lar
 
     let work = make_admin(hub, authentik, &mut setup, &admin);
     match operations::alive(Some(runner), BEAT, beat, work).await? {
-        Ok(()) => Ok(Ok(format!("{} can sign in and is an admin.", admin.username))),
+        Ok(done) => Ok(Ok(done)),
         Err(error) => fail(&mut setup, &error).await.map(Err),
     }
 }
@@ -206,7 +214,7 @@ async fn make_admin(
     authentik: &Service,
     setup: &mut AuthentikSetup,
     admin: &PendingAdmin,
-) -> laravel::Result<Result<(), String>> {
+) -> laravel::Result<Result<String, String>> {
     const GIVEN_UP: &str = "This attempt was given up meanwhile.";
 
     let shell = match shell().await {
@@ -220,6 +228,24 @@ async fn make_admin(
     }
     if let Err(error) = shell.started(hub, authentik).await {
         return Ok(Err(error));
+    }
+    match shell.completed(hub, authentik, &nonce).await {
+        Ok(Completion::Never) => {}
+        Ok(Completion::By(admin)) => {
+            let done = taken_back(&admin);
+            return Ok(if complete(setup, admin).await? {
+                Ok(done)
+            } else {
+                Err(GIVEN_UP.into())
+            });
+        }
+        Ok(Completion::Lost) => {
+            return Ok(Err(
+                "Its setup was completed before, but the admin made then is no longer there or no longer an admin."
+                    .into(),
+            ));
+        }
+        Err(error) => return Ok(Err(error)),
     }
     match shell.is_pristine(hub, authentik, &nonce).await {
         Ok(true) => {}
@@ -246,12 +272,27 @@ async fn make_admin(
         return Ok(Err(error));
     }
 
-    let verifying = current(setup);
-    let proven = update!(verifying {
+    let done = format!("{} can sign in and is an admin.", admin.username);
+    let proven = ProvenAdmin {
+        uuid: admin_uuid,
+        username: admin.username.clone(),
+    };
+
+    Ok(if complete(setup, proven).await? {
+        Ok(done)
+    } else {
+        Err(GIVEN_UP.into())
+    })
+}
+
+/// Moves the setup to `Ready`, unless somebody else moved it on.
+async fn complete(setup: &AuthentikSetup, admin: ProvenAdmin) -> laravel::Result<bool> {
+    let unchanged = current(setup);
+    let completed = update!(unchanged {
         state: SetupState::Ready,
         pending_admin: None,
-        admin_uuid: Some(admin_uuid),
-        admin_username: Some(admin.username.clone()),
+        admin_uuid: Some(admin.uuid),
+        admin_username: Some(admin.username),
         verified_at: laravel::now(),
         failure: None,
         runner: None,
@@ -259,7 +300,34 @@ async fn make_admin(
     })
     .await?;
 
-    Ok(if proven == 1 { Ok(()) } else { Err(GIVEN_UP.into()) })
+    Ok(completed == 1)
+}
+
+/// Asks an Authentik whose setup the hub holds for incomplete whether it was completed, and
+/// takes the admin proven then over again.
+async fn take_back(
+    hub: &Hub,
+    authentik: &Service,
+    setup: &AuthentikSetup,
+) -> laravel::Result<Result<Completion, String>> {
+    let found = match shell().await {
+        Ok(shell) => shell.completed(hub, authentik, &setup.nonce).await,
+        Err(error) => Err(error),
+    };
+    if let Ok(Completion::By(admin)) = &found
+        && !complete(setup, admin.clone()).await?
+    {
+        return Ok(Err("Its setup changed meanwhile.".into()));
+    }
+
+    Ok(found)
+}
+
+fn taken_back(admin: &ProvenAdmin) -> String {
+    format!(
+        "it was completed before, and {} is still its admin. Nothing was changed in it.",
+        admin.username
+    )
 }
 
 /// This setup's row as long as nobody moved it on.
@@ -366,6 +434,9 @@ async fn install_ended(authentik: &Service, setup: &AuthentikSetup) -> laravel::
 pub enum NextStep {
     /// Nobody uses it yet, so the hub may still make its admin.
     Finish,
+    /// Its setup was completed before the hub was restored from an older backup. The hub knows
+    /// again.
+    Done,
     /// People already have accounts in it: only a fresh Authentik can be set up.
     StartOver,
     /// Authentik couldn't be asked; why, in words.
@@ -375,6 +446,12 @@ pub enum NextStep {
 /// Asks Authentik whether anyone uses it already. Slow: it runs a command on its machine.
 pub async fn next_step(hub: &Hub, authentik: &Service) -> laravel::Result<NextStep> {
     let setup = AuthentikSetup::of(authentik).await?;
+    match take_back(hub, authentik, &setup).await? {
+        Ok(Completion::Never) => {}
+        Ok(Completion::By(_)) => return Ok(NextStep::Done),
+        Ok(Completion::Lost) => return Ok(NextStep::StartOver),
+        Err(error) => return Ok(NextStep::Unknown(error)),
+    }
     let pristine = match shell().await {
         Ok(shell) => shell.is_pristine(hub, authentik, &setup.nonce).await,
         Err(error) => Err(error),

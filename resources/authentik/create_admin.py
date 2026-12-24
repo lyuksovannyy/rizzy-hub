@@ -5,6 +5,8 @@ with transaction.atomic():
     # Nobody can be added between the check and the new admin.
     with connection.cursor() as cursor:
         cursor.execute(f"LOCK TABLE {User._meta.db_table} IN SHARE ROW EXCLUSIVE MODE")
+    if is_completed():
+        refuse("Its setup was completed before, so the hub can't add or change an admin.")
     if people(ARGS["nonce"]).exists():
         refuse("It already has accounts the hub didn't make, so the hub can't add an admin.")
 

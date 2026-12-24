@@ -9,6 +9,7 @@ use std::time::Duration;
 use hub_ops::outpost;
 use laravel::container::{Inject, singleton};
 use laravel::str::Uuid;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -38,6 +39,24 @@ pub enum Identity {
     Different(String),
 }
 
+/// Whether a setup was ever completed in this Authentik. It keeps that itself, so a hub restored
+/// from an older backup finds out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Completion {
+    #[default]
+    Never,
+    /// By this hub, and the admin made then still is one.
+    By(ProvenAdmin),
+    /// The admin made then is gone, no admin any more or not this hub's.
+    Lost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProvenAdmin {
+    pub uuid: String,
+    pub username: String,
+}
+
 pub trait AuthentikShell: Send + Sync {
     /// Waits until Authentik's first start is over and people could sign in.
     fn started<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, ()>;
@@ -46,10 +65,15 @@ pub trait AuthentikShell: Send + Sync {
     /// `nonce` exists: its setup never ended. Asks once, without waiting.
     fn is_pristine<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, nonce: &'a str) -> Answer<'a, bool>;
 
+    /// Whether a setup was completed in it before, by the hub that marks its admin with `nonce`.
+    /// Asks once, without waiting, and changes nothing.
+    fn completed<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, nonce: &'a str) -> Answer<'a, Completion>;
+
     /// Creates the admin, marked with `nonce`, or goes on with one a cut-off attempt left.
     /// Fails, never adopts, when the username is anyone else's, and checks that Authentik is
     /// pristine in the same transaction. An `attempt` older than the one that made the admin
-    /// is refused: it was given up, but may still be trying.
+    /// is refused: it was given up, but may still be trying. So is every attempt once a setup
+    /// was completed.
     fn create_admin<'a>(
         &'a self,
         hub: &'a Hub,
@@ -69,8 +93,8 @@ pub trait AuthentikShell: Send + Sync {
         nonce: &'a str,
     ) -> Answer<'a, String>;
 
-    /// Deactivates akadmin and takes its password, sessions and bootstrap token, once the admin
-    /// proven as `admin_uuid` can take over.
+    /// Completes the setup for good: deactivates akadmin and takes its password, sessions and
+    /// bootstrap token, once the admin proven as `admin_uuid` can take over.
     fn retire_akadmin<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, ()>;
 
     /// Whether the admin proven as `admin_uuid` is still this Authentik's admin. The id is random
@@ -115,6 +139,7 @@ async fn ak_shell() -> laravel::Result<AkShell> {
 const COMMON: &str = include_str!("../../resources/authentik/common.py");
 const STARTED: &str = include_str!("../../resources/authentik/started.py");
 const PRISTINE: &str = include_str!("../../resources/authentik/pristine.py");
+const COMPLETED: &str = include_str!("../../resources/authentik/completed.py");
 const CREATE_ADMIN: &str = include_str!("../../resources/authentik/create_admin.py");
 const VERIFY_ADMIN: &str = include_str!("../../resources/authentik/verify_admin.py");
 const RETIRE_AKADMIN: &str = include_str!("../../resources/authentik/retire_akadmin.py");
@@ -177,6 +202,27 @@ impl AuthentikShell for AkShell {
             self.ask(hub, authentik, &script(PRISTINE, &json!({ "nonce": nonce })))
                 .await
                 .map_err(plain)
+        })
+    }
+
+    fn completed<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, nonce: &'a str) -> Answer<'a, Completion> {
+        #[derive(Deserialize)]
+        struct Completed {
+            completed: bool,
+            admin: Option<ProvenAdmin>,
+        }
+
+        Box::pin(async move {
+            let found: Completed = self
+                .ask(hub, authentik, &script(COMPLETED, &json!({ "nonce": nonce })))
+                .await
+                .map_err(plain)?;
+
+            Ok(match found {
+                Completed { completed: false, .. } => Completion::Never,
+                Completed { admin: Some(admin), .. } => Completion::By(admin),
+                Completed { admin: None, .. } => Completion::Lost,
+            })
         })
     }
 

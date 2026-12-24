@@ -9,11 +9,12 @@ use app::config::hub::Hub;
 use app::models::{
     AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, User,
 };
-use app::support::authentik_shell::{Answer, AuthentikShell, Identity};
+use app::support::authentik_shell::{Answer, AuthentikShell, Completion, Identity, ProvenAdmin};
 use app::support::deploys::{self, Action};
+use app::support::authentik_setup::NextStep;
 use app::support::{authentik, authentik_setup, guards, proxies};
 use laravel::model::{create, update};
-use laravel::str::Uuid;
+use laravel::str::{Uuid, uuid7};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -38,6 +39,7 @@ struct FakeAuthentik {
     /// Usernames with the password each was made with.
     admins: Mutex<Vec<(String, String)>>,
     scripts: Mutex<Vec<String>>,
+    completed: Mutex<Completion>,
     outpost: Mutex<Result<Option<SocketAddrV4>, String>>,
 }
 
@@ -55,6 +57,7 @@ impl Default for FakeAuthentik {
             akadmin_replaced_by: Mutex::default(),
             admins: Mutex::default(),
             scripts: Mutex::default(),
+            completed: Mutex::default(),
             outpost: Mutex::new(Ok(Some(OUTPOST))),
         }
     }
@@ -84,6 +87,10 @@ impl AuthentikShell for FakeAuthentik {
 
     fn is_pristine<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, bool> {
         answer(Ok(!*self.people.lock().unwrap()))
+    }
+
+    fn completed<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, Completion> {
+        answer(Ok(self.completed.lock().unwrap().clone()))
     }
 
     fn create_admin<'a>(
@@ -1035,6 +1042,72 @@ async fn nothing_else_gets_the_address_proxies_ask_authentik_at(app: Application
     assert_eq!(status, "failed", "the proxy can't be told");
     assert!(log.contains("couldn't be told to close them first"), "{log}");
     assert!(!is_asked(&lab).await?);
+
+    Ok(())
+}
+
+/// The hub was restored from a backup made while the setup still ran.
+#[laravel::test]
+async fn a_completed_setup_is_taken_over_again_without_touching_authentik(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let lab = lab().await?;
+    let completed = Completion::By(ProvenAdmin {
+        uuid: "0c9d6f3e-admin".into(),
+        username: "egor".into(),
+    });
+    let mut setup = AuthentikSetup::of(&lab.authentik).await?;
+    let mut begin_again = async || {
+        setup.refresh().await?;
+        update!(setup {
+            attempt: uuid7(),
+            state: SetupState::Incomplete,
+            admin_uuid: None,
+        })
+        .await
+    };
+    let taken_back = async || {
+        let setup = settled(&lab.authentik).await?;
+        assert_eq!(setup.state, SetupState::Ready);
+        assert_eq!(setup.admin_uuid.as_deref(), Some("0c9d6f3e-admin"));
+        assert_eq!(setup.admin_username.as_deref(), Some("egor"));
+        assert!(setup.pending_admin.is_none());
+        assert!(authentik_itself.admins().is_empty(), "no password or group is changed");
+        laravel::Result::Ok(())
+    };
+
+    *authentik_itself.completed.lock().unwrap() = completed.clone();
+    app.put(format!("/sso/{}", lab.authentik.uuid))
+        .with_cookies_from(&session)
+        .from("/sso")
+        .form(admin_form("intruder"))
+        .await
+        .assert_redirect_to("/sso");
+    taken_back().await?;
+
+    begin_again().await?;
+    let step = authentik_setup::next_step(&hub(&app), &lab.authentik).await?;
+    assert_eq!(step, NextStep::Done);
+    taken_back().await?;
+
+    begin_again().await?;
+    let report = authentik::deployed(&hub(&app), &lab.authentik)
+        .await?
+        .expect("a report");
+    assert!(report.contains("egor is still its admin"), "{report}");
+    taken_back().await?;
+
+    // Its admin is gone: nobody can be proven, and nobody new is made.
+    begin_again().await?;
+    *authentik_itself.completed.lock().unwrap() = Completion::Lost;
+    let step = authentik_setup::next_step(&hub(&app), &lab.authentik).await?;
+    assert_eq!(step, NextStep::StartOver);
+    authentik_setup::finish(&hub(&app), &lab.authentik, admin("intruder"))
+        .await?
+        .unwrap();
+    let setup = settled(&lab.authentik).await?;
+    assert_eq!(setup.state, SetupState::Incomplete);
+    assert!(authentik_itself.admins().is_empty());
 
     Ok(())
 }

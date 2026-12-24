@@ -38,7 +38,7 @@ interface Provider extends Install {
 }
 
 /** What an incomplete setup allows; asked of Authentik itself, so it arrives after the page. */
-type NextStep = { step: 'finish' } | { step: 'start_over' } | { step: 'unknown'; reason: string };
+type NextStep = { step: 'finish' } | { step: 'done' } | { step: 'start_over' } | { step: 'unknown'; reason: string };
 
 interface Client extends Install {
     kind: string;
@@ -246,12 +246,25 @@ function Next({ provider, admin, next }: { provider: Provider; admin: Admin; nex
             </>
         );
     }
+    if (next?.step === 'done') {
+        return (
+            <>
+                <p className="max-w-prose text-sm text-fg-muted">
+                    Its setup was finished before, as Authentik itself remembers, and your admin account is still there.
+                    The hub had forgotten it and knows it again now. Nothing was changed in Authentik.
+                </p>
+                <Button type="button" onClick={() => router.reload()}>
+                    Continue
+                </Button>
+            </>
+        );
+    }
     if (next?.step === 'start_over') {
         return (
             <>
                 <p className="max-w-prose text-sm text-fg-muted">
-                    People already have accounts in it, so the hub can no longer make its admin. The only way to a
-                    complete setup is to start over:
+                    People already have accounts in it, or its setup was finished before and that admin is gone, so the
+                    hub can't make its admin any more. The only way to a complete setup is to start over:
                 </p>
                 <StartOver provider={provider} />
             </>

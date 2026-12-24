@@ -15,7 +15,7 @@ use app::support::authentik_shell::{Identity, script, shell};
 use app::support::deploys::{self, Action};
 use app::support::{authentik, authentik_setup};
 use laravel::model::{create, update};
-use laravel::str::uuid7;
+use laravel::str::{Uuid, uuid7};
 use laravel::testing::prelude::*;
 use serde_json::json;
 
@@ -171,7 +171,6 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     assert_eq!(setup.state, SetupState::Ready);
     assert!(setup.pending_admin.is_none());
     let uuid = setup.admin_uuid.clone().expect("the admin's id");
-    let given_up = setup.attempt;
     check(
         &hub,
         &authentik,
@@ -212,7 +211,8 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
         assert_eq!(run(back).await, Identity::Same, "{back}");
     }
 
-    // A hub that lost track finishes with the same account, under a new name.
+    // A hub restored from before the setup ended takes the same admin over again, whatever is
+    // typed, and can't make or change one.
     let forget = async |setup: &mut AuthentikSetup| {
         update!(setup {
             state: SetupState::Incomplete,
@@ -220,34 +220,67 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
         })
         .await
     };
+    let finish = async |setup: &mut AuthentikSetup, username: &str| {
+        authentik_setup::finish(&hub, &authentik, admin(username))
+            .await?
+            .unwrap();
+        while setting_up(&authentik).await? {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        setup.refresh().await
+    };
+    let run = async |code: &str| {
+        let script = script(code, &json!({}));
+        shell().await.unwrap().run(&hub, &authentik, &script).await.unwrap();
+    };
+    let create = async |nonce: &str, attempt: Uuid| {
+        shell()
+            .await
+            .unwrap()
+            .create_admin(&hub, &authentik, &admin("late"), nonce, attempt)
+            .await
+            .unwrap_err()
+    };
+    let unchanged =
+        format!("User.objects.get(uuid='{uuid}').username == 'egor' and User.objects.get(uuid='{uuid}').check_password(ARGS['password'])");
     forget(&mut setup).await?;
+    finish(&mut setup, "renamed").await?;
+    assert_eq!(setup.state, SetupState::Ready, "{:?}", setup.failure);
+    assert_eq!(setup.admin_uuid.as_deref(), Some(uuid.as_str()));
+    assert_eq!(setup.admin_username.as_deref(), Some("egor"));
+    forget(&mut setup).await?;
+    assert_eq!(
+        authentik_setup::next_step(&hub, &authentik).await?,
+        authentik_setup::NextStep::Done
+    );
+    assert!(create(&setup.nonce, uuid7()).await.contains("completed before"));
+    // Also when someone woke akadmin up and took the mark off it and the admin.
+    run(&format!(
+        "User.objects.filter(username='akadmin').update(is_active=True, attributes={{}})\n\
+         admin = User.objects.get(uuid='{uuid}')\nadmin.attributes.pop(COMPLETED)\nadmin.save()"
+    ))
+    .await;
+    assert!(create(&setup.nonce, uuid7()).await.contains("completed before"));
+    check(&hub, &authentik, &unchanged).await;
+
+    // One that was cut off before its end is carried on with the same account, under a new name,
+    // and what is left of an earlier attempt can't touch that admin any more.
+    run("for brand in Brand.objects.all():\n    brand.attributes.pop(COMPLETED, None)\n    brand.save()").await;
     assert_eq!(
         authentik_setup::next_step(&hub, &authentik).await?,
         authentik_setup::NextStep::Finish
     );
-    authentik_setup::finish(&hub, &authentik, admin("renamed"))
-        .await?
-        .unwrap();
-    while setting_up(&authentik).await? {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    setup.refresh().await?;
+    assert!(create(&setup.nonce, Uuid::nil()).await.contains("A later attempt"));
+    finish(&mut setup, "renamed").await?;
     assert_eq!(setup.state, SetupState::Ready, "{:?}", setup.failure);
     assert_eq!(setup.admin_uuid.as_deref(), Some(uuid.as_str()));
-
-    // What is left of an earlier attempt can't touch that admin any more.
-    let late = shell()
-        .await
-        .unwrap()
-        .create_admin(&hub, &authentik, &admin("egor"), &setup.nonce, given_up)
-        .await;
-    assert!(late.unwrap_err().contains("A later attempt"));
     check(
         &hub,
         &authentik,
         &format!("User.objects.get(uuid='{uuid}').username == 'renamed'"),
     )
     .await;
+    check(&hub, &authentik, retired).await;
 
     // Forgejo, whose sign-in has to follow new credentials.
     let mut forgejo = service(
@@ -343,23 +376,18 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
         assert!(!listed.contains("authentik"), "{listed}");
     }
 
-    // Someone else's account ends every chance to make an admin.
+    // Someone else's account ends every chance to make an admin, completed or not.
     forget(&mut setup).await?;
-    let someone = script(
-        "User.objects.create_user('someone', 'someone@example.test', 'irrelevant')",
-        &json!({}),
-    );
-    shell().await.unwrap().run(&hub, &authentik, &someone).await.unwrap();
+    run("User.objects.create_user('someone', 'someone@example.test', 'irrelevant')\n\
+         User.objects.filter(username='akadmin').update(is_active=True, attributes={})\n\
+         for thing in [*Brand.objects.all(), *User.objects.filter(username='renamed')]:\n    \
+         thing.attributes.pop(COMPLETED, None)\n    thing.save()")
+    .await;
     assert_eq!(
         authentik_setup::next_step(&hub, &authentik).await?,
         authentik_setup::NextStep::StartOver
     );
-    let refused = shell()
-        .await
-        .unwrap()
-        .create_admin(&hub, &authentik, &admin("late"), "another nonce", uuid7())
-        .await;
-    assert!(refused.unwrap_err().contains("already has accounts"));
+    assert!(create("another nonce", uuid7()).await.contains("already has accounts"));
     check(&hub, &authentik, "not User.objects.filter(username='late').exists()").await;
 
     Ok(())
