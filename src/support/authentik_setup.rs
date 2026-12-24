@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState};
-use crate::support::authentik_shell::{Completion, Identity, ProvenAdmin, shell};
+use crate::support::authentik_shell::{Completion, Identity, ProvenAdmin, retry, shell};
 use crate::support::operations::{self, BEAT, runner};
 use crate::support::{authentik, deploys};
 
@@ -83,21 +83,43 @@ pub async fn ready(service: &Service) -> laravel::Result<Result<ReadyAuthentik, 
     })
 }
 
+/// Whether an Authentik that may still be starting is waited for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Patience {
+    Wait,
+    AskOnce,
+}
+
 /// Asks Authentik itself whether it is still the one that was proven, right before something is
-/// pushed into it. If it isn't, the setup is suspended.
+/// pushed into it. If it isn't, the setup is suspended. Waits for one that is starting.
 pub async fn confirm(hub: &Hub, authentik: &ReadyAuthentik) -> Result<(), String> {
+    confirm_with(hub, authentik, Patience::Wait).await
+}
+
+/// `confirm` without waiting, before an app is told to sign in through it: one that doesn't
+/// answer now counts as not proven.
+pub async fn confirm_now(hub: &Hub, authentik: &ReadyAuthentik) -> Result<(), String> {
+    confirm_with(hub, authentik, Patience::AskOnce).await
+}
+
+async fn confirm_with(hub: &Hub, authentik: &ReadyAuthentik, patience: Patience) -> Result<(), String> {
     ready(authentik).await.map_err(|e| e.to_string())??;
     let setup = AuthentikSetup::of(authentik).await.map_err(|e| e.to_string())?;
 
-    recheck(hub, authentik, setup).await
+    recheck(hub, authentik, setup, patience).await
 }
 
-async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> Result<(), String> {
+async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup, patience: Patience) -> Result<(), String> {
     let Some(admin_uuid) = setup.admin_uuid.clone() else {
         return Err("The hub has no proven admin for it.".into());
     };
 
-    let (state, failure) = match shell().await?.identify(hub, authentik, &admin_uuid).await? {
+    let shell = shell().await?;
+    let identity = match patience {
+        Patience::Wait => retry(|| shell.identify(hub, authentik, &admin_uuid)).await?,
+        Patience::AskOnce => shell.identify(hub, authentik, &admin_uuid).await?,
+    };
+    let (state, failure) = match identity {
         Identity::Same => (SetupState::Ready, None),
         Identity::Different(reason) => (SetupState::Suspended, Some(reason)),
     };
@@ -167,7 +189,7 @@ pub async fn deployed(hub: &Hub, authentik: &Service) -> laravel::Result<Option<
 
     let outcome = match setup.state {
         SetupState::Installing => prove(hub, authentik, setup).await?,
-        SetupState::Ready | SetupState::Suspended => recheck(hub, authentik, setup)
+        SetupState::Ready | SetupState::Suspended => recheck(hub, authentik, setup, Patience::Wait)
             .await
             .map(|()| "the admin made during setup is still its admin.".to_owned()),
         SetupState::Incomplete => match take_back(hub, authentik, &setup).await? {

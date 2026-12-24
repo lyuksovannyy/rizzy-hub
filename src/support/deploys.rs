@@ -446,7 +446,7 @@ async fn attempt(
     log: &mut String,
 ) -> Result<(), String> {
     match action {
-        Action::Deploy => bring_up_to_date(service, log).await.map_err(|e| e.to_string())?,
+        Action::Deploy => bring_up_to_date(service, hub, log).await.map_err(|e| e.to_string())?,
         Action::Remove { .. } => refuse_if_needed(service).await?,
         Action::Stop => {}
     }
@@ -472,11 +472,11 @@ async fn refuse_if_needed(service: &Service) -> Result<(), String> {
 }
 
 /// Lets the parts of the hub that write a service's Compose file bring it up to date first.
-async fn bring_up_to_date(service: &mut Service, log: &mut String) -> laravel::Result<()> {
+async fn bring_up_to_date(service: &mut Service, hub: &Hub, log: &mut String) -> laravel::Result<()> {
     agents::keep_current(service).await?;
     let changes = [
         catalog::keep_current(service).await?,
-        authentik::keep_current(service).await?,
+        authentik::keep_current(hub, service).await?,
         proxy_logs::upgrade(service).await?,
     ];
     for line in changes.into_iter().flatten() {

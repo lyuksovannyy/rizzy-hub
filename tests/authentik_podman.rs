@@ -253,8 +253,9 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
             .await
             .unwrap_err()
     };
-    let unchanged =
-        format!("User.objects.get(uuid='{uuid}').username == 'egor' and User.objects.get(uuid='{uuid}').check_password(ARGS['password'])");
+    let unchanged = format!(
+        "User.objects.get(uuid='{uuid}').username == 'egor' and User.objects.get(uuid='{uuid}').check_password(ARGS['password'])"
+    );
     forget(&mut setup).await?;
     finish(&mut setup, "renamed").await?;
     assert_eq!(setup.state, SetupState::Ready, "{:?}", setup.failure);
@@ -307,7 +308,7 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     let_forgejo_reach_authentik();
     for _ in 0..2 {
         let ready = authentik_setup::ready(&authentik).await?.expect("ready");
-        authentik::link(&mut forgejo, &ready).await.unwrap();
+        authentik::link(&hub, &mut forgejo, &ready).await.unwrap();
         let log = deploy(&hub, &forgejo).await?;
         assert!(log.contains("✓ Authentik sign-in"), "{log}");
         let id = forgejo.variables()["SSO_CLIENT_ID"].clone();
@@ -390,10 +391,12 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
 
     // Someone else's account ends every chance to make an admin, completed or not.
     forget(&mut setup).await?;
-    run("User.objects.create_user('someone', 'someone@example.test', 'irrelevant')\n\
+    run(
+        "User.objects.create_user('someone', 'someone@example.test', 'irrelevant')\n\
          User.objects.filter(username='akadmin').update(is_active=True, attributes={})\n\
          for thing in [*Brand.objects.all(), *User.objects.filter(username='renamed')]:\n    \
-         thing.attributes.pop(COMPLETED, None)\n    thing.save()")
+         thing.attributes.pop(COMPLETED, None)\n    thing.save()",
+    )
     .await;
     assert_eq!(
         authentik_setup::next_step(&hub, &authentik).await?,

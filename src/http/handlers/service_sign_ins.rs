@@ -42,7 +42,7 @@ pub async fn store(
     let previous = service.authentik_id.filter(|id| *id != authentik.id);
     let old_slug = service.variables().remove("SSO_SLUG");
 
-    let kind = match authentik::link(&mut service, &authentik).await {
+    let kind = match authentik::link(&hub, &mut service, &authentik).await {
         Ok(kind) => kind,
         Err(message) => invalid!(authentik => message),
     };

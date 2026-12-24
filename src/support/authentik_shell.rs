@@ -98,7 +98,7 @@ pub trait AuthentikShell: Send + Sync {
     fn retire_akadmin<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, ()>;
 
     /// Whether the admin proven as `admin_uuid` is still this Authentik's admin. The id is random
-    /// and Authentik's own, so another database never has it.
+    /// and Authentik's own, so another database never has it. Asks once, without waiting.
     fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity>;
 
     /// Where its web server, as it is deployed now, answers the proxies: an address of its
@@ -156,7 +156,10 @@ impl AkShell {
     /// Runs a script once and returns what it printed.
     async fn python(&self, hub: &Hub, authentik: &Service, script: &str) -> Result<String, String> {
         let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
-        let container = authentik.stack().map_err(|e| e.to_string())?.container_name(outpost::WEB_SERVICE);
+        let container = authentik
+            .stack()
+            .map_err(|e| e.to_string())?
+            .container_name(outpost::WEB_SERVICE);
 
         containers
             .exec_with_input(&container, None, &["ak", "shell", "-c", LOADER], script)
@@ -270,7 +273,7 @@ impl AuthentikShell for AkShell {
     fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity> {
         Box::pin(async move {
             let script = script(IDENTIFY, &json!({ "admin": admin_uuid }));
-            let difference: Option<String> = retry(|| self.ask(hub, authentik, &script)).await?;
+            let difference: Option<String> = self.ask(hub, authentik, &script).await.map_err(plain)?;
 
             Ok(difference.map_or(Identity::Same, Identity::Different))
         })

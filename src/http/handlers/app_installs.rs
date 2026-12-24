@@ -132,7 +132,7 @@ pub async fn create_service(
         && let Some(sign_in) = authentik::default_for(project.id).await?
     {
         report.push(match sign_in {
-            Ok(ready) => match authentik::link(&mut service, &ready).await {
+            Ok(ready) => match authentik::link(hub, &mut service, &ready).await {
                 Ok(_) => format!("It signs in through {} once both are up.", ready.name),
                 Err(error) => format!("Not linked to Authentik: {error}"),
             },

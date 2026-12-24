@@ -8,9 +8,9 @@ use app::config::hub::Hub;
 use app::models::{
     AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, User,
 };
+use app::support::authentik_setup::NextStep;
 use app::support::authentik_shell::{Completion, ProvenAdmin};
 use app::support::deploys::{self, Action};
-use app::support::authentik_setup::NextStep;
 use app::support::{authentik, authentik_setup, guards, proxies};
 use laravel::model::{create, update};
 use laravel::str::uuid7;
@@ -19,7 +19,7 @@ use laravel::testing::prelude::*;
 
 mod fake_authentik;
 
-use fake_authentik::{OUTPOST, fake};
+use fake_authentik::{FakeAuthentik, OUTPOST, fake};
 
 /// Every state in which nothing may be connected.
 const NOT_READY: [SetupState; 5] = [
@@ -663,7 +663,7 @@ async fn an_app_linked_again_is_not_forgotten_by_the_earlier_disconnect(app: App
         ),
     })
     .await?;
-    authentik::link(&mut lab.grafana, &ready).await.unwrap();
+    authentik::link(&hub, &mut lab.grafana, &ready).await.unwrap();
     let before = lab.grafana.clone();
     let slug = before.variables()["SSO_SLUG"].clone();
 
@@ -674,7 +674,7 @@ async fn an_app_linked_again_is_not_forgotten_by_the_earlier_disconnect(app: App
     );
     assert!(authentik_itself.scripts().is_empty());
 
-    authentik::link(&mut lab.grafana, &ready).await.unwrap();
+    authentik::link(&hub, &mut lab.grafana, &ready).await.unwrap();
     assert_eq!(lab.grafana.variables()["SSO_SLUG"], slug, "the same name in Authentik");
     authentik::forget_client(&hub, &before, Some(&lab.authentik), &slug)
         .await
@@ -961,7 +961,7 @@ async fn a_completed_setup_is_taken_over_again_without_touching_authentik(app: A
         assert_eq!(setup.admin_username.as_deref(), Some("egor"));
         assert!(setup.pending_admin.is_none());
         assert!(authentik_itself.admins().is_empty(), "no password or group is changed");
-        laravel::Result::Ok(())
+        Ok::<_, laravel::Error>(())
     };
 
     *authentik_itself.completed.lock().unwrap() = completed.clone();
@@ -1050,6 +1050,61 @@ async fn an_attempt_that_was_overtaken_leaves_its_successor_alone(app: Applicati
         let pending = setup.pending_admin.as_deref().map(|admin| admin.username.clone());
         assert_eq!(pending.as_deref(), Some("second"), "its password is still needed");
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn apps_keep_their_sign_in_while_authentik_is_not_proven(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let mut lab = lab().await?;
+    let hub = hub(&app);
+    let path = format!("/services/{}", lab.grafana.uuid);
+    let before = lab.grafana.env.as_deref().cloned();
+
+    // Ready as far as the hub knows, but another one by now: a new link writes nothing.
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    *authentik_itself.replaced.lock().unwrap() = Some("another database".into());
+    app.post(format!("{path}/sign-in"))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("authentik", lab.authentik.uuid.to_string())])
+        .await
+        .assert_redirect_back_with_errors(&["authentik"]);
+    lab.grafana.refresh().await?;
+    assert_eq!(lab.grafana.env.as_deref().cloned(), before);
+    assert_eq!(lab.grafana.authentik_id, None);
+    assert_eq!(AuthentikSetup::of(&lab.authentik).await?.state, SetupState::Suspended);
+
+    // It moves to another address meanwhile: linked apps stay where they were.
+    connect_by_hand(&mut lab).await?;
+    let authentik = &mut lab.authentik;
+    update!(authentik {
+        env: Some("PORT=9000\nROOT_URL=https://elsewhere.example.com/\n")
+    })
+    .await?;
+    let sign_in = async |service: &Service| {
+        Service::find_or_fail(service.id)
+            .await
+            .map(|service| service.variables()["SSO_URL"].clone())
+    };
+    for state in [SetupState::Suspended, SetupState::Ready] {
+        put_in(&lab.authentik, state).await?;
+        let line = authentik::keep_current(&hub, &mut lab.grafana).await?.expect("a line");
+        assert!(line.contains("left as it was"), "{line}");
+        authentik::deployed(&hub, &lab.authentik).await?;
+        assert_eq!(sign_in(&lab.grafana).await?, "https://auth.example.com/", "{state:?}");
+    }
+    app.assert_database_count("deployments", 0).await;
+
+    *authentik_itself.replaced.lock().unwrap() = None;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    let report = authentik::deployed(&hub, &lab.authentik).await?.expect("a report");
+    assert!(report.contains("Redeploying Grafana"), "{report}");
+    app.assert_database_count("deployments", 1).await;
+    authentik::keep_current(&hub, &mut lab.grafana).await?;
+    assert_eq!(sign_in(&lab.grafana).await?, "https://elsewhere.example.com/");
 
     Ok(())
 }

@@ -166,9 +166,10 @@ pub fn slug_of_guard(domain: &ServiceDomain) -> String {
         .unwrap_or_else(|| plain_slug(&domain.hostname))
 }
 
-/// Points `client` at `authentik`: fresh client credentials in its environment, refreshed
-/// Grafana Compose file when an older install lacks the sign-in variables. Deploy it next.
-pub async fn link(client: &mut Service, authentik: &ReadyAuthentik) -> Result<Client, String> {
+/// Points `client` at `authentik`, once that confirmed it is the one the hub set up: fresh
+/// client credentials in its environment, refreshed Grafana Compose file when an older install
+/// lacks the sign-in variables. Deploy it next.
+pub async fn link(hub: &Hub, client: &mut Service, authentik: &ReadyAuthentik) -> Result<Client, String> {
     let Some(kind) = Client::of(client) else {
         return Err("Only Grafana and Forgejo from the catalog sign in through Authentik.".into());
     };
@@ -178,6 +179,7 @@ pub async fn link(client: &mut Service, authentik: &ReadyAuthentik) -> Result<Cl
     let Some(authentik_url) = root_url(authentik) else {
         return Err(format!("{} has no ROOT_URL in its environment.", authentik.name));
     };
+    authentik_setup::confirm_now(hub, authentik).await?;
 
     // A link made before keeps its name in Authentik...
     let slug = match client.variables().remove("SSO_SLUG") {
@@ -218,9 +220,9 @@ pub async fn link(client: &mut Service, authentik: &ReadyAuthentik) -> Result<Cl
 }
 
 /// Points a linked app's sign-in at where its Authentik is now, before the app's deploy:
-/// Authentik's address changes when it gets a public domain. This only keeps an existing link
-/// alive, so it doesn't ask whether Authentik's setup is complete.
-pub async fn keep_current(client: &mut Service) -> laravel::Result<Option<String>> {
+/// Authentik's address changes when it gets a public domain. Unless the Authentik there is
+/// proven, the app keeps signing in where it did.
+pub async fn keep_current(hub: &Hub, client: &mut Service) -> laravel::Result<Option<String>> {
     let Some(authentik) = (match client.authentik_id {
         Some(id) => Service::find(id).await?,
         None => None,
@@ -234,6 +236,14 @@ pub async fn keep_current(client: &mut Service) -> laravel::Result<Option<String
     if vars.get("SSO_URL") == Some(&url) {
         return Ok(None);
     }
+    let confirmed = match authentik_setup::ready(&authentik).await? {
+        Ok(ready) => authentik_setup::confirm_now(hub, &ready).await,
+        Err(reason) => Err(reason),
+    };
+    if let Err(reason) = confirmed {
+        return Ok(Some(format!("! Its sign-in was left as it was. {reason}")));
+    }
+
     let variables = std::collections::BTreeMap::from([
         ("SSO_SIGNOUT_URL", format!("{url}application/o/{slug}/end-session/")),
         ("SSO_URL", url.clone()),
@@ -428,16 +438,19 @@ async fn authentik_deployed(hub: &Hub, service: &Service) -> laravel::Result<Opt
         .get()
         .await?;
 
-    match authentik_setup::ready(service).await? {
+    let ready = authentik_setup::ready(service).await?;
+    match &ready {
         Ok(ready) => {
             for client in &clients {
-                report.push(outcome(client.name.as_str(), sync_client(hub, client, &ready).await));
+                report.push(outcome(client.name.as_str(), sync_client(hub, client, ready).await));
             }
             for domain in &guarded {
-                report.push(outcome(domain.hostname.as_str(), sync_guard(hub, domain, &ready).await));
+                report.push(outcome(domain.hostname.as_str(), sync_guard(hub, domain, ready).await));
             }
         }
-        Err(reason) if clients.is_empty() && guarded.is_empty() => report.push(format!("! {reason}")),
+        Err(reason) if clients.is_empty() && behind.is_empty() && guarded.is_empty() => {
+            report.push(format!("! {reason}"))
+        }
         Err(reason) => report.push(format!("! What is connected already was kept as it was. {reason}")),
     }
     // Its port may have changed, or it was something else for a while...
@@ -446,9 +459,8 @@ async fn authentik_deployed(hub: &Hub, service: &Service) -> laravel::Result<Opt
             "! The proxy of a guarded domain didn't take the change: {error}"
         ));
     }
-    // Existing links follow Authentik's new address whatever its setup says; their own deploy
-    // does the rest.
-    for client in behind {
+    // The links follow a proven Authentik to its new address; their own deploy does the rest.
+    for client in behind.into_iter().filter(|_| ready.is_ok()) {
         deploys::start_by(deploys::Trigger::Hub, &client, deploys::Action::Deploy, hub.clone()).await?;
         report.push(format!(
             "▸ Redeploying {} to sign in at Authentik's new address",

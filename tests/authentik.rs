@@ -7,6 +7,10 @@ use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
+mod fake_authentik;
+
+use fake_authentik::fake;
+
 async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
     create!(User {
         name: "Egor",
@@ -101,7 +105,7 @@ async fn install(app: &Application, session: &TestResponse, key: &str, server: &
 }
 
 /// Installs Authentik from the SSO page and lets its first deploy, which fails at once against
-/// port 1, end before calling the setup proven.
+/// port 1, end before calling the setup proven and the web server seen.
 async fn install_ready_authentik(
     app: &Application,
     session: &TestResponse,
@@ -119,6 +123,7 @@ async fn install_ready_authentik(
         state: SetupState::Ready,
         admin_uuid: Some("0c9d6f3e-admin"),
         admin_username: Some("egor"),
+        outpost: Some("10.213.7.2:9000"),
     })
     .await?;
 
@@ -127,6 +132,7 @@ async fn install_ready_authentik(
 
 #[laravel::test]
 async fn grafana_installed_next_to_authentik_signs_in_through_it(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
 
@@ -162,6 +168,7 @@ async fn grafana_installed_next_to_authentik_signs_in_through_it(app: Applicatio
 
 #[laravel::test]
 async fn an_app_can_be_linked_and_unlinked_by_hand(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
     let forgejo = install(&app, &session, "forgejo", &home).await;
@@ -226,6 +233,7 @@ async fn only_catalog_apps_sign_in_and_only_through_authentik(app: Application) 
 
 #[laravel::test]
 async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
     let session = unlocked(&app).await?;
     let vps = server("vps", "10.213.7.1").await?;
     let home = server("home", "10.213.7.2").await?;
@@ -285,6 +293,7 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
 /// apps signing in through it follow on their next deploys.
 #[laravel::test]
 async fn apps_follow_wireguard_and_public_domains_and_their_authentik_address(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
     let vps = server("vps", "10.213.7.3").await?;
@@ -319,7 +328,8 @@ async fn apps_follow_wireguard_and_public_domains_and_their_authentik_address(ap
     assert_eq!(authentik.variables()["BIND_IP"], "10.213.7.2");
 
     app::support::catalog::keep_current(&mut grafana).await?;
-    app::support::authentik::keep_current(&mut grafana).await?;
+    let hub = app.config().section::<Hub>().clone();
+    app::support::authentik::keep_current(&hub, &mut grafana).await?;
     let env = grafana.variables();
     assert_eq!(env["BIND_IP"], "10.213.7.2");
     assert_eq!(env["ROOT_URL"], "https://grafana.example.com/");
@@ -522,7 +532,10 @@ async fn an_app_that_replaced_authentik_does_not_open_what_it_guarded(app: Appli
     ] {
         seen(&authentik).await?;
         update!(authentik { compose: replaced }).await?;
-        assert!(config().await?.contains("outpost.goauthentik.io"), "nothing is deployed yet");
+        assert!(
+            config().await?.contains("outpost.goauthentik.io"),
+            "nothing is deployed yet"
+        );
 
         // It may not start while a proxy still asks its address: port 1 takes no config...
         let mut deployment = create!(Deployment {
