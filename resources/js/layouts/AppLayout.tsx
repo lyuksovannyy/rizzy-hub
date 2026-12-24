@@ -144,7 +144,7 @@ export default function AppLayout({
                     glass ? 'lg:bg-sidebar/75 lg:backdrop-blur-xl' : 'lg:bg-sidebar lg:backdrop-blur-none',
                     navOpen ? 'translate-x-0' : '-translate-x-full',
                     // Folding pulls the sidebar out to the left and lets the page widen into its place.
-                    'lg:transition-[margin,opacity,visibility] lg:duration-(--motion-base)',
+                    'lg:transition-[margin,opacity,visibility] lg:duration-(--motion-base) lg:motion-reduce:transition-none',
                     folded && 'lg:invisible lg:-ml-66 lg:opacity-0',
                 )}
             >

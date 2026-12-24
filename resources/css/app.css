@@ -223,6 +223,10 @@
         transition-property: color, background-color, border-color, box-shadow, opacity !important;
     }
 
+    details > summary::after {
+        transition: none !important;
+    }
+
     [data-starting-style],
     [data-ending-style],
     .tap:active,
