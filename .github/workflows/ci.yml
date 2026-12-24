@@ -63,6 +63,9 @@ jobs:
 
             - name: Unit tests
               run: npm test
+              env:
+                  # The Laravel plugin takes Vitest for a dev server and refuses to start in CI.
+                  LARAVEL_BYPASS_ENV_CHECK: 1
 
             - name: Build assets
               run: npm run build
