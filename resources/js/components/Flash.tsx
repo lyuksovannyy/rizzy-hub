@@ -2,27 +2,27 @@ import { usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
+import { nextFlash } from '@/lib/flash';
 import { cn } from '@/lib/utils';
-
-const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 
 /** The answer to what was just done. It sticks below the top bar, because the button may be far down a list. */
 export default function Flash() {
-    const { flash } = usePage();
-    const [closed, setClosed] = useState<unknown>(null);
-    const { toast, error } = flash as Record<string, unknown>;
-    if (closed === flash || (!text(toast) && !text(error))) return null;
+    const { flash, url } = usePage();
+    const [before, setState] = useState(() => nextFlash(null, flash, url));
+    const state = nextFlash(before, flash, url);
+    if (state !== before) setState(state);
+    if (!state.message) return null;
 
     return (
         <div className="sticky top-16 z-5 flex items-start rounded-lg bg-panel shadow-overlay">
             <div className="min-w-0 flex-1 space-y-2">
-                <Message tone="success">{text(toast)}</Message>
-                <Message tone="danger">{text(error)}</Message>
+                <Message tone="success">{state.message.toast}</Message>
+                <Message tone="danger">{state.message.error}</Message>
             </div>
             <button
                 type="button"
                 aria-label="Close this message"
-                onClick={() => setClosed(flash)}
+                onClick={() => setState({ ...state, message: null })}
                 className="tap absolute top-0.5 right-0.5 justify-center p-2 text-fg-muted hover:text-fg"
             >
                 <Icon name="close" size={14} />

@@ -94,7 +94,7 @@ Every list and every loaded region handles all five:
 | No results | "No hosts match" and a button that clears the search and filters. The toolbar stays |
 | Loading | `Skeleton` in the final shape, only when there is nothing to show yet. A refresh keeps the old rows |
 | Error | What failed, the real reason, what to do next, inline. Never only in a toast. Old rows stay |
-| Answer to an action | The flash message `AppLayout` shows, which stays in view however far the page is scrolled, until it is closed |
+| Answer to an action | The flash message `AppLayout` shows, which stays in view however far the page is scrolled, until it is closed, replaced by a newer one or the reader goes to another page. Polling never takes it away |
 | Busy control | Same width, its label says what is happening ("Installing…"), a second click does nothing |
 
 ## 8. Motion
