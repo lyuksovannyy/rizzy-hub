@@ -104,8 +104,18 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, identity: SsoIden
         laravel::abort!(404);
     }
 
-    let provider = SsoProvider::find_or_fail(identity.sso_provider_id).await?;
-    if provider.enabled && provider.required_since.is_some() {
+    let only_way_in = db::transaction(async |_| {
+        SsoProvider::take_turn().await?;
+        let provider = SsoProvider::find_or_fail(identity.sso_provider_id).await?;
+        if provider.enabled && provider.required_since.is_some() {
+            return Ok(Some(provider));
+        }
+        identity.delete().await?;
+
+        Ok(None)
+    })
+    .await?;
+    if let Some(provider) = only_way_in {
         inertia::flash(
             "error",
             format!(
@@ -116,7 +126,6 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, identity: SsoIden
         return Ok(Redirect::to(PAGE));
     }
 
-    identity.delete().await?;
     tracing::info!(user = user.id, "unlinked a sign-in provider");
     inertia::flash("toast", "Unlinked. That login no longer opens your account.")?;
 

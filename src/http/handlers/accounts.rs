@@ -87,8 +87,10 @@ pub async fn destroy(auth: Auth<User>, session: Session, account: User) -> larav
     let own = account.id == user.id;
     let email = account.email.clone();
 
-    // Locked, so two accounts that delete each other at once can't leave none.
+    // Locked, so two accounts that delete each other at once can't leave none, and password logins
+    // can't be turned off on a link that goes with its account.
     let refusal = db::transaction(async |_| {
+        SsoProvider::take_turn().await?;
         let others: Vec<u64> = User::query()
             .lock_for_update()
             .pluck(User::id)

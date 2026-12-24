@@ -1,10 +1,10 @@
 //! Signing in to the hub with an OpenID Connect provider, against a provider faked in-process:
 //! discovery, the key set, and a token endpoint that checks the code, PKCE and the client.
 
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app::models::{SsoIdentity, SsoProvider, User};
 use base64::Engine as _;
@@ -1450,6 +1450,162 @@ async fn the_only_way_in_stays_as_it_was_proven(app: Application) -> laravel::Re
     assert_eq!(User::query().count().await?, 2);
 
     Ok(())
+}
+
+/// On a database file of its own, where every request has its own connection.
+fn app_with_connections() -> Application {
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/panel_sso.sqlite");
+    for left_over in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{file}{left_over}"));
+    }
+
+    app::testing::without_refresh()
+        .with_envs([
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", &format!("sqlite://{file}?mode=rwc&journal_mode=wal")),
+        ])
+        .create()
+}
+
+/// Turning password logins off rests on a link. Whatever takes that link away at the same moment
+/// must notice, or be noticed: together they would leave no way in. So each overtakes the other
+/// after every statement about sign-in providers.
+#[laravel::test(app = app_with_connections)]
+async fn password_logins_never_go_together_with_the_last_link(app: Application) -> laravel::Result<()> {
+    app.command("migrate").await.assert_successful();
+    let idp = Idp::start();
+    let overtaker = Overtaker::listen();
+    let mut locked_out = Vec::new();
+
+    for ending in [
+        "unlink",
+        "delete the account",
+        "turn the provider off",
+        "remove the provider",
+    ] {
+        for enforcing_first in [true, false] {
+            for statement in 1.. {
+                SsoProvider::query().delete().await?;
+                User::query().delete().await?;
+                let provider = provider().await?;
+                let user = account("egor@example.test").await?;
+                let identity = linked(&user, &provider).await?;
+                account("friend@example.test").await?;
+                let session = signed_in_and_unlocked(&app, &idp, &provider).await;
+                let friend = unlocked(&app, "friend@example.test").await;
+
+                let enforce = app.post(ENFORCEMENT).with_cookies_from(&session);
+                let end = match ending {
+                    "unlink" => app
+                        .delete(format!("/settings/sso-identities/{}", identity.uuid))
+                        .with_cookies_from(&session),
+                    "delete the account" => app
+                        .delete(format!("/settings/accounts/{}", user.uuid))
+                        .with_cookies_from(&friend),
+                    "turn the provider off" => app
+                        .put(format!("/settings/sso-providers/{}", provider.uuid))
+                        .with_cookies_from(&friend)
+                        .form(form(&[("issuer", ISSUER), ("enabled", "0")])),
+                    _ => app
+                        .delete(format!("/settings/sso-providers/{}", provider.uuid))
+                        .with_cookies_from(&friend),
+                };
+                let (first, second) = if enforcing_first {
+                    (enforce, end)
+                } else {
+                    (end, enforce)
+                };
+
+                overtaker.wait_for(statement, second.into_future());
+                first.await;
+                if !overtaker.finish().await {
+                    assert!(statement > 1, "{ending}: nothing was overtaken");
+                    break;
+                }
+
+                let off = SsoProvider::query()
+                    .filter(!SsoProvider::required_since.is_null())
+                    .exists()
+                    .await?;
+                let open = SsoIdentity::query().exists().await?
+                    && SsoProvider::query()
+                        .filter(SsoProvider::enabled.eq(true))
+                        .exists()
+                        .await?;
+                if off && !open {
+                    locked_out.push((ending, enforcing_first, statement));
+                }
+            }
+        }
+    }
+    assert!(
+        locked_out.is_empty(),
+        "(ending, enforcing first, statement): {locked_out:?}"
+    );
+
+    Ok(())
+}
+
+type Overtaking = Pin<Box<dyn Future<Output = TestResponse> + Send>>;
+
+/// Runs one request in the middle of another, right after a chosen statement of that one.
+#[derive(Clone, Default)]
+struct Overtaker {
+    /// How many statements about sign-in providers to let pass, and what to run then.
+    next: Arc<Mutex<Option<(usize, Overtaking)>>>,
+    /// What had to wait for the overtaken request.
+    held_up: Arc<Mutex<Option<Overtaking>>>,
+}
+
+impl Overtaker {
+    fn listen() -> Self {
+        let overtaker = Self::default();
+        db::listen({
+            let overtaker = overtaker.clone();
+            move |query| {
+                if query.sql.contains("sso_") {
+                    overtaker.count();
+                }
+            }
+        });
+
+        overtaker
+    }
+
+    fn wait_for(&self, statement: usize, request: Overtaking) {
+        *self.next.lock().unwrap() = Some((statement, request));
+    }
+
+    fn count(&self) {
+        let due = self.next.lock().unwrap().take_if(|(left, _)| {
+            *left -= 1;
+            *left == 0
+        });
+        let Some((_, mut request)) = due else { return };
+
+        let until = Instant::now() + Duration::from_millis(300);
+        let mut context = Context::from_waker(Waker::noop());
+        while pin!(tokio::task::unconstrained(&mut request))
+            .poll(&mut context)
+            .is_pending()
+        {
+            if Instant::now() > until {
+                *self.held_up.lock().unwrap() = Some(request);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Answers whether the statement was ever reached.
+    async fn finish(&self) -> bool {
+        let held_up = self.held_up.lock().unwrap().take();
+        if let Some(request) = held_up {
+            request.await;
+        }
+
+        self.next.lock().unwrap().take().is_none()
+    }
 }
 
 fn rsa_signature(message: &[u8]) -> Vec<u8> {

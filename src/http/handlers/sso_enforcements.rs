@@ -61,15 +61,12 @@ pub fn way_out() -> &'static str {
 }
 
 pub async fn store(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Redirect> {
-    let Some(mut provider) = proven(&session, &user).await? else {
-        inertia::flash(
-            "error",
-            "Nothing shows yet that you can get in without a password. Log out, sign in with a provider, unlock, and turn this on from that session.",
-        )?;
-        return Ok(Redirect::to(sso_identities::PAGE));
-    };
+    let required = db::transaction(async |_| {
+        SsoProvider::take_turn().await?;
+        let Some(mut provider) = proven(&session, &user).await? else {
+            return Ok(None);
+        };
 
-    db::transaction(async |_| {
         SsoProvider::stop_requiring().await?;
         update!(provider {
             required_since: laravel::now().timestamp(),
@@ -81,9 +78,16 @@ pub async fn store(Authenticated(user): Authenticated<User>, session: Session) -
         })
         .await?;
 
-        Ok(())
+        Ok(Some(provider))
     })
     .await?;
+    let Some(provider) = required else {
+        inertia::flash(
+            "error",
+            "Nothing shows yet that you can get in without a password. Log out, sign in with a provider, unlock, and turn this on from that session.",
+        )?;
+        return Ok(Redirect::to(sso_identities::PAGE));
+    };
     tracing::warn!(provider = %provider.name, user = user.id, "password logins turned off");
     inertia::flash(
         "toast",
