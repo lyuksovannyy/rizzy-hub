@@ -1271,6 +1271,14 @@ async fn the_only_way_in_stays_as_it_was_proven(app: Application) -> laravel::Re
         .await
         .assert_redirect_to(PAGE);
 
+    // A secret that a changed APP_KEY has lost is the exception: entering it again is the repair.
+    db::table("sso_providers")
+        .update(db::values! { client_secret: "made with another APP_KEY" })
+        .await?;
+    save(&[]).await.assert_redirect_to(PAGE);
+    let repaired = SsoProvider::find_or_fail(provider.id).await?;
+    assert_eq!(repaired.client_secret.reveal().as_deref(), Some(SECRET));
+
     for path in [path.clone(), format!("/settings/sso-identities/{}", identity.uuid)] {
         app.delete(&path)
             .with_cookies_from(&session)
