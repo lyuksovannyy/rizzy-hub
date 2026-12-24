@@ -12,7 +12,9 @@
 //! takes a `ReadyAuthentik`: an install whose admin the hub made and proved during setup.
 //! Disconnecting takes any install, and what was connected before stays connected.
 
+use std::collections::HashMap;
 use std::net::SocketAddrV4;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use hub_ops::{Action, Containers};
 use laravel::model::update;
@@ -443,15 +445,71 @@ fn outcome(what: &str, result: Result<String, String>) -> String {
 /// Makes Authentik know the app as an OpenID Connect client, and Forgejo know Authentik as a
 /// login source.
 pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) -> Result<String, String> {
+    let slug = client.variables().remove("SSO_SLUG").unwrap_or_default();
+    let provider = turn(&provider_turn(authentik, &slug)).await;
+    let linked = still_linked(client, authentik).await?;
+    let kind = push_provider(hub, &linked, authentik).await?;
+    drop(provider);
+
+    if kind == Client::Forgejo {
+        let _source = turn(&source_turn(client)).await;
+        let linked = still_linked(client, authentik).await?;
+        let vars = linked.variables();
+        let variable = |name: &str| vars.get(name).map(String::as_str).ok_or(NOT_LINKED);
+        let discovery = format!(
+            "{}application/o/{}/.well-known/openid-configuration",
+            variable("SSO_URL")?,
+            variable("SSO_SLUG")?
+        );
+        let credentials = (variable("SSO_CLIENT_ID")?, variable(CLIENT_SECRET)?, discovery.as_str());
+        forgejo_source(hub, &linked, Some(credentials)).await?;
+    }
+
+    Ok(format!("signs in through {}.", authentik.name))
+}
+
+const NOT_LINKED: &str = "its SSO_ variables are missing. Link it to Authentik again.";
+
+/// The app as it is now, which may have been disconnected or linked again since the caller read it.
+async fn still_linked(client: &Service, authentik: &Service) -> Result<Service, String> {
+    Service::find(client.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .filter(|client| client.authentik_id == Some(authentik.id))
+        .ok_or_else(|| format!("it no longer signs in through {}.", authentik.name))
+}
+
+/// Adding something to Authentik or Forgejo and removing it again both retry for minutes while
+/// the app starts, so they take turns, and each looks at the database once it has its turn. The
+/// last link or unlink wins, however long an earlier one took.
+async fn turn(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static TURNS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+    let queue = Arc::clone(
+        TURNS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(name.to_owned())
+            .or_default(),
+    );
+    queue.lock_owned().await
+}
+
+fn provider_turn(authentik: &Service, slug: &str) -> String {
+    format!("provider {} {slug}", authentik.id)
+}
+
+fn source_turn(client: &Service) -> String {
+    format!("source {}", client.id)
+}
+
+async fn push_provider(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) -> Result<Client, String> {
     let kind = Client::of(client).ok_or("not an app that signs in through Authentik")?;
     let vars = client.variables();
-    let (Some(id), Some(secret), Some(slug), Some(url)) = (
-        vars.get("SSO_CLIENT_ID"),
-        vars.get("SSO_CLIENT_SECRET"),
-        vars.get("SSO_SLUG"),
-        vars.get("SSO_URL"),
-    ) else {
-        return Err("its SSO_ variables are missing. Link it to Authentik again.".into());
+    let (Some(id), Some(secret), Some(slug)) =
+        (vars.get("SSO_CLIENT_ID"), vars.get(CLIENT_SECRET), vars.get("SSO_SLUG"))
+    else {
+        return Err(NOT_LINKED.into());
     };
     let root = root_url(client).ok_or("it has no ROOT_URL")?;
 
@@ -465,27 +523,47 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik
     });
     import(hub, authentik, &apply_script(&blueprint, None)).await?;
 
-    if kind == Client::Forgejo {
-        let discovery = format!("{url}application/o/{slug}/.well-known/openid-configuration");
-        forgejo_source(hub, client, Some((id, secret, &discovery))).await?;
-    }
-
-    Ok(format!("signs in through {}.", authentik.name))
+    Ok(kind)
 }
 
-/// Takes the app out of Authentik and, for Forgejo, its login source out of Forgejo.
-pub async fn forget_client(hub: &Hub, client: &Service, authentik: &Service, slug: &str) -> Result<(), String> {
-    forget_provider(hub, authentik, slug).await?;
-    if Client::of(client) == Some(Client::Forgejo) {
-        forgejo_source(hub, client, None).await?;
-    }
+/// Takes the app out of Authentik and, for Forgejo, its login source out of Forgejo, unless it
+/// was linked again meanwhile. `authentik` is `None` when that install is gone.
+pub async fn forget_client(hub: &Hub, client: &Service, authentik: Option<&Service>, slug: &str) -> Result<(), String> {
+    let provider = match authentik {
+        Some(authentik) => forget_provider(hub, authentik, slug).await,
+        None => Ok(()),
+    };
+    let source = match Client::of(client) {
+        Some(Client::Forgejo) => forget_source(hub, client).await,
+        _ => Ok(()),
+    };
 
-    Ok(())
+    provider.and(source)
 }
 
 async fn forget_provider(hub: &Hub, authentik: &Service, slug: &str) -> Result<(), String> {
+    let _provider = turn(&provider_turn(authentik, slug)).await;
+    let used = Service::query()
+        .filter(Service::authentik_id.eq(authentik.id))
+        .get()
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|client| client.variables().get("SSO_SLUG").is_some_and(|theirs| theirs == slug));
+    if used {
+        return Ok(());
+    }
+
     let removal = apply_script(&removal_blueprint(slug, Kind::Oidc), None);
     shell().await?.run(hub, authentik, &removal).await
+}
+
+async fn forget_source(hub: &Hub, forgejo: &Service) -> Result<(), String> {
+    let _source = turn(&source_turn(forgejo)).await;
+    match Service::find(forgejo.id).await.map_err(|e| e.to_string())? {
+        Some(now) if now.authentik_id.is_none() => forgejo_source(hub, &now, None).await,
+        _ => Ok(()),
+    }
 }
 
 /// Makes Authentik's embedded outpost answer for the domain: a forward-auth proxy provider for
@@ -494,6 +572,11 @@ async fn forget_provider(hub: &Hub, authentik: &Service, slug: &str) -> Result<(
 pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuthentik) -> Result<String, String> {
     let url = root_url(authentik).ok_or("Authentik has no ROOT_URL")?;
     let slug = own_slug(domain).await.map_err(|e| e.to_string())?;
+    let _provider = turn(&provider_turn(authentik, &slug)).await;
+    let now = ServiceDomain::find(domain.id).await.map_err(|e| e.to_string())?;
+    if now.is_none_or(|now| now.authentik_id != Some(authentik.id)) {
+        return Err(format!("{} no longer guards it.", authentik.name));
+    }
     let blueprint = guard_blueprint(&slug, &domain.hostname);
     import(hub, authentik, &apply_script(&blueprint, Some((&slug, &url)))).await?;
 
@@ -538,6 +621,7 @@ async fn guards_called(authentik_id: Option<u64>, slug: &str) -> laravel::Result
 
 /// Takes the guard called `slug` out of Authentik, unless a domain still uses it.
 pub async fn forget_guard(hub: &Hub, slug: &str, authentik: &Service) -> Result<(), String> {
+    let _provider = turn(&provider_turn(authentik, slug)).await;
     let used = guards_called(Some(authentik.id), slug)
         .await
         .map_err(|e| e.to_string())?;

@@ -289,7 +289,8 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     )
     .await;
     if std::env::var_os("RIZZY_TEST_KEEP").is_none() {
-        authentik::forget_client(&hub, &forgejo, &authentik, &slug)
+        authentik::unlink(&mut forgejo).await?;
+        authentik::forget_client(&hub, &forgejo, Some(&authentik), &slug)
             .await
             .unwrap();
         check(&hub, &authentik, &format!("not Application.objects.filter(slug='{slug}').exists() and not Provider.objects.filter(name='{slug}').exists()")).await;

@@ -47,7 +47,7 @@ pub async fn store(
         Err(message) => invalid!(authentik => message),
     };
     if let (Some(id), Some(slug)) = (previous, old_slug) {
-        forget_later(&hub, &service, id, slug)?;
+        forget_later(&hub, &service, Some(id), slug)?;
     }
     deploys::start(&service, Action::Deploy, Hub::clone(&hub)).await?;
     inertia::flash(
@@ -76,7 +76,7 @@ pub async fn destroy(hub: Section<Hub>, mut service: Service) -> laravel::Result
 
     authentik::unlink(&mut service).await?;
     if let Some(slug) = slug {
-        forget_later(&hub, &service, id, slug)?;
+        forget_later(&hub, &service, Some(id), slug)?;
     }
     if Client::of(&service) == Some(Client::Grafana) {
         deploys::start(&service, Action::Deploy, Hub::clone(&hub)).await?;
@@ -86,12 +86,14 @@ pub async fn destroy(hub: Section<Hub>, mut service: Service) -> laravel::Result
     Ok(Redirect::back())
 }
 
-fn forget_later(hub: &Hub, client: &Service, authentik_id: u64, slug: String) -> laravel::Result<()> {
+fn forget_later(hub: &Hub, client: &Service, authentik_id: Option<u64>, slug: String) -> laravel::Result<()> {
     let (hub, client) = (Hub::clone(hub), client.clone());
     task::background(async move {
-        if let Some(authentik) = Service::find(authentik_id).await?
-            && let Err(error) = authentik::forget_client(&hub, &client, &authentik, &slug).await
-        {
+        let authentik = match authentik_id {
+            Some(id) => Service::find(id).await?,
+            None => None,
+        };
+        if let Err(error) = authentik::forget_client(&hub, &client, authentik.as_ref(), &slug).await {
             tracing::warn!(%error, service = %client.name, "couldn't remove the app from Authentik");
         }
         Ok(())

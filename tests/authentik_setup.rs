@@ -718,3 +718,43 @@ async fn removing_a_linked_app_removes_it_and_its_guards_from_authentik(app: App
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_app_linked_again_is_not_forgotten_by_the_earlier_disconnect(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let mut lab = lab().await?;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    let hub = hub(&app);
+    let ready = authentik_setup::ready(&lab.authentik).await?.expect("ready");
+    authentik::link(&mut lab.grafana, &ready).await.unwrap();
+    let before = lab.grafana.clone();
+    let slug = before.variables()["SSO_SLUG"].clone();
+
+    authentik::unlink(&mut lab.grafana).await?;
+    assert!(
+        authentik::sync_client(&hub, &before, &ready).await.is_err(),
+        "a push from before the disconnect comes too late"
+    );
+    assert!(authentik_itself.scripts().is_empty());
+
+    authentik::link(&mut lab.grafana, &ready).await.unwrap();
+    assert_eq!(lab.grafana.variables()["SSO_SLUG"], slug, "the same name in Authentik");
+    authentik::forget_client(&hub, &before, Some(&lab.authentik), &slug)
+        .await
+        .unwrap();
+    assert!(authentik_itself.scripts().is_empty(), "it is in use again");
+    authentik::sync_client(&hub, &before, &ready).await.unwrap();
+    let pushed = authentik_itself.scripts().pop().expect("a push");
+    assert!(
+        pushed.contains(&lab.grafana.variables()["SSO_CLIENT_SECRET"]),
+        "with the credentials of the new link"
+    );
+
+    authentik::unlink(&mut lab.grafana).await?;
+    authentik::forget_client(&hub, &lab.grafana, Some(&lab.authentik), &slug)
+        .await
+        .unwrap();
+    assert!(authentik_itself.scripts().pop().expect("a removal").contains("absent"));
+
+    Ok(())
+}
