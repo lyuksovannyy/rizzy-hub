@@ -114,12 +114,18 @@ const columns: Column<ProjectRow>[] = [
 
 const SEVERAL = 'several';
 
-const groupings: ListGrouping<ProjectRow>[] = [
+const groupingsFor = (projects: ProjectRow[]): ListGrouping<ProjectRow>[] => [
     {
         id: 'tag',
         label: 'First tag',
         key: ({ tags }) => tags[0] ?? '',
-        format: (key) => key || 'No tag',
+        // Spelled out so that the ones without a tag come last.
+        groups: [
+            ...[...new Set(projects.flatMap(({ tags }) => tags.slice(0, 1)))]
+                .sort((a, b) => a.localeCompare(b))
+                .map((tag) => ({ key: tag, label: tag })),
+            { key: '', label: 'No tag' },
+        ],
     },
     {
         id: 'server',
@@ -152,7 +158,7 @@ export default function ProjectList({
             noun={['project', 'projects']}
             rowId={({ uuid }) => uuid}
             columns={columns}
-            groupings={groupings}
+            groupings={groupingsFor(projects)}
             initial={{ sort: [{ id: 'created', desc: true }] }}
             views={['cards', 'table']}
             renderCard={(project, actions) => (
@@ -217,8 +223,8 @@ function ProjectCard({ project, actions, removing }: { project: ProjectRow; acti
                 <States project={project} />
                 <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
                     {servers.length > 0 && (
-                        <span className="flex min-w-0 items-center gap-1.5">
-                            <Icon name="servers" size={14} />
+                        <span className="flex min-w-0 items-start gap-1.5">
+                            <Icon name="servers" size={14} className="mt-px shrink-0" />
                             <span className="min-w-0 wrap-anywhere">{servers.join(', ')}</span>
                         </span>
                     )}
