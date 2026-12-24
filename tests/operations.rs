@@ -9,10 +9,10 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{
-    Backup, BackupCopy, Database, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service,
+    Backup, BackupCopy, Database, DatabaseBackup, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service,
     User,
 };
-use app::support::{backups, databases, deploys, hub_backups, operations};
+use app::support::{backups, database_backups, databases, deploys, hub_backups, operations};
 use laravel::event::{self, Event};
 use laravel::http::client;
 use laravel::model::{create, update};
@@ -592,6 +592,87 @@ async fn a_database_operation_that_was_given_up_stops(app: Application) -> larav
         "{:?}",
         machine.calls()
     );
+
+    Ok(())
+}
+
+/// The runner was silent for minutes, but its heartbeat came back between the moment recovery
+/// read the row and the moment it fails it.
+#[laravel::test]
+async fn an_operation_that_resumed_is_not_given_up(_app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let silent = laravel::now().timestamp() - 5.minutes();
+    destination().await?;
+    create!(RecoveryKey { recipient: "age1test" }).await?;
+    let mut database = managed_database(&machine).await?;
+
+    update!(database {
+        status: "deploying",
+        runner: Some("cli-the-scheduler".to_owned()),
+        heartbeat_at: silent,
+    })
+    .await?;
+    let mut seen = Database::find_or_fail(database.id).await?;
+    update!(database {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+    databases::recover(&mut seen).await?;
+    assert_eq!(Database::find_or_fail(database.id).await?.status, "deploying");
+
+    let mut deployment = create!(Deployment {
+        service: &machine.service,
+        status: "running",
+        runner: "cli-the-scheduler",
+        heartbeat_at: silent,
+    })
+    .await?;
+    let seen = Deployment::find_or_fail(deployment.id).await?;
+    update!(deployment {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+    assert!(!deploys::give_up(seen).await?);
+    assert_eq!(Deployment::find_or_fail(deployment.id).await?.status, "running");
+
+    let mut backup = backups::create(&machine.service, "schedule").await?;
+    update!(backup { heartbeat_at: silent }).await?;
+    let seen = Backup::find_or_fail(backup.id).await?;
+    update!(backup {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+    assert!(!backups::give_up(seen).await?);
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, "queued");
+
+    let mut backup = database_backups::create(&database, "schedule").await?;
+    update!(backup { heartbeat_at: silent }).await?;
+    let seen = DatabaseBackup::find_or_fail(backup.id).await?;
+    update!(backup {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+    assert!(!database_backups::give_up(seen).await?);
+    assert_eq!(DatabaseBackup::find_or_fail(backup.id).await?.status, "queued");
+
+    let mut backup = hub_backups::create("schedule").await?;
+    update!(backup { heartbeat_at: silent }).await?;
+    let seen = HubBackup::find_or_fail(backup.id).await?;
+    update!(backup {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+    assert!(!hub_backups::give_up(seen).await?);
+    assert_eq!(HubBackup::find_or_fail(backup.id).await?.status, "queued");
+
+    // Without another sign of life it is given up, also one from before there were runners...
+    update!(backup {
+        runner: None,
+        heartbeat_at: None,
+    })
+    .await?;
+    let seen = HubBackup::find_or_fail(backup.id).await?;
+    assert!(hub_backups::give_up(seen).await?);
 
     Ok(())
 }

@@ -113,9 +113,9 @@ async fn a_hub_bundle_holds_the_database_keys_and_app_key_and_opens_with_the_rec
     std::fs::create_dir_all(workdir.join("stage")).unwrap();
     std::fs::write(workdir.join("stage/database.sqlite"), "sqlite bytes").unwrap();
 
-    let mut backup = hub_backups::create("manual").await?;
+    let backup = hub_backups::create("manual").await?;
     let mut log = String::new();
-    hub_backups::seal_and_store(&mut backup, &hub, &workdir, "database.sqlite", &mut log)
+    hub_backups::seal_and_store(&backup, &hub, &workdir, "database.sqlite", &mut log)
         .await
         .unwrap();
 

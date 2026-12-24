@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use hub_ops::Containers;
 use hub_ops::bundle::{self, Entry};
 use hub_ops::database::{HUB_MARIADB_DUMP, HUB_MARIADB_LOAD};
-use laravel::db::{self, Driver};
+use laravel::db::{self, Builder, Driver};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::task;
@@ -63,14 +63,30 @@ pub async fn busy() -> laravel::Result<bool> {
 pub async fn recover() -> laravel::Result<()> {
     let active = HubBackup::query().filter(HubBackup::status.is_in(ACTIVE)).get().await?;
 
-    for mut backup in active {
+    for backup in active {
         if operations::is_cut_off(backup.runner.as_deref(), backup.heartbeat_at, backup.updated_at) {
-            let log = backup.log.take().unwrap_or_default();
-            finish(&mut backup, Err(CUT_OFF.into()), log).await?;
+            give_up(backup).await?;
         }
     }
 
     Ok(())
+}
+
+/// Fails a cut-off backup, unless it showed a sign of life after `backup` was read.
+pub async fn give_up(mut backup: HubBackup) -> laravel::Result<bool> {
+    let as_seen = owned(&backup).filter(HubBackup::heartbeat_at.eq(backup.heartbeat_at));
+    let log = backup.log.take().unwrap_or_default();
+
+    finish(as_seen, &mut backup, Err(CUT_OFF.into()), log).await
+}
+
+/// The backup's row for as long as its runner has not finished it. Everything a running backup
+/// writes to it goes through here.
+fn owned(backup: &HubBackup) -> Builder<HubBackup> {
+    HubBackup::query()
+        .filter(HubBackup::id.eq(backup.id))
+        .filter(HubBackup::runner.eq(backup.runner.clone()))
+        .filter(HubBackup::status.is_in(ACTIVE))
 }
 
 /// Once a night at `HUB_BACKUP_HOUR`, like every other schedule.
@@ -123,16 +139,14 @@ pub async fn start(trigger: &str, hub: Hub) -> laravel::Result<HubBackup> {
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
-    let runner = HubBackup::find_or_fail(id).await?.runner;
+    let backup = HubBackup::find_or_fail(id).await?;
+    let row = owned(&backup);
 
-    operations::alive(runner, BEAT, || beat(id), back_up(id, hub)).await
+    operations::alive(backup.runner.clone(), BEAT, || beat(&row), back_up(backup, hub)).await
 }
 
-async fn beat(id: u64) -> laravel::Result<()> {
-    let active = HubBackup::query()
-        .filter(HubBackup::id.eq(id))
-        .filter(HubBackup::status.is_in(ACTIVE));
-    update!(active {
+async fn beat(row: &Builder<HubBackup>) -> laravel::Result<()> {
+    update!(row.clone() {
         heartbeat_at: laravel::now()
     })
     .await?;
@@ -140,9 +154,18 @@ async fn beat(id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
-    let mut backup = HubBackup::find_or_fail(id).await?;
-    update!(backup { status: "running" }).await?;
+/// Asked before every step that stores something, so a backup that was given up stops.
+async fn keep(backup: &HubBackup) -> Result<(), String> {
+    operations::still_owned(&owned(backup)).await
+}
+
+async fn back_up(mut backup: HubBackup, hub: Hub) -> laravel::Result<()> {
+    let id = backup.id;
+    let queued = owned(&backup).filter(HubBackup::status.eq("queued"));
+    if update!(queued { status: "running" }).await? == 0 {
+        tracing::warn!(backup = id, "A backup did not start: it had been given up as cut off");
+        return Ok(());
+    }
 
     let workdir = hub.data_dir().join("backups").join(format!("hub-{id}"));
     let stage = workdir.join("stage");
@@ -150,13 +173,13 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
     let outcome = async {
         tokio::fs::create_dir_all(&stage).await.map_err(|e| e.to_string())?;
         let file = dump_database(&hub, &stage, &mut log).await?;
-        seal_and_store(&mut backup, &hub, &workdir, &file, &mut log).await
+        seal_and_store(&backup, &hub, &workdir, &file, &mut log).await
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
     let succeeded = outcome.is_ok();
-    if !finish(&mut backup, outcome, log).await? {
+    if !finish(owned(&backup), &mut backup, outcome, log).await? {
         tracing::warn!(backup = id, "A backup ended after it had been given up as cut off");
     } else if succeeded {
         prune(hub.backup_keep).await?;
@@ -169,7 +192,7 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
 /// and the data directory, then uploads it and points `latest` at it. Returns a phrase for each
 /// destination that did not take it.
 pub async fn seal_and_store(
-    backup: &mut HubBackup,
+    backup: &HubBackup,
     hub: &Hub,
     workdir: &Path,
     database_file: &str,
@@ -235,11 +258,13 @@ pub async fn seal_and_store(
     };
     log.push_str(&format!("  {}\n", human_size(size)));
 
+    // `latest` must not end up naming a backup that failed...
+    keep(backup).await?;
     let pointer = workdir.join("latest");
     write(&pointer, backup.key.as_bytes()).await?;
     let stored = backups::store(&[(backup.key.clone(), sealed), (LATEST.to_owned(), pointer)], log).await?;
 
-    update!(backup {
+    update!(owned(backup) {
         size_bytes: size as i64,
         stored_on: Some(stored.on.join("\n")),
         missed: stored.missed(),
@@ -282,9 +307,10 @@ async fn dump_database(hub: &Hub, stage: &Path, log: &mut String) -> Result<Stri
     Ok(file.to_owned())
 }
 
-/// The one way a backup ends. Answers false when it had already ended, because `recover` gave
-/// it up; nothing changes then.
+/// The one way a backup ends, whose row `unfinished` finds. Answers false when it had already
+/// ended, because `recover` gave it up; nothing changes then.
 async fn finish(
+    unfinished: Builder<HubBackup>,
     backup: &mut HubBackup,
     outcome: Result<Vec<String>, String>,
     mut log: String,
@@ -292,9 +318,6 @@ async fn finish(
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
-    let unfinished = HubBackup::query()
-        .filter(HubBackup::id.eq(backup.id))
-        .filter(HubBackup::status.is_in(ACTIVE));
     let ended = update!(unfinished {
         status: if outcome.is_ok() { "succeeded" } else { "failed" },
         log: Some(tail(&log)),
