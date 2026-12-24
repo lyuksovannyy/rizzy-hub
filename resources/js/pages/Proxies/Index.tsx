@@ -352,6 +352,7 @@ function OutsideRouteForm({ proxy, onClose }: { proxy: Proxy; onClose: () => voi
                                 value,
                                 label: protocolLabel[value],
                             }))}
+                            error={errors.protocol}
                         />
                         {raw && (
                             <Field
