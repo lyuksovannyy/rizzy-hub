@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::compose::Step;
@@ -249,6 +250,56 @@ impl Containers {
         if !output.status.success() {
             let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
             text.push_str(&String::from_utf8_lossy(&output.stdout));
+            return Err(OpsError::Failed {
+                program: self.runtime.program().into(),
+                stderr: text.trim().to_owned(),
+            });
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// `exec_in_as` for a command that reads its secrets from stdin, where no process list
+    /// shows them. A failure ends with what the command said last on stderr.
+    pub async fn exec_with_input(
+        &self,
+        container: &str,
+        user: Option<&str>,
+        command: &[&str],
+        input: &str,
+    ) -> Result<String> {
+        check_name(container)?;
+        let mut args = vec!["exec", "--interactive"];
+        if let Some(user) = user {
+            check_name(user)?;
+            args.extend(["--user", user]);
+        }
+        args.push(container);
+        args.extend_from_slice(command);
+        let mut command = self.command(&args)?;
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = command.spawn().map_err(|source| self.spawn_error(source))?;
+        let stdin = child.stdin.take();
+        let feed = async move {
+            if let Some(mut stdin) = stdin {
+                // A command that ended early closes its end; its own error says why.
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+        };
+        let (_, output) = tokio::time::timeout(EXEC_TIMEOUT, async { tokio::join!(feed, child.wait_with_output()) })
+            .await
+            .map_err(|_| OpsError::TimedOut {
+                program: self.program().into(),
+            })?;
+        let output = output?;
+
+        if !output.status.success() {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
             return Err(OpsError::Failed {
                 program: self.runtime.program().into(),
                 stderr: text.trim().to_owned(),
