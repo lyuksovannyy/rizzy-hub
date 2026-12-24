@@ -132,7 +132,7 @@ export default function AppLayout({
                 role={!desktop && navOpen ? 'dialog' : undefined}
                 aria-label={!desktop && navOpen ? 'Navigation' : undefined}
                 className={cn(
-                    'fixed inset-y-0 left-0 z-30 flex w-64 flex-col gap-0.5 border-r border-line bg-popover p-3 backdrop-blur-2xl transition-transform duration-[var(--motion-slow)] ease-[var(--ease-drawer)]',
+                    'fixed inset-y-0 left-0 z-30 flex w-64 flex-col gap-0.5 border-r border-line bg-popover p-3 backdrop-blur-2xl transition-transform duration-[var(--motion-slow)] ease-[var(--ease-drawer)] motion-reduce:transition-none',
                     'lg:sticky lg:top-2 lg:h-[calc(100vh-1rem)] lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-raised',
                     glass ? 'lg:bg-sidebar/75 lg:backdrop-blur-xl' : 'lg:bg-sidebar lg:backdrop-blur-none',
                     navOpen ? 'translate-x-0' : '-translate-x-full',
