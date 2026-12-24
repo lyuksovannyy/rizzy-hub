@@ -210,15 +210,18 @@ export function filterRows<T>(rows: T[], fields: Field<T>[], query: Pick<Query, 
 export const isNarrowed = (query: Pick<Query, 'q' | 'filters'>) =>
     query.q.trim() !== '' || Object.keys(query.filters).length > 0;
 
-/** The choices of a select or multi filter, with how many of `rows` have each. */
-export function optionsFor<T>(rows: T[], field: Field<T>): (Option & { count: number })[] {
+/**
+ * The choices of a select or multi filter, with how many of `rows` have each: the declared ones, then
+ * others found in the rows or already `chosen`, so a status nobody declared can still be picked.
+ */
+export function optionsFor<T>(rows: T[], field: Field<T>, chosen: string[] = []): (Option & { count: number })[] {
     const counts = new Map<string, number>();
     for (const row of rows) {
         for (const text of new Set(texts(field.value(row)))) counts.set(text, (counts.get(text) ?? 0) + 1);
     }
     const declared = field.filter && 'options' in field.filter ? (field.filter.options ?? []) : [];
     const known = new Set(declared.map((option) => option.value));
-    const found = [...counts.keys()]
+    const found = [...new Set([...counts.keys(), ...chosen])]
         .filter((value) => value !== '' && !known.has(value))
         .sort(collator.compare)
         .map((value) => ({ value, label: value }));
@@ -470,12 +473,12 @@ export function initialQuery<T>(spec: Spec<T>, size?: PageSize | null): Query {
     };
 }
 
-/** A filter value a person could have made with this filter, or null. */
+/**
+ * A filter value a person could have made with this filter, or null. A choice nobody declared is
+ * kept: `optionsFor` offers those too, and one that no row has just matches nothing.
+ */
 export function cleanFilter(filter: Filter, value: unknown): FilterValue | null {
-    const allowed = (one: unknown): one is string =>
-        typeof one === 'string' &&
-        one !== '' &&
-        (!('options' in filter) || !filter.options || filter.options.some((option) => option.value === one));
+    const allowed = (one: unknown): one is string => typeof one === 'string' && one !== '';
 
     switch (filter.kind) {
         case 'text':

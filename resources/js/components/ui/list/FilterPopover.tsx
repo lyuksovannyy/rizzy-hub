@@ -111,16 +111,18 @@ function FilterField<T>({
                     onChange={(event) => onChange(event.target.value)}
                     options={[
                         { value: '', label: 'Any' },
-                        ...optionsFor(rows, column).map((option) => ({
-                            value: option.value,
-                            label: counted ? `${option.label} (${option.count})` : option.label,
-                        })),
+                        ...optionsFor(rows, column, typeof value === 'string' && value !== '' ? [value] : []).map(
+                            (option) => ({
+                                value: option.value,
+                                label: counted ? `${option.label} (${option.count})` : option.label,
+                            }),
+                        ),
                     ]}
                 />
             );
         case 'multi': {
             const chosen = Array.isArray(value) ? value : [];
-            const options = optionsFor(rows, column);
+            const options = optionsFor(rows, column, chosen);
             if (options.length === 0) return null;
             return (
                 <Fieldset label={column.label}>

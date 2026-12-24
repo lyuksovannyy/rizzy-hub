@@ -297,13 +297,10 @@ describe('the query in a URL', () => {
 
     test('ignores what the list does not know', () => {
         const params = new URLSearchParams(
-            'hosts.f.reach=mars&hosts.f.gone=1&hosts.f.port=a..b&hosts.f.created=2026-02-31..&hosts.f.managed=maybe' +
+            'hosts.f.reach=&hosts.f.gone=1&hosts.f.port=a..b&hosts.f.created=2026-02-31..&hosts.f.managed=maybe' +
                 '&hosts.sort=tags,nope&hosts.group=nope&hosts.page=-4&hosts.size=9999',
         );
         expect(readQuery(params, 'hosts', spec)).toEqual(initialQuery(spec));
-        expect(readQuery(new URLSearchParams('hosts.f.reach=mars,lan'), 'hosts', spec).filters).toEqual({
-            reach: ['lan'],
-        });
     });
 
     test('carries the page size only when the server pages', () => {
@@ -353,6 +350,17 @@ test('options keep their declared order, count rows and pick up values nobody de
         ['b', 2],
         ['x', 1],
     ]);
+});
+
+test('every choice offered can be made, declared or not', () => {
+    const rows = [host('a', { reach: 'offline' as Host['reach'] }), host('b')];
+    const choices = optionsFor(rows, fields[1], ['gone']).map((option) => option.value);
+    expect(choices).toEqual(['public', 'lan', 'internal', 'gone', 'offline']);
+
+    const chosen = readQuery(new URLSearchParams('hosts.f.reach=offline'), 'hosts', spec);
+    expect(chosen.filters).toEqual({ reach: ['offline'] });
+    expect(names(filterRows(rows, fields, chosen))).toEqual(['a']);
+    for (const value of choices) expect(cleanFilter(fields[1].filter!, [value])).toEqual([value]);
 });
 
 test('filters are described in the words the page uses', () => {

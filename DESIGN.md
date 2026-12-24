@@ -271,7 +271,7 @@ export function Hosts({ hosts, onEdit }: { hosts: Host[]; onEdit: (host: Host) =
 }
 ```
 
-**Columns.** `value` is what gets searched, filtered and sorted, so return the plain value, not its label; put labels in the filter's `options` and looks in `cell`. Without `options` a `select` or `multi` offers the values found in the rows. An array value (tags) matches when any item does. `searchable` and `sortValue` take a function when people type or expect something else ("Internet" for `public`, worst status first). Set `nowrap` on short values such as statuses and dates.
+**Columns.** `value` is what gets searched, filtered and sorted, so return the plain value, not its label; put labels in the filter's `options` and looks in `cell`. Without `options` a `select` or `multi` offers the values found in the rows; with them, a value nobody declared is still offered, after the rest. An array value (tags) matches when any item does. `searchable` and `sortValue` take a function when people type or expect something else ("Internet" for `public`, worst status first). Set `nowrap` on short values such as statuses and dates.
 
 **Where state lives.** The URL holds `{id}.q`, `{id}.f.{column}`, `{id}.sort`, `{id}.group` and `{id}.page`; this browser holds columns, page size, view and folded groups. So `id` is unique on the page and never renamed. Keep the `usePagination` id when migrating a list, and its stored page size carries over. Open rows are remembered by `rowId`, so polling is safe. While a search or filter is on, every group with a hit starts open.
 
