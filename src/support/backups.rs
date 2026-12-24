@@ -643,25 +643,32 @@ async fn run_restore(deployment_id: u64, backup_id: u64, server_id: Option<u64>,
     let outcome = download_and_import(&service, &backup, &hub, &workdir, &mut log).await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
+    // Recorded before the restore ends, so nobody finds the service free in between...
     let restored = outcome.is_ok();
+    let follow_up = match restored {
+        true => Some(deploys::record(&service, deploys::Action::Deploy).await?),
+        false => None,
+    };
     if !deploys::finish(&mut deployment, outcome, log).await? {
         tracing::warn!(
             deployment = deployment_id,
             restored,
             "A restore ended after it had been given up as cut off"
         );
+        if let Some(follow_up) = follow_up {
+            follow_up.delete().await?;
+        }
         return Ok(());
     }
-    if !restored {
+    let Some(follow_up) = follow_up else {
         return deploys::refuse_waiting(
             service.id,
             "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.",
         )
         .await;
-    }
-    deploys::start(&service, deploys::Action::Deploy, hub).await?;
+    };
 
-    Ok(())
+    task::background(deploys::running(follow_up.id, deploys::Action::Deploy, hub))
 }
 
 async fn download_and_import(

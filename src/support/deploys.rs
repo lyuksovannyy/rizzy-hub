@@ -92,18 +92,22 @@ pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deplo
 
 /// Records the operation and starts it without waiting for it.
 pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Result<Deployment> {
-    let deployment = create!(Deployment {
+    let deployment = record(service, action).await?;
+    task::background(running(deployment.id, action, hub))?;
+
+    Ok(deployment)
+}
+
+/// Records an operation that `running` is about to do. The service is busy from here on.
+pub(crate) async fn record(service: &Service, action: Action) -> laravel::Result<Deployment> {
+    create!(Deployment {
         service: service,
         action: action.name(),
         status: "queued",
         runner: runner(),
         heartbeat_at: laravel::now(),
     })
-    .await?;
-
-    task::background(running(deployment.id, action, hub))?;
-
-    Ok(deployment)
+    .await
 }
 
 /// `run`, boxed: a deploy can start others (Authentik's linked apps), and the box keeps the

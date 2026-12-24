@@ -120,7 +120,8 @@ where
 
 /// Tells the rest of the hub that an operation ended: with an error, or with whatever it left to
 /// look at. For the `finish` functions, once the row is final. Nothing a listener does can fail
-/// the operation: errors and panics are reported, and a slow one is cut short.
+/// the operation or hold up what comes after it: they hear about it in the background, errors
+/// and panics are reported, and a slow one is cut short.
 pub(crate) async fn announce(
     kind: OperationKind,
     subject: Option<Uuid>,
@@ -142,12 +143,22 @@ pub(crate) async fn announce(
         summary: one_line(&summary),
     };
 
-    let heard = task::spawn(async move { task::timeout(LISTENERS_LIMIT, event.dispatch()).await });
-    match heard.await {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(error)) | Err(error)) => laravel::report(error),
+    if task::background(tell(event.clone())).is_ok() {
+        return;
+    }
+    // The hub is shutting down and takes no new background work, but it still waits for the
+    // operation that ends here...
+    match task::spawn(tell(event)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => laravel::report(error),
         Err(error) => laravel::report(error),
     }
+}
+
+async fn tell(event: OperationFinished) -> laravel::Result<()> {
+    task::timeout(LISTENERS_LIMIT, event.dispatch()).await??;
+
+    Ok(())
 }
 
 /// A program's error can run over many lines; the operation's log has all of it. The query of a

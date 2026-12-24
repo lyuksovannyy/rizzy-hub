@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
-use app::models::{Backup, BackupCopy, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service, User};
-use app::support::{backups, deploys, hub_backups, operations};
+use app::models::{
+    Backup, BackupCopy, Database, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service, User,
+};
+use app::support::{backups, databases, deploys, hub_backups, operations};
 use laravel::event::{self, Event};
 use laravel::http::client;
 use laravel::model::{create, update};
@@ -392,8 +394,10 @@ async fn every_operation_announces_its_end_once(app: Application) -> laravel::Re
     deploys::running(deployment.id, deploys::Action::Stop, machine.hub(&app)).await?;
     deploys::recover().await?;
 
-    let heard = events.dispatched::<OperationFinished>();
+    until(async || Ok(events.dispatched::<OperationFinished>().len() >= 2)).await?;
+    let mut heard = events.dispatched::<OperationFinished>();
     assert_eq!(heard.len(), 2, "{heard:?}");
+    heard.sort_by_key(|event| event.kind == OperationKind::Stop);
     assert!(heard.iter().all(|event| event.subject == Some(service.uuid)));
     assert_eq!(
         (heard[0].kind, heard[0].outcome),
@@ -411,6 +415,81 @@ async fn every_operation_announces_its_end_once(app: Application) -> laravel::Re
         "{}",
         heard[1].summary
     );
+
+    Ok(())
+}
+
+fn app_with_a_slow_listener() -> Application {
+    app::testing::configure()
+        .with_events(|events, _| {
+            events.listen(async |_: Event<OperationFinished>| -> laravel::Result<()> {
+                laravel::task::sleep(Duration::from_secs(20)).await;
+                Ok(())
+            });
+        })
+        .create()
+}
+
+#[laravel::test(app = app_with_a_slow_listener)]
+async fn a_restored_service_stays_busy_until_its_deploy_and_no_listener_holds_it_up(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let machine = Machine::new().await?;
+    destination().await?;
+    let backup = stored_backup(&machine.service).await?;
+
+    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+    let follow_up = Deployment::query()
+        .filter(Deployment::action.eq("deploy"))
+        .first()
+        .await?
+        .expect("recorded before the restore ended");
+    until(async || Ok(Deployment::find_or_fail(follow_up.id).await?.finished_at.is_some())).await?;
+
+    app.assert_database_count("deployments", 2).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_operation_given_up_cannot_end_the_one_after_it(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let mut database = create!(Database {
+        project_id: machine.service.project_id,
+        server_id: None,
+        service_id: None,
+        name: "main",
+        engine: "mariadb",
+        version: Some("11.8".to_owned()),
+        container: machine.container("main"),
+        database_name: Some("main".to_owned()),
+        username: Some("main".to_owned()),
+        password: Some("0123456789abcdef0123".to_owned()),
+        root_password: Some("fedcba98765432100123".to_owned()),
+        log: None,
+        runner: None,
+    })
+    .await?;
+
+    databases::start(
+        &mut database,
+        databases::Action::Remove { volume: true },
+        machine.hub(&app),
+    )
+    .await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume rm")))).await?;
+    update!(database {
+        status: "deploying",
+        runner: Some(operations::runner()),
+    })
+    .await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(Database::find_or_fail(database.id).await?.status, "deploying");
 
     Ok(())
 }
