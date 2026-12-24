@@ -129,7 +129,7 @@ export default function RepositoryPicker({
             </div>
             {shown && (
                 <div className="animate-fade space-y-3 rounded-lg border border-line p-3">
-                    <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="grid grid-cols-2 gap-3">
                         <SelectField
                             label="Owner"
                             value={owner}

@@ -20,11 +20,11 @@ export default function CheckList({ preflight, checkedAt }: { preflight: Preflig
                 {checks.map((check) => (
                     <li
                         key={check.key}
-                        className="grid gap-x-4 gap-y-1 py-2 text-sm first:pt-0 last:pb-0 sm:grid-cols-[6rem_7rem_minmax(0,1fr)]"
+                        className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 py-2 text-sm first:pt-0 last:pb-0 sm:grid-cols-[6rem_7rem_minmax(0,1fr)]"
                     >
                         <Status value={check.status} kind="check" />
                         <span className="font-medium">{check.key}</span>
-                        <span className="min-w-0 space-y-1 wrap-anywhere text-fg-muted">
+                        <span className="col-span-2 min-w-0 space-y-1 wrap-anywhere text-fg-muted sm:col-span-1">
                             <span className="block">{check.detail}</span>
                             {check.hint && <code className="block text-xs text-fg">{check.hint}</code>}
                         </span>
