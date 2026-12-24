@@ -150,6 +150,7 @@ services:
             timeout: std::time::Duration::from_secs(30),
             may_fail: false,
             wait: None,
+            env: Vec::new(),
         })
         .await;
     clean_up(&engine, &stack).await;

@@ -283,10 +283,7 @@ impl ManagedDatabase {
                 .tolerant(),
             );
         }
-        steps.push(Step::new(
-            format!("Start {}", self.container),
-            self.run_args(&label, &image),
-        ));
+        steps.push(Step::new(format!("Start {}", self.container), self.run_args(&label, &image)).with_env(self.env()));
 
         Ok(steps)
     }
@@ -314,9 +311,6 @@ impl ManagedDatabase {
         run.extend(strings(&["--restart", "always", "--name", &self.container]));
         run.extend(["--network".into(), self.network.clone()]);
         run.extend(["--label".into(), label.to_owned()]);
-        for (key, value) in self.env() {
-            run.extend(["--env".into(), format!("{key}={value}")]);
-        }
         run.extend([
             "--volume".into(),
             format!("{}:{}", self.volume(), self.engine.data_dir(&self.version)),
@@ -328,9 +322,9 @@ impl ManagedDatabase {
         run
     }
 
-    fn env(&self) -> Vec<(&'static str, String)> {
+    fn env(&self) -> Vec<(String, String)> {
         let (db, user, pass) = (self.database.clone(), self.username.clone(), self.password.clone());
-        match self.engine {
+        let env = match self.engine {
             Engine::MariaDb => vec![
                 ("MARIADB_ROOT_PASSWORD", self.root_password.clone()),
                 ("MARIADB_DATABASE", db),
@@ -353,7 +347,9 @@ impl ManagedDatabase {
                 ("MONGO_INITDB_ROOT_USERNAME", user),
                 ("MONGO_INITDB_ROOT_PASSWORD", pass),
             ],
-        }
+        };
+
+        env.into_iter().map(|(key, value)| (key.to_owned(), value)).collect()
     }
 
     fn validate(&self) -> Result<()> {
@@ -450,7 +446,8 @@ mod tests {
 
     #[test]
     fn deploy_keeps_data_in_a_named_volume_and_listens_only_where_asked() {
-        let steps = postgres().deploy_steps().unwrap();
+        let database = postgres();
+        let steps = database.deploy_steps().unwrap();
         let run = &steps.last().unwrap().args;
 
         assert_eq!(steps[1].args.last().unwrap(), "main-db-a1b2c3-data");
@@ -461,6 +458,19 @@ mod tests {
         assert!(run.windows(2).any(|w| w == ["--publish", "10.213.7.2:5433:5432"]));
         assert!(run.windows(2).any(|w| w == ["--restart", "always"]));
         assert_eq!(run.last().unwrap(), "docker.io/library/postgres:18");
+
+        let password = &database.password;
+        assert!(
+            steps
+                .last()
+                .unwrap()
+                .env
+                .contains(&("POSTGRES_PASSWORD".into(), password.clone()))
+        );
+        assert!(
+            !run.iter().any(|arg| arg.contains(password)),
+            "it would show in process lists"
+        );
     }
 
     #[test]

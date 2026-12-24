@@ -399,6 +399,7 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
             wait: None,
+            env: Vec::new(),
         };
         let containers = containers.clone();
         async move { containers.step(&step).await.unwrap() }
@@ -449,6 +450,7 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
             wait: None,
+            env: Vec::new(),
         };
         let containers = containers.clone();
         async move { containers.step(&step).await.unwrap() }

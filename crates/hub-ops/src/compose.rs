@@ -137,6 +137,9 @@ pub struct StreamedBuild {
 pub struct Step {
     pub title: String,
     pub args: Vec<String>,
+    /// The environment of the container a `run` step starts. It holds secrets, and every
+    /// process list shows arguments, so it reaches the engine on stdin.
+    pub env: Vec<(String, String)>,
     pub timeout: Duration,
     /// Cleanup that may fail without failing the whole run, such as removing a network
     /// that is already gone.
@@ -150,6 +153,7 @@ impl Step {
         Self {
             title: title.into(),
             args,
+            env: Vec::new(),
             timeout: STEP_TIMEOUT,
             may_fail: false,
             wait: None,
@@ -160,10 +164,16 @@ impl Step {
         Self {
             title: format!("{}: {}", wait.service, wait.until.waiting()),
             args: Vec::new(),
+            env: Vec::new(),
             timeout: wait.limit,
             may_fail: false,
             wait: Some(wait),
         }
+    }
+
+    pub(crate) fn with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
     }
 
     pub(crate) fn tolerant(mut self) -> Self {
@@ -668,7 +678,9 @@ impl Stack {
             if existing.contains(&name) {
                 steps.push(Step::new(format!("Replace {}", service.name), remove_args(&name)));
             }
-            steps.push(Step::new(format!("Start {}", service.name), self.run_args(service)));
+            steps.push(
+                Step::new(format!("Start {}", service.name), self.run_args(service)).with_env(service.env.clone()),
+            );
             started.push(service.name.clone());
         }
 
@@ -750,9 +762,6 @@ impl Stack {
         run.extend(["--label".into(), format!("{SERVICE_LABEL}={}", service.name)]);
         for (key, value) in &service.labels {
             run.extend(["--label".into(), format!("{key}={value}")]);
-        }
-        for (key, value) in &service.env {
-            run.extend(["--env".into(), format!("{key}={value}")]);
         }
         for port in &service.ports {
             run.extend(["--publish".into(), port.clone()]);
@@ -1274,6 +1283,10 @@ volumes:
         assert!(web.windows(2).any(|w| w == ["--network-alias", "web"]));
         assert!(web.windows(2).any(|w| w == ["--publish", "8443:443/tcp"]));
         assert_eq!(web[web.len() - 1], "docker.io/library/nginx:1.27");
+
+        // Secrets go to the engine apart from the arguments, which show in process lists.
+        assert!(steps[7].env.contains(&("DB_PASSWORD".into(), "hunter2".into())));
+        assert!(steps.iter().flat_map(|s| &s.args).all(|arg| !arg.contains("hunter2")));
     }
 
     #[test]

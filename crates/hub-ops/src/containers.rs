@@ -10,7 +10,7 @@ use tokio::process::Command;
 use crate::compose::Step;
 use crate::database::Engine;
 use crate::health::{State, Verdict, Wait};
-use crate::{OpsError, Result, Runtime, Target, is_valid_name};
+use crate::{OpsError, Result, Runtime, Target, is_valid_name, run_env};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -276,26 +276,8 @@ impl Containers {
         }
         args.push(container);
         args.extend_from_slice(command);
-        let mut command = self.command(&args)?;
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = command.spawn().map_err(|source| self.spawn_error(source))?;
-        let stdin = child.stdin.take();
-        let feed = async move {
-            if let Some(mut stdin) = stdin {
-                // A command that ended early closes its end; its own error says why.
-                let _ = stdin.write_all(input.as_bytes()).await;
-            }
-        };
-        let (_, output) = tokio::time::timeout(EXEC_TIMEOUT, async { tokio::join!(feed, child.wait_with_output()) })
-            .await
-            .map_err(|_| OpsError::TimedOut {
-                program: self.program().into(),
-            })?;
-        let output = output?;
+        let command = self.command(&args)?;
+        let output = self.fed(command, input, EXEC_TIMEOUT).await?;
 
         if !output.status.success() {
             let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -335,8 +317,12 @@ impl Containers {
         if let Some(wait) = &step.wait {
             return self.wait(wait).await;
         }
-        let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
-        let output = self.exec_for(&args, step.timeout).await?;
+        let output = if step.env.is_empty() {
+            let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
+            self.exec_for(&args, step.timeout).await?
+        } else {
+            self.run_with_env(step).await?
+        };
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&output.stderr));
 
@@ -530,6 +516,50 @@ impl Containers {
         let command = self.command(args)?;
 
         self.output(command, timeout).await
+    }
+
+    /// Runs a `run` step whose container gets an environment, as `run_env` hands it over.
+    async fn run_with_env(&self, step: &Step) -> Result<std::process::Output> {
+        let run = run_env::prepare(&step.args, &step.env);
+        let args: Vec<&str> = run.args.iter().map(String::as_str).collect();
+
+        match &self.target {
+            Target::Local => {
+                let mut command = self.command(&args)?;
+                command.envs(run.exports.iter().map(|(key, value)| (key, value)));
+                self.fed(command, &run.file, step.timeout).await
+            }
+            Target::Remote(ssh) => {
+                let mut remote = vec!["sh", "-c", run_env::REMOTE_SCRIPT, "sh", self.runtime.program()];
+                remote.extend(args);
+                let command = ssh.command(&remote)?;
+                self.fed(command, &run_env::remote_input(&run), step.timeout).await
+            }
+        }
+    }
+
+    /// The output of a command that gets `input` on its stdin.
+    async fn fed(&self, mut command: Command, input: &str, timeout: Duration) -> Result<std::process::Output> {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|source| self.spawn_error(source))?;
+        let stdin = child.stdin.take();
+        let feed = async move {
+            if let Some(mut stdin) = stdin {
+                // A command that ended early closes its end; its own error says why.
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+        };
+
+        let (_, output) = tokio::time::timeout(timeout, async { tokio::join!(feed, child.wait_with_output()) })
+            .await
+            .map_err(|_| OpsError::TimedOut {
+                program: self.program().into(),
+            })?;
+
+        Ok(output?)
     }
 
     pub(crate) fn is_local(&self) -> bool {

@@ -17,6 +17,7 @@ fn step(args: &[&str]) -> Step {
         timeout: Duration::from_secs(300),
         may_fail: false,
         wait: None,
+        env: Vec::new(),
     }
 }
 

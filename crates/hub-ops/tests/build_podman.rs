@@ -74,6 +74,7 @@ async fn a_service_is_built_from_its_repository_and_started() {
         timeout: std::time::Duration::from_secs(30),
         may_fail: false,
         wait: None,
+        env: Vec::new(),
     };
     assert!(!podman.step(&volumes).await.unwrap().contains("rizzy-it-build-source"));
 

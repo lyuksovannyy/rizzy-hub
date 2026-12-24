@@ -94,3 +94,48 @@ async fn a_stack_deploys_redeploys_stops_and_goes_away() {
     .await;
     assert!(names(&podman, &stack.name).await.is_empty());
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_container_gets_its_environment_as_written() {
+    let engine = common::engine();
+    let env = BTreeMap::from([
+        ("QUOTED".to_owned(), r#" "it's" $HOME \n # "#.to_owned()),
+        ("PEM".to_owned(), "-----BEGIN KEY-----\nabc\\n\n".to_owned()),
+    ]);
+    let compose = r#"
+services:
+  env:
+    image: docker.io/library/alpine:3
+    restart: "no"
+    command: ["sh", "-c", "printf '%s|' \"$$QUOTED\" \"$$PEM\" \"$$EMPTY\" \"$$PATH\"; env | grep dotted"]
+    environment: {QUOTED: "${QUOTED}", PEM: "${PEM}", EMPTY: "", dotted.name: "yes", PATH: "/bin:/usr/bin"}
+"#;
+    let mut stack = Stack::parse("rizzy-it-env", compose, &env).unwrap();
+    stack.runtime = engine.runtime();
+    let existing = names(&engine, &stack.name).await;
+
+    run(&engine, &stack.deploy_steps(&existing)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let output = engine
+        .step(&Step {
+            title: "logs".into(),
+            args: vec!["logs".into(), "rizzy-it-env-env".into()],
+            env: Vec::new(),
+            timeout: std::time::Duration::from_secs(30),
+            may_fail: false,
+            wait: None,
+        })
+        .await
+        .unwrap();
+    run(
+        &engine,
+        &remove_steps(&stack.name, &["rizzy-it-env-env".to_owned()], &[]),
+    )
+    .await;
+
+    assert_eq!(
+        output,
+        format!("{}|{}||/bin:/usr/bin|dotted.name=yes\n", env["QUOTED"], env["PEM"])
+    );
+}

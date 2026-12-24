@@ -166,7 +166,10 @@ mod tests {
     #[test]
     fn only_authentiks_own_web_server_serves_the_outpost() {
         let ports = "    ports: ['9000:9000']\n";
-        assert!(is_served_by(&stack(&server(&format!("    command: server\n{ports}"))), OUTPOST));
+        assert!(is_served_by(
+            &stack(&server(&format!("    command: server\n{ports}"))),
+            OUTPOST
+        ));
 
         let worker = "  worker:\n    image: ghcr.io/goauthentik/server:2026.11.0\n    command: worker\n";
         let refused = [

@@ -25,6 +25,7 @@ fn shell(container: &str, script: &str) -> Step {
         timeout: Duration::from_secs(30),
         may_fail: false,
         wait: None,
+        env: Vec::new(),
     }
 }
 
@@ -265,6 +266,7 @@ async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
         timeout: Duration::from_secs(300),
         may_fail: false,
         wait: None,
+        env: Vec::new(),
     };
     let query = |sql: &str| {
         shell(
@@ -289,6 +291,7 @@ async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
             timeout: Duration::from_secs(60),
             may_fail: false,
             wait: None,
+            env: Vec::new(),
         })
         .await
         .unwrap();
@@ -310,6 +313,7 @@ async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
             timeout: Duration::from_secs(60),
             may_fail: true,
             wait: None,
+            env: Vec::new(),
         })
         .await;
     let _ = std::fs::remove_file(&path);
