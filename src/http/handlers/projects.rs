@@ -1,11 +1,14 @@
-use laravel::db::Json;
+use std::collections::HashMap;
+
+use laravel::db::{self, Json, col};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde_json::{Value, json};
 
-use serde_json::json;
-
-use crate::models::{Database, GitProvider, Project, Server, Service};
+use crate::models::{Database, GitProvider, Project, Server, Service, ServiceDomain};
 use crate::support::deploys;
 
 #[laravel::input]
@@ -18,12 +21,94 @@ pub struct ProjectForm {
     pub tags: Option<String>,
 }
 
+/// A service without its Compose file, which lists don't show and which can be 200 KB.
+#[derive(db::FromRow)]
+struct ServiceLine {
+    id: u64,
+    project_id: u64,
+    server_id: Option<u64>,
+    uuid: Uuid,
+    name: String,
+    app_name: String,
+    status: String,
+    repository: Option<String>,
+    branch: Option<String>,
+    commit: Option<String>,
+    internal_host: Option<String>,
+    backup_schedule: String,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+}
+
+async fn service_lines(project: Option<&Project>) -> laravel::Result<Vec<ServiceLine>> {
+    db::table("services")
+        .select([
+            "id",
+            "project_id",
+            "server_id",
+            "uuid",
+            "name",
+            "app_name",
+            "status",
+            "repository",
+            "branch",
+            "commit",
+            "internal_host",
+            "backup_schedule",
+            "created_at",
+            "updated_at",
+        ])
+        .when_some(project, |query, project| query.filter(col("project_id").eq(project.id)))
+        .order_by("name")
+        .order_by("id")
+        .get()
+        .await
+}
+
+/// What a page needs to name and link the machine behind each `server_id`. The hub's own machine
+/// has none and is named by the page.
+async fn machines() -> laravel::Result<HashMap<u64, Value>> {
+    let servers: Vec<(u64, Uuid, String)> = db::table("servers").select(["id", "uuid", "name"]).get().await?;
+
+    Ok(servers
+        .into_iter()
+        .map(|(id, uuid, name)| (id, json!({ "uuid": uuid, "name": name })))
+        .collect())
+}
+
 pub async fn index() -> laravel::Result<Page> {
-    let projects = Project::query()
-        .with(Project::services)
+    let machines = machines().await?;
+    let mut services: HashMap<u64, Vec<Value>> = HashMap::new();
+    for service in service_lines(None).await? {
+        services.entry(service.project_id).or_default().push(json!({
+            "uuid": service.uuid,
+            "name": service.name,
+            "status": service.status,
+            "server": service.server_id.and_then(|id| machines.get(&id)),
+        }));
+    }
+    // Databases inside a Compose file go with their service...
+    let standalone = Database::query()
+        .filter(Database::service_id.is_null())
+        .pluck(Database::project_id)
+        .await?;
+    let projects: Vec<_> = Project::query()
         .order_by(Project::created_at.desc())
         .get()
-        .await?;
+        .await?
+        .into_iter()
+        .map(|project| {
+            json!({
+                "uuid": project.uuid,
+                "name": project.name,
+                "tags": project.tags,
+                "services": services.remove(&project.id).unwrap_or_default(),
+                "databases": standalone.iter().filter(|id| **id == project.id).count(),
+                "created_at": project.created_at,
+                "updated_at": project.updated_at,
+            })
+        })
+        .collect();
 
     Ok(inertia::render("Projects/Index", props! { projects }))
 }
@@ -41,35 +126,77 @@ pub async fn store(Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect>
 
 pub async fn show(project: Project) -> laravel::Result<Page> {
     deploys::recover().await?;
-    let services = Service::query()
-        .filter(Service::project_id.eq(project.id))
-        .with(Service::server)
-        .order_by(Service::name.asc())
+    let machines = machines().await?;
+    let lines = service_lines(Some(&project)).await?;
+    let ids: Vec<u64> = lines.iter().map(|service| service.id).collect();
+    let mut last_deploys = last_deploys(&ids).await?;
+    let domains = ServiceDomain::query()
+        .filter(ServiceDomain::service_id.is_in(ids))
+        // Every service has its own .internal name; only the ones somebody attached say something...
+        .filter(ServiceDomain::managed.eq(false))
+        .order_by(ServiceDomain::hostname.asc())
         .get()
         .await?;
     let databases = Database::query()
         .filter(Database::project_id.eq(project.id))
-        .with(Database::server)
         .order_by(Database::name.asc())
         .get()
         .await?;
-    let services: Vec<_> = services
-        .iter()
+
+    let services: Vec<_> = lines
+        .into_iter()
         .map(|service| {
-            let mut row = json!(service);
-            row["databases"] = json!(databases
+            let hostnames: Vec<_> = domains
+                .iter()
+                .filter(|domain| domain.service_id == Some(service.id))
+                .map(|domain| &domain.hostname)
+                .collect();
+            let engines: Vec<_> = databases
                 .iter()
                 .filter(|database| database.service_id == Some(service.id))
-                .map(|database| json!({ "uuid": database.uuid, "engine": database.engine, "version": database.version }))
-                .collect::<Vec<_>>());
-            row
+                .map(|database| &database.engine)
+                .collect();
+            json!({
+                "uuid": service.uuid,
+                "name": service.name,
+                "app_name": service.app_name,
+                "status": service.status,
+                "server": service.server_id.and_then(|id| machines.get(&id)),
+                "repository": service.repository,
+                "branch": service.branch,
+                "commit": service.commit,
+                "internal_host": service.internal_host,
+                "backup_schedule": service.backup_schedule,
+                "domains": hostnames,
+                "engines": engines,
+                "last_deploy": last_deploys.remove(&service.id),
+                "created_at": service.created_at,
+                "updated_at": service.updated_at,
+            })
         })
         .collect();
     let databases: Vec<_> = databases
-        .into_iter()
-        .filter(|database| database.service_id.is_none())
+        .iter()
+        .filter(|database| database.is_managed())
+        .map(|database| {
+            json!({
+                "uuid": database.uuid,
+                "name": database.name,
+                "engine": database.engine,
+                "version": database.version,
+                "status": database.status,
+                "server": database.server_id.and_then(|id| machines.get(&id)),
+                "container": database.container,
+                "backup_schedule": database.backup_schedule,
+                "created_at": database.created_at,
+            })
+        })
         .collect();
-    let servers = Server::placeable().await?;
+    let servers: Vec<_> = Server::placeable()
+        .await?
+        .into_iter()
+        .map(|server| json!({ "uuid": server.uuid, "name": server.name }))
+        .collect();
     let git_providers: Vec<_> = GitProvider::query()
         .order_by(GitProvider::name.asc())
         .get()
@@ -82,6 +209,26 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         "Projects/Show",
         props! { project, services, databases, servers, git_providers },
     ))
+}
+
+/// How the newest deploy of each service ended, by service, without its log.
+async fn last_deploys(services: &[u64]) -> laravel::Result<HashMap<u64, Value>> {
+    let newest: Vec<u64> = db::table("deployments")
+        .select([col("id").max()])
+        .filter(col("service_id").is_in(services.to_vec()) & col("action").eq("deploy"))
+        .group_by(["service_id"])
+        .get()
+        .await?;
+    let deploys: Vec<(u64, String, Timestamp)> = db::table("deployments")
+        .select(["service_id", "status", "created_at"])
+        .filter(col("id").is_in(newest))
+        .get()
+        .await?;
+
+    Ok(deploys
+        .into_iter()
+        .map(|(service, status, at)| (service, json!({ "status": status, "at": at })))
+        .collect())
 }
 
 pub async fn update(mut project: Project, Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect> {

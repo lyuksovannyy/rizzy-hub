@@ -1,0 +1,108 @@
+import { engineLabel, engineOptions } from '@/components/projects/ServiceList';
+import MachineName, { machineName } from '@/components/servers/MachineName';
+import DataList from '@/components/ui/list/DataList';
+import type { Column } from '@/components/ui/list/DataList';
+import Status from '@/components/ui/Status';
+import { byUrgency, workloadStatusOptions } from '@/lib/workload';
+import type { DatabaseRow } from '@/types/inventories';
+
+export const isWorking = ({ status }: DatabaseRow) => ['deploying', 'restoring', 'removing'].includes(status);
+
+const columns: Column<DatabaseRow>[] = [
+    {
+        id: 'name',
+        label: 'Database',
+        value: ({ name }) => name,
+        visibility: 'required',
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'status',
+        label: 'Status',
+        value: ({ status }) => status,
+        cell: ({ status }) => <Status value={status} />,
+        filter: { kind: 'multi', options: workloadStatusOptions },
+        sortable: true,
+        sortValue: byUrgency,
+        mobile: 'secondary',
+        nowrap: true,
+    },
+    {
+        id: 'engine',
+        label: 'Engine',
+        value: ({ engine }) => engine,
+        cell: ({ engine, version }) => `${engineLabel[engine]} ${version ?? ''}`,
+        filter: { kind: 'multi', options: engineOptions },
+        searchable: ({ engine }) => engineLabel[engine],
+        sortable: true,
+        mobile: 'secondary',
+    },
+    {
+        id: 'server',
+        label: 'Server',
+        value: ({ server }) => machineName(server),
+        cell: ({ server }) => <MachineName server={server} />,
+        filter: { kind: 'multi' },
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'backups',
+        label: 'Backups',
+        value: ({ backup_schedule }) => backup_schedule,
+        filter: {
+            kind: 'multi',
+            options: [
+                { value: 'daily', label: 'Daily' },
+                { value: 'weekly', label: 'Weekly' },
+                { value: 'off', label: 'Off' },
+            ],
+        },
+    },
+    {
+        id: 'container',
+        label: 'Container',
+        value: ({ container }) => container,
+        searchable: true,
+        mono: true,
+        visibility: 'optIn',
+    },
+    {
+        id: 'created',
+        label: 'Created',
+        value: ({ created_at }) => created_at,
+        filter: { kind: 'date' },
+        sortable: true,
+        nowrap: true,
+        visibility: 'optIn',
+    },
+];
+
+/** The databases the hub runs on their own in a project, outside any Compose file. */
+export default function DatabaseList({ databases }: { databases: DatabaseRow[] }) {
+    return (
+        <section aria-labelledby="databases-title" className="space-y-3">
+            <div>
+                <h2 id="databases-title" className="text-base font-medium">
+                    Databases
+                </h2>
+                <p className="max-w-prose text-sm text-fg-muted">
+                    Run by the hub on their own; every service in this project gets their <code>DB_*</code> variables.
+                    New databases go inside a service&apos;s Compose file.
+                </p>
+            </div>
+            <DataList
+                id="project-databases"
+                label="Databases"
+                noun={['database', 'databases']}
+                rowId={({ uuid }) => uuid}
+                columns={columns}
+                initial={{ sort: [{ id: 'name', desc: false }] }}
+                source={{ kind: 'client', rows: databases }}
+                href={({ uuid }) => `/databases/${uuid}`}
+                empty={null}
+            />
+        </section>
+    );
+}

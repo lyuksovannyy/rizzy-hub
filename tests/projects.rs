@@ -253,3 +253,55 @@ async fn projects_keep_their_tags_trimmed_and_deduplicated(app: Application) -> 
 
     Ok(())
 }
+
+#[laravel::test]
+async fn project_lists_say_what_runs_where_without_the_compose_files(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let blog = service(&project).await?;
+    let nas = create!(Server {
+        name: "nas",
+        host: "nas.lan",
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+    create!(Service {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "Wiki",
+        app_name: "wiki-abc123",
+        compose: COMPOSE,
+    })
+    .await?;
+    for (action, status) in [("deploy", "failed"), ("deploy", "succeeded"), ("stop", "failed")] {
+        create!(Deployment {
+            service: &blog,
+            action,
+            status,
+            log: Some("a long log".to_owned()),
+        })
+        .await?;
+    }
+
+    app.get("/projects")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Projects/Index")
+        .has("projects.0.services.0.status")
+        .missing("projects.0.services.0.compose")
+        .missing("projects.0.services.0.server.uuid")
+        .satisfies("projects.0.services.1.server.name", |name: String| name == "nas");
+    app.get(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Projects/Show")
+        .missing("services.0.compose")
+        .missing("services.0.last_deploy.log")
+        .satisfies("services.0.last_deploy.status", |status: String| status == "succeeded")
+        .missing("services.1.last_deploy.status");
+
+    Ok(())
+}
