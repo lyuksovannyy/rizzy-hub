@@ -6,6 +6,7 @@ import type { Enforcement } from '@/components/settings/PasswordLogins';
 import ProviderForm from '@/components/settings/ProviderForm';
 import type { SsoProvider } from '@/components/settings/ProviderForm';
 import SettingsTabs from '@/components/SettingsTabs';
+import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
@@ -55,7 +56,7 @@ const columns: Column<ProviderRow>[] = [
         value: ({ identity }) => (identity ? (identity.email ?? 'Linked') : null),
         cell: ({ identity }) =>
             identity ? (
-                <span className="block wrap-anywhere min-[72rem]:min-w-48">{identity.email ?? 'Linked'}</span>
+                <Breakable>{identity.email ?? 'Linked'}</Breakable>
             ) : (
                 <span className="text-fg-muted">Not linked</span>
             ),
