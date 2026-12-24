@@ -55,8 +55,18 @@ export default function Tabs<K extends string>({
     onChange: (key: K) => void;
     children: ReactNode;
 }) {
+    // The panel a page opens with is just there; only a switch fades.
+    const [switched, setSwitched] = useState(false);
+
     return (
-        <BaseTabs value={value} onValueChange={(key) => onChange(key as K)}>
+        <BaseTabs
+            value={value}
+            data-switched={switched || undefined}
+            onValueChange={(key) => {
+                setSwitched(true);
+                onChange(key as K);
+            }}
+        >
             <TabsList
                 aria-label={label}
                 ref={(row) =>
@@ -94,7 +104,7 @@ export function TabPanel({
     children: ReactNode;
 }) {
     return (
-        <TabsContent value={tab} keepMounted={keepMounted} className="animate-fade space-y-6">
+        <TabsContent value={tab} keepMounted={keepMounted} className="in-data-switched:animate-fade space-y-6">
             {children}
         </TabsContent>
     );
