@@ -24,6 +24,11 @@ pub struct Backup {
     #[default]
     pub size_bytes: i64,
     pub log: Option<String>,
+    /// The hub process running it, and when it last said so. See `Deployment`.
+    #[serde(skip)]
+    pub runner: Option<String>,
+    #[serde(skip)]
+    pub heartbeat_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -111,6 +116,11 @@ pub struct DatabaseBackup {
     /// Names of the destinations holding it, one per line.
     pub stored_on: Option<String>,
     pub log: Option<String>,
+    /// The hub process running it, and when it last said so. See `Deployment`.
+    #[serde(skip)]
+    pub runner: Option<String>,
+    #[serde(skip)]
+    pub heartbeat_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -163,6 +173,11 @@ pub struct HubBackup {
     pub size_bytes: i64,
     pub stored_on: Option<String>,
     pub log: Option<String>,
+    /// The hub process running it, and when it last said so. See `Deployment`.
+    #[serde(skip)]
+    pub runner: Option<String>,
+    #[serde(skip)]
+    pub heartbeat_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

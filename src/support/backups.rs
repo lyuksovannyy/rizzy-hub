@@ -20,6 +20,7 @@ use crate::config::hub::Hub;
 use crate::models::{Backup, BackupCopy, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
 use crate::support::database_backups;
 use crate::support::deploys::{self, tail};
+use crate::support::operations::{self, BEAT};
 
 pub async fn has_destinations() -> laravel::Result<bool> {
     S3Destination::query().exists().await
@@ -505,11 +506,20 @@ pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> lara
         service: &service,
         action: "restore",
         status: "queued",
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
     })
     .await?;
 
-    let (deployment_id, backup_id, server_id) = (deployment.id, backup.id, server.map(|s| s.id));
-    task::background(async move { run_restore(deployment_id, backup_id, server_id, hub).await })?;
+    let (id, service_id, backup_id, server_id) = (deployment.id, service.id, backup.id, server.map(|s| s.id));
+    task::background(async move {
+        operations::alive(
+            BEAT,
+            || deploys::beat(id, service_id),
+            run_restore(id, backup_id, server_id, hub),
+        )
+        .await
+    })?;
 
     Ok(deployment)
 }
@@ -529,25 +539,23 @@ async fn run_restore(deployment_id: u64, backup_id: u64, server_id: Option<u64>,
     let outcome = download_and_import(&service, &backup, &hub, &workdir, &mut log).await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
-    let status = match &outcome {
-        Ok(()) => "succeeded",
-        Err(error) => {
-            log.push_str(&format!("\n✗ {error}\n"));
-            "failed"
-        }
-    };
-    update!(deployment {
-        status,
-        log: Some(tail(&log)),
-        finished_at: laravel::now(),
-    })
-    .await?;
-
-    if outcome.is_ok() {
-        deploys::start(&service, deploys::Action::Deploy, hub).await?;
-    } else {
-        update!(service { status: "failed" }).await?;
+    let restored = outcome.is_ok();
+    if !deploys::finish(&mut deployment, outcome, log).await? {
+        tracing::warn!(
+            deployment = deployment_id,
+            restored,
+            "A restore ended after it had been given up as cut off"
+        );
+        return Ok(());
     }
+    if !restored {
+        return deploys::refuse_waiting(
+            service.id,
+            "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.",
+        )
+        .await;
+    }
+    deploys::start(&service, deploys::Action::Deploy, hub).await?;
 
     Ok(())
 }

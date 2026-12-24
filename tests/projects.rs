@@ -148,6 +148,7 @@ async fn a_deploy_cut_off_by_a_hub_restart_stops_blocking(app: Application) -> l
         service: &service,
         status: "running",
         runner: "an-earlier-hub",
+        heartbeat_at: laravel::now().timestamp() - 3.minutes(),
     })
     .await?;
 

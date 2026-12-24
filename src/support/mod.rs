@@ -14,6 +14,7 @@ pub mod git;
 pub mod harnesses;
 pub mod hub_backups;
 pub mod network;
+pub mod operations;
 pub mod passkeys;
 pub mod proxies;
 pub mod proxy_logs;

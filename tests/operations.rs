@@ -1,0 +1,281 @@
+//! Backups and restores against a stand-in for `podman`, so what happens on the way (a stop
+//! that fails, a page opened halfway) can be arranged. This file's tests run in their own
+//! process, whose `PATH` leads to the stand-in.
+
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use app::config::hub::Hub;
+use app::models::{Backup, BackupCopy, Deployment, Project, S3Destination, Service, User};
+use app::support::{backups, deploys, operations};
+use laravel::http::client;
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql']\n  web:\n    image: docker.io/library/nginx:1.27\nvolumes:\n  data:\n";
+
+/// A kilobyte of zeros, which is an empty tar, gzipped.
+const EMPTY_ARCHIVE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x60\x18\x05\xa3\x60\x14\x8c\x54\x00\x00\x2e\xaf\xb5\xef\x00\x04\x00\x00";
+
+/// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
+/// its containers, `calls` collects every command about it, a line in `fail` makes that command
+/// fail, and while `hold` exists its volume commands don't return.
+const PODMAN: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+for dir in "$here"/*/; do
+    app=$(basename "$dir")
+    case "$*" in *"$app"*) ;; *) continue ;; esac
+    echo "$*" >> "$dir/calls"
+    if grep -qxF -- "$*" "$dir/fail" 2>/dev/null; then
+        echo "Error: refused by the test" >&2
+        exit 125
+    fi
+    case "$*" in
+        ps\ *) cat "$dir/ps"; exit ;;
+        volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
+        *\ --extract\ *) cat > /dev/null ;;
+        *\ --create\ *) echo archive ;;
+    esac
+    exit 0
+done
+case "$*" in ps\ *) echo '[]' ;; esac
+"#;
+
+static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("rizzy-fake-podman-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("podman"), PODMAN).unwrap();
+    std::fs::set_permissions(dir.join("podman"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // SAFETY: nothing in this process reads the environment through C while tests start...
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", dir.display())) };
+    dir
+});
+
+/// A service whose `db` and `web` containers the stand-in reports as running.
+struct Machine {
+    service: Service,
+    dir: PathBuf,
+}
+
+impl Machine {
+    async fn new() -> laravel::Result<Self> {
+        let project = create!(Project { name: "Lab" }).await?;
+        let app_name = Service::app_name_for("Wiki");
+        let dir = BIN.join(&app_name);
+        std::fs::create_dir_all(&dir)?;
+        let containers = json!([
+            { "Id": "1", "Names": [format!("{app_name}-db")], "Image": "mariadb", "State": "running" },
+            { "Id": "2", "Names": [format!("{app_name}-web")], "Image": "nginx", "State": "running" },
+        ]);
+        std::fs::write(dir.join("ps"), containers.to_string())?;
+        let service = create!(Service {
+            project: &project,
+            name: "Wiki",
+            app_name,
+            compose: COMPOSE,
+            status: "running",
+        })
+        .await?;
+
+        Ok(Self { service, dir })
+    }
+
+    /// Its own scratch space: every test's rows start at the same ids.
+    fn hub(&self, app: &Application) -> Hub {
+        Hub {
+            data_dir: self.dir.join("data").display().to_string(),
+            ..app.config().section::<Hub>().clone()
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+async fn destination() -> laravel::Result<S3Destination> {
+    create!(S3Destination {
+        name: "garage",
+        endpoint: "http://10.213.7.2:3900",
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK123",
+        secret_key: "secret",
+        path_style: true,
+    })
+    .await
+}
+
+async fn stored_backup(service: &Service) -> laravel::Result<Backup> {
+    let mut backup = backups::create(service, "manual").await?;
+    let volumes = service.stack().unwrap().backed_up_volumes().join("\n");
+    update!(backup {
+        status: "succeeded",
+        volumes: Some(volumes)
+    })
+    .await?;
+    update!(BackupCopy::query().filter(BackupCopy::backup_id.eq(backup.id)) { status: "succeeded" }).await?;
+
+    Ok(backup)
+}
+
+async fn until(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel::Result<()> {
+    for _ in 0..400 {
+        if done().await? {
+            return Ok(());
+        }
+        laravel::task::sleep(Duration::from_millis(25)).await;
+    }
+
+    panic!("it never happened");
+}
+
+#[laravel::test]
+async fn an_operation_another_process_still_runs_is_left_alone(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let machine = Machine::new().await?;
+    let service = &machine.service;
+    let scheduled = create!(Deployment {
+        service: service,
+        status: "running",
+        runner: "cli-the-scheduler",
+        heartbeat_at: laravel::now().timestamp() - 30.seconds(),
+    })
+    .await?;
+    let page = format!("/services/{}", service.uuid);
+
+    app.get(&page).with_cookies_from(&session).await.assert_ok();
+    app.post(format!("{page}/deployments"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .await
+        .assert_redirect();
+
+    assert_eq!(Deployment::find_or_fail(scheduled.id).await?.status, "running");
+    app.assert_database_count("deployments", 1).await;
+
+    app.travel(3.minutes());
+    deploys::recover().await?;
+
+    let cut_off = Deployment::find_or_fail(scheduled.id).await?;
+    assert_eq!(cut_off.status, "failed");
+    assert!(cut_off.log.unwrap_or_default().contains("Run it again"));
+    assert_eq!(Service::find_or_fail(service.id).await?.status, "failed");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn work_keeps_its_heartbeat_going(_app: Application) -> laravel::Result<()> {
+    let beats = std::cell::Cell::new(0);
+    let beat = || async {
+        beats.set(beats.get() + 1);
+        Err(laravel::Error::msg("the database is away for a moment"))
+    };
+
+    let answer = operations::alive(Duration::from_millis(5), beat, async {
+        laravel::task::sleep(Duration::from_millis(100)).await;
+        "done"
+    })
+    .await;
+
+    assert_eq!(answer, "done");
+    assert!(beats.get() > 2, "{} beats", beats.get());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_page_opened_during_a_restore_does_not_fail_it(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let session = unlocked(&app).await?;
+    let machine = Machine::new().await?;
+    let service = &machine.service;
+    destination().await?;
+    let backup = stored_backup(service).await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let page = format!("/services/{}", service.uuid);
+
+    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume rm")))).await?;
+    let waiting = deploys::start_or_wait(service, machine.hub(&app)).await?;
+    app.get(&page).with_cookies_from(&session).await.assert_ok();
+    app.post(format!("{page}/deployments"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .await
+        .assert_redirect();
+
+    assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "running");
+    assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
+    app.assert_database_count("deployments", 2).await;
+
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
+    let restore = Deployment::find_or_fail(restore.id).await?;
+    assert_eq!(restore.status, "succeeded", "{:?}", restore.log);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_that_waited_for_a_failed_restore_does_not_start(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let machine = Machine::new().await?;
+    let service = &machine.service;
+    destination().await?;
+    let backup = stored_backup(service).await?;
+    let volume = service.stack().unwrap().backed_up_volumes().remove(0);
+    std::fs::write(machine.dir.join("hold"), "")?;
+    std::fs::write(
+        machine.dir.join("fail"),
+        format!("volume create --label rizzy.stack={} {volume}\n", service.app_name),
+    )?;
+
+    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    let waiting = deploys::start_or_wait(service, machine.hub(&app)).await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
+
+    assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "failed");
+    let waiting = Deployment::find_or_fail(waiting.id).await?;
+    assert_eq!(waiting.status, "failed");
+    assert!(
+        waiting
+            .log
+            .unwrap_or_default()
+            .contains("restore before this deploy failed")
+    );
+    app.assert_database_count("deployments", 2).await;
+    assert_eq!(Service::find_or_fail(service.id).await?.status, "failed");
+
+    Ok(())
+}

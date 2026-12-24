@@ -4,8 +4,6 @@
 //! Background work, not a queued job: the hub runs no queue worker. A deploy cut short by a hub
 //! restart is marked failed the next time anyone looks, and is simply deployed again.
 
-use std::sync::OnceLock;
-
 use hub_ops::compose::{self, Step};
 use hub_ops::containers::replaced_images;
 use hub_ops::{Container, Containers, ImageRemoval, Stack, VolumeKind};
@@ -14,14 +12,14 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, GitProvider, Server, Service};
+pub use crate::support::operations::runner;
+use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::{agents, authentik, catalog, databases, proxies, proxy_logs};
 
 const MAX_LOG: usize = 256 * 1024;
 
 /// Not finished: waiting behind another operation, about to start, or under way.
 const ACTIVE: [&str; 3] = ["waiting", "queued", "running"];
-
-static RUNNER: OnceLock<String> = OnceLock::new();
 
 /// Held while a waiting deploy is recorded or started, so an operation that finishes at that
 /// moment can't miss it.
@@ -49,11 +47,6 @@ impl Action {
 
 pub async fn containers(service: &Service, hub: &Hub) -> laravel::Result<Containers> {
     Server::containers_for(service.server_id, hub).await
-}
-
-/// This hub process. Every deploy runs inside the process that started it.
-pub fn runner() -> &'static str {
-    RUNNER.get_or_init(|| laravel::str::random(16))
 }
 
 pub async fn busy(service: &Service) -> laravel::Result<bool> {
@@ -87,6 +80,7 @@ pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deplo
                 action: Action::Deploy.name(),
                 status: "waiting",
                 runner: runner(),
+                heartbeat_at: laravel::now(),
             })
             .await
         }
@@ -100,6 +94,7 @@ pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Resu
         action: action.name(),
         status: "queued",
         runner: runner(),
+        heartbeat_at: laravel::now(),
     })
     .await?;
 
@@ -116,10 +111,26 @@ pub fn running(
     hub: Hub,
 ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> {
     Box::pin(async move {
-        let outcome = run(id, action, hub.clone()).await;
+        let service_id = Deployment::find_or_fail(id).await?.service_id;
+        let outcome = operations::alive(BEAT, || beat(id, service_id), run(id, action, hub.clone())).await;
         start_waiting(id, hub).await?;
         outcome
     })
+}
+
+/// Says the operation still runs, and the same for the deploy waiting behind it, which nobody
+/// runs yet.
+pub(crate) async fn beat(id: u64, service_id: u64) -> laravel::Result<()> {
+    let active = Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
+        .filter(Deployment::status.is_in(ACTIVE))
+        .filter(Deployment::id.eq(id) | Deployment::status.eq("waiting"));
+    update!(active {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+
+    Ok(())
 }
 
 /// Starts the deploy that waited behind the operation `finished`, if there is one.
@@ -134,38 +145,98 @@ async fn start_waiting(finished: u64, hub: Hub) -> laravel::Result<()> {
         .first()
         .await?;
     if let Some(mut deployment) = waiting {
-        update!(deployment { status: "queued" }).await?;
+        update!(deployment {
+            status: "queued",
+            runner: Some(runner().to_owned()),
+            heartbeat_at: laravel::now(),
+        })
+        .await?;
         task::background(running(deployment.id, Action::Deploy, hub))?;
     }
 
     Ok(())
 }
 
-/// Fails the deploys an earlier hub process was running when it stopped, so they no longer
-/// block the service.
+/// Fails the deploy that waited behind an operation it must not follow.
+pub(crate) async fn refuse_waiting(service_id: u64, reason: &str) -> laravel::Result<()> {
+    let _handover = HANDOVER.lock().await;
+    let waiting = Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
+        .filter(Deployment::status.eq("waiting"))
+        .get()
+        .await?;
+    for mut deployment in waiting {
+        finish(&mut deployment, Err(reason.to_owned()), String::new()).await?;
+    }
+
+    Ok(())
+}
+
+/// Fails the operations whose hub process stopped before they finished, so they no longer
+/// block the service. One another process still runs, such as the scheduler, is left alone.
 pub async fn recover() -> laravel::Result<()> {
-    let orphans = Deployment::query()
+    let active = Deployment::query()
         .filter(Deployment::status.is_in(ACTIVE))
-        .filter(Deployment::runner.is_distinct_from(Some(runner().to_owned())))
         .get()
         .await?;
 
-    for mut deployment in orphans {
-        let mut log = deployment.log.take().unwrap_or_default();
-        log.push_str("\n✗ The hub restarted before this finished. Run it again.\n");
-        update!(deployment {
-            status: "failed",
-            log: Some(tail(&log)),
-            finished_at: laravel::now(),
-        })
-        .await?;
-
-        if let Some(mut service) = Service::find(deployment.service_id).await? {
-            update!(service { status: "failed" }).await?;
+    for mut deployment in active {
+        if operations::is_cut_off(
+            deployment.runner.as_deref(),
+            deployment.heartbeat_at,
+            deployment.updated_at,
+        ) {
+            let log = deployment.log.take().unwrap_or_default();
+            finish(&mut deployment, Err(CUT_OFF.into()), log).await?;
         }
     }
 
     Ok(())
+}
+
+/// The one way an operation on a service ends: its outcome and log, and what that makes of the
+/// service. Answers false when it had already ended, because `recover` gave it up or another
+/// request got here first; nothing changes then.
+pub(crate) async fn finish(
+    deployment: &mut Deployment,
+    outcome: Result<(), String>,
+    mut log: String,
+) -> laravel::Result<bool> {
+    let waited = deployment.status == "waiting";
+    let service_status = match (&outcome, deployment.action.as_str()) {
+        // Never started, so the service runs what it ran...
+        (Err(_), _) if waited => None,
+        (Err(_), _) => Some("failed"),
+        (Ok(()), "deploy") => Some("running"),
+        // The deploy that follows a restore decides...
+        (Ok(()), "restore") => None,
+        (Ok(()), _) => Some("stopped"),
+    };
+    if let Err(error) = &outcome {
+        log.push_str(&format!("\n✗ {error}\n"));
+    }
+
+    let unfinished = Deployment::query()
+        .filter(Deployment::id.eq(deployment.id))
+        .filter(Deployment::status.is_in(ACTIVE));
+    let ended = update!(unfinished {
+        status: if outcome.is_ok() { "succeeded" } else { "failed" },
+        log: Some(tail(&log)),
+        finished_at: laravel::now(),
+    })
+    .await?;
+    if ended == 0 {
+        return Ok(false);
+    }
+    deployment.refresh().await?;
+
+    if let Some(status) = service_status
+        && let Some(mut service) = Service::find(deployment.service_id).await?
+    {
+        update!(service { status }).await?;
+    }
+
+    Ok(true)
 }
 
 async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
@@ -175,52 +246,25 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     update!(service { status: "deploying" }).await?;
 
     let mut log = String::new();
-    if matches!(action, Action::Deploy) {
-        agents::keep_current(&mut service).await?;
-        if let Some(line) = catalog::keep_current(&mut service).await? {
-            log.push_str(&format!("{line}\n"));
-        }
-        if let Some(line) = authentik::keep_current(&mut service).await? {
-            log.push_str(&format!("{line}\n"));
-        }
-        if let Some(line) = proxy_logs::upgrade(&mut service).await? {
-            log.push_str(&format!("{line}\n"));
-        }
+    let outcome = attempt(&mut service, action, &hub, &mut deployment, &mut log).await;
+    let succeeded = outcome.is_ok();
+    if !finish(&mut deployment, outcome, log).await? {
+        tracing::warn!(
+            deployment = id,
+            succeeded,
+            "An operation ended after it had been given up as cut off"
+        );
+        return Ok(());
     }
 
-    let outcome = match pull(&mut service, action, &mut log).await {
-        Ok(()) => execute(&service, action, &hub, &mut deployment, &mut log).await,
-        Err(error) => Err(error),
-    };
-    let (status, service_status) = match &outcome {
-        Ok(()) => (
-            "succeeded",
-            match action {
-                Action::Deploy => "running",
-                _ => "stopped",
-            },
-        ),
-        Err(error) => {
-            log.push_str(&format!("\n✗ {error}\n"));
-            ("failed", "failed")
-        }
-    };
-
-    update!(deployment {
-        status,
-        log: Some(tail(&log)),
-        finished_at: laravel::now(),
-    })
-    .await?;
-
-    if outcome.is_ok() && matches!(action, Action::Remove { .. }) {
+    if succeeded && matches!(action, Action::Remove { .. }) {
         let removed = service.clone();
         service.delete().await?;
         proxy_logs::grafana_changed(&hub, &removed).await?;
         return Ok(());
     }
-    update!(service { status: service_status }).await?;
-    if outcome.is_ok() && matches!(action, Action::Deploy) {
+    service.refresh().await?;
+    if succeeded && matches!(action, Action::Deploy) {
         match proxies::ensure_internal(&hub, &service).await {
             Ok(Some(report)) => append_log(&mut deployment, &report).await?,
             Ok(None) => {}
@@ -241,6 +285,36 @@ async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
             Ok(None) => {}
             Err(error) => append_log(&mut deployment, &format!("! Proxy logs: {error}")).await?,
         }
+    }
+
+    Ok(())
+}
+
+async fn attempt(
+    service: &mut Service,
+    action: Action,
+    hub: &Hub,
+    deployment: &mut Deployment,
+    log: &mut String,
+) -> Result<(), String> {
+    if action == Action::Deploy {
+        bring_up_to_date(service, log).await.map_err(|e| e.to_string())?;
+    }
+    pull(service, action, log).await?;
+
+    execute(service, action, hub, deployment, log).await
+}
+
+/// Lets the parts of the hub that write a service's Compose file bring it up to date first.
+async fn bring_up_to_date(service: &mut Service, log: &mut String) -> laravel::Result<()> {
+    agents::keep_current(service).await?;
+    let changes = [
+        catalog::keep_current(service).await?,
+        authentik::keep_current(service).await?,
+        proxy_logs::upgrade(service).await?,
+    ];
+    for line in changes.into_iter().flatten() {
+        log.push_str(&format!("{line}\n"));
     }
 
     Ok(())

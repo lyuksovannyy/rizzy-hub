@@ -11,6 +11,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Database, DatabaseBackup, Server, Service};
+use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::{backups, deploys};
 
 /// How long a freshly started engine gets to initialise before a restore gives up on it.
@@ -104,23 +105,43 @@ pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Resul
 }
 
 pub fn is_busy(database: &Database) -> bool {
-    BUSY.contains(&database.status.as_str()) && database.runner.as_deref() == Some(deploys::runner())
+    BUSY.contains(&database.status.as_str())
+        && !operations::is_cut_off(database.runner.as_deref(), database.heartbeat_at, database.updated_at)
 }
 
-/// Fails an operation an earlier hub process was running when it stopped, so it no longer
-/// blocks the database.
+/// Fails an operation whose hub process stopped before it finished, so it no longer blocks
+/// the database.
 pub async fn recover(database: &mut Database) -> laravel::Result<()> {
     if !BUSY.contains(&database.status.as_str()) || is_busy(database) {
         return Ok(());
     }
 
-    let mut log = database.log.take().unwrap_or_default();
-    log.push_str("\n✗ The hub restarted before this finished. Run it again.\n");
-    update!(database {
-        status: "failed",
-        log: Some(log)
-    })
-    .await
+    let log = database.log.take().unwrap_or_default();
+    finish(database, Err(CUT_OFF.into()), log).await?;
+    database.refresh().await
+}
+
+/// The one way an operation on a database ends. A removal that worked takes the row with it.
+/// Answers false when it had already ended, because `recover` gave it up; nothing changes then.
+async fn finish(database: &Database, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
+    if let Err(error) = &outcome {
+        log.push_str(&format!("\n✗ {error}\n"));
+    }
+
+    let unfinished = Database::query()
+        .filter(Database::id.eq(database.id))
+        .filter(Database::status.is_in(BUSY));
+    let ended = if outcome.is_ok() && database.status == "removing" {
+        unfinished.delete().await?
+    } else {
+        update!(unfinished {
+            status: if outcome.is_ok() { "running" } else { "failed" },
+            log: Some(log),
+        })
+        .await?
+    };
+
+    Ok(ended > 0)
 }
 
 /// Marks the database busy and starts the work without waiting for it.
@@ -133,12 +154,25 @@ pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel
     update!(database {
         status,
         log: Some(String::new()),
-        runner: Some(deploys::runner().to_owned()),
+        runner: Some(operations::runner().to_owned()),
+        heartbeat_at: laravel::now(),
     })
     .await?;
 
     let id = database.id;
-    task::background(async move { run(id, action, hub).await })?;
+    task::background(async move { operations::alive(BEAT, || beat(id), run(id, action, hub)).await })?;
+
+    Ok(())
+}
+
+async fn beat(id: u64) -> laravel::Result<()> {
+    let busy = Database::query()
+        .filter(Database::id.eq(id))
+        .filter(Database::status.is_in(BUSY));
+    update!(busy {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
 
     Ok(())
 }
@@ -146,38 +180,26 @@ pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel
 async fn run(id: u64, action: Action, hub: Hub) -> laravel::Result<()> {
     let mut database = Database::find_or_fail(id).await?;
     let mut log = String::new();
-
-    // Databases made on the hub's machine before it joined WireGuard have no port yet.
-    if action == Action::Deploy && database.port == 0 && database.is_managed() {
-        let port = free_port(database.kind(), database.server_id).await?;
-        update!(database { port }).await?;
+    let outcome = execute(&mut database, action, &hub, &mut log).await;
+    if !finish(&database, outcome, log).await? {
+        tracing::warn!(
+            database = id,
+            "An operation ended after it had been given up as cut off"
+        );
     }
 
-    let outcome = execute(&database, action, &hub, &mut log).await;
-    if let Err(error) = &outcome {
-        log.push_str(&format!("\n✗ {error}\n"));
-    }
-
-    match (action, outcome) {
-        (Action::Remove { .. }, Ok(())) => database.delete().await,
-        (Action::Deploy | Action::Restore { .. }, Ok(())) => {
-            update!(database {
-                status: "running",
-                log: Some(log)
-            })
-            .await
-        }
-        (_, Err(_)) => {
-            update!(database {
-                status: "failed",
-                log: Some(log)
-            })
-            .await
-        }
-    }
+    Ok(())
 }
 
-async fn execute(database: &Database, action: Action, hub: &Hub, log: &mut String) -> Result<(), String> {
+async fn execute(database: &mut Database, action: Action, hub: &Hub, log: &mut String) -> Result<(), String> {
+    // Databases made on the hub's machine before it joined WireGuard have no port yet.
+    if action == Action::Deploy && database.port == 0 && database.is_managed() {
+        let port = free_port(database.kind(), database.server_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        update!(database { port }).await.map_err(|e| e.to_string())?;
+    }
+
     let server = Server::machine(database.server_id).await.map_err(|e| e.to_string())?;
     let managed = database
         .managed(server.as_ref())

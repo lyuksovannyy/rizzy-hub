@@ -242,7 +242,8 @@ async fn an_operation_cut_off_by_a_restart_stops_blocking_the_database(app: Appl
     let mut database = database(&project, None, 0).await?;
     update!(database {
         status: "deploying",
-        runner: Some("an-earlier-hub".to_owned())
+        runner: Some("an-earlier-hub".to_owned()),
+        heartbeat_at: laravel::now().timestamp() - 3.minutes(),
     })
     .await?;
 

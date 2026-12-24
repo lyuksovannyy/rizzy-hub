@@ -36,7 +36,11 @@ pub struct Database {
     #[default]
     pub status: String,
     pub log: Option<String>,
+    /// The hub process working on it, and when it last said so. See `Deployment`.
+    #[serde(skip)]
     pub runner: Option<String>,
+    #[serde(skip)]
+    pub heartbeat_at: Option<Timestamp>,
     /// For managed databases: `daily`, `weekly` or `off`. Adopted ones are backed up with their service.
     #[default]
     pub backup_schedule: String,
