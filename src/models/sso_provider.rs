@@ -117,6 +117,8 @@ impl SsoProvider {
     pub async fn current_discovery(&mut self) -> laravel::Result<Result<Discovery, oidc::Error>> {
         let hour_ago = laravel::now().timestamp() - 1.hour();
         if let Some(discovery) = &self.discovery
+            // A request that was slow while the issuer changed may have stored the old one's...
+            && discovery.issuer == self.issuer
             && self.discovered_at.is_some_and(|at| at > hour_ago)
         {
             return Ok(Ok(discovery.clone()));

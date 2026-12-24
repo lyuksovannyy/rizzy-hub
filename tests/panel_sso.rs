@@ -983,6 +983,26 @@ async fn a_provider_that_trickles_its_answer_is_given_up_on(app: Application) ->
 }
 
 #[laravel::test]
+async fn a_document_of_another_issuer_is_asked_for_again(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let mut provider = provider().await?;
+    let mut old = provider.current_discovery().await?.unwrap();
+    old.issuer = "https://old.test".to_owned();
+    old.token_endpoint = "https://old.test/token".to_owned();
+    // What a slow request leaves behind when the issuer changes under it.
+    update!(provider { discovery: Some(old) }).await?;
+
+    let found = provider.current_discovery().await?.unwrap();
+    assert_eq!(
+        (found.issuer.as_str(), found.token_endpoint.as_str()),
+        (ISSUER, "https://idp.test/token")
+    );
+    drop((idp, app));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_issuer_with_linked_accounts_stays(app: Application) -> laravel::Result<()> {
     let idp = Idp::start();
     let provider = provider().await?;
