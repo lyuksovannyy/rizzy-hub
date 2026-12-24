@@ -6,7 +6,7 @@ use crate::models::GitProvider;
 /// The repositories the token can see, for the repository picker. A failure is an answer too.
 pub async fn index(git_provider: GitProvider) -> laravel::Result<Json<Value>> {
     Ok(Json(match git_provider.api().repositories().await {
-        Ok(repositories) => json!({ "repositories": repositories, "error": null }),
-        Err(error) => json!({ "repositories": [], "error": error.to_string() }),
+        Ok((repositories, more)) => json!({ "repositories": repositories, "more": more, "error": null }),
+        Err(error) => json!({ "repositories": [], "more": false, "error": error.to_string() }),
     }))
 }

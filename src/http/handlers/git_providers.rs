@@ -27,8 +27,15 @@ pub async fn index() -> laravel::Result<Page> {
             .filter(Service::git_provider_id.eq(Some(provider.id)))
             .count()
             .await?;
-        let label = provider.provider_kind().label();
-        providers.push(json!({ "provider": provider, "label": label, "services": services }));
+        providers.push(json!({
+            "uuid": provider.uuid,
+            "name": provider.name,
+            "kind": provider.kind,
+            "base_url": provider.base_url,
+            "account": provider.account,
+            "services": services,
+            "created_at": provider.created_at,
+        }));
     }
     let kinds: Vec<_> = ProviderKind::ALL
         .into_iter()

@@ -10,6 +10,8 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 const MAX_COMPOSE: usize = 200_000;
+/// Pages of repositories read for the picker: up to 1000 on Forgejo, 2000 on GitHub.
+const MAX_REPOSITORY_PAGES: u32 = 20;
 /// A repository archive larger than this is refused rather than copied to a server.
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 
@@ -158,14 +160,27 @@ impl<'a> Api<'a> {
         Ok(json::<Account>(response, self.kind)?.login)
     }
 
-    pub async fn repositories(&self) -> Result<Vec<Repository>, GitError> {
-        let query: &[(&str, &str)] = match self.kind {
-            ProviderKind::GitHub => &[("per_page", "100"), ("sort", "updated")],
-            ProviderKind::Forgejo => &[("limit", "50")],
+    pub async fn repositories(&self) -> Result<(Vec<Repository>, bool), GitError> {
+        let (size, sort) = match self.kind {
+            ProviderKind::GitHub => (("per_page", "100"), Some(("sort", "updated"))),
+            ProviderKind::Forgejo => (("limit", "50"), None),
         };
-        let response = self.request(&[&["user", "repos"]], query)?.await?;
 
-        json(response, self.kind)
+        let mut found = Vec::new();
+        for page in 1..=MAX_REPOSITORY_PAGES {
+            let page = page.to_string();
+            let query: Vec<(&str, &str)> = [size, ("page", &page)].into_iter().chain(sort).collect();
+            let response = self.request(&[&["user", "repos"]], &query)?.await?;
+            let more = response
+                .header("link")
+                .is_some_and(|links| links.contains("rel=\"next\""));
+            found.extend(json::<Vec<Repository>>(response, self.kind)?);
+            if !more {
+                return Ok((found, false));
+            }
+        }
+
+        Ok((found, true))
     }
 
     /// The branch's newest commit and the Compose file in it.

@@ -548,3 +548,40 @@ async fn finished(service_id: u64) -> laravel::Result<Deployment> {
 
     panic!("the deploy never finished");
 }
+
+#[laravel::test]
+async fn the_picker_lists_repositories_past_the_first_page(app: Application) -> laravel::Result<()> {
+    let _http =
+        client::fake()
+            .prevent_stray_requests()
+            .with("git.home.test/api/v1/user/repos*", |request: &Request| {
+                let (name, link) = if request.url().contains("page=2") {
+                    ("team/wiki", "")
+                } else {
+                    (
+                        "egor/blog",
+                        "<https://git.home.test/api/v1/user/repos?page=2>; rel=\"next\"",
+                    )
+                };
+                client::response()
+                    .header("Link", link)
+                    .json(json!([{ "full_name": name, "default_branch": "main", "private": true }]))
+            });
+    let session = unlocked(&app).await?;
+    let provider = forgejo().await?;
+
+    app.get(format!("/git/{}/repositories", provider.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "repositories": [
+                { "full_name": "egor/blog", "default_branch": "main", "private": true },
+                { "full_name": "team/wiki", "default_branch": "main", "private": true },
+            ],
+            "more": false,
+            "error": null,
+        }));
+
+    Ok(())
+}
