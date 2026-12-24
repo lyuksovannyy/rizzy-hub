@@ -73,7 +73,7 @@ pub async fn ready(service: &Service) -> laravel::Result<Result<ReadyAuthentik, 
             match state {
                 SetupState::Installing | SetupState::CreatingAdmin | SetupState::Verifying =>
                     "its setup is still running.",
-                SetupState::Suspended => "it is no longer the Authentik the hub set up.",
+                SetupState::Suspended => "it is no longer as the hub set it up.",
                 SetupState::Incomplete | SetupState::Ready => "its setup is incomplete.",
             }
         )),
@@ -111,7 +111,7 @@ async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> R
 
     match (setup.state, failure) {
         (SetupState::Ready, _) => Ok(()),
-        (_, Some(reason)) => Err(format!("It is no longer the Authentik the hub set up: {reason}")),
+        (_, Some(reason)) => Err(format!("It is no longer as the hub set it up: {reason}")),
         (_, None) => Err("Its setup changed meanwhile.".into()),
     }
 }
@@ -166,7 +166,7 @@ pub async fn deployed(hub: &Hub, authentik: &Service) -> laravel::Result<Option<
         SetupState::Installing => prove(hub, authentik, setup).await?,
         SetupState::Ready | SetupState::Suspended => recheck(hub, authentik, setup)
             .await
-            .map(|()| "the admin made during setup is still there.".to_owned()),
+            .map(|()| "the admin made during setup is still its admin.".to_owned()),
         SetupState::CreatingAdmin | SetupState::Verifying | SetupState::Incomplete => return Ok(None),
     };
 

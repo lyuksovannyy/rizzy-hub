@@ -187,12 +187,13 @@ function ProviderCard({ provider, admin, nextStep }: { provider: Provider; admin
             )}
             {setup.state === 'suspended' && (
                 <Unready
-                    title="This is not the Authentik the hub set up"
+                    title="Authentik is no longer as the hub set it up"
                     reason={setup.failure}
                     connected="Apps and domains connected before may not be able to sign in through it."
                 >
                     <p className="max-w-prose text-sm text-fg-muted">
-                        Restore a backup of it taken after its setup and deploy it. If there is none, start over:
+                        If its database was replaced, restore a backup taken after its setup. If there is none, start
+                        over:
                     </p>
                     <StartOver provider={provider} />
                 </Unready>

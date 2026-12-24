@@ -57,7 +57,7 @@ pub enum SetupState {
     Ready,
     /// The setup never got that far, or the hub didn't run it.
     Incomplete,
-    /// It was ready, but this is no longer the Authentik that was proven.
+    /// It was ready, but its proven admin is gone or no longer an admin.
     Suspended,
 }
 

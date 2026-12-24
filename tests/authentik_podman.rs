@@ -181,7 +181,7 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
 
     // It survives a new deploy, and another database's admin isn't taken for it.
     let log = deploy(&hub, &authentik).await?;
-    assert!(log.contains("is still there"), "{log}");
+    assert!(log.contains("is still its admin"), "{log}");
     check(&hub, &authentik, retired).await;
     let other = shell()
         .await
@@ -189,6 +189,26 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
         .identify(&hub, &authentik, "0c9d6f3e-0000-4000-8000-000000000000")
         .await;
     assert!(matches!(other, Ok(Identity::Different(_))), "{other:?}");
+
+    // Nor is an admin that no longer is one.
+    for (change, back) in [
+        (
+            "User.objects.filter(username='egor').update(is_active=False)",
+            "User.objects.filter(username='egor').update(is_active=True)",
+        ),
+        (
+            "User.objects.get(username='egor').groups.clear()",
+            "User.objects.get(username='egor').groups.add(Group.objects.get(name='authentik Admins'))",
+        ),
+    ] {
+        let run = async |code: &str| {
+            let script = script(&format!("from authentik.core.models import Group\n{code}"), &json!({}));
+            shell().await.unwrap().run(&hub, &authentik, &script).await.unwrap();
+            shell().await.unwrap().identify(&hub, &authentik, &uuid).await.unwrap()
+        };
+        assert!(matches!(run(change).await, Identity::Different(_)), "{change}");
+        assert_eq!(run(back).await, Identity::Same, "{back}");
+    }
 
     // A hub that lost track finishes with the same account, under a new name.
     let forget = async |setup: &mut AuthentikSetup| {

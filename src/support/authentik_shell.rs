@@ -30,7 +30,8 @@ pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send +
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Identity {
     Same,
-    /// Another database, or the admin is gone; the reason, in words.
+    /// Another database, or the admin is gone, deactivated or no admin any more; the reason, in
+    /// words.
     Different(String),
 }
 
@@ -67,7 +68,7 @@ pub trait AuthentikShell: Send + Sync {
     /// proven as `admin_uuid` can take over.
     fn retire_akadmin<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, ()>;
 
-    /// Whether the admin proven as `admin_uuid` is still in this Authentik. The id is random
+    /// Whether the admin proven as `admin_uuid` is still this Authentik's admin. The id is random
     /// and Authentik's own, so another database never has it.
     fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity>;
 
@@ -211,13 +212,9 @@ impl AuthentikShell for AkShell {
     fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity> {
         Box::pin(async move {
             let script = script(IDENTIFY, &json!({ "admin": admin_uuid }));
-            let same: bool = retry(|| self.ask(hub, authentik, &script)).await?;
+            let difference: Option<String> = retry(|| self.ask(hub, authentik, &script)).await?;
 
-            Ok(if same {
-                Identity::Same
-            } else {
-                Identity::Different("The admin made during its setup is not in it.".into())
-            })
+            Ok(difference.map_or(Identity::Same, Identity::Different))
         })
     }
 
