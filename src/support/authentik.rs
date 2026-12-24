@@ -15,7 +15,7 @@ use laravel::model::update;
 use laravel::str::random;
 
 use crate::config::hub::Hub;
-use crate::models::{Service, ServiceDomain};
+use crate::models::{Service, ServiceDomain, parse_env};
 use crate::support::{deploys, proxies};
 
 /// How long a freshly started Authentik or Forgejo may take to answer.
@@ -252,6 +252,64 @@ fn with_sign_in(env: &str, variables: &[(&str, String)]) -> String {
     lines.extend(variables.iter().map(|(key, value)| format!("{key}={value}")));
 
     lines.join("\n") + "\n"
+}
+
+/// What signs in through this install: linked apps by name, guarded domains by hostname.
+/// Removing it, or only forgetting it, would break every one of them.
+pub async fn dependents(authentik: &Service) -> laravel::Result<Vec<String>> {
+    let clients = Service::query()
+        .filter(Service::authentik_id.eq(authentik.id))
+        .order_by(Service::name.asc())
+        .get()
+        .await?;
+    let guarded = ServiceDomain::query()
+        .filter(ServiceDomain::authentik_id.eq(authentik.id))
+        .order_by(ServiceDomain::hostname.asc())
+        .get()
+        .await?;
+
+    Ok(clients
+        .into_iter()
+        .map(|client| client.name)
+        .chain(
+            guarded
+                .into_iter()
+                .filter(|domain| domain.service_id != Some(authentik.id))
+                .map(|domain| domain.hostname),
+        )
+        .collect())
+}
+
+/// The variable holding what an app proves itself to Authentik with. Nobody has to read it.
+const CLIENT_SECRET: &str = "SSO_CLIENT_SECRET";
+
+/// Shown in the secret's place. Saved back unchanged, it means the stored secret.
+const HIDDEN: &str = "(hidden)";
+
+/// `env` for the service page, with the sign-in secret hidden.
+pub fn hide_secrets(env: &str) -> String {
+    replace_secret(env, |value| (!value.is_empty()).then(|| HIDDEN.to_owned()))
+}
+
+/// The edited `env` with a secret that is still hidden put back from the `saved` one.
+pub fn restore_secrets(env: &str, saved: &str) -> String {
+    let secret = parse_env(saved).remove(CLIENT_SECRET);
+    replace_secret(env, |value| secret.clone().filter(|_| value == HIDDEN))
+}
+
+fn replace_secret(env: &str, replacement: impl Fn(&str) -> Option<String>) -> String {
+    env.split_inclusive('\n')
+        .map(|line| match line.split_once('=') {
+            Some((key, value)) if key.trim() == CLIENT_SECRET => match replacement(value.trim()) {
+                Some(value) => format!(
+                    "{CLIENT_SECRET}={value}{}",
+                    if line.ends_with('\n') { "\n" } else { "" }
+                ),
+                None => line.to_owned(),
+            },
+            _ => line.to_owned(),
+        })
+        .collect()
 }
 
 /// Runs after a successful deploy. An app pushes its own provider; Authentik itself pushes
@@ -710,7 +768,6 @@ outpost.save()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::parse_env;
 
     #[test]
     fn the_first_admin_is_created_once_and_quoted() {

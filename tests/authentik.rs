@@ -35,6 +35,19 @@ async fn server(name: &str, wg_address: &str) -> laravel::Result<Server> {
     .await
 }
 
+/// An Authentik the hub's setup never ran for.
+async fn handmade_authentik(project: &Project, server: &Server) -> laravel::Result<Service> {
+    create!(Service {
+        project: project,
+        server_id: Some(server.id),
+        name: "Authentik",
+        app_name: "authentik-old123",
+        compose: "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n",
+        env: Some("PORT=9000\nROOT_URL=https://auth.example.com/\n"),
+    })
+    .await
+}
+
 async fn install(app: &Application, session: &TestResponse, key: &str, server: &Server) -> Service {
     let mut form = vec![("server", server.uuid.to_string())];
     // Authentik is only installed from the SSO page, with its admin account.
@@ -265,6 +278,105 @@ async fn apps_follow_wireguard_and_public_domains_and_their_authentik_address(ap
     assert_eq!(env["SSO_URL"], "https://auth.example.com/");
     assert!(env["SSO_SIGNOUT_URL"].starts_with("https://auth.example.com/application/o/rizzy-"));
     assert_eq!(app::support::catalog::keep_current(&mut grafana).await?, None, "once");
+
+    Ok(())
+}
+
+/// A catalog Grafana already signing in through `authentik`.
+async fn linked_grafana(project: &Project, server: &Server, authentik: &Service) -> laravel::Result<Service> {
+    create!(Service {
+        project: project,
+        server_id: Some(server.id),
+        name: "Grafana",
+        app_name: "grafana-abc123",
+        compose: "services:\n  grafana:\n    image: docker.io/grafana/grafana:13.0.0\n",
+        env: Some(
+            "ROOT_URL=https://grafana.example.com/\nSSO_CLIENT_SECRET=top-secret\nSSO_SLUG=rizzy-grafana-abc123\n"
+        ),
+        authentik_id: Some(authentik.id),
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_authentik_something_signs_in_through_cannot_be_removed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2").await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let authentik = handmade_authentik(&project, &home).await?;
+    let mut grafana = linked_grafana(&project, &home, &authentik).await?;
+    let proxy = create!(Proxy { server: &home }).await?;
+    let mut domain = create!(ServiceDomain {
+        service_id: Some(grafana.id),
+        proxy: &proxy,
+        hostname: "web.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+        authentik_id: Some(authentik.id),
+    })
+    .await?;
+    let path = format!("/services/{}", authentik.uuid);
+    let remove = async |form: &[(&str, &str)]| {
+        app.delete(&path)
+            .with_cookies_from(&session)
+            .from(&path)
+            .form(form.to_vec())
+            .await
+            .assert_redirect_to(&path);
+    };
+
+    remove(&[("forget", "1")]).await;
+    remove(&[("volumes", "1")]).await;
+    app.assert_model_exists(&authentik).await;
+    app.assert_database_count("deployments", 0).await;
+
+    update!(grafana { authentik_id: None }).await?;
+    remove(&[("forget", "1")]).await;
+    app.assert_model_exists(&authentik).await;
+
+    update!(domain { authentik_id: None }).await?;
+    app.delete(&path)
+        .with_cookies_from(&session)
+        .form([("forget", "1")])
+        .await
+        .assert_redirect_to(format!("/projects/{}", project.uuid));
+    app.assert_model_missing(&authentik).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_sign_in_secret_is_hidden_on_the_service_page_and_survives_saving(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2").await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let authentik = handmade_authentik(&project, &home).await?;
+    let grafana = linked_grafana(&project, &home, &authentik).await?;
+    let path = format!("/services/{}", grafana.uuid);
+    let shown = "ROOT_URL=https://grafana.example.com/\nSSO_CLIENT_SECRET=(hidden)\nSSO_SLUG=rizzy-grafana-abc123\n";
+
+    app.get(&path)
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_dont_see("top-secret")
+        .assert_inertia()
+        .equals("env", shown);
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([
+            ("compose", grafana.compose.clone()),
+            ("env", format!("{shown}EXTRA=1\n")),
+        ])
+        .await
+        .assert_redirect_to(&path);
+
+    let saved = Service::find_or_fail(grafana.id).await?.variables();
+    assert_eq!(saved["SSO_CLIENT_SECRET"], "top-secret");
+    assert_eq!(saved["EXTRA"], "1");
 
     Ok(())
 }

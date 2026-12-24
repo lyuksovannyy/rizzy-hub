@@ -167,7 +167,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service) -> laravel::Result<Pa
     let destinations = S3Destination::by_priority().await?.len();
     let timezone = hub.timezone().iana_name().unwrap_or("UTC").to_owned();
     let servers = Server::placeable().await?;
-    let env = service.env.as_deref().cloned().unwrap_or_default();
+    let env = authentik::hide_secrets(service.env.as_deref().map(String::as_str).unwrap_or_default());
     let links = databases::links(&service).await?;
     let adopted = Database::query()
         .filter(Database::service_id.eq(service.id))
@@ -329,19 +329,23 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
 }
 
 pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {
+    let env = form.env.as_deref().map(|env| {
+        let saved = service.env.as_deref().map(String::as_str).unwrap_or_default();
+        authentik::restore_secrets(env, saved)
+    });
     let compose = match (service.source(), form.compose) {
         (Some(_), _) => service.compose.clone(),
         (None, Some(compose)) => compose,
         (None, None) => invalid!(compose => "The Compose file can't be empty."),
     };
     match service.source() {
-        Some(_) => check_repository_compose(&compose, form.env.as_deref())?,
-        None => check_compose(&compose, form.env.as_deref())?,
+        Some(_) => check_repository_compose(&compose, env.as_deref())?,
+        None => check_compose(&compose, env.as_deref())?,
     }
 
     update!(service {
         compose: compose,
-        env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
+        env: env.as_deref().filter(|e| !e.trim().is_empty()),
     })
     .await?;
     let adopted = databases::adopt_detected(&service).await?;
@@ -353,6 +357,18 @@ pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) ->
 pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Removal>) -> laravel::Result<Redirect> {
     let project = Project::find_or_fail(service.project_id).await?;
 
+    let dependents = authentik::dependents(&service).await?;
+    if !dependents.is_empty() {
+        inertia::flash(
+            "error",
+            format!(
+                "{} is still the sign-in for {}. Disconnect them first: without it their sign-in stops working.",
+                service.name,
+                dependents.join(", ")
+            ),
+        )?;
+        return Ok(Redirect::back());
+    }
     if !form.forget && deploys::busy(&service).await? {
         inertia::flash("error", "Wait for the running operation to finish.")?;
         return Ok(Redirect::back());
