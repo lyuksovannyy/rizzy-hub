@@ -104,7 +104,7 @@ function NameLink<T>({ parts, row, stretch }: { parts: RowParts<T>; row: T; stre
 
     const link = cn(
         classes,
-        'decoration-fg-subtle underline-offset-4 hover:underline',
+        'decoration-fg-subtle underline-offset-4 hover:underline data-loading:underline',
         stretch && 'after:absolute after:inset-0',
     );
     return /^https?:/.test(href) ? (

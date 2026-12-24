@@ -117,7 +117,7 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 
 - **Moves:** menus and popovers scale from 95% out of their trigger (`--transform-origin`); dialogs scale from 95% at the centre; buttons press to 98% and small icon buttons (`.tap`) to 96%; chevrons turn; the sidebar slides out while the page widens.
 - **Fades only:** a tab panel after a switch (never the one the page opens with), rows of a group or detail the user just opened. No height animation.
-- **Pages:** a visit swaps the page with no transition. The sidebar must not rebuild, move or lose its scroll.
+- **Pages:** a visit swaps the page with no transition. The sidebar entry that was pressed looks chosen at once, while its page loads (`data-loading`, which Inertia sets on a link); there is no progress bar. The sidebar must not rebuild, move or lose its scroll.
 - **Never animates:** first paint, sorting, filtering, paging, polling updates, focus rings, theme changes, anything triggered by a keyboard shortcut. No stagger. Only a status that is happening now may pulse.
 - **Interruptible:** use transitions, not keyframes, for anything the user can reverse. Commit state on input, not when an animation ends.
 - **Reduced motion** keeps opacity and colour and drops every translate, scale, rotate and pulse. A new movement ships with its reduced path in the same commit.

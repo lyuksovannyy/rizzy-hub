@@ -14,7 +14,10 @@ export default function Flash() {
     if (!state.message) return null;
 
     return (
-        <div className="sticky top-16 z-5 flex items-start rounded-lg bg-panel shadow-overlay">
+        <div
+            key={state.message.toast ?? state.message.error}
+            className="sticky top-16 z-5 flex animate-fade items-start rounded-lg bg-panel shadow-overlay"
+        >
             <div className="min-w-0 flex-1 space-y-2">
                 <Message tone="success">{state.message.toast}</Message>
                 <Message tone="danger">{state.message.error}</Message>
