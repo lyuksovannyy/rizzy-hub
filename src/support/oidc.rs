@@ -1,0 +1,473 @@
+//! The hub as an OpenID Connect relying party: discovery, the authorization code flow with PKCE,
+//! and ID token checks. The framework's social login takes its clients from the environment at
+//! boot, sends no nonce and doesn't check signatures, so providers added at runtime use this.
+
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use laravel::db;
+use laravel::http::client::{self, PendingRequest, reqwest::redirect::Policy};
+use laravel::stream::TryStreamExt;
+use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use url::{Host, Url};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+const LARGEST: usize = 512 * 1024;
+/// How far the provider's clock may be off, in seconds.
+const LEEWAY: i64 = 60;
+const WELL_KNOWN: &str = "/.well-known/openid-configuration";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Use an https:// address without a query or a password in it. Plain http only works on this machine.")]
+    Address,
+    #[error("The provider's {0} isn't an https:// address.")]
+    Endpoint(&'static str),
+    #[error("Couldn't reach {url}: {source}")]
+    Unreachable { url: String, source: client::Error },
+    #[error("{url} answered {status}. The hub doesn't follow redirects here.")]
+    Status { url: String, status: u16 },
+    #[error("{0} didn't answer with the JSON an OpenID Connect provider sends.")]
+    Unreadable(String),
+    #[error("The provider calls itself {0}. Use that as the issuer.")]
+    IssuerChanged(String),
+    #[error("The provider refused the code: {0}.")]
+    Exchange(String),
+    #[error(
+        "The provider signs ID tokens with {0}, which the hub doesn't accept. Pick an RSA, EC or Ed25519 signing key there."
+    )]
+    Algorithm(String),
+    #[error("The ID token isn't valid: {0}.")]
+    Token(&'static str),
+}
+
+/// The parts of a provider's discovery document the hub uses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+pub struct Discovery {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub jwks_uri: String,
+    #[serde(default)]
+    pub token_endpoint_auth_methods_supported: Vec<String>,
+    /// The provider names itself in the callback (RFC 9207), so an answer without it is refused.
+    #[serde(default)]
+    pub authorization_response_iss_parameter_supported: bool,
+}
+
+/// The hub's registration at a provider.
+pub struct Registration<'a> {
+    pub client_id: &'a str,
+    pub client_secret: &'a str,
+}
+
+/// One trip to the provider and back. It waits in the session, never in the URL.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Flow {
+    pub state: String,
+    nonce: String,
+    verifier: String,
+    redirect_uri: String,
+}
+
+/// Who the provider says signed in, once its ID token passed every check.
+#[derive(Debug, PartialEq)]
+pub struct Person {
+    pub subject: String,
+    pub email: Option<String>,
+}
+
+/// The one address providers send people back to, built from APP_URL and not from the request.
+pub fn redirect_uri() -> String {
+    format!(
+        "{}/auth/sso/callback",
+        laravel::config().app.url.as_str().trim_end_matches('/')
+    )
+}
+
+/// Reads the provider's discovery document. `issuer` may miss or have a trailing slash too many;
+/// the answer holds the provider's own spelling.
+pub async fn discover(issuer: &str) -> Result<Discovery, Error> {
+    let issuer = issuer.trim();
+    let base = issuer.strip_suffix(WELL_KNOWN).unwrap_or(issuer).trim_end_matches('/');
+    let clean = Url::parse(base).is_ok_and(|url| {
+        is_safe(&url)
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    });
+    if !clean {
+        return Err(Error::Address);
+    }
+
+    let discovery: Discovery = fetch(&format!("{base}{WELL_KNOWN}")).await?;
+    if discovery.issuer.trim_end_matches('/') != base {
+        return Err(Error::IssuerChanged(discovery.issuer));
+    }
+    for (name, endpoint) in [
+        ("authorization endpoint", &discovery.authorization_endpoint),
+        ("token endpoint", &discovery.token_endpoint),
+        ("key set address", &discovery.jwks_uri),
+    ] {
+        if !Url::parse(endpoint).is_ok_and(|url| is_safe(&url)) {
+            return Err(Error::Endpoint(name));
+        }
+    }
+
+    Ok(discovery)
+}
+
+impl Flow {
+    pub fn start() -> Self {
+        Self {
+            state: laravel::str::random(40),
+            nonce: laravel::str::random(40),
+            verifier: laravel::str::random(64),
+            redirect_uri: redirect_uri(),
+        }
+    }
+
+    /// Where to send the browser.
+    pub fn authorize_url(&self, discovery: &Discovery, client_id: &str, scopes: &str) -> Result<String, Error> {
+        let mut url =
+            Url::parse(&discovery.authorization_endpoint).map_err(|_| Error::Endpoint("authorization endpoint"))?;
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", &self.redirect_uri)
+            .append_pair("scope", scopes)
+            .append_pair("state", &self.state)
+            .append_pair("nonce", &self.nonce)
+            .append_pair(
+                "code_challenge",
+                &URL_SAFE_NO_PAD.encode(Sha256::digest(&self.verifier)),
+            )
+            .append_pair("code_challenge_method", "S256");
+
+        Ok(url.into())
+    }
+
+    /// Trades the callback's code for an ID token and checks it.
+    pub async fn finish(
+        &self,
+        discovery: &Discovery,
+        registration: &Registration<'_>,
+        code: &str,
+    ) -> Result<Person, Error> {
+        let token = self.exchange(discovery, registration, code).await?;
+        let keys: KeySet = fetch(&discovery.jwks_uri).await?;
+
+        let claims = verified_claims(&token, &keys)?;
+        claims.check(
+            &discovery.issuer,
+            registration.client_id,
+            &self.nonce,
+            laravel::now().timestamp().as_second(),
+        )
+    }
+
+    async fn exchange(
+        &self,
+        discovery: &Discovery,
+        registration: &Registration<'_>,
+        code: &str,
+    ) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Tokens {
+            id_token: String,
+        }
+
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", self.redirect_uri.as_str()),
+            ("code_verifier", self.verifier.as_str()),
+        ];
+        let request = client::post(&discovery.token_endpoint);
+
+        // Basic is what a provider that lists nothing supports, and it takes form-encoded values
+        // (RFC 6749, 2.3.1).
+        let methods = &discovery.token_endpoint_auth_methods_supported;
+        let lists = |name: &str| methods.iter().any(|method| method == name);
+        let request = if lists("client_secret_post") && !lists("client_secret_basic") {
+            form.push(("client_id", registration.client_id));
+            form.push(("client_secret", registration.client_secret));
+            request
+        } else {
+            request.basic_auth(encoded(registration.client_id), encoded(registration.client_secret))
+        };
+
+        let (status, body) = send(request.form(form), &discovery.token_endpoint).await?;
+        if !(200..300).contains(&status) {
+            let reason = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|answer| answer.get("error")?.as_str().map(str::to_owned));
+            return Err(Error::Exchange(reason.unwrap_or_else(|| format!("HTTP {status}"))));
+        }
+        let tokens: Tokens =
+            serde_json::from_slice(&body).map_err(|_| Error::Exchange("the answer has no ID token".to_owned()))?;
+
+        Ok(tokens.id_token)
+    }
+}
+
+/// Https, or plain http that never leaves this machine.
+fn is_safe(url: &Url) -> bool {
+    let loopback = match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+
+    url.has_host() && (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+}
+
+fn encoded(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, Error> {
+    let (status, body) = send(client::get(url), url).await?;
+    if !(200..300).contains(&status) {
+        return Err(Error::Status {
+            url: url.to_owned(),
+            status,
+        });
+    }
+
+    serde_json::from_slice(&body).map_err(|_| Error::Unreadable(url.to_owned()))
+}
+
+/// Redirects aren't followed, so the client secret only ever goes to the listed address, and the
+/// answer is read only up to the size limit.
+async fn send(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), Error> {
+    let unreachable = |source| Error::Unreachable {
+        url: url.to_owned(),
+        source,
+    };
+
+    let response = request
+        .accept_json()
+        .timeout(TIMEOUT)
+        .configure_transport(|transport| transport.redirect(Policy::none()))
+        .stream()
+        .await
+        .map_err(unreachable)?;
+    let status = response.status().as_u16();
+
+    let mut body = Vec::new();
+    let mut chunks = response.chunks();
+    while let Some(chunk) = chunks.try_next().await.map_err(unreachable)? {
+        if body.len() + chunk.len() > LARGEST {
+            return Err(Error::Unreadable(url.to_owned()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    Ok((status, body))
+}
+
+/// Keys stay raw until one is needed: a provider may publish kinds the hub doesn't know.
+#[derive(Deserialize)]
+struct KeySet {
+    keys: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct Key {
+    kty: String,
+    kid: Option<String>,
+    #[serde(rename = "use")]
+    usage: Option<String>,
+    alg: Option<String>,
+    crv: Option<String>,
+    n: Option<String>,
+    e: Option<String>,
+    x: Option<String>,
+    y: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    alg: String,
+    kid: Option<String>,
+    crit: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Claims {
+    iss: String,
+    sub: String,
+    aud: Audience,
+    azp: Option<String>,
+    exp: f64,
+    iat: f64,
+    nbf: Option<f64>,
+    nonce: Option<String>,
+    email: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Audience {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// The token's claims, readable only once a key of the provider signed them.
+fn verified_claims(token: &str, keys: &KeySet) -> Result<Claims, Error> {
+    const MALFORMED: Error = Error::Token("it is malformed");
+
+    let (signed, signature) = token.rsplit_once('.').ok_or(MALFORMED)?;
+    let (header, payload) = signed.split_once('.').ok_or(MALFORMED)?;
+    let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| MALFORMED)?;
+    let header: Header = part(header).ok_or(MALFORMED)?;
+
+    let Some(algorithm) = Algorithm::named(&header.alg) else {
+        return Err(Error::Algorithm(header.alg));
+    };
+    if header.crit.is_some() {
+        return Err(Error::Token("it needs an extension the hub doesn't know"));
+    }
+
+    let signed_by_provider = keys
+        .keys
+        .iter()
+        .filter_map(|key| Key::deserialize(key).ok())
+        .filter(|key| header.kid.is_none() || key.kid == header.kid)
+        .filter(|key| key.usage.as_deref().is_none_or(|usage| usage == "sig"))
+        .filter(|key| key.alg.as_deref().is_none_or(|alg| alg == header.alg))
+        .any(|key| algorithm.verifies(&key, signed.as_bytes(), &signature));
+    if !signed_by_provider {
+        return Err(Error::Token("none of the provider's keys signed it"));
+    }
+
+    part(payload).ok_or(MALFORMED)
+}
+
+fn part<T: DeserializeOwned>(encoded: &str) -> Option<T> {
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()
+}
+
+impl Claims {
+    fn check(self, issuer: &str, client_id: &str, nonce: &str, now: i64) -> Result<Person, Error> {
+        if self.iss != issuer {
+            return Err(Error::Token("another issuer made it"));
+        }
+        let (for_the_hub, shared) = match &self.aud {
+            Audience::One(audience) => (audience == client_id, false),
+            Audience::Many(audiences) => (audiences.iter().any(|a| a == client_id), audiences.len() > 1),
+        };
+        let party_matches = match &self.azp {
+            Some(party) => party == client_id,
+            None => !shared,
+        };
+        if !for_the_hub || !party_matches {
+            return Err(Error::Token("it was made for another application"));
+        }
+        if self.exp as i64 + LEEWAY <= now {
+            return Err(Error::Token("it has expired"));
+        }
+        if self.iat.max(self.nbf.unwrap_or_default()) as i64 > now + LEEWAY {
+            return Err(Error::Token("it is from the future; check both machines' clocks"));
+        }
+        if self.nonce.as_deref() != Some(nonce) {
+            return Err(Error::Token("it belongs to another sign-in"));
+        }
+        if self.sub.is_empty() || self.sub.chars().count() > 255 {
+            return Err(Error::Token("it names nobody"));
+        }
+
+        let email = self.email.as_ref().and_then(Value::as_str);
+        Ok(Person {
+            subject: self.sub,
+            email: email.map(|email| email.chars().take(255).collect()),
+        })
+    }
+}
+
+/// Public-key signatures only. `none` and the HMAC family are left out: with those, anyone who
+/// holds a public key or the client secret could make a token.
+#[derive(Clone, Copy)]
+enum Algorithm {
+    Rsa(&'static signature::RsaParameters),
+    Ec {
+        curve: &'static str,
+        coordinate: usize,
+        algorithm: &'static signature::EcdsaVerificationAlgorithm,
+    },
+    Ed25519,
+}
+
+impl Algorithm {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "RS256" => Self::Rsa(&signature::RSA_PKCS1_2048_8192_SHA256),
+            "RS384" => Self::Rsa(&signature::RSA_PKCS1_2048_8192_SHA384),
+            "RS512" => Self::Rsa(&signature::RSA_PKCS1_2048_8192_SHA512),
+            "PS256" => Self::Rsa(&signature::RSA_PSS_2048_8192_SHA256),
+            "PS384" => Self::Rsa(&signature::RSA_PSS_2048_8192_SHA384),
+            "PS512" => Self::Rsa(&signature::RSA_PSS_2048_8192_SHA512),
+            "ES256" => Self::Ec {
+                curve: "P-256",
+                coordinate: 32,
+                algorithm: &signature::ECDSA_P256_SHA256_FIXED,
+            },
+            "ES384" => Self::Ec {
+                curve: "P-384",
+                coordinate: 48,
+                algorithm: &signature::ECDSA_P384_SHA384_FIXED,
+            },
+            "EdDSA" => Self::Ed25519,
+            _ => return None,
+        })
+    }
+
+    fn verifies(self, key: &Key, message: &[u8], signature: &[u8]) -> bool {
+        let bytes = |value: &Option<String>| {
+            value
+                .as_deref()
+                .and_then(|value| URL_SAFE_NO_PAD.decode(value).ok())
+                .unwrap_or_default()
+        };
+
+        match self {
+            Self::Rsa(parameters) if key.kty == "RSA" => {
+                let (n, e) = (bytes(&key.n), bytes(&key.e));
+                // Some providers pad the modulus with a zero byte, which ring refuses...
+                let n = &n[n.iter().take_while(|byte| **byte == 0).count()..];
+
+                RsaPublicKeyComponents { n, e: &e }
+                    .verify(parameters, message, signature)
+                    .is_ok()
+            }
+            Self::Ec {
+                curve,
+                coordinate,
+                algorithm,
+            } if key.kty == "EC" && key.crv.as_deref() == Some(curve) => {
+                let (x, y) = (bytes(&key.x), bytes(&key.y));
+                let point = [&[4], x.as_slice(), y.as_slice()].concat();
+
+                x.len() == coordinate
+                    && y.len() == coordinate
+                    && UnparsedPublicKey::new(algorithm, point)
+                        .verify(message, signature)
+                        .is_ok()
+            }
+            Self::Ed25519 if key.kty == "OKP" && key.crv.as_deref() == Some("Ed25519") => {
+                UnparsedPublicKey::new(&signature::ED25519, bytes(&key.x))
+                    .verify(message, signature)
+                    .is_ok()
+            }
+            _ => false,
+        }
+    }
+}

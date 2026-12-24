@@ -18,6 +18,8 @@ mod s3_destination;
 mod server;
 mod service;
 mod service_domain;
+mod sso_identity;
+mod sso_provider;
 mod user;
 
 pub use agent_instance::AgentInstance;
@@ -40,6 +42,8 @@ pub use s3_destination::{S3Destination, endpoint_host};
 pub use server::Server;
 pub use service::{Service, parse_env};
 pub use service_domain::ServiceDomain;
+pub use sso_identity::SsoIdentity;
+pub use sso_provider::SsoProvider;
 pub use user::{User, UserFactory};
 
 /// Gives a model routed by `uuid` a fresh one on create. Pages and URLs only ever see the
