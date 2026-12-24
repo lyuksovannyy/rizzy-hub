@@ -10,6 +10,7 @@ use laravel::model::update;
 use laravel::task;
 
 use crate::config::hub::Hub;
+use crate::events::OperationKind;
 use crate::models::{Database, DatabaseBackup, Server, Service};
 use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::{backups, deploys};
@@ -141,7 +142,18 @@ async fn finish(database: &Database, outcome: Result<(), String>, mut log: Strin
         .await?
     };
 
-    Ok(ended > 0)
+    if ended == 0 {
+        return Ok(false);
+    }
+
+    let kind = match database.status.as_str() {
+        "removing" => OperationKind::DatabaseRemove,
+        "restoring" => OperationKind::DatabaseRestore,
+        _ => OperationKind::DatabaseDeploy,
+    };
+    operations::announce(kind, Some(database.uuid), &database.name, &outcome.map(|()| Vec::new())).await;
+
+    Ok(true)
 }
 
 /// Marks the database busy and starts the work without waiting for it.

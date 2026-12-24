@@ -8,6 +8,7 @@ use laravel::task;
 use laravel::time::tz::TimeZone;
 
 use crate::config::hub::Hub;
+use crate::events::OperationKind;
 use crate::models::{Database, DatabaseBackup};
 use crate::support::backups::{self, human_size};
 use crate::support::databases::{self, Action};
@@ -132,10 +133,11 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
         let stored = backups::store(&[(backup.key.clone(), dump.clone())], &mut log).await?;
         update!(backup {
             size_bytes: size as i64,
-            stored_on: Some(stored.join("\n")),
+            stored_on: Some(stored.on.join("\n")),
         })
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        Ok(stored.refused)
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
@@ -152,7 +154,11 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
 
 /// The one way a backup ends. Answers false when it had already ended, because `recover` gave
 /// it up; nothing changes then.
-async fn finish(backup: &mut DatabaseBackup, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
+async fn finish(
+    backup: &mut DatabaseBackup,
+    outcome: Result<Vec<String>, String>,
+    mut log: String,
+) -> laravel::Result<bool> {
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
@@ -169,6 +175,15 @@ async fn finish(backup: &mut DatabaseBackup, outcome: Result<(), String>, mut lo
         return Ok(false);
     }
     backup.refresh().await?;
+    if let Some(database) = Database::find(backup.database_id).await? {
+        operations::announce(
+            OperationKind::DatabaseBackup,
+            Some(database.uuid),
+            &database.name,
+            &outcome,
+        )
+        .await;
+    }
 
     Ok(true)
 }

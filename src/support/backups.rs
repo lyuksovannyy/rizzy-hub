@@ -17,6 +17,7 @@ use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::config::hub::Hub;
+use crate::events::OperationKind;
 use crate::models::{Backup, BackupCopy, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
 use crate::support::database_backups;
 use crate::support::deploys::{self, tail};
@@ -132,15 +133,25 @@ pub fn interval_hours(schedule: &str) -> Option<i64> {
     }
 }
 
-/// Uploads every file to every destination in priority order and returns the names of the
-/// destinations that took all of them. None taking them is an error.
-pub async fn store(files: &[(String, PathBuf)], log: &mut String) -> Result<Vec<String>, String> {
+/// Where `store` put its files, by destination name.
+pub struct Stored {
+    pub on: Vec<String>,
+    /// One phrase for each destination that did not take them all.
+    pub refused: Vec<String>,
+}
+
+/// Uploads every file to every destination in priority order. No destination taking all of them
+/// is an error.
+pub async fn store(files: &[(String, PathBuf)], log: &mut String) -> Result<Stored, String> {
     let destinations = S3Destination::by_priority().await.map_err(|e| e.to_string())?;
     if destinations.is_empty() {
         return Err("No S3 destination is configured.".into());
     }
 
-    let mut stored = Vec::new();
+    let mut stored = Stored {
+        on: Vec::new(),
+        refused: Vec::new(),
+    };
     for destination in destinations {
         log.push_str(&format!("▸ Upload to {}\n", destination.name));
         let result = async {
@@ -152,15 +163,22 @@ pub async fn store(files: &[(String, PathBuf)], log: &mut String) -> Result<Vec<
         }
         .await;
         match result {
-            Ok(()) => stored.push(destination.name),
-            Err(error) => log.push_str(&format!("  ! {error}\n")),
+            Ok(()) => stored.on.push(destination.name),
+            Err(error) => {
+                log.push_str(&format!("  ! {error}\n"));
+                stored.refused.push(no_copy_on(&destination.name, &error));
+            }
         }
     }
 
-    if stored.is_empty() {
+    if stored.on.is_empty() {
         return Err("No destination accepted the backup.".into());
     }
     Ok(stored)
+}
+
+fn no_copy_on(destination: &str, error: &str) -> String {
+    format!("{destination} has no copy ({error})")
 }
 
 /// Downloads every key into its file from the first destination, by priority, that has them all.
@@ -285,7 +303,7 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
 
 /// The one way a backup ends. Answers false when it had already ended, because `recover` gave
 /// it up; nothing changes then.
-async fn finish(backup: &mut Backup, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
+async fn finish(backup: &mut Backup, outcome: Result<Vec<String>, String>, mut log: String) -> laravel::Result<bool> {
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
@@ -309,6 +327,9 @@ async fn finish(backup: &mut Backup, outcome: Result<(), String>, mut log: Strin
             .filter(BackupCopy::status.is_in(ACTIVE));
         update!(unfinished { status: "failed" }).await?;
     }
+    if let Some(service) = Service::find(backup.service_id).await? {
+        operations::announce(OperationKind::Backup, Some(service.uuid), &service.name, &outcome).await;
+    }
 
     Ok(true)
 }
@@ -319,7 +340,7 @@ async fn archive_and_upload(
     backup: &mut Backup,
     workdir: &Path,
     log: &mut String,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let volumes = service.stack().map_err(|e| e.to_string())?.backed_up_volumes();
     if volumes.is_empty() {
         return Err("The Compose file declares no named volumes, so there is nothing to back up.".into());
@@ -330,7 +351,7 @@ async fn archive_and_upload(
         .map_err(|e| e.to_string())?;
     let (dumps, dumped) = dump_databases(service, hub, workdir, log).await?;
     let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
-    let size = archive(&containers, service, &volumes, workdir, log).await?;
+    let (size, mut left) = archive(&containers, service, &volumes, workdir, log).await?;
 
     update!(backup {
         volumes: Some(volumes.join("\n")),
@@ -341,7 +362,9 @@ async fn archive_and_upload(
     .await
     .map_err(|e| e.to_string())?;
 
-    upload(backup, workdir, log).await
+    left.extend(upload(backup, workdir, log).await?);
+
+    Ok(left)
 }
 
 /// Dumps every database the hub adopted from this service's Compose file, while it still runs.
@@ -375,13 +398,14 @@ async fn dump_databases(
 }
 
 /// Stops what runs, exports every volume, and starts the same containers again whatever happened.
+/// Returns the archives' size and a phrase for each container that did not start.
 async fn archive(
     containers: &Containers,
     service: &Service,
     volumes: &[String],
     workdir: &Path,
     log: &mut String,
-) -> Result<u64, String> {
+) -> Result<(u64, Vec<String>), String> {
     let running: Vec<String> = containers
         .stack_containers(&service.app_name)
         .await
@@ -395,14 +419,20 @@ async fn archive(
 
     // All of them, also one whose stop failed: it may still go down later, and starting a
     // container that runs changes nothing...
+    let mut down = Vec::new();
     for name in running.iter().rev() {
         log.push_str(&format!("▸ Start {name}\n"));
         if let Err(error) = containers.act(name, ContainerAction::Start).await {
             log.push_str(&format!("  ! {error}\n"));
+            down.push(format!("{name} did not start again ({error})"));
         }
     }
 
-    exported
+    match exported {
+        Ok(size) => Ok((size, down)),
+        Err(error) if down.is_empty() => Err(error),
+        Err(error) => Err(format!("{error}; {}", down.join("; "))),
+    }
 }
 
 async fn stop_and_export(
@@ -435,26 +465,26 @@ async fn stop_and_export(
 }
 
 /// Every destination gets its copy, one after the other, fastest-priority first. The backup
-/// stands when at least one destination holds every archive.
-async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<(), String> {
+/// stands when at least one destination holds every archive. Returns a phrase for each one that
+/// doesn't.
+async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<Vec<String>, String> {
     let copies = copies_in_order(backup.id).await.map_err(|e| e.to_string())?;
     if copies.is_empty() {
         return Err("No S3 destination is configured.".into());
     }
 
-    let mut stored = 0;
+    let total = copies.len();
+    let mut refused = Vec::new();
     for (mut copy, destination) in copies {
         log.push_str(&format!("▸ Upload to {}\n", destination.name));
         update!(copy { status: "running" }).await.map_err(|e| e.to_string())?;
 
         let result = upload_to(&destination, backup, workdir).await;
         let (status, detail) = match &result {
-            Ok(()) => {
-                stored += 1;
-                ("succeeded", None)
-            }
+            Ok(()) => ("succeeded", None),
             Err(error) => {
                 log.push_str(&format!("  ! {error}\n"));
+                refused.push(no_copy_on(&destination.name, error));
                 ("failed", Some(error.clone()))
             }
         };
@@ -467,11 +497,11 @@ async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<(),
         .map_err(|e| e.to_string())?;
     }
 
-    if stored == 0 {
+    if refused.len() == total {
         return Err("No destination accepted the backup.".into());
     }
 
-    Ok(())
+    Ok(refused)
 }
 
 async fn upload_to(destination: &S3Destination, backup: &Backup, workdir: &Path) -> Result<(), String> {

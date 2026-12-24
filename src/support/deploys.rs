@@ -11,6 +11,7 @@ use laravel::model::{create, update};
 use laravel::task;
 
 use crate::config::hub::Hub;
+use crate::events::OperationKind;
 use crate::models::{Deployment, GitProvider, Server, Service};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
@@ -230,10 +231,17 @@ pub(crate) async fn finish(
     }
     deployment.refresh().await?;
 
-    if let Some(status) = service_status
-        && let Some(mut service) = Service::find(deployment.service_id).await?
-    {
-        update!(service { status }).await?;
+    if let Some(mut service) = Service::find(deployment.service_id).await? {
+        if let Some(status) = service_status {
+            update!(service { status }).await?;
+        }
+        let kind = match deployment.action.as_str() {
+            "stop" => OperationKind::Stop,
+            "remove" => OperationKind::Remove,
+            "restore" => OperationKind::Restore,
+            _ => OperationKind::Deploy,
+        };
+        operations::announce(kind, Some(service.uuid), &service.name, &outcome.map(|()| Vec::new())).await;
     }
 
     Ok(true)

@@ -18,6 +18,7 @@ use laravel::task;
 use serde::{Deserialize, Serialize};
 
 use crate::config::hub::Hub;
+use crate::events::OperationKind;
 use crate::models::{Backup, DatabaseBackup, HubBackup, RecoveryKey, S3Destination};
 use crate::support::backups::{self, human_size};
 use crate::support::deploys::tail;
@@ -163,14 +164,15 @@ async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
 }
 
 /// Seals what `stage` holds (the database dump named `database_file`) together with the APP_KEY
-/// and the data directory, then uploads it and points `latest` at it.
+/// and the data directory, then uploads it and points `latest` at it. Returns a phrase for each
+/// destination that did not take it.
 pub async fn seal_and_store(
     backup: &mut HubBackup,
     hub: &Hub,
     workdir: &Path,
     database_file: &str,
     log: &mut String,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let stage = workdir.join("stage");
     let recipient = RecoveryKey::find_or_fail(backup.recovery_key_id)
         .await
@@ -237,10 +239,12 @@ pub async fn seal_and_store(
 
     update!(backup {
         size_bytes: size as i64,
-        stored_on: Some(stored.join("\n")),
+        stored_on: Some(stored.on.join("\n")),
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+
+    Ok(stored.refused)
 }
 
 /// Writes a consistent copy of the hub's own database into `stage` and returns its file name.
@@ -277,7 +281,11 @@ async fn dump_database(hub: &Hub, stage: &Path, log: &mut String) -> Result<Stri
 
 /// The one way a backup ends. Answers false when it had already ended, because `recover` gave
 /// it up; nothing changes then.
-async fn finish(backup: &mut HubBackup, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
+async fn finish(
+    backup: &mut HubBackup,
+    outcome: Result<Vec<String>, String>,
+    mut log: String,
+) -> laravel::Result<bool> {
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
@@ -294,6 +302,7 @@ async fn finish(backup: &mut HubBackup, outcome: Result<(), String>, mut log: St
         return Ok(false);
     }
     backup.refresh().await?;
+    operations::announce(OperationKind::HubBackup, None, "The hub", &outcome).await;
 
     Ok(true)
 }

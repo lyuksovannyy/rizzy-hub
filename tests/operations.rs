@@ -7,8 +7,10 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use app::config::hub::Hub;
+use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{Backup, BackupCopy, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service, User};
 use app::support::{backups, deploys, hub_backups, operations};
+use laravel::event::{self, Event};
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -126,9 +128,13 @@ async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
 }
 
 async fn destination() -> laravel::Result<S3Destination> {
+    destination_at("garage", "http://10.213.7.2:3900").await
+}
+
+async fn destination_at(name: &str, endpoint: &str) -> laravel::Result<S3Destination> {
     create!(S3Destination {
-        name: "garage",
-        endpoint: "http://10.213.7.2:3900",
+        name,
+        endpoint,
         region: "garage",
         bucket: "backups",
         access_key: "GK123",
@@ -345,6 +351,82 @@ async fn a_backup_cut_off_by_a_restart_stops_blocking_and_says_what_may_be_down(
     assert!(!backups::busy(&machine.service).await?);
     assert!(!hub_backups::busy().await?);
     assert_eq!(HubBackup::find_or_fail(hub_backup.id).await?.status, "failed");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_operation_announces_its_end_once(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("s3.example.com/*", client::failed_connection());
+    let events = event::fake().only::<OperationFinished>();
+    let machine = Machine::new().await?;
+    let service = &machine.service;
+    destination().await?;
+    destination_at("remote", "https://s3.example.com").await?;
+
+    let backup = backups::create(service, "manual").await?;
+    std::fs::write(
+        machine.dir.join("fail"),
+        format!("start {}\n", machine.container("web")),
+    )?;
+    backups::run(backup.id, machine.hub(&app)).await?;
+    let deployment = create!(Deployment {
+        service: service,
+        action: "stop",
+        status: "queued",
+        runner: deploys::runner(),
+    })
+    .await?;
+    std::fs::write(machine.dir.join("fail"), format!("stop {}\n", machine.container("web")))?;
+    deploys::running(deployment.id, deploys::Action::Stop, machine.hub(&app)).await?;
+    deploys::recover().await?;
+
+    let heard = events.dispatched::<OperationFinished>();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!(heard.iter().all(|event| event.subject == Some(service.uuid)));
+    assert_eq!(
+        (heard[0].kind, heard[0].outcome),
+        (OperationKind::Backup, Outcome::Partial)
+    );
+    assert!(heard[0].summary.starts_with("Wiki: backup finished, but "));
+    assert!(heard[0].summary.contains("did not start again"), "{}", heard[0].summary);
+    assert!(heard[0].summary.contains("remote has no copy"), "{}", heard[0].summary);
+    assert_eq!(
+        (heard[1].kind, heard[1].outcome),
+        (OperationKind::Stop, Outcome::Failed)
+    );
+    assert!(
+        heard[1].summary.starts_with("Wiki: stop failed: "),
+        "{}",
+        heard[1].summary
+    );
+
+    Ok(())
+}
+
+fn app_with_a_broken_listener() -> Application {
+    app::testing::configure()
+        .with_events(|events, _| {
+            events.listen(async |event: Event<OperationFinished>| -> laravel::Result<()> {
+                panic!("a listener broke on {}", event.summary);
+            });
+        })
+        .create()
+}
+
+#[laravel::test(app = app_with_a_broken_listener)]
+async fn a_broken_listener_does_not_fail_the_operation(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+
+    let removal = deploys::start(
+        &machine.service,
+        deploys::Action::Remove { volumes: false },
+        machine.hub(&app),
+    )
+    .await?;
+    until(async || Ok(Deployment::find(removal.id).await?.is_none())).await?;
+
+    app.assert_model_missing(&machine.service).await;
 
     Ok(())
 }

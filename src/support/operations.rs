@@ -9,8 +9,11 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use laravel::foundation;
+use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
+
+use crate::events::{OperationFinished, OperationKind, Outcome};
 
 /// How often a running operation refreshes its row's `heartbeat_at`.
 pub const BEAT: Duration = Duration::from_secs(15);
@@ -18,6 +21,11 @@ pub const BEAT: Duration = Duration::from_secs(15);
 /// Silent for this long, an operation was cut off. Several missed beats, so a slow database
 /// or a paused machine doesn't fail work that is still going.
 const SILENT_MINUTES: i64 = 2;
+
+/// How long whoever hears about a finished operation may hold up what comes after it.
+const LISTENERS_LIMIT: Duration = Duration::from_secs(30);
+
+const MAX_SUMMARY: usize = 300;
 
 /// Logged on an operation nobody is running any more.
 pub const CUT_OFF: &str = "The hub restarted before this finished. Run it again.";
@@ -74,9 +82,70 @@ where
     }
 }
 
+/// Tells the rest of the hub that an operation ended: with an error, or with whatever it left to
+/// look at. For the `finish` functions, once the row is final. Nothing a listener does can fail
+/// the operation: errors and panics are reported, and a slow one is cut short.
+pub(crate) async fn announce(
+    kind: OperationKind,
+    subject: Option<Uuid>,
+    name: &str,
+    result: &Result<Vec<String>, String>,
+) {
+    let (outcome, summary) = match result {
+        Ok(left) if left.is_empty() => (Outcome::Succeeded, format!("{name}: {} finished", kind.label())),
+        Ok(left) => (
+            Outcome::Partial,
+            format!("{name}: {} finished, but {}", kind.label(), left.join("; ")),
+        ),
+        Err(error) => (Outcome::Failed, format!("{name}: {} failed: {error}", kind.label())),
+    };
+    let event = OperationFinished {
+        kind,
+        subject,
+        outcome,
+        summary: one_line(&summary),
+    };
+
+    let heard = task::spawn(async move { task::timeout(LISTENERS_LIMIT, event.dispatch()).await });
+    match heard.await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error)) | Err(error)) => laravel::report(error),
+        Err(error) => laravel::report(error),
+    }
+}
+
+/// A program's error can run over many lines; the operation's log has all of it. The query of a
+/// URL is left out, because an S3 address carries its signature there and a summary may be sent
+/// to other services.
+fn one_line(text: &str) -> String {
+    let words = text.split_whitespace().map(|word| match word.split_once('?') {
+        Some((address, _)) if address.contains("://") => address,
+        _ => word,
+    });
+    let line = words.collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MAX_SUMMARY {
+        return line;
+    }
+
+    line.chars().take(MAX_SUMMARY - 1).chain(['…']).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_is_one_short_line() {
+        assert_eq!(
+            one_line("Wiki: deploy failed:\n  no such image\n"),
+            "Wiki: deploy failed: no such image"
+        );
+        assert_eq!(
+            one_line("could not reach http://s3.lan/a/b?X-Amz-Signature=1f: timed out"),
+            "could not reach http://s3.lan/a/b timed out"
+        );
+        assert_eq!(one_line(&"ж".repeat(1000)).chars().count(), MAX_SUMMARY);
+    }
 
     #[test]
     fn only_the_web_server_knows_its_predecessor_is_gone() {
