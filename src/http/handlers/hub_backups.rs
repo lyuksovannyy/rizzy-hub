@@ -4,17 +4,14 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::config::hub::Hub;
+use crate::http::handlers::dump_backups;
 use crate::models::{HubBackup, RecoveryKey, S3Destination};
 use crate::support::hub_backups;
+use crate::support::lists::ListQuery;
 
 /// The hub's own backups, its recovery key and what the owner must keep elsewhere.
-pub async fn index(hub: Section<Hub>) -> laravel::Result<Page> {
-    hub_backups::recover().await?;
-    let backups = HubBackup::query()
-        .order_by(HubBackup::id.desc())
-        .limit(100)
-        .get()
-        .await?;
+pub async fn index(hub: Section<Hub>, asked: ListQuery) -> laravel::Result<Page> {
+    let running = hub_backups::busy().await?;
     let key = RecoveryKey::current().await?;
     let destinations = S3Destination::by_priority().await?;
     let sheet_outdated = match &key {
@@ -28,11 +25,21 @@ pub async fn index(hub: Section<Hub>) -> laravel::Result<Page> {
         "keep": hub.backup_keep,
         "timezone": hub.timezone().iana_name().unwrap_or("UTC"),
     });
-    let destinations = destinations.len();
+    let destinations: Vec<String> = destinations.into_iter().map(|d| d.name).collect();
+    let tz = hub.timezone();
 
     Ok(inertia::render(
         "Backups/Index",
-        props! { backups, recovery_key, schedule, destinations, sheet_outdated },
+        props! {
+            running,
+            recovery_key,
+            schedule,
+            destinations,
+            sheet_outdated,
+            backups => inertia::lazy(async move || {
+                dump_backups::page(&asked, "hub-backups", "hub_backups", HubBackup::query(), &tz).await
+            }),
+        },
     ))
 }
 

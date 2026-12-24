@@ -1,0 +1,129 @@
+import Status, { statusLabel } from '@/components/ui/Status';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
+import { dayLabel, duration, humanSize, optionsOf, secondsBetween, triggerLabels } from '@/lib/history';
+
+/** What every history row has. */
+interface Operation {
+    status: string;
+    reason: string | null;
+    created_at: string;
+    finished_at: string | null;
+    day: string;
+}
+
+/** A job's status, with why it failed on a quieter line that the expanded row has in full. */
+export function JobStatus({ status, detail, reason }: { status: string; detail?: string; reason: string | null }) {
+    return (
+        <span className="block min-w-0">
+            <Status value={status} kind="job" detail={detail} />
+            {reason && (
+                <span className="block max-w-64 truncate text-xs text-fg-muted" title={reason}>
+                    {reason}
+                </span>
+            )}
+        </span>
+    );
+}
+
+export const statusOptions = (values: string[]) =>
+    optionsOf(Object.fromEntries(values.map((value) => [value, statusLabel(value, 'job')])));
+
+/** When it started and how long it took. */
+export function timing<T extends Operation>(label: string): Column<T>[] {
+    return [
+        {
+            id: 'created',
+            label,
+            value: (row) => row.created_at,
+            filter: { kind: 'date' },
+            sortable: true,
+            mobile: 'secondary',
+            nowrap: true,
+        },
+        {
+            id: 'duration',
+            label: 'Duration',
+            value: (row) => secondsBetween(row.created_at, row.finished_at),
+            cell: (row) => {
+                const seconds = secondsBetween(row.created_at, row.finished_at);
+                return seconds === null ? (
+                    <span className="text-fg-subtle">–</span>
+                ) : (
+                    <span className="tabular-nums">{duration(seconds)}</span>
+                );
+            },
+            align: 'end',
+            nowrap: true,
+        },
+    ];
+}
+
+/**
+ * The columns every backup list has. `copies` says which destinations hold the backup and how many
+ * were meant to.
+ */
+export function backupColumns<T extends Operation & { trigger: string; size_bytes: number }>(
+    destinations: string[],
+    copies: (row: T) => { held: string[]; of: number },
+): Column<T>[] {
+    const [created, took] = timing<T>('Made');
+
+    return [
+        { ...created, visibility: 'required', mobile: 'primary' },
+        {
+            id: 'status',
+            label: 'Result',
+            value: (row) => row.status,
+            cell: (row) => {
+                const { held, of } = copies(row);
+                const detail = row.status === 'partial' ? `${held.length} of ${of} copies` : undefined;
+                return <JobStatus status={row.status} detail={detail} reason={row.reason} />;
+            },
+            filter: { kind: 'multi', options: statusOptions(['running', 'queued', 'failed', 'partial', 'succeeded']) },
+            mobile: 'secondary',
+        },
+        {
+            id: 'destinations',
+            label: 'Stored on',
+            value: (row) => copies(row).held,
+            cell: (row) => {
+                const { held } = copies(row);
+                return held.length === 0 ? <span className="text-fg-subtle">–</span> : held.join(', ');
+            },
+            filter: { kind: 'multi', options: destinations.map((name) => ({ value: name, label: name })) },
+        },
+        {
+            id: 'size',
+            label: 'Size',
+            value: (row) => row.size_bytes,
+            cell: (row) =>
+                row.size_bytes > 0 ? (
+                    <span className="tabular-nums">{humanSize(row.size_bytes)}</span>
+                ) : (
+                    <span className="text-fg-subtle">–</span>
+                ),
+            sortable: true,
+            align: 'end',
+            nowrap: true,
+            mobile: 'secondary',
+        },
+        {
+            id: 'trigger',
+            label: 'Started by',
+            value: (row) => row.trigger,
+            filter: { kind: 'multi', options: optionsOf(triggerLabels, ['schedule', 'manual']) },
+            nowrap: true,
+        },
+        { ...took, visibility: 'optIn' },
+    ];
+}
+
+/** Whether there is anything in the backup to restore. */
+export const isRestorable = (status: string) => status === 'succeeded' || status === 'partial';
+
+export const byDay = <T extends Operation>(): ListGrouping<T> => ({
+    id: 'day',
+    label: 'Day',
+    key: (row) => row.day,
+    format: dayLabel,
+});

@@ -1,19 +1,22 @@
-import { Link, router, usePoll } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { Form, Link, router } from '@inertiajs/react';
+import { useState } from 'react';
 
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
-import StatusDot, { statusLabel } from '@/components/StatusDot';
+import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
+import Dialog from '@/components/ui/Dialog';
+import EmptyState from '@/components/ui/EmptyState';
+import LogView from '@/components/ui/LogView';
+import Menu, { MenuItem } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
+import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import type { Database, DumpBackup, Project, ProjectService, Server } from '@/types';
-import { confirm } from '@/lib/confirm';
-import ConfirmForm from '@/components/ConfirmForm';
-import { Checkbox } from '@/components/ui/base/checkbox';
+import type { Database, Project, ProjectService, Server } from '@/types';
 import { formatTime } from '@/lib/time';
-import { reloadUnattended } from '@/lib/unlock';
+import { useFollow } from '@/lib/useFollow';
+import type { DumpBackupRow, Paged } from '@/types/history';
 
 const dumpTool: Record<string, string> = {
     postgres: 'pg_dumpall',
@@ -36,6 +39,7 @@ export default function DatabaseShow({
     engine,
     connections,
     backups,
+    backing_up,
     destinations,
     timezone,
 }: {
@@ -45,35 +49,29 @@ export default function DatabaseShow({
     service: ProjectService | null;
     engine: { key: string; label: string; image: string };
     connections: Connection[];
-    backups: DumpBackup[];
-    destinations: number;
+    backups: Paged<DumpBackupRow>;
+    backing_up: boolean;
+    /** The names of the S3 destinations. */
+    destinations: string[];
     timezone: string;
 }) {
     const busy = ['deploying', 'removing', 'restoring'].includes(database.status);
-    const backingUp = backups.some((b) => b.status === 'queued' || b.status === 'running');
-    const active = busy || backingUp;
     const busyReason = busy
         ? `${statusLabel(database.status)}: the other actions return when it finishes.`
-        : backingUp
+        : backing_up
           ? 'A backup is running: the other actions return when it finishes.'
           : null;
     const backupBlocked =
         busyReason ??
-        (destinations === 0
+        (destinations.length === 0
             ? 'Add an S3 destination first.'
             : database.status !== 'running'
               ? 'Backups need the database running. Deploy it first.'
               : null);
-    const { start, stop } = usePoll(1500, { only: ['database', 'backups'] }, { autoStart: false });
-    const wasBusy = useRef(active);
     const [reveal, setReveal] = useState(false);
+    const [removing, setRemoving] = useState(false);
 
-    useEffect(() => {
-        if (active) start();
-        else stop();
-        if (wasBusy.current && !active) reloadUnattended();
-        wasBusy.current = active;
-    }, [active, start, stop]);
+    useFollow(busyReason !== null, ['database', 'backups', 'backing_up']);
 
     const shown = (key: string, value: string) => (reveal || !/(PASSWORD|URL)$/.test(key) ? value : '••••••••');
 
@@ -87,11 +85,11 @@ export default function DatabaseShow({
             ]}
         >
             <PageHeader
-                status={<StatusDot status={database.status} />}
+                icon="databases"
                 title={database.name}
                 description={
                     <>
-                        {engine.label} {database.version} ·{' '}
+                        <Status value={database.status} /> · {engine.label} {database.version} ·{' '}
                         {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
                     </>
                 }
@@ -110,6 +108,20 @@ export default function DatabaseShow({
                         <a className="btn-ghost" href={`/databases/${database.uuid}/dump`}>
                             Download dump
                         </a>
+                        <Menu label={`Actions for ${database.name}`}>
+                            {(close) => (
+                                <MenuItem
+                                    icon="delete"
+                                    danger
+                                    onSelect={() => {
+                                        close();
+                                        setRemoving(true);
+                                    }}
+                                >
+                                    {service ? 'Stop managing…' : 'Remove database…'}
+                                </MenuItem>
+                            )}
+                        </Menu>
                     </>
                 }
             />
@@ -129,7 +141,7 @@ export default function DatabaseShow({
             {connections.length > 0 && (
                 <section className="card space-y-4">
                     <div className="flex items-center">
-                        <h2 className="font-medium">Connecting</h2>
+                        <h2 className="text-base font-medium">Connecting</h2>
                         <button className="btn-ghost ml-auto text-xs" onClick={() => setReveal(!reveal)}>
                             {reveal ? 'Hide secrets' : 'Show secrets'}
                         </button>
@@ -171,30 +183,19 @@ export default function DatabaseShow({
             )}
 
             {database.log !== null && !service && (
-                <section className="card space-y-2">
-                    <h2 className="font-medium">Last operation</h2>
-                    <pre className="max-h-96 overflow-auto rounded-lg border border-line bg-code p-3 font-mono text-xs whitespace-pre-wrap text-fg">
-                        {database.log || 'Waiting…'}
-                    </pre>
+                <section>
+                    <LogView
+                        label="Last operation"
+                        text={database.log}
+                        follow
+                        empty={busy ? 'Waiting for the first line' : 'It left no log'}
+                        className="max-h-96"
+                    />
                 </section>
             )}
 
             <section className="card space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-medium">Backups</h2>
-                    {!service && (
-                        <Button
-                            className="ml-auto"
-                            reason={backupBlocked}
-                            onClick={() =>
-                                router.post(`/databases/${database.uuid}/backups`, {}, { preserveScroll: true })
-                            }
-                        >
-                            Back up now
-                        </Button>
-                    )}
-                </div>
-                {!service && destinations > 0 && !busyReason && <Reason>{backupBlocked}</Reason>}
+                <h2 className="text-base font-medium">{service ? 'Backups' : 'Backup schedule'}</h2>
                 <p className="text-sm text-fg-muted">
                     Backups take a dump with the engine&apos;s own tool ({dumpTool[engine.key] ?? 'mariadb-dump'}),
                     which is consistent while the database runs, so nothing stops.
@@ -202,14 +203,17 @@ export default function DatabaseShow({
                 {service ? (
                     <p className="text-sm text-fg-muted">
                         This one is dumped with every backup of{' '}
-                        <Link href={`/services/${service.uuid}`} className="text-accent-ink hover:underline">
+                        <Link
+                            href={`/services/${service.uuid}?tab=backups`}
+                            className="text-accent-ink hover:underline"
+                        >
                             {service.name}
                         </Link>
                         , next to its volume, and restored with that service.
                     </p>
                 ) : (
                     <>
-                        {destinations === 0 && (
+                        {destinations.length === 0 && (
                             <p className="text-sm text-warning">
                                 Backups need an S3 destination.{' '}
                                 <Link href="/s3" className="underline">
@@ -225,74 +229,91 @@ export default function DatabaseShow({
                             hour={database.backup_hour}
                             timezone={timezone}
                         />
-                        <p className="text-xs text-fg-subtle">
+                        <p className="text-xs text-fg-muted">
                             Data volume: <span className="font-mono">{database.container}-data</span>. Restoring empties
                             it, lets the engine set it up again with the same credentials, then loads the dump.
                         </p>
-                        <DumpBackupList
-                            backups={backups}
-                            action={(backup) => (
-                                <Button
-                                    variant="danger"
-                                    reason={busyReason}
-                                    onClick={() =>
-                                        void confirm(
-                                            `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`,
-                                            { action: 'Restore' },
-                                        ).then(
-                                            (yes) =>
-                                                yes &&
-                                                router.post(
-                                                    `/database-backups/${backup.uuid}/restores`,
-                                                    {},
-                                                    { preserveScroll: true },
-                                                ),
-                                        )
-                                    }
-                                >
-                                    Restore this backup
-                                </Button>
-                            )}
-                        />
                     </>
                 )}
             </section>
 
-            <ConfirmForm
-                action={`/databases/${database.uuid}`}
-                method="delete"
-                className="card space-y-3 border-danger/40"
-                question={`Remove ${database.name}?`}
-                confirmLabel="Remove"
+            {!service && (
+                <section className="space-y-3">
+                    <h2 className="text-base font-medium">Backups</h2>
+                    {destinations.length > 0 && !busyReason && <Reason>{backupBlocked}</Reason>}
+                    <DumpBackupList
+                        id="database-backups"
+                        logs="/database-backups"
+                        backups={backups}
+                        destinations={destinations}
+                        restore={(backup) => ({
+                            label: 'Restore',
+                            danger: true,
+                            reason: busyReason,
+                            confirm: `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`,
+                            onSelect: () =>
+                                router.post(`/database-backups/${backup.uuid}/restores`, {}, { preserveScroll: true }),
+                        })}
+                        toolbar={
+                            <Button
+                                variant="ghost"
+                                icon="backups"
+                                reason={backupBlocked}
+                                onClick={() =>
+                                    router.post(`/databases/${database.uuid}/backups`, {}, { preserveScroll: true })
+                                }
+                            >
+                                Back up now
+                            </Button>
+                        }
+                        empty={
+                            <EmptyState icon="backups" title="No backups yet">
+                                The first one is made on the schedule above, or now.
+                            </EmptyState>
+                        }
+                    />
+                </section>
+            )}
+
+            <Dialog
+                open={removing}
+                onClose={() => setRemoving(false)}
+                title={service ? `Stop managing ${database.name}?` : `Remove ${database.name}?`}
             >
-                {({ processing }) => (
-                    <>
-                        <h2 className="font-medium">Remove</h2>
-                        {service ? (
-                            <p className="text-sm text-fg-muted">
-                                Stops managing it. The container and the Compose file stay as they are.
-                            </p>
-                        ) : (
-                            <>
+                <Form action={`/databases/${database.uuid}`} method="delete" className="space-y-3">
+                    {({ processing }) => (
+                        <>
+                            {service ? (
                                 <p className="text-sm text-fg-muted">
-                                    Removes the container. The data volume stays unless you tick the box below.
+                                    The hub stops dumping it. The container and the Compose file stay as they are.
                                 </p>
-                                <label className="flex items-center gap-2 text-sm">
-                                    <Checkbox name="volume" value="1" /> Also delete its data volume
-                                </label>
-                                <label className="flex items-center gap-2 text-sm">
-                                    <Checkbox name="forget" value="1" /> Only remove it from the hub, touch nothing on
-                                    the machine
-                                </label>
-                            </>
-                        )}
-                        <Reason>{busyReason}</Reason>
-                        <Button variant="danger" disabled={processing} reason={busyReason}>
-                            {service ? 'Stop managing' : 'Remove database'}
-                        </Button>
-                    </>
-                )}
-            </ConfirmForm>
+                            ) : (
+                                <>
+                                    <p className="text-sm text-fg-muted">
+                                        Removes the container. The data volume stays unless you tick the box.
+                                    </p>
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <Checkbox name="volume" value="1" /> Also delete its data volume (its data)
+                                    </label>
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <Checkbox name="forget" value="1" /> Only remove it from the hub, touch nothing
+                                        on the machine
+                                    </label>
+                                </>
+                            )}
+                            <Reason>{busyReason}</Reason>
+                            <div className="flex justify-end gap-2 pt-1">
+                                <Button type="button" variant="ghost" onClick={() => setRemoving(false)}>
+                                    Cancel
+                                </Button>
+                                <Button variant="danger" disabled={processing} reason={busyReason}>
+                                    {service ? 'Stop managing' : 'Remove database'}
+                                </Button>
+                            </div>
+                        </>
+                    )}
+                </Form>
+            </Dialog>
         </AppLayout>
     );
 }

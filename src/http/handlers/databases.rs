@@ -6,9 +6,11 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Database, DatabaseBackup, Project, S3Destination, Server, Service};
+use crate::http::handlers::dump_backups;
+use crate::models::{Database, DatabaseBackup, Project, Server, Service};
 use crate::support::database_backups;
 use crate::support::databases::{self, Action};
+use crate::support::lists::ListQuery;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -21,9 +23,9 @@ pub struct Removal {
     pub forget: bool,
 }
 
-pub async fn show(hub: Section<Hub>, mut database: Database) -> laravel::Result<Page> {
+pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -> laravel::Result<Page> {
     databases::recover(&mut database).await?;
-    database_backups::recover().await?;
+    let backing_up = database_backups::running(&database).await?;
     let project = Project::find_or_fail(database.project_id).await?;
     let server = Server::machine(database.server_id).await?;
     let service = match database.service_id {
@@ -36,18 +38,27 @@ pub async fn show(hub: Section<Hub>, mut database: Database) -> laravel::Result<
         "image": database.kind().image(database.version.as_deref().unwrap_or("latest")),
     });
     let connections = connections(&database, server.as_ref());
-    let backups = DatabaseBackup::query()
-        .filter(DatabaseBackup::database_id.eq(database.id))
-        .order_by(DatabaseBackup::id.desc())
-        .limit(100)
-        .get()
-        .await?;
-    let destinations = S3Destination::query().count().await?;
-    let timezone = hub.timezone().iana_name().unwrap_or("UTC").to_owned();
+    let destinations = dump_backups::destination_names().await?;
+    let tz = hub.timezone();
+    let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
+    let backups = DatabaseBackup::query().filter(DatabaseBackup::database_id.eq(database.id));
 
     Ok(inertia::render(
         "Databases/Show",
-        props! { database, project, server, service, engine, connections, backups, destinations, timezone },
+        props! {
+            database,
+            project,
+            server,
+            service,
+            engine,
+            connections,
+            backing_up,
+            destinations,
+            timezone,
+            backups => inertia::lazy(async move || {
+                dump_backups::page(&asked, "database-backups", "database_backups", backups, &tz).await
+            }),
+        },
     ))
 }
 

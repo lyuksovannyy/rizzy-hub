@@ -29,6 +29,7 @@ pub mod databases;
 pub mod dns_providers;
 pub mod dns_records;
 pub mod domains;
+pub mod dump_backups;
 pub mod first_run;
 pub mod git_providers;
 pub mod git_repositories;

@@ -138,8 +138,9 @@ async fn the_database_page_takes_a_schedule_and_lists_backups(app: Application) 
         .assert_ok()
         .assert_inertia()
         .component("Databases/Show")
-        .has_count("backups", 1)
-        .equals("destinations", 0);
+        .has_count("backups.rows", 1)
+        .equals("backups.rows.0.status", "succeeded")
+        .has_count("destinations", 0);
 
     Ok(())
 }
@@ -205,6 +206,52 @@ async fn a_replaced_server_offers_to_restore_its_databases_too(app: Application)
         .assert_ok()
         .assert_inertia()
         .equals("restorable", json!(["main"]));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_dump_that_missed_a_destination_is_partial(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let main = database("main", "running", None).await?;
+    let mut whole = finished(&main, "succeeded").await?;
+    update!(whole {
+        stored_on: Some("near\nfar away".to_owned())
+    })
+    .await?;
+    let mut partial = finished(&main, "succeeded").await?;
+    update!(partial {
+        stored_on: Some("near".to_owned()),
+        missed: Some("far away has no copy (timed out)".to_owned()),
+    })
+    .await?;
+
+    for (query, expected) in [
+        ("f.status=partial", vec![&partial]),
+        ("f.status=succeeded", vec![&whole]),
+        ("f.destinations=near", vec![&partial, &whole]),
+        ("f.destinations=far+away", vec![&whole]),
+        // A name inside another one is not that destination...
+        ("f.destinations=far", vec![]),
+    ] {
+        let expected: Vec<String> = expected.iter().map(|backup| backup.uuid.to_string()).collect();
+        app.get(format!("/databases/{}?database-backups.{query}", main.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .satisfies("backups.rows", |rows: Vec<serde_json::Value>| {
+                let uuids: Vec<_> = rows.iter().map(|row| row["uuid"].as_str().unwrap()).collect();
+                assert_eq!(uuids, expected, "{query}");
+                true
+            });
+    }
+
+    app.get(format!("/database-backups/{}/log", partial.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_json_path("log", "");
 
     Ok(())
 }

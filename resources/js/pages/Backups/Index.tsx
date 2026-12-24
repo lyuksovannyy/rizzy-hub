@@ -1,11 +1,13 @@
-import { Link, router, usePage, usePoll } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { Link, router, usePage } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
 
 import DumpBackupList from '@/components/DumpBackupList';
 import AppLayout from '@/layouts/AppLayout';
-import type { DumpBackup } from '@/types';
 import { confirm } from '@/lib/confirm';
-import { reloadUnattended } from '@/lib/unlock';
+import { formatTime } from '@/lib/time';
+import { useFollow } from '@/lib/useFollow';
+import type { DumpBackupRow, Paged } from '@/types/history';
+import EmptyState from '@/components/ui/EmptyState';
 import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
 import PageHeader from '@/components/ui/PageHeader';
@@ -20,41 +22,35 @@ interface RecoveryKey {
 
 export default function BackupsIndex({
     backups,
+    running,
     recovery_key,
     schedule,
     destinations,
     sheet_outdated,
 }: {
-    backups: DumpBackup[];
+    backups: Paged<DumpBackupRow>;
+    running: boolean;
     recovery_key: RecoveryKey | null;
     schedule: { hour: number; keep: number; timezone: string };
-    destinations: number;
+    /** The names of the S3 destinations. */
+    destinations: string[];
     sheet_outdated: boolean;
 }) {
     const { recoveryKey } = usePage().flash as { recoveryKey?: string };
     const [secret, setSecret] = useState(recoveryKey ?? null);
-    const active = backups.some((b) => b.status === 'queued' || b.status === 'running');
-    const { start, stop } = usePoll(1500, { only: ['backups'] }, { autoStart: false });
-    const wasActive = useRef(active);
+    useFollow(running, ['backups', 'running']);
 
     useEffect(() => {
         if (recoveryKey) setSecret(recoveryKey);
     }, [recoveryKey]);
 
-    useEffect(() => {
-        if (active) start();
-        else stop();
-        if (wasActive.current && !active) reloadUnattended();
-        wasActive.current = active;
-    }, [active, start, stop]);
-
     const hour = `${String(schedule.hour).padStart(2, '0')}:00 ${schedule.timezone}`;
     const blocked = !recovery_key
         ? 'Create a recovery key first.'
-        : destinations === 0
+        : destinations.length === 0
           ? 'Add an S3 destination first.'
           : null;
-    const reason = active ? 'A backup is running. You can start another when it finishes.' : blocked;
+    const reason = running ? 'A backup is running. You can start another when it finishes.' : blocked;
 
     const newKey = () => {
         const warning = recovery_key
@@ -133,7 +129,7 @@ export default function BackupsIndex({
 
             {secret && (
                 <section className="card space-y-3 border-warning/40">
-                    <h2 className="font-medium text-warning">Your recovery key, shown this once</h2>
+                    <h2 className="text-base font-medium text-warning">Your recovery key, shown this once</h2>
                     <CopyBlock text={secret} />
                     <div className="flex gap-2">
                         <button className="btn" onClick={download}>
@@ -151,14 +147,14 @@ export default function BackupsIndex({
 
             <section className="card space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-medium">Recovery key</h2>
+                    <h2 className="text-base font-medium">Recovery key</h2>
                     <button className="btn-ghost ml-auto" onClick={newKey}>
                         {recovery_key ? 'Replace' : 'Create recovery key'}
                     </button>
                 </div>
                 {recovery_key ? (
                     <p className="text-sm text-fg-muted">
-                        Made {recovery_key.createdAt}. Public half:{' '}
+                        Made {formatTime(recovery_key.createdAt)}. Public half:{' '}
                         <span className="font-mono text-xs break-all text-fg">{recovery_key.recipient}</span>
                     </p>
                 ) : (
@@ -166,9 +162,19 @@ export default function BackupsIndex({
                 )}
             </section>
 
-            <section className="card space-y-3">
-                <h2 className="font-medium">Hub backups</h2>
-                <DumpBackupList backups={backups} />
+            <section className="space-y-3">
+                <h2 className="text-base font-medium">Hub backups</h2>
+                <DumpBackupList
+                    id="hub-backups"
+                    logs="/hub-backups"
+                    backups={backups}
+                    destinations={destinations}
+                    empty={
+                        <EmptyState icon="backups" title="No hub backups yet">
+                            With a recovery key and an S3 destination, the first one is made tonight.
+                        </EmptyState>
+                    }
+                />
             </section>
         </AppLayout>
     );

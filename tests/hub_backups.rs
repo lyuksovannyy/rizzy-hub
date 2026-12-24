@@ -67,7 +67,7 @@ async fn the_recovery_key_is_shown_once_and_only_its_public_half_is_kept(app: Ap
         .assert_inertia()
         .component("Backups/Index")
         .equals("recovery_key.recipient", key.recipient.as_str())
-        .equals("destinations", 0);
+        .equals("destinations", json!([]));
 
     Ok(())
 }

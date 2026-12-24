@@ -25,10 +25,10 @@ export async function postJson<T>(url: string, body?: unknown): Promise<T> {
 }
 
 /** GETs JSON from one of the hub's own routes. */
-export async function getJson<T>(url: string): Promise<T> {
+export async function getJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
     const response = await fetch(url, {
         credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...headers },
     });
 
     if (!response.ok) {
