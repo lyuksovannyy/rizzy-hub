@@ -29,7 +29,10 @@ struct FakeAuthentik {
     people: Mutex<bool>,
     refuses_admin: Mutex<Option<String>>,
     forgets_admin: Mutex<Option<String>>,
+    keeps_akadmin: Mutex<Option<String>>,
+    never_starts: Mutex<Option<String>>,
     replaced: Mutex<Option<String>>,
+    akadmin_replaced_by: Mutex<Vec<String>>,
     /// Usernames with the password each was made with.
     admins: Mutex<Vec<(String, String)>>,
     scripts: Mutex<Vec<String>>,
@@ -50,6 +53,13 @@ fn answer<'a, T: Send + 'a>(value: Result<T, String>) -> Answer<'a, T> {
 }
 
 impl AuthentikShell for FakeAuthentik {
+    fn started<'a>(&'a self, _: &'a Hub, _: &'a Service) -> Answer<'a, ()> {
+        answer(match self.never_starts.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        })
+    }
+
     fn is_pristine<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, bool> {
         answer(Ok(!*self.people.lock().unwrap()))
     }
@@ -72,7 +82,15 @@ impl AuthentikShell for FakeAuthentik {
         })
     }
 
-    fn identify<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str, _: &'a str) -> Answer<'a, Identity> {
+    fn retire_akadmin<'a>(&'a self, _: &'a Hub, _: &'a Service, admin_uuid: &'a str) -> Answer<'a, ()> {
+        if let Some(error) = self.keeps_akadmin.lock().unwrap().clone() {
+            return answer(Err(error));
+        }
+        self.akadmin_replaced_by.lock().unwrap().push(admin_uuid.to_owned());
+        answer(Ok(()))
+    }
+
+    fn identify<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, Identity> {
         answer(Ok(match self.replaced.lock().unwrap().clone() {
             Some(reason) => Identity::Different(reason),
             None => Identity::Same,
@@ -252,6 +270,10 @@ async fn the_first_deploy_makes_the_admin_and_proves_it(app: Application) -> lar
     assert_eq!(setup.admin_username.as_deref(), Some("egor"));
     assert!(setup.verified_at.is_some());
     assert!(setup.pending_admin.is_none(), "the password is forgotten");
+    assert_eq!(
+        *authentik_itself.akadmin_replaced_by.lock().unwrap(),
+        ["0c9d6f3e-admin"]
+    );
     assert!(authentik_setup::ready(&lab.authentik).await?.is_ok());
 
     authentik::deployed(&hub(&app), &lab.authentik).await?;
@@ -271,11 +293,15 @@ async fn a_setup_that_fails_is_incomplete_and_imports_nothing(app: Application) 
         ("people", "already has accounts"),
         ("refuses", "the name is taken"),
         ("forgets", "not a superuser"),
+        ("akadmin", "akadmin could not be deactivated"),
+        ("starts", "first start hasn't finished"),
     ];
     for (failure, reason) in failures {
         *authentik_itself.people.lock().unwrap() = failure == "people";
         *authentik_itself.refuses_admin.lock().unwrap() = (failure == "refuses").then(|| reason.into());
         *authentik_itself.forgets_admin.lock().unwrap() = (failure == "forgets").then(|| reason.into());
+        *authentik_itself.keeps_akadmin.lock().unwrap() = (failure == "akadmin").then(|| reason.into());
+        *authentik_itself.never_starts.lock().unwrap() = (failure == "starts").then(|| reason.into());
         update!(setup {
             state: SetupState::Installing,
             pending_admin: Some(admin("egor")),
@@ -301,6 +327,10 @@ async fn a_setup_that_fails_is_incomplete_and_imports_nothing(app: Application) 
         assert!(
             authentik_itself.scripts().is_empty(),
             "{failure}: something was imported"
+        );
+        assert!(
+            authentik_itself.akadmin_replaced_by.lock().unwrap().is_empty(),
+            "{failure}: akadmin stays until the admin is proven"
         );
     }
 
@@ -558,20 +588,6 @@ async fn a_legacy_setup_can_be_finished_only_while_nobody_uses_it(app: Applicati
         1,
         "a ready Authentik gets no second admin"
     );
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn without_a_way_to_check_authentik_no_setup_becomes_ready(app: Application) -> laravel::Result<()> {
-    let lab = lab().await?;
-    authentik_setup::begin(&lab.authentik, admin("egor")).await?;
-
-    authentik::deployed(&hub(&app), &lab.authentik).await?;
-
-    let setup = AuthentikSetup::of(&lab.authentik).await?;
-    assert_eq!(setup.state, SetupState::Incomplete);
-    assert!(setup.failure.is_some());
 
     Ok(())
 }

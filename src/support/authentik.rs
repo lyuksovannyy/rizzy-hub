@@ -4,6 +4,7 @@
 //!
 //! The hub never calls Authentik's API: it applies blueprints inside the Authentik container
 //! with `ak shell`, the way T3 Code is driven, so it needs no token and no route to the port.
+//! Scripts, and the secrets in them, go in on stdin.
 //! Everything converges after deploys: linking only records the choice and redeploys, and the
 //! deploy hook pushes the provider to Authentik (and the login source to Forgejo).
 //!
@@ -16,16 +17,14 @@ use std::net::SocketAddrV4;
 use hub_ops::Containers;
 use laravel::model::update;
 use laravel::str::random;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain, SsoProvider, parse_env};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
-use crate::support::authentik_shell::{REFUSED, retry, shell};
+use crate::support::authentik_shell::{ADMINS, retry, script, shell};
 use crate::support::{deploys, proxies};
-
-/// The Authentik group whose members become admins in the apps.
-const ADMINS: &str = "authentik Admins";
 
 /// The name of Forgejo's login source; it is part of the callback URL.
 const FORGEJO_SOURCE: &str = "authentik";
@@ -761,35 +760,12 @@ entries:
 /// The `ak shell` script that applies a blueprint and, for a guard, hands the provider to the
 /// embedded outpost.
 fn apply_script(blueprint: &str, outpost: Option<(&str, &str)>) -> String {
-    let mut script = format!(
-        "from authentik.blueprints.v1.importer import Importer
-importer = Importer.from_string({blueprint})
-valid, logs = importer.validate()
-if not valid:
-    raise SystemExit({refused} + ' '.join(str(log.event) + ' ' + str(log.attributes) for log in logs))
-if not importer.apply():
-    raise SystemExit({refused} + ' Authentik did not apply the blueprint')
-",
-        blueprint = quoted(blueprint),
-        refused = quoted(REFUSED),
-    );
-    if let Some((provider, url)) = outpost {
-        script.push_str(&format!(
-            "from authentik.outposts.models import Outpost
-from authentik.providers.proxy.models import ProxyProvider
-outpost = Outpost.objects.get(managed='goauthentik.io/outposts/embedded')
-outpost.providers.add(ProxyProvider.objects.get(name={provider}))
-config = outpost.config
-config.authentik_host = {url}
-outpost.config = config
-outpost.save()
-",
-            provider = quoted(provider),
-            url = quoted(url),
-        ));
-    }
+    let outpost = outpost.map(|(provider, url)| json!({ "provider": provider, "url": url }));
 
-    script
+    script(
+        include_str!("../../resources/authentik/apply.py"),
+        &json!({ "blueprint": blueprint, "outpost": outpost }),
+    )
 }
 
 #[cfg(test)]
@@ -813,14 +789,6 @@ mod tests {
         assert!(blueprint.contains("url: \"https://grafana.example.com/login/generic_oauth\""));
         assert!(blueprint.contains("scope-openid]]\n        - !Find"));
         assert!(blueprint.contains("grant_types:\n        - authorization_code\n        - refresh_token\n"));
-    }
-
-    #[test]
-    fn the_script_carries_the_blueprint_as_one_string() {
-        let script = apply_script("a: 'b'\nc: \"d\"", Some(("rizzy-x", "https://auth.example.com/")));
-
-        assert!(script.contains("Importer.from_string(\"a: 'b'\\nc: \\\"d\\\"\")"));
-        assert!(script.contains("config.authentik_host = \"https://auth.example.com/\""));
     }
 
     #[test]

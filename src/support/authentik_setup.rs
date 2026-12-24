@@ -1,7 +1,8 @@
 //! Authentik's setup, which cannot be half done. The hub creates Authentik's admin once, while
 //! it sets Authentik up, and reads it back; only then is the setup ready. Anything short of
 //! that is incomplete: nothing new may be connected, and there is no way to add or reset an
-//! admin afterwards.
+//! admin afterwards. Authentik's own akadmin is deactivated before the setup counts as ready, so
+//! the proven admin is the only one.
 //!
 //! ```text
 //! installing → creating admin → verifying → ready ⇄ suspended
@@ -85,9 +86,8 @@ async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> R
     let Some(admin_uuid) = setup.admin_uuid.clone() else {
         return Err("The hub has no proven admin for it.".into());
     };
-    let nonce = setup.nonce.clone();
 
-    let (state, failure) = match shell().await?.identify(hub, authentik, &admin_uuid, &nonce).await? {
+    let (state, failure) = match shell().await?.identify(hub, authentik, &admin_uuid).await? {
         Identity::Same => (SetupState::Ready, None),
         Identity::Different(reason) => (SetupState::Suspended, Some(reason)),
     };
@@ -168,7 +168,7 @@ pub async fn deployed(hub: &Hub, authentik: &Service) -> laravel::Result<Option<
     }))
 }
 
-/// Creates the admin and reads it back. The typed password is forgotten however this ends.
+/// Creates the admin, reads it back and retires akadmin. The typed password is forgotten however this ends.
 async fn prove(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> laravel::Result<Result<String, String>> {
     let Some(admin) = setup.pending_admin.as_deref().cloned() else {
         return fail(&mut setup, "The admin account was not kept.").await.map(Err);
@@ -210,6 +210,9 @@ async fn make_admin(
     if !advance(setup, SetupState::CreatingAdmin).await? {
         return Ok(Err(GIVEN_UP.into()));
     }
+    if let Err(error) = shell.started(hub, authentik).await {
+        return Ok(Err(error));
+    }
     match shell.is_pristine(hub, authentik, &nonce).await {
         Ok(true) => {}
         Ok(false) => {
@@ -231,6 +234,9 @@ async fn make_admin(
         Ok(_) => return Ok(Err("Authentik didn't say which account it made.".into())),
         Err(error) => return Ok(Err(error)),
     };
+    if let Err(error) = shell.retire_akadmin(hub, authentik, &admin_uuid).await {
+        return Ok(Err(error));
+    }
 
     let verifying = current(setup);
     let proven = update!(verifying {

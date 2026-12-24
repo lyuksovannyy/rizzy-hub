@@ -6,6 +6,8 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use laravel::container::{Inject, singleton};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::models::{PendingAdmin, Service};
@@ -17,6 +19,9 @@ const READY_POLL: Duration = Duration::from_secs(10);
 
 /// Marks failures the hub's own script reports, which retrying won't fix.
 pub const REFUSED: &str = "rizzy-hub:";
+
+/// The Authentik group whose members are superusers there, and admins in the apps.
+pub const ADMINS: &str = "authentik Admins";
 
 /// `Err` says in words why Authentik couldn't be asked or didn't do it.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -30,13 +35,16 @@ pub enum Identity {
 }
 
 pub trait AuthentikShell: Send + Sync {
+    /// Waits until Authentik's first start is over and people could sign in.
+    fn started<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, ()>;
+
     /// Whether nobody but akadmin, Authentik's own service accounts and an admin carrying
-    /// `nonce` exists: its setup never ended.
+    /// `nonce` exists: its setup never ended. Asks once, without waiting.
     fn is_pristine<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, nonce: &'a str) -> Answer<'a, bool>;
 
-    /// Creates the admin, marked with `nonce`. Must fail, not adopt, when the username is taken
-    /// by anyone without that mark, and must check that Authentik is pristine in the same
-    /// transaction.
+    /// Creates the admin, marked with `nonce`, or goes on with one a cut-off attempt left.
+    /// Fails, never adopts, when the username is anyone else's, and checks that Authentik is
+    /// pristine in the same transaction.
     fn create_admin<'a>(
         &'a self,
         hub: &'a Hub,
@@ -55,17 +63,27 @@ pub trait AuthentikShell: Send + Sync {
         nonce: &'a str,
     ) -> Answer<'a, String>;
 
-    /// Whether the admin proven as `admin_uuid`, with `nonce`, is still in this Authentik.
-    fn identify<'a>(
-        &'a self,
-        hub: &'a Hub,
-        authentik: &'a Service,
-        admin_uuid: &'a str,
-        nonce: &'a str,
-    ) -> Answer<'a, Identity>;
+    /// Deactivates akadmin and takes its password, sessions and bootstrap token, once the admin
+    /// proven as `admin_uuid` can take over.
+    fn retire_akadmin<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, ()>;
 
-    /// Runs one of the hub's own Python scripts.
+    /// Whether the admin proven as `admin_uuid` is still in this Authentik. The id is random
+    /// and Authentik's own, so another database never has it.
+    fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity>;
+
+    /// Runs one of the hub's own Python scripts, made with `script`.
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()>;
+}
+
+/// The hub's script `source` with its arguments, as `ak shell` runs it.
+pub fn script(source: &str, arguments: &Value) -> String {
+    // Python reads a JSON string as the same string, so nothing in it can end the literal.
+    let quoted = |value: &str| serde_json::to_string(value).expect("strings always serialize");
+    format!(
+        "import json\nREFUSED = {}\nARGS = json.loads({})\n{COMMON}\n{source}",
+        quoted(REFUSED),
+        quoted(&arguments.to_string()),
+    )
 }
 
 /// The shell of the running application.
@@ -83,42 +101,128 @@ async fn ak_shell() -> laravel::Result<AkShell> {
     Ok(AkShell)
 }
 
-/// Until the hub can prove an admin against a real Authentik it says so, and no setup becomes
-/// ready.
-const UNPROVEN: &str = "This version of the hub can't check Authentik's accounts yet.";
+const COMMON: &str = include_str!("../../resources/authentik/common.py");
+const STARTED: &str = include_str!("../../resources/authentik/started.py");
+const PRISTINE: &str = include_str!("../../resources/authentik/pristine.py");
+const CREATE_ADMIN: &str = include_str!("../../resources/authentik/create_admin.py");
+const VERIFY_ADMIN: &str = include_str!("../../resources/authentik/verify_admin.py");
+const RETIRE_AKADMIN: &str = include_str!("../../resources/authentik/retire_akadmin.py");
+const IDENTIFY: &str = include_str!("../../resources/authentik/identify.py");
+
+/// Reads the script from stdin: arguments of a command show in every process list, and `ak
+/// shell` alone gives up on a stdin that is slow to arrive.
+const LOADER: &str = "import sys; exec(sys.stdin.buffer.read(), {})";
+
+/// What `answer` in `common.py` puts before an answer, to tell it from Authentik's logs.
+const ANSWER: &str = "rizzy-hub-answer ";
+
+impl AkShell {
+    /// Runs a script once and returns what it printed.
+    async fn python(&self, hub: &Hub, authentik: &Service, script: &str) -> Result<String, String> {
+        let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
+        let container = authentik.stack().map_err(|e| e.to_string())?.container_name("server");
+
+        containers
+            .exec_with_input(&container, None, &["ak", "shell", "-c", LOADER], script)
+            .await
+            .map_err(|error| reason(&error.to_string()))
+    }
+
+    async fn ask<T: DeserializeOwned>(&self, hub: &Hub, authentik: &Service, script: &str) -> Result<T, String> {
+        let printed = self.python(hub, authentik, script).await?;
+
+        printed
+            .lines()
+            .find_map(|line| line.strip_prefix(ANSWER))
+            .and_then(|answer| serde_json::from_str(answer).ok())
+            .ok_or_else(|| format!("{REFUSED} Authentik gave no answer."))
+    }
+}
+
+/// The last line of a failed command says what went wrong; the rest is Authentik's logs.
+fn reason(error: &str) -> String {
+    error
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or(error)
+        .to_owned()
+}
+
+fn plain(error: String) -> String {
+    match error.split_once(REFUSED) {
+        Some((_, reason)) => reason.trim().to_owned(),
+        None => error,
+    }
+}
 
 impl AuthentikShell for AkShell {
-    fn is_pristine<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, bool> {
-        Box::pin(async { Err(UNPROVEN.into()) })
+    fn started<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, ()> {
+        Box::pin(async move { self.run(hub, authentik, &script(STARTED, &json!({}))).await })
     }
 
-    fn create_admin<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a PendingAdmin, _: &'a str) -> Answer<'a, ()> {
-        Box::pin(async { Err(UNPROVEN.into()) })
+    fn is_pristine<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, nonce: &'a str) -> Answer<'a, bool> {
+        Box::pin(async move {
+            self.ask(hub, authentik, &script(PRISTINE, &json!({ "nonce": nonce })))
+                .await
+                .map_err(plain)
+        })
     }
 
-    fn verify_admin<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a PendingAdmin, _: &'a str) -> Answer<'a, String> {
-        Box::pin(async { Err(UNPROVEN.into()) })
+    fn create_admin<'a>(
+        &'a self,
+        hub: &'a Hub,
+        authentik: &'a Service,
+        admin: &'a PendingAdmin,
+        nonce: &'a str,
+    ) -> Answer<'a, ()> {
+        let arguments = json!({
+            "nonce": nonce,
+            "username": admin.username,
+            "name": admin.name,
+            "email": admin.email,
+            "password": admin.password,
+            "group": ADMINS,
+        });
+        Box::pin(async move { self.run(hub, authentik, &script(CREATE_ADMIN, &arguments)).await })
     }
 
-    fn identify<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str, _: &'a str) -> Answer<'a, Identity> {
-        Box::pin(async { Err(UNPROVEN.into()) })
+    fn verify_admin<'a>(
+        &'a self,
+        hub: &'a Hub,
+        authentik: &'a Service,
+        admin: &'a PendingAdmin,
+        nonce: &'a str,
+    ) -> Answer<'a, String> {
+        let arguments = json!({ "nonce": nonce, "username": admin.username, "password": admin.password });
+        Box::pin(async move {
+            let script = script(VERIFY_ADMIN, &arguments);
+            retry(|| self.ask(hub, authentik, &script)).await
+        })
+    }
+
+    fn retire_akadmin<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, ()> {
+        Box::pin(async move {
+            self.run(hub, authentik, &script(RETIRE_AKADMIN, &json!({ "admin": admin_uuid })))
+                .await
+        })
+    }
+
+    fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity> {
+        Box::pin(async move {
+            let script = script(IDENTIFY, &json!({ "admin": admin_uuid }));
+            let same: bool = retry(|| self.ask(hub, authentik, &script)).await?;
+
+            Ok(if same {
+                Identity::Same
+            } else {
+                Identity::Different("the admin made during its setup is not in it.".into())
+            })
+        })
     }
 
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()> {
-        Box::pin(async move {
-            let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
-            let container = authentik.stack().map_err(|e| e.to_string())?.container_name("server");
-
-            let (containers, container) = (&containers, container.as_str());
-            retry(|| async move {
-                containers
-                    .exec_in(container, &["ak", "shell", "-c", script])
-                    .await
-                    .map(drop)
-                    .map_err(|e| e.to_string())
-            })
-            .await
-        })
+        Box::pin(async move { retry(|| self.python(hub, authentik, script)).await.map(drop) })
     }
 }
 
@@ -133,9 +237,42 @@ where
         match attempt().await {
             Ok(value) => return Ok(value),
             Err(error) if error.contains(REFUSED) || tokio::time::Instant::now() >= deadline => {
-                return Err(error.lines().last().unwrap_or(&error).trim().to_owned());
+                return Err(plain(reason(&error)));
             }
             Err(_) => tokio::time::sleep(READY_POLL).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_stay_one_string_in_the_script() {
+        let script = script("answer(1)", &json!({ "password": "a\"b'c\\\n)\nimport os" }));
+
+        let line = script
+            .lines()
+            .find(|line| line.starts_with("ARGS = "))
+            .expect("arguments");
+        let literal = line
+            .strip_prefix("ARGS = json.loads(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .expect("one call");
+        let arguments: String = serde_json::from_str(literal).expect("one string");
+        let arguments: Value = serde_json::from_str(&arguments).expect("JSON");
+        assert_eq!(arguments["password"], "a\"b'c\\\n)\nimport os");
+        assert!(!script.lines().any(|line| line.starts_with("import os")));
+        assert!(script.ends_with("answer(1)"));
+    }
+
+    #[test]
+    fn a_refusal_is_told_apart_from_the_logs_around_it() {
+        let error =
+            "podman failed: {\"event\": \"Task enqueued\"}\nrizzy-hub: The username egor is taken in Authentik.\n";
+
+        assert!(reason(error).contains(REFUSED));
+        assert_eq!(plain(reason(error)), "The username egor is taken in Authentik.");
     }
 }
