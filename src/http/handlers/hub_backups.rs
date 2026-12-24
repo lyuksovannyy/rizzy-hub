@@ -9,7 +9,7 @@ use crate::support::hub_backups;
 
 /// The hub's own backups, its recovery key and what the owner must keep elsewhere.
 pub async fn index(hub: Section<Hub>) -> laravel::Result<Page> {
-    hub_backups::fail_interrupted(12).await?;
+    hub_backups::recover().await?;
     let backups = HubBackup::query()
         .order_by(HubBackup::id.desc())
         .limit(100)

@@ -4,8 +4,8 @@
 //! archive on the hub's disk, starts the containers again, and only then uploads the archives
 //! to every S3 destination in priority order. The service is down for the copy, never for a
 //! slow upload. Databases adopted from the service's Compose file are also dumped first, while
-//! they still run, so a backup holds an engine-level copy next to the raw volume. Background work like deploys: a backup cut short by a restart is simply retried
-//! by the next scheduled run.
+//! they still run, so a backup holds an engine-level copy next to the raw volume. Background
+//! work like deploys: a backup cut short by a restart is simply retried by the next scheduled run.
 
 use std::path::{Path, PathBuf};
 
@@ -22,18 +22,41 @@ use crate::support::database_backups;
 use crate::support::deploys::{self, tail};
 use crate::support::operations::{self, BEAT};
 
+/// Not finished: about to start, or under way.
+const ACTIVE: [&str; 2] = ["queued", "running"];
+
+const CUT_OFF: &str = "The hub restarted before this backup finished. Containers it had stopped may still be down: \
+                       deploy the service to start them.";
+
 pub async fn has_destinations() -> laravel::Result<bool> {
     S3Destination::query().exists().await
 }
 
 pub async fn busy(service: &Service) -> laravel::Result<bool> {
+    recover().await?;
+
     let backing_up = Backup::query()
         .filter(Backup::service_id.eq(service.id))
-        .filter(Backup::status.is_in(["queued", "running"]))
+        .filter(Backup::status.is_in(ACTIVE))
         .exists()
         .await?;
 
     Ok(backing_up || deploys::busy(service).await?)
+}
+
+/// Fails the backups whose hub process stopped before they finished, so they no longer block
+/// their service.
+pub async fn recover() -> laravel::Result<()> {
+    let active = Backup::query().filter(Backup::status.is_in(ACTIVE)).get().await?;
+
+    for mut backup in active {
+        if operations::is_cut_off(backup.runner.as_deref(), backup.heartbeat_at, backup.updated_at) {
+            let log = backup.log.take().unwrap_or_default();
+            finish(&mut backup, Err(CUT_OFF.into()), log).await?;
+        }
+    }
+
+    Ok(())
 }
 
 /// How long after its hour a scheduled backup may still start. A hub that was down all night
@@ -198,6 +221,8 @@ pub async fn create(service: &Service, trigger: &str) -> laravel::Result<Backup>
         trigger,
         status: "queued",
         prefix,
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
     })
     .await?;
 
@@ -223,6 +248,22 @@ pub async fn start(service: &Service, trigger: &str, hub: Hub) -> laravel::Resul
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
+    operations::alive(BEAT, || beat(id), back_up(id, hub)).await
+}
+
+async fn beat(id: u64) -> laravel::Result<()> {
+    let active = Backup::query()
+        .filter(Backup::id.eq(id))
+        .filter(Backup::status.is_in(ACTIVE));
+    update!(active {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+
+    Ok(())
+}
+
+async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
     let mut backup = Backup::find_or_fail(id).await?;
     let service = Service::find_or_fail(backup.service_id).await?;
     update!(backup { status: "running" }).await?;
@@ -232,25 +273,44 @@ pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
     let outcome = archive_and_upload(&service, &hub, &mut backup, &workdir, &mut log).await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
-    let status = match outcome {
-        Ok(()) => "succeeded",
-        Err(error) => {
-            log.push_str(&format!("\n✗ {error}\n"));
-            "failed"
-        }
-    };
-    update!(backup {
-        status,
-        log: Some(tail(&log)),
-        finished_at: laravel::now(),
-    })
-    .await?;
-
-    if status == "succeeded" {
+    let succeeded = outcome.is_ok();
+    if !finish(&mut backup, outcome, log).await? {
+        tracing::warn!(backup = id, "A backup ended after it had been given up as cut off");
+    } else if succeeded {
         prune(&service).await?;
     }
 
     Ok(())
+}
+
+/// The one way a backup ends. Answers false when it had already ended, because `recover` gave
+/// it up; nothing changes then.
+async fn finish(backup: &mut Backup, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
+    if let Err(error) = &outcome {
+        log.push_str(&format!("\n✗ {error}\n"));
+    }
+    let unfinished = Backup::query()
+        .filter(Backup::id.eq(backup.id))
+        .filter(Backup::status.is_in(ACTIVE));
+    let ended = update!(unfinished {
+        status: if outcome.is_ok() { "succeeded" } else { "failed" },
+        log: Some(tail(&log)),
+        finished_at: laravel::now(),
+    })
+    .await?;
+    if ended == 0 {
+        return Ok(false);
+    }
+    backup.refresh().await?;
+
+    if backup.status == "failed" {
+        let unfinished = BackupCopy::query()
+            .filter(BackupCopy::backup_id.eq(backup.id))
+            .filter(BackupCopy::status.is_in(ACTIVE));
+        update!(unfinished { status: "failed" }).await?;
+    }
+
+    Ok(true)
 }
 
 async fn archive_and_upload(

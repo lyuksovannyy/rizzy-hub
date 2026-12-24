@@ -15,18 +15,21 @@ use laravel::db::{self, Driver};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::task;
-use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, DatabaseBackup, HubBackup, RecoveryKey, S3Destination};
 use crate::support::backups::{self, human_size};
 use crate::support::deploys::tail;
+use crate::support::operations::{self, BEAT, CUT_OFF};
 
 pub const PREFIX: &str = "rizzy-hub-self";
 
 /// Names the newest bundle, so a restore on a fresh machine needs no listing of the bucket.
 pub const LATEST: &str = "rizzy-hub-self/latest";
+
+/// Not finished: about to start, or under way.
+const ACTIVE: [&str; 2] = ["queued", "running"];
 
 const MANIFEST: &str = "manifest.json";
 const APP_KEY: &str = "app.key";
@@ -46,10 +49,27 @@ pub async fn is_ready() -> laravel::Result<bool> {
 }
 
 pub async fn busy() -> laravel::Result<bool> {
+    recover().await?;
+
     HubBackup::query()
-        .filter(HubBackup::status.is_in(["queued", "running"]))
+        .filter(HubBackup::status.is_in(ACTIVE))
         .exists()
         .await
+}
+
+/// Fails the backups whose hub process stopped before they finished, so they no longer block
+/// the next one.
+pub async fn recover() -> laravel::Result<()> {
+    let active = HubBackup::query().filter(HubBackup::status.is_in(ACTIVE)).get().await?;
+
+    for mut backup in active {
+        if operations::is_cut_off(backup.runner.as_deref(), backup.heartbeat_at, backup.updated_at) {
+            let log = backup.log.take().unwrap_or_default();
+            finish(&mut backup, Err(CUT_OFF.into()), log).await?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Once a night at `HUB_BACKUP_HOUR`, like every other schedule.
@@ -87,6 +107,8 @@ pub async fn create(trigger: &str) -> laravel::Result<HubBackup> {
         trigger,
         status: "queued",
         key: object,
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
     })
     .await
 }
@@ -100,6 +122,22 @@ pub async fn start(trigger: &str, hub: Hub) -> laravel::Result<HubBackup> {
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
+    operations::alive(BEAT, || beat(id), back_up(id, hub)).await
+}
+
+async fn beat(id: u64) -> laravel::Result<()> {
+    let active = HubBackup::query()
+        .filter(HubBackup::id.eq(id))
+        .filter(HubBackup::status.is_in(ACTIVE));
+    update!(active {
+        heartbeat_at: laravel::now()
+    })
+    .await?;
+
+    Ok(())
+}
+
+async fn back_up(id: u64, hub: Hub) -> laravel::Result<()> {
     let mut backup = HubBackup::find_or_fail(id).await?;
     update!(backup { status: "running" }).await?;
 
@@ -114,7 +152,14 @@ pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
     .await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
-    finish(backup, outcome, log, &hub).await
+    let succeeded = outcome.is_ok();
+    if !finish(&mut backup, outcome, log).await? {
+        tracing::warn!(backup = id, "A backup ended after it had been given up as cut off");
+    } else if succeeded {
+        prune(hub.backup_keep).await?;
+    }
+
+    Ok(())
 }
 
 /// Seals what `stage` holds (the database dump named `database_file`) together with the APP_KEY
@@ -230,25 +275,27 @@ async fn dump_database(hub: &Hub, stage: &Path, log: &mut String) -> Result<Stri
     Ok(file.to_owned())
 }
 
-async fn finish(mut backup: HubBackup, outcome: Result<(), String>, mut log: String, hub: &Hub) -> laravel::Result<()> {
-    let status = match outcome {
-        Ok(()) => "succeeded",
-        Err(error) => {
-            log.push_str(&format!("\n✗ {error}\n"));
-            "failed"
-        }
-    };
-    update!(backup {
-        status,
+/// The one way a backup ends. Answers false when it had already ended, because `recover` gave
+/// it up; nothing changes then.
+async fn finish(backup: &mut HubBackup, outcome: Result<(), String>, mut log: String) -> laravel::Result<bool> {
+    if let Err(error) = &outcome {
+        log.push_str(&format!("\n✗ {error}\n"));
+    }
+    let unfinished = HubBackup::query()
+        .filter(HubBackup::id.eq(backup.id))
+        .filter(HubBackup::status.is_in(ACTIVE));
+    let ended = update!(unfinished {
+        status: if outcome.is_ok() { "succeeded" } else { "failed" },
         log: Some(tail(&log)),
         finished_at: laravel::now(),
     })
     .await?;
-
-    if status == "succeeded" {
-        prune(hub.backup_keep).await?;
+    if ended == 0 {
+        return Ok(false);
     }
-    Ok(())
+    backup.refresh().await?;
+
+    Ok(true)
 }
 
 /// Keeps the newest `keep` good bundles. The one `latest` names is always among them.
@@ -277,36 +324,13 @@ pub async fn prune(keep: i64) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Fails backups an earlier hub process was running when it stopped, including the hub
-/// backup that was itself running when the restored bundle was made.
-pub async fn fail_interrupted(older_than_hours: i64) -> laravel::Result<()> {
-    let before = laravel::now().timestamp() - older_than_hours.hours();
-    let active = ["queued", "running"];
-
-    for mut backup in HubBackup::query()
-        .filter(HubBackup::status.is_in(active))
-        .filter(HubBackup::created_at.lt(before))
-        .get()
-        .await?
-    {
-        update!(backup { status: "failed" }).await?;
-    }
-    for mut backup in Backup::query()
-        .filter(Backup::status.is_in(active))
-        .filter(Backup::created_at.lt(before))
-        .get()
-        .await?
-    {
-        update!(backup { status: "failed" }).await?;
-    }
-    for mut backup in DatabaseBackup::query()
-        .filter(DatabaseBackup::status.is_in(active))
-        .filter(DatabaseBackup::created_at.lt(before))
-        .get()
-        .await?
-    {
-        update!(backup { status: "failed" }).await?;
-    }
+/// Fails every backup a restored database shows as unfinished, among them the hub backup that
+/// was running when the bundle was made. The hub that ran them is gone, whatever their
+/// heartbeat says, and it is no news to anyone.
+pub async fn fail_restored() -> laravel::Result<()> {
+    update!(HubBackup::query().filter(HubBackup::status.is_in(ACTIVE)) { status: "failed" }).await?;
+    update!(Backup::query().filter(Backup::status.is_in(ACTIVE)) { status: "failed" }).await?;
+    update!(DatabaseBackup::query().filter(DatabaseBackup::status.is_in(ACTIVE)) { status: "failed" }).await?;
 
     Ok(())
 }

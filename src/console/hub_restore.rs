@@ -83,7 +83,7 @@ pub async fn restore_hub(
 
         console.step("Loading the database…");
         hub_backups::restore_database(&manifest, &opened, &hub).await?;
-        hub_backups::fail_interrupted(0).await.map_err(|e| e.to_string())?;
+        hub_backups::fail_restored().await.map_err(|e| e.to_string())?;
 
         hub_backups::app_key(&opened)
     }
