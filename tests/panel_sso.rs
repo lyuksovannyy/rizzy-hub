@@ -847,6 +847,42 @@ async fn a_provider_is_added_once_its_discovery_answers(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn endpoints_on_the_hubs_own_machine_need_an_issuer_there(app: Application) -> laravel::Result<()> {
+    let document = |issuer: &str, token_endpoint: &str| {
+        json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": token_endpoint,
+            "jwks_uri": format!("{issuer}/keys"),
+        })
+    };
+
+    for endpoint in [
+        "http://127.0.0.1:9000/t",
+        "http://localhost:9000/t",
+        "http://[::1]:9000/t",
+        "https://127.0.0.1:9000/t",
+        "https://[::ffff:127.0.0.1]/t",
+        "https://0.0.0.0/t",
+        "https://localhost./t",
+        "http://idp.test/t",
+    ] {
+        let _idp = client::fake().with("https://idp.test/*", document("https://idp.test", endpoint));
+        assert!(
+            app::support::oidc::discover("https://idp.test").await.is_err(),
+            "{endpoint}"
+        );
+    }
+
+    let local = "http://127.0.0.1:9000";
+    let _idp = client::fake().with("http://127.0.0.1:9000/*", document(local, "http://127.0.0.1:9000/t"));
+    assert!(app::support::oidc::discover(local).await.is_ok());
+    drop(app);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_issuer_with_linked_accounts_stays(app: Application) -> laravel::Result<()> {
     let idp = Idp::start();
     let provider = provider().await?;

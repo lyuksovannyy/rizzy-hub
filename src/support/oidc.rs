@@ -2,6 +2,7 @@
 //! and ID token checks. The framework's social login takes its clients from the environment at
 //! boot, sends no nonce and doesn't check signatures, so providers added at runtime use this.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -26,7 +27,7 @@ const WELL_KNOWN: &str = "/.well-known/openid-configuration";
 pub enum Error {
     #[error("Use an https:// address without a query or a password in it. Plain http only works on this machine.")]
     Address,
-    #[error("The provider's {0} isn't an https:// address.")]
+    #[error("The provider's {0} isn't an https:// address, or it points at the hub's own machine.")]
     Endpoint(&'static str),
     #[error("Couldn't reach {url}: {source}")]
     Unreachable { url: String, source: client::Error },
@@ -101,16 +102,16 @@ pub fn redirect_uri() -> String {
 pub async fn discover(issuer: &str) -> Result<Discovery, Error> {
     let issuer = issuer.trim();
     let base = issuer.strip_suffix(WELL_KNOWN).unwrap_or(issuer).trim_end_matches('/');
-    let clean = Url::parse(base).is_ok_and(|url| {
-        is_safe(&url)
+    let address = Url::parse(base).ok().filter(|url| {
+        is_safe(url)
             && url.query().is_none()
             && url.fragment().is_none()
             && url.username().is_empty()
             && url.password().is_none()
     });
-    if !clean {
+    let Some(address) = address else {
         return Err(Error::Address);
-    }
+    };
 
     let discovery: Discovery = fetch(&format!("{base}{WELL_KNOWN}")).await?;
     if discovery.issuer.trim_end_matches('/') != base {
@@ -121,7 +122,9 @@ pub async fn discover(issuer: &str) -> Result<Discovery, Error> {
         ("token endpoint", &discovery.token_endpoint),
         ("key set address", &discovery.jwks_uri),
     ] {
-        if !Url::parse(endpoint).is_ok_and(|url| is_safe(&url)) {
+        // A provider elsewhere must not aim the hub's requests at what listens on its own machine.
+        let fits = |url: Url| is_safe(&url) && (is_loopback(&address) || !is_loopback(&url));
+        if !Url::parse(endpoint).is_ok_and(fits) {
             return Err(Error::Endpoint(name));
         }
     }
@@ -251,14 +254,22 @@ impl Flow {
 
 /// Https, or plain http that never leaves this machine.
 fn is_safe(url: &Url) -> bool {
-    let loopback = match url.host() {
-        Some(Host::Domain(name)) => name == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
+    url.has_host() && (url.scheme() == "https" || (url.scheme() == "http" && is_loopback(url)))
+}
+
+fn is_loopback(url: &Url) -> bool {
+    let ip = match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            return name == "localhost" || name.ends_with(".localhost");
+        }
+        Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(Host::Ipv6(ip)) => IpAddr::V6(ip).to_canonical(),
+        None => return false,
     };
 
-    url.has_host() && (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+    // Linux connects 0.0.0.0 to this machine too.
+    ip.is_loopback() || ip.is_unspecified()
 }
 
 fn encoded(value: &str) -> String {
