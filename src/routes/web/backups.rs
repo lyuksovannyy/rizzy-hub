@@ -24,7 +24,6 @@ pub fn routes(route: &mut Router) {
     route.get("/backups/restore-sheet", recovery_sheets::show);
     route.get("/s3", s3_destinations::index);
     route.post("/s3", s3_destinations::store);
-    route.get("/s3/{s3_destination}/edit", s3_destinations::edit);
     route.put("/s3/{s3_destination}", s3_destinations::update);
     route.delete("/s3/{s3_destination}", s3_destinations::destroy);
     route.post("/s3/{s3_destination}/checks", s3_destination_checks::store);

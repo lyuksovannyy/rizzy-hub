@@ -160,7 +160,7 @@ async fn a_refused_test_keeps_the_reason(app: Application) -> laravel::Result<()
 }
 
 #[laravel::test]
-async fn priority_moves_one_place_at_a_time(app: Application) -> laravel::Result<()> {
+async fn a_destination_moves_to_the_place_it_was_given(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     destination("local", "http://10.0.0.5:3900", 0).await?;
     let remote = destination("remote", "https://s3.example.com", 1).await?;
@@ -168,7 +168,7 @@ async fn priority_moves_one_place_at_a_time(app: Application) -> laravel::Result
     app.put(format!("/s3/{}/priority", remote.uuid))
         .with_cookies_from(&session)
         .from("/s3")
-        .form([("direction", "up")])
+        .form([("position", "0")])
         .await
         .assert_redirect_to("/s3");
 
@@ -178,6 +178,67 @@ async fn priority_moves_one_place_at_a_time(app: Application) -> laravel::Result
         .map(|d| d.name)
         .collect();
     assert_eq!(names, ["remote", "local"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn moving_a_row_of_the_second_page_changes_that_row(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut expected = Vec::new();
+    for priority in 0..30 {
+        let name = format!("s3-{priority:02}");
+        destination(&name, "https://s3.example.com", priority).await?;
+        expected.push(name);
+    }
+    // The list shows 25 to a page, so this is the third row of page two...
+    let moved = S3Destination::by_priority().await?.remove(27);
+
+    for (position, swapped) in [(26, (26, 27)), (27, (26, 27)), (28, (27, 28))] {
+        app.put(format!("/s3/{}/priority", moved.uuid))
+            .with_cookies_from(&session)
+            .from("/s3?s3.page=2")
+            .form([("position", position.to_string())])
+            .await
+            .assert_redirect_to("/s3?s3.page=2");
+
+        expected.swap(swapped.0, swapped.1);
+        let names: Vec<_> = S3Destination::by_priority()
+            .await?
+            .into_iter()
+            .map(|destination| destination.name)
+            .collect();
+        assert_eq!(names, expected);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_place_past_the_end_is_the_last_one(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let first = destination("first", "https://s3.example.com", 0).await?;
+    destination("second", "https://s3.example.com", 1).await?;
+
+    app.put(format!("/s3/{}/priority", first.uuid))
+        .with_cookies_from(&session)
+        .from("/s3")
+        .form([("position", "99")])
+        .await
+        .assert_redirect_to("/s3");
+    app.put(format!("/s3/{}/priority", first.uuid))
+        .with_cookies_from(&session)
+        .from("/s3")
+        .form([("position", "-1")])
+        .await
+        .assert_redirect_back_with_errors(&["position"]);
+
+    let names: Vec<_> = S3Destination::by_priority()
+        .await?
+        .into_iter()
+        .map(|destination| destination.name)
+        .collect();
+    assert_eq!(names, ["second", "first"]);
 
     Ok(())
 }
@@ -204,10 +265,12 @@ async fn a_destination_on_a_managed_server_is_flagged(app: Application) -> larav
         .await
         .assert_inertia()
         .component("S3/Index")
-        .satisfies(&format!("warnings.{}", stored.uuid), |warning: String| {
+        .satisfies("destinations.0.warning", |warning: String| {
             warning.starts_with("Runs on nas.")
         })
-        .missing("destinations.0.secret_key");
+        .satisfies("destinations.0.server.name", |name: String| name == "nas")
+        .missing("destinations.0.secret_key")
+        .missing("destinations.0.server_id");
 
     Ok(())
 }

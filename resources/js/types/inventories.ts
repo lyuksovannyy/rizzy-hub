@@ -1,0 +1,111 @@
+import type { Database } from '@/types';
+
+/** The server something runs on; `null` is the hub's own machine. */
+export type Machine = { uuid: string; name: string } | null;
+
+export interface ProjectRow {
+    uuid: string;
+    name: string;
+    tags: string[];
+    services: { uuid: string; name: string; status: string; server: Machine }[];
+    /** Databases the hub runs on their own, not those inside a Compose file. */
+    databases: number;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface ServiceRow {
+    uuid: string;
+    name: string;
+    app_name: string;
+    status: string;
+    server: Machine;
+    repository: string | null;
+    branch: string | null;
+    commit: string | null;
+    internal_host: string | null;
+    backup_schedule: 'daily' | 'weekly' | 'off';
+    /** The hostnames somebody attached, without the service's own .internal name. */
+    domains: string[];
+    engines: Database['engine'][];
+    last_deploy: { status: string; at: string } | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface DatabaseRow {
+    uuid: string;
+    name: string;
+    engine: Database['engine'];
+    version: string | null;
+    status: string;
+    server: Machine;
+    container: string;
+    backup_schedule: 'daily' | 'weekly' | 'off';
+    created_at: string;
+}
+
+export interface ServerRow {
+    uuid: string;
+    name: string;
+    host: string;
+    port: number;
+    username: string;
+    runtime: 'podman' | 'docker';
+    status: string;
+    checked_at: string | null;
+    wg_address: string | null;
+    wg_gateway: boolean;
+    wg_endpoint: string | null;
+    /** The hub's own machine. */
+    local: boolean;
+    /** How many services and separate databases run on it. */
+    hosted: number;
+    proxy: boolean;
+    created_at: string;
+}
+
+/** A service or a separate database on a server. */
+export interface HostedRow {
+    kind: 'service' | 'database';
+    uuid: string;
+    name: string;
+    status: string;
+    project: { uuid: string; name: string } | null;
+}
+
+export interface DestinationRow {
+    uuid: string;
+    name: string;
+    endpoint: string;
+    region: string;
+    bucket: string;
+    access_key: string;
+    path_style: boolean;
+    status: string;
+    status_detail: string | null;
+    checked_at: string | null;
+    created_at: string;
+    /** The managed server it runs on; `null` for anything else, this machine included. */
+    server: Machine;
+    /** Set when a copy kept here is lost together with the machine it came from. */
+    warning: string | null;
+}
+
+export interface Gateway {
+    uuid: string;
+    name: string;
+    /** Where the other servers dial it. */
+    endpoint: string;
+}
+
+export interface GitAccountRow {
+    uuid: string;
+    name: string;
+    kind: 'github' | 'forgejo';
+    base_url: string;
+    account: string;
+    /** How many services deploy from it. */
+    services: number;
+    created_at: string;
+}

@@ -81,7 +81,7 @@ const APPS: Area = Area {
 };
 
 const BACKUPS: Area = Area {
-    gets: &["/backups", "/backups/restore-sheet", "/s3", "/s3/{s3_destination}/edit"],
+    gets: &["/backups", "/backups/restore-sheet", "/s3"],
     posts: &[
         "/services/{service}/backups",
         "/backups/{backup}/restores",

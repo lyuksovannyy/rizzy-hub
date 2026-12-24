@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::str::Uuid;
 use laravel::validation::invalid;
+use serde_json::{Value, json};
 
 use crate::models::{S3Destination, Server, endpoint_host};
 
@@ -29,11 +27,49 @@ pub struct DestinationForm {
 }
 
 pub async fn index() -> laravel::Result<Page> {
-    let destinations = S3Destination::by_priority().await?;
     let servers = Server::query().order_by(Server::name.asc()).get().await?;
-    let warnings = same_machine_warnings(&destinations, &servers);
+    let destinations: Vec<_> = S3Destination::by_priority()
+        .await?
+        .iter()
+        .map(|destination| row(destination, &servers))
+        .collect();
+    let servers: Vec<_> = servers
+        .iter()
+        .map(|server| json!({ "uuid": server.uuid, "name": server.name, "host": server.host, "runtime": server.runtime }))
+        .collect();
 
-    Ok(inertia::render("S3/Index", props! { destinations, servers, warnings }))
+    Ok(inertia::render("S3/Index", props! { destinations, servers }))
+}
+
+/// A destination as the lists show it, with the machine out of `servers` it runs on.
+pub fn row(destination: &S3Destination, servers: &[Server]) -> Value {
+    let server = servers.iter().find(|server| destination.is_on(Some(server)));
+    let warning = match server {
+        Some(server) => Some(format!(
+            "Runs on {}. Backups of apps on {} stored here die with that machine; add a second destination elsewhere.",
+            server.name, server.name
+        )),
+        None if destination.is_on(None) => Some(
+            "Runs on the hub's own machine. If that disk dies, these backups die with it; add a second destination elsewhere.".to_owned(),
+        ),
+        None => None,
+    };
+
+    json!({
+        "uuid": destination.uuid,
+        "name": destination.name,
+        "endpoint": destination.endpoint,
+        "region": destination.region,
+        "bucket": destination.bucket,
+        "access_key": destination.access_key,
+        "path_style": destination.path_style,
+        "status": destination.status,
+        "status_detail": destination.status_detail,
+        "checked_at": destination.checked_at,
+        "created_at": destination.created_at,
+        "server": server.map(|server| json!({ "uuid": server.uuid, "name": server.name })),
+        "warning": warning,
+    })
 }
 
 pub async fn store(Valid(form): Valid<DestinationForm>) -> laravel::Result<Redirect> {
@@ -61,10 +97,6 @@ pub async fn store(Valid(form): Valid<DestinationForm>) -> laravel::Result<Redir
     .await?;
 
     Ok(redirect!(index))
-}
-
-pub async fn edit(destination: S3Destination) -> Page {
-    inertia::render("S3/Edit", props! { destination })
 }
 
 pub async fn update(mut destination: S3Destination, Valid(form): Valid<DestinationForm>) -> laravel::Result<Redirect> {
@@ -113,24 +145,4 @@ async fn server_at(endpoint: &str) -> laravel::Result<Option<u64>> {
         .await?;
 
     Ok(server.map(|s| s.id))
-}
-
-fn same_machine_warnings(destinations: &[S3Destination], servers: &[Server]) -> BTreeMap<Uuid, String> {
-    destinations
-        .iter()
-        .filter_map(|destination| {
-            let warning = if let Some(server) = servers.iter().find(|s| destination.is_on(Some(s))) {
-                format!(
-                    "Runs on {}. Backups of apps on {} stored here die with that machine; add a second destination elsewhere.",
-                    server.name, server.name
-                )
-            } else if destination.is_on(None) {
-                "Runs on the hub's own machine. If that disk dies, these backups die with it; add a second destination elsewhere.".to_owned()
-            } else {
-                return None;
-            };
-
-            Some((destination.uuid, warning))
-        })
-        .collect()
 }
