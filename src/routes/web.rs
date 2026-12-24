@@ -1,10 +1,11 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::MiddlewareGroup;
+use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     appearance_files, appearance_themes, bookmark_groups, bookmarks, certificate_authorities, first_run, home,
-    home_notes, panels, passkey_unlocks, search_engine_icons, sessions, unlocks,
+    home_notes, panels, passkey_unlocks, search_engine_icons, sessions, sso_logins, unlocks,
 };
 use crate::http::middleware::{require_unlock, require_visible};
 
@@ -24,6 +25,12 @@ pub fn routes(route: &mut Router) {
     // The panel's own background and favicon, shown on the sign-in page too.
     route.get("/appearance/{file}", appearance_files::show);
 
+    // Where sign-in providers send people back: guests logging in and accounts linking themselves.
+    // It counts only for a trip this session started, and checks the unlock itself before linking.
+    route
+        .get("/auth/sso/callback", sso_logins::store)
+        .middleware(Throttle::per_minute(30).bucket("sso"));
+
     route.middleware(RedirectIfAuthenticated).group(guest);
     route.middleware(Authenticate).group(signed_in);
     route.middleware(unlocked()).group(full_access);
@@ -40,6 +47,9 @@ fn guest(route: &mut Router) {
     route.post("/setup", first_run::store);
     route.get("/login", sessions::create);
     route.post("/login", sessions::store);
+    route
+        .get("/auth/sso/{sso_provider}/redirect", sso_logins::create)
+        .middleware(Throttle::per_minute(30).bucket("sso"));
 }
 
 /// Logged in, not unlocked: the startpage and personal, low-stakes data.

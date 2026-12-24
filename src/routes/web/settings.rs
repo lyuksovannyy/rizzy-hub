@@ -3,7 +3,9 @@
 use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
-use crate::http::handlers::{accounts, appearances, home_widgets, passkeys, settings, totp};
+use crate::http::handlers::{
+    accounts, appearances, home_widgets, passkeys, settings, sso_identities, sso_providers, totp,
+};
 
 pub fn routes(route: &mut Router) {
     // Customizing the startpage, its privacy options included, needs full access.
@@ -14,6 +16,15 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitUploads::megabytes(60));
     route.get("/settings", settings::show);
     route.put("/settings", settings::update);
+    route.get("/settings/sign-in", sso_providers::index);
+    route.post("/settings/sso-providers", sso_providers::store);
+    route.put("/settings/sso-providers/{sso_provider}", sso_providers::update);
+    route.delete("/settings/sso-providers/{sso_provider}", sso_providers::destroy);
+    route.post(
+        "/settings/sso-providers/{sso_provider}/identities",
+        sso_identities::store,
+    );
+    route.delete("/settings/sso-identities/{sso_identity}", sso_identities::destroy);
     route.post("/accounts", accounts::store);
     route.post("/settings/totp", totp::store);
     route.delete("/settings/totp", totp::destroy);

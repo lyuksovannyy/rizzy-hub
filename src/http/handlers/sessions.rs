@@ -4,9 +4,10 @@ use laravel::inertia::{self, Inertia, props};
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::ValidRequest;
+use serde_json::json;
 
 use crate::http::handlers::home;
-use crate::models::User;
+use crate::models::{SsoProvider, User};
 use crate::support::unlock;
 
 #[laravel::input]
@@ -25,7 +26,16 @@ pub async fn create() -> laravel::Result<Response> {
         return Ok(Redirect::to("/setup").into_response());
     }
 
-    Ok(inertia::render("auth/Login", props! {}).into_response())
+    let providers: Vec<_> = SsoProvider::query()
+        .filter(SsoProvider::enabled.eq(true))
+        .order_by(SsoProvider::name.asc())
+        .get()
+        .await?
+        .iter()
+        .map(|provider| json!({ "uuid": provider.uuid, "label": provider.label() }))
+        .collect();
+
+    Ok(inertia::render("auth/Login", props! { providers }).into_response())
 }
 
 pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {

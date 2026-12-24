@@ -1,0 +1,914 @@
+//! Signing in to the hub with an OpenID Connect provider, against a provider faked in-process:
+//! discovery, the key set, and a token endpoint that checks the code, PKCE and the client.
+
+use std::sync::{Arc, Mutex};
+
+use app::models::{SsoIdentity, SsoProvider, User};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use laravel::http::client::{self, Request};
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use ring::rand::SystemRandom;
+use ring::rsa::{KeyPairComponents, PublicKeyComponents};
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, RSA_PKCS1_SHA256, RsaKeyPair};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+const ISSUER: &str = "https://idp.test/hub/";
+const CLIENT: &str = "hub-client";
+const SECRET: &str = "s3cret/with+signs";
+const CODE: &str = "one-time-code";
+const SUBJECT: &str = "9f1c-Egor";
+const PAGE: &str = "/settings/sign-in";
+
+struct Idp {
+    key: EcdsaKeyPair,
+    /// The token the token endpoint hands out, and the PKCE challenge it wants met.
+    token: Arc<Mutex<String>>,
+    challenge: Arc<Mutex<String>>,
+    http: client::HttpFake,
+}
+
+/// What the hub sent the browser to the provider with.
+struct Trip {
+    response: TestResponse,
+    state: String,
+    nonce: String,
+}
+
+impl Idp {
+    fn start() -> Self {
+        Self::with_discovery(json!({}))
+    }
+
+    fn with_discovery(extra: Value) -> Self {
+        let key = ec_key();
+        let public = key.public_key().as_ref().to_vec();
+        let mut discovery = json!({
+            "issuer": ISSUER,
+            "authorization_endpoint": "https://idp.test/authorize?tenant=home",
+            "token_endpoint": "https://idp.test/token",
+            "jwks_uri": "https://idp.test/keys",
+        });
+        discovery
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let keys = json!({ "keys": [
+            { "kty": "unheard-of", "kid": "future" },
+            {
+                "kty": "EC", "crv": "P-256", "kid": "ec", "use": "sig", "alg": "ES256",
+                "x": encode(&public[1..33]), "y": encode(&public[33..]),
+            },
+            { "kty": "RSA", "kid": "rsa", "n": &RSA["n"], "e": &RSA["e"] },
+        ] });
+
+        let token = Arc::new(Mutex::new(String::new()));
+        let challenge = Arc::new(Mutex::new(String::new()));
+        let http = client::fake()
+            .with("https://idp.test/hub/.well-known/openid-configuration", discovery)
+            .with("https://idp.test/keys", keys)
+            .with("https://idp.test/token", {
+                let (token, challenge) = (Arc::clone(&token), Arc::clone(&challenge));
+                move |request: &Request| answer_code(request, &token.lock().unwrap(), &challenge.lock().unwrap())
+            })
+            .prevent_stray_requests();
+
+        Self {
+            key,
+            token,
+            challenge,
+            http,
+        }
+    }
+
+    fn claims(&self, trip: &Trip) -> Value {
+        let now = laravel::time::Timestamp::now().as_second();
+
+        json!({
+            "iss": ISSUER, "aud": CLIENT, "sub": SUBJECT, "nonce": trip.nonce,
+            "iat": now, "exp": now + 300, "email": "egor@idp.test",
+        })
+    }
+
+    fn hand_out(&self, claims: &Value) {
+        self.hand_out_raw(self.signed(&json!({ "alg": "ES256", "kid": "ec" }), claims, &self.key));
+    }
+
+    fn hand_out_raw(&self, token: String) {
+        *self.token.lock().unwrap() = token;
+    }
+
+    fn signed(&self, header: &Value, claims: &Value, key: &EcdsaKeyPair) -> String {
+        let message = unsigned(header, claims);
+        let signature = key.sign(&SystemRandom::new(), message.as_bytes()).unwrap();
+
+        format!("{message}.{}", encode(signature.as_ref()))
+    }
+
+    /// Reads the hub's redirect to the provider, as a browser would.
+    fn follow(&self, response: TestResponse) -> Trip {
+        let url = Url::parse(response.header("location").expect("a redirect to the provider")).unwrap();
+        assert_eq!(url.host_str(), Some("idp.test"));
+        let value = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("no {name} in {url}"))
+                .1
+                .into_owned()
+        };
+        assert_eq!(value("tenant"), "home");
+        assert_eq!(value("response_type"), "code");
+        assert_eq!(value("client_id"), CLIENT);
+        assert_eq!(value("scope"), "openid email");
+        assert_eq!(value("code_challenge_method"), "S256");
+        assert_eq!(value("redirect_uri"), app::support::oidc::redirect_uri());
+        *self.challenge.lock().unwrap() = value("code_challenge");
+
+        Trip {
+            state: value("state"),
+            nonce: value("nonce"),
+            response,
+        }
+    }
+
+    async fn leave(&self, app: &Application, provider: &SsoProvider) -> Trip {
+        self.follow(app.get(format!("/auth/sso/{}/redirect", provider.uuid)).await)
+    }
+
+    async fn leave_to_link(&self, app: &Application, provider: &SsoProvider, session: &TestResponse) -> Trip {
+        self.follow(
+            app.post(format!("/settings/sso-providers/{}/identities", provider.uuid))
+                .with_cookies_from(session)
+                .await,
+        )
+    }
+}
+
+/// The token endpoint: the right code, client, redirect URI and PKCE verifier, or an error.
+fn answer_code(request: &Request, token: &str, challenge: &str) -> client::FakeResponse {
+    let form = request.data();
+    let encoded = |value: &str| -> String { url::form_urlencoded::byte_serialize(value.as_bytes()).collect() };
+    let basic = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{}:{}", encoded(CLIENT), encoded(SECRET)))
+    );
+    let posted = form["client_id"] == CLIENT && form["client_secret"] == SECRET;
+    let verifier = form["code_verifier"].as_str().unwrap_or_default();
+
+    let refusal = if !posted && !request.has_header("authorization", &basic) {
+        "invalid_client"
+    } else if form["grant_type"] != "authorization_code"
+        || form["code"] != CODE
+        || form["redirect_uri"] != app::support::oidc::redirect_uri()
+        || encode(&Sha256::digest(verifier)) != challenge
+    {
+        "invalid_grant"
+    } else {
+        return client::response().json(json!({ "access_token": "a", "token_type": "Bearer", "id_token": token }));
+    };
+
+    client::response().status(400).json(json!({ "error": refusal }))
+}
+
+fn ec_key() -> EcdsaKeyPair {
+    let random = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
+
+    EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &random).unwrap()
+}
+
+fn encode(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn unsigned(header: &Value, claims: &Value) -> String {
+    format!(
+        "{}.{}",
+        encode(header.to_string().as_bytes()),
+        encode(claims.to_string().as_bytes())
+    )
+}
+
+async fn provider() -> laravel::Result<SsoProvider> {
+    create!(SsoProvider {
+        name: "Authentik",
+        issuer: ISSUER,
+        client_id: CLIENT,
+        client_secret: SECRET,
+        scopes: "openid email",
+        enabled: true,
+    })
+    .await
+}
+
+async fn account(email: &str) -> laravel::Result<User> {
+    create!(User {
+        name: "Egor",
+        email,
+        password: "correct-horse"
+    })
+    .await
+}
+
+async fn linked(user: &User, provider: &SsoProvider) -> laravel::Result<SsoIdentity> {
+    create!(SsoIdentity {
+        user,
+        sso_provider: provider,
+        subject: SUBJECT,
+        linked_at: laravel::now().timestamp(),
+    })
+    .await
+}
+
+async fn unlocked(app: &Application, email: &str) -> TestResponse {
+    let login = app
+        .post("/login")
+        .form([("email", email), ("password", "correct-horse")])
+        .await;
+
+    app.post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await
+}
+
+async fn come_back(app: &Application, trip: &Trip) -> TestResponse {
+    app.get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&trip.response)
+        .await
+}
+
+async fn assert_guest(app: &Application, session: &TestResponse) {
+    app.get("/")
+        .with_cookies_from(session)
+        .await
+        .assert_redirect_to("/login");
+}
+
+/// The error the next page shows.
+async fn assert_error(app: &Application, response: &TestResponse, page: &str, text: &str) {
+    response.assert_redirect_to(page);
+    let shown = app.get(page).with_cookies_from(response).await;
+    let flash = json!(shown.assert_inertia().page()).to_string();
+    assert!(flash.contains(text), "expected {text:?} in {flash}");
+}
+
+/// Runs a whole sign-in with changed claims and expects it to end at the login page.
+async fn assert_token_refused(app: &Application, change: impl FnOnce(&mut Value)) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let trip = idp.leave(app, &provider).await;
+    let mut claims = idp.claims(&trip);
+    change(&mut claims);
+    idp.hand_out(&claims);
+
+    let back = come_back(app, &trip).await;
+    assert_error(app, &back, "/login", "Signing in with Authentik failed").await;
+    idp.http
+        .assert_sent(|request| request.url() == "https://idp.test/token");
+    assert_guest(app, &back).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_linked_identity_signs_in_and_leaves_full_access_locked(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    let user = account("egor@example.test").await?;
+    let identity = linked(&user, &provider).await?;
+
+    app.get("/login").await.assert_inertia().equals(
+        "providers",
+        json!([{ "uuid": provider.uuid, "label": "Continue with Authentik" }]),
+    );
+
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    let back = come_back(&app, &trip).await;
+    back.assert_redirect_to("/").assert_session_missing("sso.pending");
+
+    app.get("/")
+        .with_cookies_from(&back)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("auth.email", "egor@example.test")
+        .equals("unlockedUntil", Value::Null);
+    app.get("/servers")
+        .with_cookies_from(&back)
+        .await
+        .assert_status(403)
+        .assert_inertia()
+        .component("Locked");
+
+    let identity = SsoIdentity::find_or_fail(identity.id).await?;
+    assert_eq!(identity.email.as_deref(), Some("egor@idp.test"));
+    assert!(identity.last_used_at.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn signing_in_drops_an_unlock_left_in_the_session(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let now = laravel::time::Timestamp::now().as_second();
+
+    let trip = idp.follow(
+        app.get(format!("/auth/sso/{}/redirect", provider.uuid))
+            .with_session(json!({ "unlock": { "nonce": "left", "started": now, "until": now + 600 } }))
+            .cookie("hub_unlock", "left")
+            .await,
+    );
+    idp.hand_out(&idp.claims(&trip));
+    let back = app
+        .get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&trip.response)
+        .cookie("hub_unlock", "left")
+        .await;
+
+    back.assert_redirect_to("/").assert_session_missing("unlock.nonce");
+    app.get("/servers")
+        .with_cookies_from(&back)
+        .cookie("hub_unlock", "left")
+        .await
+        .assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_sign_in_gets_a_new_session_id(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+
+    let back = come_back(&app, &trip).await;
+    back.assert_redirect_to("/");
+
+    assert_guest(&app, &trip.response).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_rs256_token_and_a_client_secret_in_the_form_work_too(app: Application) -> laravel::Result<()> {
+    let idp = Idp::with_discovery(json!({ "token_endpoint_auth_methods_supported": ["client_secret_post"] }));
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let trip = idp.leave(&app, &provider).await;
+    let message = unsigned(&json!({ "alg": "RS256", "kid": "rsa" }), &idp.claims(&trip));
+    idp.hand_out_raw(format!("{message}.{}", encode(&rsa_signature(message.as_bytes()))));
+
+    come_back(&app, &trip).await.assert_redirect_to("/");
+    idp.http
+        .assert_not_sent(|request| request.header("authorization").is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unknown_identity_is_refused_even_with_a_known_email(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let trip = idp.leave(&app, &provider).await;
+    let mut claims = idp.claims(&trip);
+    claims["email"] = json!("egor@example.test");
+    claims["email_verified"] = json!(true);
+    idp.hand_out(&claims);
+
+    let back = come_back(&app, &trip).await;
+    assert_error(&app, &back, "/login", "isn't linked to a hub account").await;
+    assert_guest(&app, &back).await;
+    assert_eq!(User::query().count().await?, 1);
+    assert_eq!(SsoIdentity::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_subject_in_another_case_is_another_person(app: Application) -> laravel::Result<()> {
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+
+    assert!(SsoIdentity::of_subject(&provider, SUBJECT).await?.is_some());
+    assert!(
+        SsoIdentity::of_subject(&provider, &SUBJECT.to_lowercase())
+            .await?
+            .is_none()
+    );
+    drop(app);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_callback_works_once(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    let first = come_back(&app, &trip).await;
+    linked(&account("egor@example.test").await?, &provider).await?;
+
+    let replay = app
+        .get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&first)
+        .await;
+    assert_error(&app, &replay, "/login", "already used or has expired").await;
+    assert_guest(&app, &replay).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_callback_nobody_started_is_refused(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    account("egor@example.test").await?;
+
+    let back = app.get(format!("/auth/sso/callback?code={CODE}&state=forged")).await;
+    assert_error(&app, &back, "/login", "already used or has expired").await;
+    idp.http.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn another_state_or_a_late_answer_is_refused(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+
+    let trip = idp.leave(&app, &provider).await;
+    let forged = app
+        .get(format!("/auth/sso/callback?code={CODE}&state=forged"))
+        .with_cookies_from(&trip.response)
+        .await;
+    assert_error(&app, &forged, "/login", "already used or has expired").await;
+
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    app.travel(11.minutes());
+    let late = come_back(&app, &trip).await;
+    assert_error(&app, &late, "/login", "already used or has expired").await;
+    idp.http
+        .assert_not_sent(|request| request.url() == "https://idp.test/token");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_token_with_another_nonce_is_refused(app: Application) -> laravel::Result<()> {
+    assert_token_refused(&app, |claims| claims["nonce"] = json!("another")).await
+}
+
+#[laravel::test]
+async fn a_token_without_a_nonce_is_refused(app: Application) -> laravel::Result<()> {
+    assert_token_refused(&app, |claims| claims["nonce"] = Value::Null).await
+}
+
+#[laravel::test]
+async fn a_token_for_another_application_is_refused(app: Application) -> laravel::Result<()> {
+    assert_token_refused(&app, |claims| claims["aud"] = json!("grafana")).await
+}
+
+#[laravel::test]
+async fn a_token_another_application_asked_for_is_refused(app: Application) -> laravel::Result<()> {
+    assert_token_refused(&app, |claims| {
+        claims["aud"] = json!([CLIENT, "grafana"]);
+        claims["azp"] = json!("grafana");
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_token_from_another_issuer_is_refused(app: Application) -> laravel::Result<()> {
+    assert_token_refused(&app, |claims| claims["iss"] = json!("https://idp.test/other/")).await
+}
+
+#[laravel::test]
+async fn an_expired_token_is_refused(app: Application) -> laravel::Result<()> {
+    assert_token_refused(&app, |claims| {
+        claims["exp"] = json!(laravel::time::Timestamp::now().as_second() - 61);
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_token_the_provider_did_not_sign_is_refused(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+
+    for forge in [
+        // The provider's key id over someone else's key.
+        |idp: &Idp, claims: &Value| idp.signed(&json!({ "alg": "ES256", "kid": "ec" }), claims, &ec_key()),
+        // A key the provider doesn't publish.
+        |idp: &Idp, claims: &Value| idp.signed(&json!({ "alg": "ES256", "kid": "new" }), claims, &idp.key),
+        // No signature at all.
+        |_: &Idp, claims: &Value| format!("{}.", unsigned(&json!({ "alg": "none" }), claims)),
+        // The client secret as an HMAC key.
+        |_: &Idp, claims: &Value| {
+            let message = unsigned(&json!({ "alg": "HS256" }), claims);
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SECRET.as_bytes());
+            format!(
+                "{message}.{}",
+                encode(ring::hmac::sign(&key, message.as_bytes()).as_ref())
+            )
+        },
+        // Claims changed after signing.
+        |idp: &Idp, claims: &Value| {
+            let header = json!({ "alg": "ES256", "kid": "ec" });
+            let token = idp.signed(&header, &json!({ "sub": "someone else" }), &idp.key);
+            let signature = token.rsplit_once('.').unwrap().1;
+            format!("{}.{signature}", unsigned(&header, claims))
+        },
+    ] {
+        let trip = idp.leave(&app, &provider).await;
+        idp.hand_out_raw(forge(&idp, &idp.claims(&trip)));
+        let back = come_back(&app, &trip).await;
+        assert_error(&app, &back, "/login", "Signing in with Authentik failed").await;
+        assert_guest(&app, &back).await;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_answer_naming_another_provider_is_refused(app: Application) -> laravel::Result<()> {
+    let idp = Idp::with_discovery(json!({ "authorization_response_iss_parameter_supported": true }));
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+
+    for (iss, page) in [
+        ("&iss=https://evil.test/", "/login"),
+        ("", "/login"),
+        ("&iss=https://idp.test/hub/", "/"),
+    ] {
+        let trip = idp.leave(&app, &provider).await;
+        idp.hand_out(&idp.claims(&trip));
+        app.get(format!("/auth/sso/callback?code={CODE}&state={}{iss}", trip.state))
+            .with_cookies_from(&trip.response)
+            .await
+            .assert_redirect_to(page);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn declining_at_the_provider_goes_back_to_the_login_page(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let trip = idp.leave(&app, &provider).await;
+
+    let back = app
+        .get(format!(
+            "/auth/sso/callback?error=access_denied&error_description=%3Cb%3Ex%3C%2Fb%3E&state={}",
+            trip.state
+        ))
+        .with_cookies_from(&trip.response)
+        .await;
+    assert_error(&app, &back, "/login", "Authentik didn't sign you in.").await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_provider_turned_off_neither_starts_nor_finishes_a_sign_in(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let mut provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    update!(provider { enabled: false }).await?;
+
+    let back = come_back(&app, &trip).await;
+    assert_error(&app, &back, "/login", "turned off").await;
+    assert_guest(&app, &back).await;
+
+    let start = app.get(format!("/auth/sso/{}/redirect", provider.uuid)).await;
+    assert_error(&app, &start, "/login", "turned off").await;
+    app.get("/login").await.assert_inertia().equals("providers", json!([]));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unlocked_account_links_itself_and_then_signs_in(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    let user = account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+
+    let trip = idp.leave_to_link(&app, &provider, &session).await;
+    idp.hand_out(&idp.claims(&trip));
+    let back = app
+        .get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&session)
+        .await;
+    back.assert_redirect_to(PAGE);
+
+    app.get(PAGE)
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Settings/SignIn")
+        .equals("providers.0.accounts", 1)
+        .equals("providers.0.identity.email", "egor@idp.test")
+        .equals("redirect_uri", app::support::oidc::redirect_uri());
+    let identity = SsoIdentity::query().first_or_fail().await?;
+    assert_eq!((identity.user_id, identity.subject.as_str()), (user.id, SUBJECT));
+
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    let login = come_back(&app, &trip).await;
+    login.assert_redirect_to("/");
+    app.get("/servers").with_cookies_from(&login).await.assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn linking_needs_the_same_account_still_unlocked(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+
+    let trip = idp.leave_to_link(&app, &provider, &session).await;
+    idp.hand_out(&idp.claims(&trip));
+    app.delete("/unlock")
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to("/");
+    app.get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to(PAGE);
+    assert_eq!(SsoIdentity::query().count().await?, 0);
+    idp.http
+        .assert_not_sent(|request| request.url() == "https://idp.test/token");
+
+    let session = unlocked(&app, "egor@example.test").await;
+    let trip = idp.leave_to_link(&app, &provider, &session).await;
+    idp.hand_out(&idp.claims(&trip));
+    let other = account("friend@example.test").await?;
+    app.get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&session)
+        .acting_as(&other)
+        .await
+        .assert_redirect_to(PAGE);
+    assert_eq!(SsoIdentity::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_identity_belongs_to_one_account(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    let first = account("egor@example.test").await?;
+    let identity = linked(&first, &provider).await?;
+    account("friend@example.test").await?;
+    let session = unlocked(&app, "friend@example.test").await;
+
+    let trip = idp.leave_to_link(&app, &provider, &session).await;
+    idp.hand_out(&idp.claims(&trip));
+    let back = app
+        .get(format!("/auth/sso/callback?code={CODE}&state={}", trip.state))
+        .with_cookies_from(&session)
+        .await;
+    back.assert_redirect_to(PAGE);
+    assert_eq!(SsoIdentity::find_or_fail(identity.id).await?.user_id, first.id);
+    assert_eq!(SsoIdentity::query().count().await?, 1);
+
+    app.delete(format!("/settings/sso-identities/{}", identity.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn unlinking_needs_full_access_and_ends_that_way_in(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    let user = account("egor@example.test").await?;
+    let identity = linked(&user, &provider).await?;
+    let path = format!("/settings/sso-identities/{}", identity.uuid);
+
+    app.delete(&path).acting_as(&user).await.assert_status(403);
+    assert_eq!(SsoIdentity::query().count().await?, 1);
+
+    let session = unlocked(&app, "egor@example.test").await;
+    app.delete(&path)
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to(PAGE);
+
+    let trip = idp.leave(&app, &provider).await;
+    idp.hand_out(&idp.claims(&trip));
+    let back = come_back(&app, &trip).await;
+    back.assert_redirect_to("/login");
+    assert_guest(&app, &back).await;
+
+    Ok(())
+}
+
+fn form(changes: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+    let mut form = vec![
+        ("name", "Authentik"),
+        ("issuer", "https://idp.test/hub"),
+        ("client_id", CLIENT),
+        ("client_secret", SECRET),
+    ];
+    for (name, value) in changes {
+        form.retain(|(field, _)| field != name);
+        form.push((name, value));
+    }
+
+    form
+}
+
+#[laravel::test]
+async fn a_provider_is_added_once_its_discovery_answers(app: Application) -> laravel::Result<()> {
+    let _idp = Idp::start();
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let add = |fields| {
+        app.post("/settings/sso-providers")
+            .with_cookies_from(&session)
+            .from(PAGE)
+            .form(fields)
+    };
+
+    for issuer in [
+        "http://idp.test/hub",
+        "https://idp.test/nothing-here",
+        "https://user:pass@idp.test/hub",
+        "idp.test",
+    ] {
+        add(form(&[("issuer", issuer)]))
+            .await
+            .assert_redirect_back_with_errors(&["issuer"]);
+    }
+    add(form(&[("client_secret", "")]))
+        .await
+        .assert_redirect_back_with_errors(&["client_secret"]);
+    assert_eq!(SsoProvider::query().count().await?, 0);
+
+    add(form(&[])).await.assert_redirect_to(PAGE);
+    let provider = SsoProvider::query().first_or_fail().await?;
+    assert_eq!(provider.issuer, ISSUER, "the provider's own spelling is kept");
+    assert_eq!(provider.scopes, "openid email");
+    assert!(provider.enabled);
+
+    let page = app.get(PAGE).with_cookies_from(&session).await;
+    let props = json!(page.assert_inertia().page()).to_string();
+    assert!(!props.contains("s3cret"), "the secret never reaches the page");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_issuer_with_linked_accounts_stays(app: Application) -> laravel::Result<()> {
+    let idp = Idp::start();
+    let provider = provider().await?;
+    linked(&account("egor@example.test").await?, &provider).await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let path = format!("/settings/sso-providers/{}", provider.uuid);
+
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(PAGE)
+        .form(form(&[("issuer", ISSUER), ("client_secret", ""), ("name", "Home")]))
+        .await
+        .assert_redirect_to(PAGE);
+    let saved = SsoProvider::find_or_fail(provider.id).await?;
+    assert_eq!((saved.name.as_str(), saved.enabled), ("Home", false));
+    assert_eq!(&*saved.client_secret, SECRET, "an empty secret keeps the stored one");
+    idp.http.assert_nothing_sent();
+    drop(idp);
+
+    let _elsewhere = client::fake().with(
+        "https://other.test/.well-known/openid-configuration",
+        json!({
+            "issuer": "https://other.test",
+            "authorization_endpoint": "https://other.test/authorize",
+            "token_endpoint": "https://other.test/token",
+            "jwks_uri": "https://other.test/keys",
+        }),
+    );
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(PAGE)
+        .form(form(&[("issuer", "https://other.test")]))
+        .await
+        .assert_redirect_back_with_errors(&["issuer"]);
+    assert_eq!(SsoProvider::find_or_fail(provider.id).await?.issuer, ISSUER);
+
+    app.delete(&path)
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to(PAGE);
+    assert_eq!(SsoIdentity::query().count().await?, 0);
+
+    Ok(())
+}
+
+fn rsa_signature(message: &[u8]) -> Vec<u8> {
+    let part = |name: &str| URL_SAFE_NO_PAD.decode(&RSA[name]).unwrap();
+    let key = RsaKeyPair::from_components(&KeyPairComponents {
+        public_key: PublicKeyComponents {
+            n: part("n"),
+            e: part("e"),
+        },
+        d: part("d"),
+        p: part("p"),
+        q: part("q"),
+        dP: part("dp"),
+        dQ: part("dq"),
+        qInv: part("qi"),
+    })
+    .unwrap();
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), message, &mut signature)
+        .unwrap();
+
+    signature
+}
+
+/// The example key RFC 7515 prints in appendix A.2, private half included. Public on purpose.
+struct RfcKey;
+static RSA: RfcKey = RfcKey;
+
+impl std::ops::Index<&str> for RfcKey {
+    type Output = str;
+
+    fn index(&self, part: &str) -> &str {
+        match part {
+            "n" => {
+                concat!(
+                    "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0B",
+                    "m4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5",
+                    "z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7",
+                    "aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ",
+                )
+            }
+            "e" => "AQAB",
+            "d" => {
+                concat!(
+                    "Eq5xpGnNCivDflJsRQBXHx1hdR1k6Ulwe2JZD50LpXyWPEAeP88vLNO97IjlA7_GQ5sLKMgvfTeXZx9SE-7YwVol2N",
+                    "XOoAJe46sui395IW_GO-pWJ1O0BkTGoVEn2bKVRUCgu-GjBVaYLU6f3l9kJfFNS3E0QbVdxzubSu3Mkqzjkn439X0M",
+                    "_V51gfpRLI9JYanrC4D4qAdGcopV_0ZHHzQlBjudU2QvXt4ehNYTCBr6XCLQUShb1juUO1ZdiYoFaFQT5Tw8bGUl_x",
+                    "_jTj3ccPDVZFD9pIuhLhBOneufuBiB4cS98l2SR_RQyGWSeWjnczT0QU91p1DhOVRuOopznQ",
+                )
+            }
+            "p" => {
+                concat!(
+                    "4BzEEOtIpmVdVEZNCqS7baC4crd0pqnRH_5IB3jw3bcxGn6QLvnEtfdUdiYrqBdss1l58BQ3KhooKeQTa9AB0Hw_Py",
+                    "5PJdTJNPY8cQn7ouZ2KKDcmnPGBY5t7yLc1QlQ5xHdwW1VhvKn-nXqhJTBgIPgtldC-KDV5z-y2XDwGUc",
+                )
+            }
+            "q" => {
+                concat!(
+                    "uQPEfgmVtjL0Uyyx88GZFF1fOunH3-7cepKmtH4pxhtCoHqpWmT8YAmZxaewHgHAjLYsp1ZSe7zFYHj7C6ul7TjeLQ",
+                    "eZD_YwD66t62wDmpe_HlB-TnBA-njbglfIsRLtXlnDzQkv5dTltRJ11BKBBypeeF6689rjcJIDEz9RWdc",
+                )
+            }
+            "dp" => {
+                concat!(
+                    "BwKfV3Akq5_MFZDFZCnW-wzl-CCo83WoZvnLQwCTeDv8uzluRSnm71I3QCLdhrqE2e9YkxvuxdBfpT_PI7Yz-FOKnu",
+                    "1R6HsJeDCjn12Sk3vmAktV2zb34MCdy7cpdTh_YVr7tss2u6vneTwrA86rZtu5Mbr1C1XsmvkxHQAdYo0",
+                )
+            }
+            "dq" => {
+                concat!(
+                    "h_96-mK1R_7glhsum81dZxjTnYynPbZpHziZjeeHcXYsXaaMwkOlODsWa7I9xXDoRwbKgB719rrmI2oKr6N3Do9U0a",
+                    "jaHF-NKJnwgjMd2w9cjz3_-kyNlxAr2v4IKhGNpmM5iIgOS1VZnOZ68m6_pbLBSp3nssTdlqvd0tIiTHU",
+                )
+            }
+            "qi" => {
+                concat!(
+                    "IYd7DHOhrWvxkwPQsRM2tOgrjbcrfvtQJipd-DlcxyVuuM9sQLdgjVk2oy26F0EmpScGLq2MowX7fhd_QJQ3ydy5cY",
+                    "7YIBi87w93IKLEdfnbJtoOPLUW0ITrJReOgo1cq9SbsxYawBgfp_gh6A5603k2-ZQwVK0JKSHuLFkuQ3U",
+                )
+            }
+            _ => unreachable!("the key has no {part}"),
+        }
+    }
+}

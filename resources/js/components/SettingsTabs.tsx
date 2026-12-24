@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 
 const tabs = [
     { href: '/settings', label: 'Account' },
+    { href: '/settings/sign-in', label: 'Sign-in' },
     { href: '/appearance', label: 'Appearance' },
 ];
 

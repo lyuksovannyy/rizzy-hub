@@ -324,7 +324,11 @@ function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[];
         );
     }
     if (settingsCovers.some(active)) {
-        const tab = active('/appearance') ? [{ label: 'Appearance', href: '/appearance' }] : [];
+        const tab = active('/appearance')
+            ? [{ label: 'Appearance', href: '/appearance' }]
+            : active('/settings/sign-in')
+              ? [{ label: 'Sign-in', href: '/settings/sign-in' }]
+              : [];
         return (
             <Breadcrumb
                 icon={<Icon name="settings" />}
