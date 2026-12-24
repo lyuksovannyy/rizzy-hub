@@ -1,5 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import Breadcrumb from '@/components/Breadcrumb';
@@ -22,6 +22,7 @@ import type { IconName } from '@/components/ui/Icon';
 import { sections } from '@/components/ui/SectionNav';
 import { MenuChoice } from '@/components/ui/Menu';
 import ThemeToggle, { themeModes, useTheme } from '@/components/ui/ThemeToggle';
+import { desktopQuery, phoneQuery, useMedia } from '@/lib/media';
 import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { SharedProps } from '@/types';
@@ -45,29 +46,18 @@ function isActive(href: string, path: string, covers: string[] = [href]): boolea
 }
 
 const sidebarKey = 'rizzy:sidebar';
-const desktopQuery = '(min-width: 64rem)';
-const phoneQuery = '(max-width: 39.99rem)';
-
-function useMedia(media: string, onServer = false): boolean {
-    const [matches, setMatches] = useState(() =>
-        typeof window === 'undefined' ? onServer : matchMedia(media).matches,
-    );
-
-    useEffect(() => {
-        const query = matchMedia(media);
-        const update = () => setMatches(query.matches);
-        update();
-        query.addEventListener('change', update);
-
-        return () => query.removeEventListener('change', update);
-    }, [media]);
-
-    return matches;
+/** What the open page tells the shell around it. */
+interface PageInfo {
+    title?: string;
+    crumbs: Crumb[];
 }
 
+const Describe = createContext<((info: PageInfo) => void) | null>(null);
+
+/** What every page wraps itself in: it names the page. What stands around it is the `PanelShell`. */
 export default function AppLayout({
     title,
-    crumbs = [],
+    crumbs,
     children,
 }: {
     /** The document title. */
@@ -76,6 +66,21 @@ export default function AppLayout({
     crumbs?: Crumb[];
     children: ReactNode;
 }) {
+    const describe = useContext(Describe);
+    // Pages write their crumbs inline, so they are compared by what they say.
+    const said = JSON.stringify({ title, crumbs: crumbs ?? [] });
+    // Before the browser paints, so the top bar never shows the page before.
+    useLayoutEffect(() => describe?.(JSON.parse(said) as PageInfo), [describe, said]);
+
+    return children;
+}
+
+/**
+ * The sidebar, the top bar and the page panel. `app.tsx` mounts it once around every signed-in page,
+ * so a visit replaces only the page: the sidebar keeps its place, its scroll and the focus.
+ */
+export function PanelShell({ children }: { children: ReactNode }) {
+    const [{ title, crumbs }, describe] = useState<PageInfo>({ crumbs: [] });
     const { auth, appearance, apps } = usePage<SharedProps>().props;
     const locked = !useUnlocked();
     useReloadWhenLocked();
@@ -129,7 +134,8 @@ export default function AppLayout({
                 Skip to content
             </a>
             <PanelChrome title={title} />
-            <ConfirmHost />
+            {/* A question about a page goes with the page. */}
+            <ConfirmHost key={path} />
             <UnlockDialog />
 
             <aside
@@ -285,7 +291,7 @@ export default function AppLayout({
                     {/* One column for every page: the same width and gutters, so content starts at the same edge. */}
                     <div className="relative mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
                         <Flash />
-                        {children}
+                        <Describe value={describe}>{children}</Describe>
                     </div>
                 </main>
             </div>
@@ -329,6 +335,17 @@ function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[];
             />
         );
     }
+    if (active('/notifications')) {
+        return (
+            <Breadcrumb
+                icon={<Icon name="bell" />}
+                section={{ label: 'Notifications', href: '/notifications' }}
+                crumbs={crumbs}
+                path={path}
+                locked={locked}
+            />
+        );
+    }
     if (settingsCovers.some(active)) {
         const tab = active('/appearance')
             ? [{ label: 'Appearance', href: '/appearance' }]
@@ -336,7 +353,9 @@ function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[];
               ? [{ label: 'Sign-in', href: '/settings/sign-in' }]
               : active('/settings/accounts')
                 ? [{ label: 'Accounts', href: '/settings/accounts' }]
-                : [];
+                : active('/settings/notifications')
+                  ? [{ label: 'Notifications', href: '/settings/notifications' }]
+                  : [];
         return (
             <Breadcrumb
                 icon={<Icon name="settings" />}
