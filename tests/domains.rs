@@ -1,10 +1,11 @@
-use app::models::{DnsProvider, ManagedDnsRecord, User};
+use app::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, User};
 use app::support::dns::{self, RecordInput, Zone};
 use laravel::http::Method;
 use laravel::http::client::{self, Request};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::{Timestamp, ToSpan};
 
 const ZONE: &str = "023e105f4ecef8ad9ca31a8372d0c353";
 const RECORD: &str = "372e67954025e0ba6aaa6d586b9e0b59";
@@ -140,13 +141,16 @@ async fn the_panel_lists_zones_and_records(app: Application) -> laravel::Result<
     let provider = cloudflare().await?;
     let _http = fake_cloudflare();
 
-    app.get("/domains")
-        .with_cookies_from(&unlock)
+    let page = app.get("/domains").with_cookies_from(&unlock).await.assert_inertia();
+    page.component("Domains/Index")
+        .equals("accounts.0.name", "Main")
+        .missing("accounts.0.token")
+        .deferred("default", &["zones"]);
+    page.load_deferred_props()
         .await
-        .assert_inertia()
-        .component("Domains/Index")
-        .equals("providers.0.zones.0.name", "example.com")
-        .missing("providers.0.provider.token");
+        .equals("zones.0.account", provider.uuid.to_string())
+        .equals("zones.0.zones.0.name", "example.com")
+        .equals("zones.0.error", json!(null));
 
     app.get(format!("/domains/{}/zones/{ZONE}", provider.uuid))
         .with_cookies_from(&unlock)
@@ -155,6 +159,119 @@ async fn the_panel_lists_zones_and_records(app: Application) -> laravel::Result<
         .component("Domains/Zone")
         .equals("records.0.name", "web.example.com")
         .equals("records.0.proxiable", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_account_with_an_error_and_every_certificate_stay_visible(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let vps = create!(Server {
+        name: "vps",
+        host: "127.0.0.1",
+        port: 1,
+        username: "podman",
+        public_key: ""
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &vps }).await?;
+    let held = |name: &str| (name.to_owned(), Some(Timestamp::now() + (90 * 24).hours()));
+    for (kind, (name, expires_at), domains, error) in [
+        (
+            "wildcard",
+            ("*.example.com".to_owned(), None),
+            "*.example.com,example.com",
+            Some("refused"),
+        ),
+        ("account", held("acme-account"), "", None),
+        ("local", held(&format!("local:{}", proxy.id)), "mail.lan,nas.lan", None),
+    ] {
+        create!(Certificate {
+            name: name,
+            kind: kind,
+            domains: domains,
+            cert_pem: if expires_at.is_some() { "BEGIN PEM" } else { "" },
+            key_pem: "",
+            expires_at: expires_at,
+            error: error,
+        })
+        .await?;
+    }
+    let _http = client::fake().with(
+        "api.cloudflare.com/*",
+        client::response().status(403).json(json!({
+            "success": false, "errors": [{ "code": 9109, "message": "Invalid access token" }], "result": null,
+        })),
+    );
+
+    let page = app.get("/domains").with_cookies_from(&unlock).await.assert_inertia();
+    page.has_count("accounts", 1)
+        .has_count("certificates", 2)
+        .equals("certificates.0.names.0", "*.example.com")
+        .equals("certificates.0.state", "failed")
+        .equals("certificates.0.error", "refused")
+        .equals("certificates.1.server", "vps")
+        .equals("certificates.1.state", "valid")
+        .has_count("certificates.1.names", 2)
+        .missing("certificates.1.cert_pem");
+    page.load_deferred_props()
+        .await
+        .equals("zones.0.account", provider.uuid.to_string())
+        .satisfies("zones.0.error", |error: String| error.contains("Invalid access token"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_record_the_hub_keeps_names_its_service(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let vps = create!(Server {
+        name: "vps",
+        host: "127.0.0.1",
+        port: 1,
+        username: "podman",
+        public_key: ""
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &vps }).await?;
+    let project = create!(Project { name: "Home lab" }).await?;
+    let service = create!(Service {
+        project: &project,
+        name: "Blog",
+        app_name: "blog",
+        compose: "services: {}"
+    })
+    .await?;
+    let domain = create!(ServiceDomain {
+        service_id: Some(service.id),
+        proxy: &proxy,
+        hostname: "web.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 80,
+        public_port: 443,
+    })
+    .await?;
+    create!(ManagedDnsRecord {
+        dns_provider: &provider,
+        zone_id: ZONE,
+        record_id: RECORD,
+        name: "web.example.com",
+        record_type: "A",
+        owner: domain.dns_owner(),
+    })
+    .await?;
+    let _http = fake_cloudflare();
+
+    app.get(format!("/domains/{}/zones/{ZONE}", provider.uuid))
+        .with_cookies_from(&unlock)
+        .await
+        .assert_inertia()
+        .equals("managed.0.record_id", RECORD)
+        .equals("managed.0.owner", "the service Blog")
+        .equals("managed.0.service", service.uuid.to_string());
 
     Ok(())
 }

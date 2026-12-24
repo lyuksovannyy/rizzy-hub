@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde::Deserialize;
 
+use crate::http::handlers::zones;
 use crate::models::{DnsProvider, ManagedDnsRecord};
 use crate::support::dns::{self, DnsError, RecordInput, Srv};
 
@@ -126,8 +127,8 @@ async fn managed_refusal(record_id: &str) -> laravel::Result<Option<Redirect>> {
 
     match managed {
         Some(managed) => report(Err(DnsError::Api(format!(
-            "This record belongs to {}; change it there.",
-            managed.owner
+            "The hub keeps this record for {}. Change it there.",
+            zones::owner(&managed).await?.0
         ))))
         .map(Some),
         None => Ok(None),

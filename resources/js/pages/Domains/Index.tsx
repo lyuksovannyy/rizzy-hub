@@ -1,19 +1,42 @@
-import { Form, Link, router } from '@inertiajs/react';
+import { Form, router } from '@inertiajs/react';
+import { useState } from 'react';
 
 import Field from '@/components/Field';
+import DialogActions from '@/components/network/DialogActions';
+import { hostsWhere } from '@/components/network/domains';
+import { usePending } from '@/components/network/usePending';
+import Breakable from '@/components/ui/Breakable';
+import Button from '@/components/ui/Button';
+import Dialog from '@/components/ui/Dialog';
+import EmptyState from '@/components/ui/EmptyState';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
+import LogView from '@/components/ui/LogView';
 import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
-import AppLayout from '@/layouts/AppLayout';
-import type { DnsProvider, DnsZone } from '@/types';
-import { confirm } from '@/lib/confirm';
+import SelectField from '@/components/ui/SelectField';
+import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
-import Pagination, { usePagination } from '@/components/ui/Pagination';
+import AppLayout from '@/layouts/AppLayout';
+import type { DnsZone } from '@/types';
 
-interface ProviderZones {
-    provider: DnsProvider;
+interface Account {
+    uuid: string;
+    name: string;
+    /** Where it is, e.g. Cloudflare. */
     label: string;
-    zones: DnsZone[];
+}
+
+/** What one account's token can see, or why it couldn't be asked. */
+interface AccountZones {
+    account: string;
+    zones: (DnsZone & { managed_records: number })[];
     error: string | null;
+}
+
+interface Zone extends DnsZone {
+    managed_records: number;
+    account: Account;
 }
 
 interface KindOption {
@@ -22,147 +45,431 @@ interface KindOption {
     supported: boolean;
 }
 
-interface WildcardCertificate {
-    id: number;
-    name: string;
+interface Certificate {
+    kind: 'wildcard' | 'local' | 'authority';
+    names: string[];
+    /** The proxy a local certificate is for. */
+    server: string | null;
+    state: string;
     expires_at: string | null;
+    /** Why the last attempt to get or renew it failed. */
     error: string | null;
 }
 
+const zoneColumns: Column<Zone>[] = [
+    {
+        id: 'zone',
+        label: 'Zone',
+        value: (zone) => zone.name,
+        visibility: 'required',
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'status',
+        label: 'Status',
+        value: (zone) => zone.status,
+        cell: (zone) => <Status value={zone.status} />,
+        filter: {
+            kind: 'multi',
+            options: ['active', 'pending'].map((value) => ({ value, label: statusLabel(value) })),
+        },
+        sortable: true,
+        mobile: 'secondary',
+        nowrap: true,
+    },
+    {
+        id: 'account',
+        label: 'Account',
+        value: (zone) => zone.account.name,
+        filter: { kind: 'multi' },
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'managed',
+        label: 'Records kept by the hub',
+        value: (zone) => zone.managed_records,
+        sortable: true,
+        align: 'end',
+    },
+];
+
+const states = ['failed', 'expired', 'expiring', 'waiting', 'valid'];
+const kinds: Certificate['kind'][] = ['wildcard', 'local', 'authority'];
+const issuers: Record<Certificate['kind'], string> = {
+    wildcard: 'Let’s Encrypt',
+    local: 'The hub’s authority',
+    authority: 'Itself',
+};
+
+const certificateColumns: Column<Certificate>[] = [
+    {
+        id: 'names',
+        label: 'Names',
+        value: ({ kind, names }) => (kind === 'authority' ? 'The hub’s authority' : names.join(', ')),
+        cell: ({ kind, names }) =>
+            kind === 'authority' ? (
+                <span className="font-sans">The hub’s authority</span>
+            ) : (
+                <>
+                    {names.slice(0, 2).join(', ')}
+                    {names.length > 2 && <span className="font-sans text-fg-muted"> and {names.length - 2} more</span>}
+                </>
+            ),
+        visibility: 'required',
+        searchable: true,
+        sortable: true,
+        mono: true,
+    },
+    {
+        id: 'state',
+        label: 'Status',
+        value: ({ state }) => state,
+        cell: ({ state, error }) =>
+            // Still good, but the next one didn't come.
+            error && state === 'valid' ? <Status value="warn" detail="renewal failed" /> : <Status value={state} />,
+        filter: { kind: 'multi', options: states.map((value) => ({ value, label: statusLabel(value) })) },
+        sortable: true,
+        sortValue: ({ state }) => states.indexOf(state),
+        mobile: 'secondary',
+    },
+    {
+        id: 'expires',
+        label: 'Expires',
+        value: ({ expires_at }) => expires_at,
+        cell: ({ expires_at }) =>
+            expires_at ? <Time value={expires_at} /> : <span className="text-fg-muted">Not issued yet</span>,
+        filter: { kind: 'date' },
+        sortable: true,
+        mobile: 'secondary',
+        nowrap: true,
+    },
+    {
+        id: 'issuer',
+        label: 'Signed by',
+        value: ({ kind }) => kind,
+        cell: ({ kind }) => issuers[kind],
+        filter: { kind: 'multi', options: kinds.map((value) => ({ value, label: issuers[value] })) },
+        sortable: true,
+        nowrap: true,
+    },
+    {
+        id: 'proxy',
+        label: 'For the proxy on',
+        value: ({ server }) => server,
+        cell: ({ kind, server }) =>
+            server ?? <span className="text-fg-muted">{kind === 'local' ? 'Gone' : 'All'}</span>,
+        filter: { kind: 'multi' },
+        sortable: true,
+    },
+];
+
+const certificateGroupings: ListGrouping<Certificate>[] = [
+    {
+        id: 'kind',
+        label: 'Kind',
+        key: ({ kind }) => kind,
+        groups: [
+            { key: 'wildcard', label: 'Internet names' },
+            { key: 'authority', label: 'The hub’s authority' },
+            { key: 'local', label: 'Local names', collapsed: true },
+        ],
+    },
+    { id: 'proxy', label: 'Proxy', key: ({ server }) => server ?? 'All proxies' },
+];
+
 export default function DomainsIndex({
-    providers,
+    accounts,
     kinds,
     certificates,
+    zones,
 }: {
-    providers: ProviderZones[];
+    accounts: Account[];
     kinds: KindOption[];
-    certificates: WildcardCertificate[];
+    certificates: Certificate[];
+    /** Read live from each account, so missing at first. */
+    zones?: AccountZones[];
 }) {
-    const providerPage = usePagination(providers, 'dns-providers');
-    const certificatePage = usePagination(certificates, 'certificates');
+    const [connecting, setConnecting] = useState(false);
+    const [pending, during] = usePending();
+    // An action answers with a page whose zones are still being read; the old ones do meanwhile.
+    const [known, setKnown] = useState(zones);
+    if (zones && zones !== known) setKnown(zones);
+
+    const answers = new Map(known?.map((answer) => [answer.account, answer]));
+    const rows = accounts.flatMap((account) =>
+        (answers.get(account.uuid)?.zones ?? []).map((zone): Zone => ({ ...zone, account })),
+    );
+    const connect = (
+        <Button type="button" icon="add" onClick={() => setConnecting(true)}>
+            Connect a DNS account
+        </Button>
+    );
+
+    const accountColumns: Column<Account>[] = [
+        {
+            id: 'account',
+            label: 'Account',
+            value: ({ name }) => name,
+            visibility: 'required',
+            searchable: true,
+            sortable: true,
+        },
+        {
+            id: 'status',
+            label: 'Status',
+            value: ({ uuid }) => {
+                const answer = answers.get(uuid);
+                return !answer ? 'checking' : answer.error ? 'failed' : 'connected';
+            },
+            cell: ({ uuid }) => {
+                const answer = answers.get(uuid);
+                if (!answer) return <Status value="checking" />;
+                return answer.error ? (
+                    <span className="block max-w-prose">
+                        <Status value="failed" />
+                        <span className="block text-xs text-fg-muted">
+                            <Breakable>{answer.error}</Breakable>
+                        </span>
+                    </span>
+                ) : (
+                    <Status value="connected" />
+                );
+            },
+            filter: {
+                kind: 'multi',
+                options: ['connected', 'failed'].map((value) => ({ value, label: statusLabel(value) })),
+            },
+            mobile: 'secondary',
+        },
+        {
+            id: 'zones',
+            label: 'Zones',
+            value: ({ uuid }) => {
+                const answer = answers.get(uuid);
+                return answer && !answer.error ? answer.zones.length : null;
+            },
+            sortable: true,
+            align: 'end',
+        },
+        { id: 'kind', label: 'Provider', value: ({ label }) => label, filter: { kind: 'select' }, sortable: true },
+    ];
+    const zoneGroupings: ListGrouping<Zone>[] = [
+        {
+            id: 'account',
+            label: 'Account',
+            key: ({ account }) => account.uuid,
+            // An account that couldn't be read, or holds nothing, keeps its place.
+            groups: accounts.map(({ uuid, name, label }) => ({
+                key: uuid,
+                label: name.includes(label) ? name : `${name} (${label})`,
+                keepEmpty: true,
+            })),
+            detail: ({ key }) => {
+                const error = answers.get(key)?.error;
+                return error && <span className="text-danger">Could not read its zones: {error}</span>;
+            },
+        },
+    ];
+
     return (
         <AppLayout title="Domains">
             <PageHeader
                 icon="domains"
                 title="Domains"
-                description="Public DNS zones at your providers, and the certificates the proxies hold for them."
+                description="Public DNS zones in your accounts, and the certificates the hub keeps."
+                actions={accounts.length > 0 && connect}
             />
             <SectionNav section="network" label="Network" />
-            <div className="grid gap-6 xl:grid-cols-[2fr_1fr]">
-                <div className="space-y-4">
-                    {providers.length === 0 && <p className="text-sm text-fg-subtle">No DNS provider connected yet.</p>}
-                    {providerPage.items.map(({ provider, label, zones, error }) => (
-                        <section key={provider.uuid} className="card space-y-3">
-                            <div className="flex items-center gap-2">
-                                <h2 className="font-medium">{provider.name}</h2>
-                                <span className="text-xs text-fg-subtle">{label}</span>
-                                <button
-                                    className="tap ml-auto text-xs text-fg-subtle hover:text-danger"
-                                    onClick={() =>
-                                        void confirm(
-                                            `Disconnect ${provider.name}? Records stay at ${label}; the hub just forgets the token.`,
-                                        ).then((yes) => yes && router.delete(`/domains/providers/${provider.uuid}`))
-                                    }
-                                >
-                                    Disconnect
-                                </button>
-                            </div>
-                            {error && <p className="error">{error}</p>}
-                            {!error && zones.length === 0 && (
-                                <p className="text-sm text-fg-subtle">This token can&apos;t see any zones.</p>
-                            )}
-                            <div className="divide-y divide-line">
-                                {zones.map((zone) => (
-                                    <Link
-                                        key={zone.id}
-                                        href={`/domains/${provider.uuid}/zones/${zone.id}`}
-                                        className="flex items-center gap-3 py-2 hover:text-accent-ink"
-                                    >
-                                        <span
-                                            className={`h-2 w-2 rounded-full ${
-                                                zone.status === 'active' ? 'bg-success' : 'bg-warning'
-                                            }`}
-                                        />
-                                        <span className="font-medium">{zone.name}</span>
-                                        <span className="ml-auto text-xs text-fg-subtle">{zone.status}</span>
-                                    </Link>
-                                ))}
-                            </div>
-                        </section>
-                    ))}
-                    <Pagination state={providerPage} label="DNS providers" />
 
-                    <section className="card space-y-3">
-                        <h2 className="font-medium">Certificates</h2>
-                        <p className="text-sm text-fg-muted">
-                            Names in a connected account get a wildcard from Let&apos;s Encrypt, issued by the hub so
-                            the token never leaves it: web.example.com is covered by *.example.com, a.sub.example.com by
-                            *.sub.example.com. They renew a month before expiry.
-                        </p>
-                        {certificates.length === 0 && <p className="text-sm text-fg-subtle">No wildcards yet.</p>}
-                        {certificatePage.items.map((certificate) => (
-                            <div key={certificate.id} className="flex flex-wrap items-center gap-3 text-sm">
-                                <span className="font-mono">{certificate.name}</span>
-                                <span className="text-xs text-fg-subtle">
-                                    {certificate.expires_at ? (
-                                        <>
-                                            expires <Time value={certificate.expires_at} />
-                                        </>
-                                    ) : (
-                                        'not issued yet'
-                                    )}
-                                </span>
-                                {certificate.error && <span className="error">{certificate.error}</span>}
-                            </div>
-                        ))}
-                        <Pagination state={certificatePage} label="Certificates" />
-                        <p className="border-t border-line pt-3 text-sm text-fg-muted">
-                            LAN and WireGuard-only names (.lan, .home, .internal) are signed by the hub&apos;s own
-                            authority. Install it once on each device and they open without warnings; it can&apos;t sign
-                            any other name.{' '}
-                            <a href="/certificate-authority" className="text-accent-ink hover:underline">
-                                Download the authority
-                            </a>
-                        </p>
+            {accounts.length === 0 ? (
+                <EmptyState icon="domains" title="No DNS account yet">
+                    <p className="mb-4">
+                        With one connected, the hub makes the DNS records and certificates of your services&apos;
+                        domains itself.
+                    </p>
+                    {connect}
+                </EmptyState>
+            ) : (
+                <>
+                    <section aria-labelledby="zones-title" className="space-y-3">
+                        <h2 id="zones-title" className="text-base font-medium">
+                            Zones
+                        </h2>
+                        <DataList
+                            id="zones"
+                            label="Zones"
+                            noun={['zone', 'zones']}
+                            rowId={(zone) => `${zone.account.uuid}:${zone.id}`}
+                            columns={zoneColumns}
+                            groupings={zoneGroupings}
+                            initial={{ group: 'account', sort: [{ id: 'zone', desc: false }] }}
+                            source={{ kind: 'client', rows }}
+                            loading={!known}
+                            href={(zone) => `/domains/${zone.account.uuid}/zones/${zone.id}`}
+                            actions={(zone) => ({
+                                primary: { label: 'Show hosts', href: hostsWhere('domain', zone.name) },
+                            })}
+                            empty={
+                                <EmptyState icon="domains" title="No zones">
+                                    The tokens of your DNS accounts can&apos;t see any zone. Allow them the zones you
+                                    want here at the provider.
+                                </EmptyState>
+                            }
+                        />
                     </section>
-                </div>
+                    <section aria-labelledby="accounts-title" className="space-y-3">
+                        <h2 id="accounts-title" className="text-base font-medium">
+                            DNS accounts
+                        </h2>
+                        <DataList
+                            id="dns-providers"
+                            label="DNS accounts"
+                            noun={['account', 'accounts']}
+                            rowId={({ uuid }) => uuid}
+                            columns={accountColumns}
+                            initial={{ sort: [{ id: 'account', desc: false }] }}
+                            source={{ kind: 'client', rows: accounts }}
+                            pending={({ uuid }) => pending(uuid)}
+                            actions={({ uuid, name, label }) => ({
+                                menu: [
+                                    {
+                                        label: 'Disconnect',
+                                        icon: 'delete',
+                                        danger: true,
+                                        confirm: `Disconnect ${name}? Its records stay at ${label}, but the hub forgets the token and stops keeping records and certificates there.`,
+                                        onSelect: () =>
+                                            router.delete(`/domains/providers/${uuid}`, during(uuid, 'removing')),
+                                    },
+                                ],
+                            })}
+                            empty={null}
+                        />
+                    </section>
+                </>
+            )}
 
-                <Form action="/domains/providers" method="post" resetOnSuccess className="card space-y-3 self-start">
-                    {({ errors, processing }) => (
-                        <>
-                            <h2 className="font-medium">Connect a DNS provider</h2>
-                            <label className="block">
-                                <span className="label">Provider</span>
-                                <select name="kind" className="input" defaultValue="cloudflare">
-                                    {kinds.map((kind) => (
-                                        <option key={kind.value} value={kind.value} disabled={!kind.supported}>
-                                            {kind.label}
-                                            {kind.supported ? '' : ' (later)'}
-                                        </option>
-                                    ))}
-                                </select>
-                                {errors.kind && <p className="error">{errors.kind}</p>}
-                            </label>
-                            <Field label="Name" name="name" placeholder="Personal" error={errors.name} />
+            <section aria-labelledby="certificates-title" className="space-y-3">
+                <div className="space-y-1">
+                    <h2 id="certificates-title" className="text-base font-medium">
+                        Certificates
+                    </h2>
+                    <p className="max-w-prose text-sm text-fg-muted">
+                        The hub renews these a month before they expire. Names outside your DNS accounts get theirs from
+                        the proxy, which renews them itself and doesn&apos;t report here.
+                    </p>
+                </div>
+                <DataList
+                    id="certificates"
+                    label="Certificates"
+                    noun={['certificate', 'certificates']}
+                    rowId={({ kind, server, names }) => [kind, server, ...names].join(' ')}
+                    columns={certificateColumns}
+                    groupings={certificateGroupings}
+                    initial={{ group: 'kind', sort: [{ id: 'names', desc: false }] }}
+                    source={{ kind: 'client', rows: certificates }}
+                    actions={({ kind }) => ({
+                        // `external`, because a download is not a page of the panel.
+                        primary:
+                            kind === 'authority'
+                                ? { label: 'Download', href: '/certificate-authority', external: true }
+                                : null,
+                    })}
+                    expand={({ names, error }) => (
+                        <div className="space-y-3">
+                            {(names.length > 2 || !error) && (
+                                <p className="font-mono text-sm wrap-anywhere">{names.join(', ')}</p>
+                            )}
+                            {error && <LogView label="Last error" text={error} className="max-h-40" />}
+                        </div>
+                    )}
+                    openInitially={({ error }) => error !== null}
+                    empty={
+                        <EmptyState icon="lock" title="No certificates yet">
+                            The first one is made when a host needs it.
+                        </EmptyState>
+                    }
+                />
+                <details className="max-w-prose text-sm">
+                    <summary className="tap cursor-pointer font-medium">Which certificate covers what</summary>
+                    <p className="mt-2 text-fg-muted">
+                        Names in a connected account share a wildcard, issued by the hub so the token never leaves it:
+                        web.example.com is covered by *.example.com, a.sub.example.com by *.sub.example.com. Names
+                        ending in .lan, .home or .internal are signed by the hub&apos;s own authority. Install it once
+                        on each device and they open without warnings; it can&apos;t sign any other name.{' '}
+                        <a href="/certificate-authority" className="text-accent-ink hover:underline">
+                            Download the authority
+                        </a>
+                        .
+                    </p>
+                </details>
+            </section>
+
+            <ConnectDialog kinds={kinds} open={connecting} onClose={() => setConnecting(false)} />
+        </AppLayout>
+    );
+}
+
+function ConnectDialog({ kinds, open, onClose }: { kinds: KindOption[]; open: boolean; onClose: () => void }) {
+    return (
+        <Dialog
+            open={open}
+            onClose={onClose}
+            title="Connect a DNS account"
+            description="The hub checks the token before it saves it, and stores it encrypted."
+        >
+            <Form
+                action="/domains/providers"
+                method="post"
+                options={{ preserveScroll: true }}
+                onSuccess={onClose}
+                className="space-y-4"
+            >
+                {({ errors, processing }) => (
+                    <>
+                        <SelectField
+                            label="Provider"
+                            name="kind"
+                            defaultValue="cloudflare"
+                            options={kinds.map(({ value, label, supported }) => ({
+                                value,
+                                label: supported ? label : `${label} (not supported yet)`,
+                                disabled: !supported,
+                            }))}
+                            error={errors.kind}
+                        />
+                        <Field
+                            label="Name"
+                            name="name"
+                            placeholder="Personal"
+                            maxLength={100}
+                            required
+                            error={errors.name}
+                        />
+                        <div>
                             <Field
                                 label="API token"
                                 name="token"
                                 type="password"
                                 autoComplete="off"
+                                required
                                 error={errors.token}
                             />
-                            <p className="text-xs text-fg-subtle">
-                                Create a Cloudflare API token with only <b>Zone › Zone › Read</b> and{' '}
-                                <b>Zone › DNS › Edit</b>, limited to the zones you want here. Never use the Global API
-                                Key. The token is stored encrypted.
+                            <p className="mt-1.5 text-xs text-fg-muted">
+                                A Cloudflare API token with only Zone › Zone › Read and Zone › DNS › Edit, limited to
+                                the zones you want here. Never the Global API Key.
                             </p>
-                            <button className="btn w-full" disabled={processing}>
-                                {processing ? 'Checking…' : 'Connect'}
-                            </button>
-                        </>
-                    )}
-                </Form>
-            </div>
-        </AppLayout>
+                        </div>
+                        <DialogActions
+                            onClose={onClose}
+                            processing={processing}
+                            label="Connect account"
+                            busyLabel="Checking…"
+                        />
+                    </>
+                )}
+            </Form>
+        </Dialog>
     );
 }

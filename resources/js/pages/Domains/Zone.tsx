@@ -1,23 +1,48 @@
 import { router } from '@inertiajs/react';
-import { type FormEvent, useState } from 'react';
+import { useState } from 'react';
+import type { FormEvent } from 'react';
 
-import PageHeader from '@/components/ui/PageHeader';
-import { statusLabel } from '@/components/StatusDot';
-import AppLayout from '@/layouts/AppLayout';
-import type { DnsProvider, DnsRecord, DnsZone, ManagedDnsRecord } from '@/types';
-import { confirm } from '@/lib/confirm';
-import Pagination, { usePagination } from '@/components/ui/Pagination';
+import Field from '@/components/Field';
+import DialogActions from '@/components/network/DialogActions';
+import { usePending } from '@/components/network/usePending';
+import Badge from '@/components/ui/Badge';
 import { Checkbox } from '@/components/ui/base/checkbox';
+import Breakable from '@/components/ui/Breakable';
+import Button from '@/components/ui/Button';
+import Dialog from '@/components/ui/Dialog';
+import EmptyState from '@/components/ui/EmptyState';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
+import PageHeader from '@/components/ui/PageHeader';
+import SelectField from '@/components/ui/SelectField';
+import { statusLabel } from '@/components/ui/Status';
+import AppLayout from '@/layouts/AppLayout';
+import type { DnsRecord, DnsZone } from '@/types';
+
+/** A record the hub keeps itself, and for whom. */
+interface Managed {
+    record_id: string;
+    /** In words: "the service Blog". */
+    owner: string;
+    service: string | null;
+}
 
 interface Props {
-    provider: DnsProvider;
+    provider: { uuid: string; name: string };
     zone_id: string;
     zone: DnsZone | null;
     records: DnsRecord[];
-    managed: ManagedDnsRecord[];
+    managed: Managed[];
     error: string | null;
     editable_types: string[];
     proxiable_types: string[];
+}
+
+interface Row {
+    record: DnsRecord;
+    /** Without the zone, as people say it: `web`, or `@` for the zone itself. */
+    name: string;
+    managed: Managed | null;
 }
 
 interface Draft {
@@ -41,14 +66,28 @@ const ttls = [
     [86400, '1 day'],
 ] as const;
 
-const contentHint: Record<string, string> = {
+const ttlLabel = (ttl: number) => ttls.find(([value]) => value === ttl)?.[1] ?? `${ttl} s`;
+
+const contentExample: Record<string, string> = {
     A: '203.0.113.7',
     AAAA: '2001:db8::7',
     CNAME: 'target.example.com',
     TXT: 'v=spf1 -all',
     MX: 'mail.example.com',
-    SRV: 'Target host, e.g. mc.example.com',
+    SRV: 'mc.example.com',
 };
+
+const contentLabel: Record<string, string> = {
+    A: 'IPv4 address',
+    AAAA: 'IPv6 address',
+    CNAME: 'Points at',
+    TXT: 'Text',
+    MX: 'Mail server',
+    SRV: 'Target host',
+};
+
+/** Addresses and names first, which is what people come for; types missing here follow by name. */
+const typeOrder = ['A', 'AAAA', 'CNAME', 'MX', 'SRV', 'TXT', 'CAA', 'NS'];
 
 function relative(name: string, zone: string) {
     if (name === zone) return '@';
@@ -82,51 +121,118 @@ function payload(draft: Draft) {
     };
 }
 
+/** What it answers, with the priority in front as zone files have it. */
+function contentOf({ type, content, priority, data }: DnsRecord): string {
+    const first = type === 'MX' ? priority : type === 'SRV' ? data?.priority : null;
+    return `${first ?? ''} ${content}`.trim();
+}
+
+const columns: Column<Row>[] = [
+    {
+        id: 'name',
+        label: 'Name',
+        value: ({ name }) => name,
+        // The full name too, so one pasted from elsewhere is found.
+        searchable: ({ name, record }) => `${name} ${record.name}`,
+        visibility: 'required',
+        sortable: true,
+        mono: true,
+    },
+    {
+        id: 'type',
+        label: 'Type',
+        value: ({ record }) => record.type,
+        filter: { kind: 'multi' },
+        sortable: true,
+        mono: true,
+        mobile: 'secondary',
+        nowrap: true,
+    },
+    {
+        id: 'content',
+        label: 'Content',
+        value: ({ record }) => contentOf(record),
+        // A DKIM key runs to ten lines; the opened row has all of it.
+        cell: ({ record }) => (
+            <span title={contentOf(record)} className="line-clamp-2 max-w-md">
+                <Breakable>{contentOf(record)}</Breakable>
+            </span>
+        ),
+        searchable: true,
+        sortable: true,
+        mono: true,
+        mobile: 'secondary',
+    },
+    {
+        id: 'proxied',
+        label: 'Traffic',
+        value: ({ record }) => record.proxied,
+        cell: ({ record }) =>
+            record.proxied ? <Badge tone="accent">Proxied</Badge> : <span className="text-fg-muted">DNS only</span>,
+        filter: { kind: 'boolean', yes: 'Proxied', no: 'DNS only' },
+        nowrap: true,
+    },
+    {
+        id: 'ttl',
+        label: 'TTL',
+        value: ({ record }) => record.ttl,
+        cell: ({ record }) => ttlLabel(record.ttl),
+        sortable: true,
+        nowrap: true,
+    },
+    {
+        id: 'managed',
+        label: 'Kept by the hub',
+        value: ({ managed }) => managed !== null,
+        cell: ({ managed }) => (managed ? `For ${managed.owner}` : <span className="text-fg-muted">No, by you</span>),
+        filter: { kind: 'boolean' },
+    },
+    {
+        id: 'comment',
+        label: 'Comment',
+        value: ({ record }) => record.comment,
+        searchable: true,
+        visibility: 'optIn',
+    },
+];
+
 export default function DomainsZone(props: Props) {
-    const { provider, zone, records, managed, error, editable_types, proxiable_types } = props;
+    const { provider, zone, records, error, editable_types } = props;
     const zoneName = zone?.name ?? props.zone_id;
     const base = `/domains/${provider.uuid}/zones/${props.zone_id}/records`;
-    const owners = new Map(managed.map((m) => [m.record_id, m.owner]));
+    const [editing, setEditing] = useState<DnsRecord | 'new' | null>(null);
+    const [pending, during] = usePending();
 
-    const [draft, setDraft] = useState<Draft>(blank);
-    const [editing, setEditing] = useState<string | null>(null);
-    const [errors, setErrors] = useState<Record<string, string>>({});
-    const [busy, setBusy] = useState(false);
-    const page = usePagination(records, 'dns-records');
-
-    const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
-    const canProxy = proxiable_types.includes(draft.type);
-    const reset = () => {
-        setDraft(blank);
-        setEditing(null);
-        setErrors({});
-    };
-    const options = {
-        preserveScroll: true,
-        onStart: () => setBusy(true),
-        onFinish: () => setBusy(false),
-        onError: (e: Record<string, string>) => setErrors(e),
-        onSuccess: reset,
-    };
-
-    const submit = (event: FormEvent) => {
-        event.preventDefault();
-        if (editing) {
-            router.put(`${base}/${editing}`, payload(draft), options);
-        } else {
-            router.post(base, payload(draft), options);
-        }
-    };
-
-    const toggleProxy = (record: DnsRecord) =>
-        router.put(`${base}/${record.id}`, payload({ ...draftOf(record, zoneName), proxied: !record.proxied }), {
-            preserveScroll: true,
-        });
-
-    const remove = (record: DnsRecord) =>
-        void confirm(`Delete ${record.type} ${record.name}?`).then(
-            (yes) => yes && router.delete(`${base}/${record.id}`, { preserveScroll: true }),
-        );
+    const kept = new Map(props.managed.map((managed) => [managed.record_id, managed]));
+    const rows = records.map((record): Row => ({
+        record,
+        name: relative(record.name, zoneName),
+        managed: kept.get(record.id) ?? null,
+    }));
+    const groupings: ListGrouping<Row>[] = [
+        {
+            id: 'type',
+            label: 'Type',
+            key: ({ record }) => record.type,
+            groups: typeOrder.map((key) => ({ key, label: `${key} records` })),
+            format: (key) => `${key} records`,
+        },
+        { id: 'name', label: 'Name', key: ({ name }) => name },
+        {
+            id: 'managed',
+            label: 'Kept by',
+            key: ({ managed }) => (managed ? 'hub' : 'you'),
+            groups: [
+                { key: 'you', label: 'Kept by you' },
+                { key: 'hub', label: 'Kept by the hub' },
+            ],
+        },
+    ];
+    const add = (
+        <Button type="button" icon="add" onClick={() => setEditing('new')}>
+            Add record
+        </Button>
+    );
 
     return (
         <AppLayout title={zoneName} crumbs={[{ label: zoneName }]}>
@@ -134,249 +240,233 @@ export default function DomainsZone(props: Props) {
                 icon="domains"
                 title={zoneName}
                 description={zone ? `${provider.name} · ${statusLabel(zone.status)}` : provider.name}
+                actions={zone && records.length > 0 && add}
             />
 
-            {error && <p className="error">{error}</p>}
+            <DataList
+                id="dns-records"
+                label="DNS records"
+                noun={['record', 'records']}
+                rowId={({ record }) => record.id}
+                columns={columns}
+                groupings={groupings}
+                initial={{ group: 'type', sort: [{ id: 'name', desc: false }] }}
+                source={{ kind: 'client', rows }}
+                pending={({ record }) => pending(record.id)}
+                actions={({ record, managed }) => {
+                    const reason = managed ? `Kept by the hub for ${managed.owner}. Change it there.` : null;
+                    return {
+                        primary: managed?.service
+                            ? { label: 'Open the service', href: `/services/${managed.service}?tab=domains` }
+                            : {
+                                  label: 'Edit',
+                                  reason:
+                                      reason ??
+                                      (editable_types.includes(record.type)
+                                          ? null
+                                          : `${record.type} records can only be changed at the provider.`),
+                                  onSelect: () => setEditing(record),
+                              },
+                        menu: [
+                            record.proxiable && {
+                                label: record.proxied ? 'Switch to DNS only' : 'Proxy through Cloudflare',
+                                icon: 'proxy',
+                                hint: record.proxied
+                                    ? 'Visitors see the real address'
+                                    : 'Cloudflare answers and hides the real address',
+                                reason,
+                                onSelect: () =>
+                                    router.put(
+                                        `${base}/${record.id}`,
+                                        payload({ ...draftOf(record, zoneName), proxied: !record.proxied }),
+                                        during(record.id, 'saving'),
+                                    ),
+                            },
+                            {
+                                label: 'Delete',
+                                icon: 'delete',
+                                danger: true,
+                                confirm: `Delete ${record.type} ${record.name}? Whatever uses that name stops finding it.`,
+                                reason,
+                                onSelect: () => router.delete(`${base}/${record.id}`, during(record.id, 'removing')),
+                            },
+                        ],
+                    };
+                }}
+                expand={({ record }) => (
+                    <dl className="space-y-2 text-sm">
+                        {[
+                            ['Full name', record.name],
+                            ['Full content', contentOf(record)],
+                        ].map(([label, value]) => (
+                            <div key={label}>
+                                <dt className="text-xs text-fg-muted">{label}</dt>
+                                <dd className="font-mono wrap-anywhere select-all">{value}</dd>
+                            </div>
+                        ))}
+                    </dl>
+                )}
+                error={error && `Could not read ${zone ? 'the records' : 'this zone'} from ${provider.name}: ${error}`}
+                empty={
+                    <EmptyState icon="domains" title="No records yet">
+                        <p className="mb-4">Records say where the names of {zoneName} lead.</p>
+                        {add}
+                    </EmptyState>
+                }
+            />
 
-            {zone && (
-                <form onSubmit={submit} className="card space-y-3">
-                    <h2 className="font-medium">{editing ? 'Edit record' : 'Add a record'}</h2>
-                    <div className="grid gap-2 md:grid-cols-[7rem_1fr_2fr_7rem_auto]">
-                        <label className="block">
-                            <span className="label">Type</span>
-                            <select
-                                className="input"
-                                value={draft.type}
-                                disabled={editing !== null}
-                                title={
-                                    editing !== null
-                                        ? 'A record keeps its type. Delete it and add a new one to change it.'
-                                        : undefined
-                                }
-                                onChange={(e) => set('type', e.target.value)}
-                            >
-                                {editable_types.map((type) => (
-                                    <option key={type}>{type}</option>
-                                ))}
-                            </select>
-                        </label>
-                        <label className="block">
-                            <span className="label">Name</span>
-                            <input
-                                className="input"
-                                value={draft.name}
-                                placeholder={draft.type === 'SRV' ? '_minecraft._tcp.play' : '@ or web'}
-                                onChange={(e) => set('name', e.target.value)}
-                            />
-                            {errors.name && <p className="error">{errors.name}</p>}
-                        </label>
-                        <label className="block">
-                            <span className="label">{draft.type === 'SRV' ? 'Target' : 'Content'}</span>
-                            <input
-                                className="input"
-                                value={draft.content}
-                                placeholder={contentHint[draft.type]}
-                                onChange={(e) => set('content', e.target.value)}
-                            />
-                            {errors.content && <p className="error">{errors.content}</p>}
-                        </label>
-                        <label className="block">
-                            <span className="label">TTL</span>
-                            <select
-                                className="input"
-                                value={draft.ttl}
-                                disabled={canProxy && draft.proxied}
-                                title={canProxy && draft.proxied ? 'Proxied records always use Auto TTL.' : undefined}
-                                onChange={(e) => set('ttl', Number(e.target.value))}
-                            >
-                                {ttls.map(([value, label]) => (
-                                    <option key={value} value={value}>
-                                        {label}
-                                    </option>
-                                ))}
-                                {!ttls.some(([value]) => value === draft.ttl) && (
-                                    <option value={draft.ttl}>{draft.ttl}s</option>
-                                )}
-                            </select>
-                            {canProxy && draft.proxied && (
-                                <p className="mt-1 text-xs text-fg-subtle">Auto while proxied.</p>
-                            )}
-                            {errors.ttl && <p className="error">{errors.ttl}</p>}
-                        </label>
-                        <div className="flex items-end">
-                            {canProxy ? (
-                                <label className="flex h-[38px] items-center gap-2 text-sm">
-                                    <Checkbox
-                                        checked={draft.proxied}
-                                        onCheckedChange={(checked) => set('proxied', checked)}
-                                    />
-                                    Proxied
-                                </label>
-                            ) : (
-                                <span className="h-[38px] text-xs leading-[38px] text-fg-subtle">DNS only</span>
-                            )}
-                        </div>
-                    </div>
-                    {(draft.type === 'MX' || draft.type === 'SRV') && (
-                        <div className="grid gap-2 md:grid-cols-3">
-                            <NumberField label="Priority" value={draft.priority} onChange={(v) => set('priority', v)} />
-                            {draft.type === 'SRV' && (
-                                <>
-                                    <NumberField
-                                        label="Weight"
-                                        value={draft.weight}
-                                        onChange={(v) => set('weight', v)}
-                                    />
-                                    <NumberField
-                                        label="Port"
-                                        value={draft.port}
-                                        error={errors.port}
-                                        onChange={(v) => set('port', v)}
-                                    />
-                                </>
-                            )}
-                        </div>
-                    )}
-                    <div className="flex gap-2">
-                        <button className="btn" disabled={busy}>
-                            {busy ? 'Saving…' : editing ? 'Save' : 'Add record'}
-                        </button>
-                        {editing && (
-                            <button type="button" className="btn-ghost" onClick={reset}>
-                                Cancel
-                            </button>
-                        )}
-                    </div>
-                </form>
-            )}
-
-            {zone && (
-                <div className="card overflow-x-auto p-0">
-                    <table className="w-full text-sm">
-                        <thead className="text-left text-xs text-fg-subtle uppercase">
-                            <tr className="border-b border-line">
-                                <th className="px-4 py-2">Type</th>
-                                <th className="px-4 py-2">Name</th>
-                                <th className="px-4 py-2">Content</th>
-                                <th className="px-4 py-2">Proxy</th>
-                                <th className="px-4 py-2">TTL</th>
-                                <th className="px-4 py-2" />
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-line">
-                            {records.length === 0 && (
-                                <tr>
-                                    <td colSpan={6} className="px-4 py-3 text-fg-subtle">
-                                        No records yet.
-                                    </td>
-                                </tr>
-                            )}
-                            {page.items.map((record) => {
-                                const owner = owners.get(record.id);
-                                const editable = !owner && editable_types.includes(record.type);
-
-                                return (
-                                    <tr key={record.id} className={editing === record.id ? 'bg-surface-2/50' : ''}>
-                                        <td className="px-4 py-2 font-mono text-xs">{record.type}</td>
-                                        <td className="px-4 py-2">{relative(record.name, zoneName)}</td>
-                                        <td
-                                            className="max-w-md truncate px-4 py-2 font-mono text-xs text-fg"
-                                            title={record.content}
-                                        >
-                                            {record.type === 'MX' && record.priority !== null && `${record.priority} `}
-                                            {record.type === 'SRV' &&
-                                                record.data?.priority !== undefined &&
-                                                `${record.data.priority} `}
-                                            {record.content}
-                                        </td>
-                                        <td className="px-4 py-2">
-                                            {record.proxiable ? (
-                                                <button
-                                                    disabled={!!owner}
-                                                    title={
-                                                        owner
-                                                            ? `Managed by ${owner}, change it there.`
-                                                            : record.proxied
-                                                              ? 'Switch to DNS only'
-                                                              : 'Proxy through Cloudflare'
-                                                    }
-                                                    onClick={() => toggleProxy(record)}
-                                                    className={`tap rounded-full px-2 py-0.5 text-xs ${
-                                                        record.proxied
-                                                            ? 'bg-orange-500/20 text-orange-300'
-                                                            : 'bg-surface-2 text-fg-muted'
-                                                    }`}
-                                                >
-                                                    {record.proxied ? 'Proxied' : 'DNS only'}
-                                                </button>
-                                            ) : (
-                                                <span className="text-xs text-fg-subtle">DNS only</span>
-                                            )}
-                                        </td>
-                                        <td className="px-4 py-2 text-xs text-fg-muted">
-                                            {ttls.find(([value]) => value === record.ttl)?.[1] ?? `${record.ttl}s`}
-                                        </td>
-                                        <td className="px-4 py-2 text-right whitespace-nowrap">
-                                            {owner ? (
-                                                <span className="text-xs text-accent-ink">managed by {owner}</span>
-                                            ) : (
-                                                <span className="flex justify-end gap-3 text-xs">
-                                                    {editable && (
-                                                        <button
-                                                            className="tap px-1 text-fg-muted hover:text-fg"
-                                                            onClick={() => {
-                                                                setEditing(record.id);
-                                                                setErrors({});
-                                                                setDraft(draftOf(record, zoneName));
-                                                            }}
-                                                        >
-                                                            Edit
-                                                        </button>
-                                                    )}
-                                                    <button
-                                                        className="tap px-1 text-fg-subtle hover:text-danger"
-                                                        onClick={() => remove(record)}
-                                                    >
-                                                        Delete
-                                                    </button>
-                                                </span>
-                                            )}
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                </div>
-            )}
-            {zone && <Pagination state={page} label="DNS records" />}
+            <Dialog
+                open={editing !== null}
+                onClose={() => setEditing(null)}
+                title={editing === 'new' || editing === null ? 'Add a record' : `Edit the ${editing.type} record`}
+                description={
+                    editing === 'new' || editing === null
+                        ? `In ${zoneName}, at ${provider.name}.`
+                        : 'A record keeps its type. Delete it and add a new one to change it.'
+                }
+            >
+                {editing && (
+                    <RecordForm
+                        record={editing === 'new' ? null : editing}
+                        zone={zoneName}
+                        base={base}
+                        types={editable_types}
+                        proxiable={props.proxiable_types}
+                        onClose={() => setEditing(null)}
+                    />
+                )}
+            </Dialog>
         </AppLayout>
     );
 }
 
-function NumberField({
-    label,
-    value,
-    error,
-    onChange,
+function RecordForm({
+    record,
+    zone,
+    base,
+    types,
+    proxiable,
+    onClose,
 }: {
-    label: string;
-    value: string;
-    error?: string;
-    onChange: (value: string) => void;
+    /** Null to add one. */
+    record: DnsRecord | null;
+    zone: string;
+    base: string;
+    types: string[];
+    proxiable: string[];
+    onClose: () => void;
 }) {
+    const [draft, setDraft] = useState<Draft>(() => (record ? draftOf(record, zone) : blank));
+    const [errors, setErrors] = useState<Record<string, string>>({});
+    const [busy, setBusy] = useState(false);
+    const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
+    const canProxy = proxiable.includes(draft.type);
+    const autoTtl = canProxy && draft.proxied;
+    const srv = draft.type === 'SRV';
+
+    const submit = (event: FormEvent) => {
+        event.preventDefault();
+        const options = {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onFinish: () => setBusy(false),
+            onError: setErrors,
+            onSuccess: onClose,
+        };
+        if (record) {
+            router.put(`${base}/${record.id}`, payload(draft), options);
+        } else {
+            router.post(base, payload(draft), options);
+        }
+    };
+    const number = (key: 'priority' | 'weight' | 'port', label: string, required: boolean) => (
+        <Field
+            label={required ? label : `${label} (optional)`}
+            type="number"
+            min={0}
+            max={65535}
+            required={required}
+            value={draft[key]}
+            onChange={(event) => set(key, event.target.value)}
+            error={errors[key]}
+        />
+    );
+
     return (
-        <label className="block">
-            <span className="label">{label}</span>
-            <input
-                className="input"
-                type="number"
-                min={0}
-                max={65535}
-                value={value}
-                onChange={(e) => onChange(e.target.value)}
+        <form onSubmit={submit} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-[8rem_1fr]">
+                {record ? null : (
+                    <SelectField
+                        label="Type"
+                        value={draft.type}
+                        onChange={(event) => set('type', event.target.value)}
+                        options={types.map((type) => ({ value: type, label: type }))}
+                        error={errors.type}
+                    />
+                )}
+                <div className={record ? 'sm:col-span-2' : undefined}>
+                    <Field
+                        label="Name"
+                        value={draft.name}
+                        placeholder={srv ? '_minecraft._tcp.play' : 'web'}
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        required
+                        onChange={(event) => set('name', event.target.value)}
+                        error={errors.name}
+                    />
+                    <p className="mt-1.5 text-xs wrap-anywhere text-fg-muted">
+                        {draft.name === '' || draft.name === '@'
+                            ? `@ is ${zone} itself`
+                            : `${relative(draft.name, zone)}.${zone}`}
+                    </p>
+                </div>
+            </div>
+            <Field
+                label={contentLabel[draft.type] ?? 'Content'}
+                value={draft.content}
+                placeholder={contentExample[draft.type]}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                onChange={(event) => set('content', event.target.value)}
+                error={errors.content}
             />
-            {error && <p className="error">{error}</p>}
-        </label>
+            {(srv || draft.type === 'MX') && (
+                <div className="grid gap-4 sm:grid-cols-3">
+                    {number('priority', 'Priority', srv)}
+                    {srv && number('weight', 'Weight', true)}
+                    {srv && number('port', 'Port', true)}
+                </div>
+            )}
+            {canProxy && (
+                <label className="tap-line flex items-center gap-2 text-sm">
+                    <Checkbox checked={draft.proxied} onCheckedChange={(checked) => set('proxied', checked)} />
+                    Proxy through Cloudflare
+                </label>
+            )}
+            <SelectField
+                label="TTL"
+                value={autoTtl ? 1 : draft.ttl}
+                disabled={autoTtl}
+                onChange={(event) => set('ttl', Number(event.target.value))}
+                options={[
+                    ...ttls.map(([value, label]) => ({ value: String(value), label })),
+                    ...(ttls.some(([value]) => value === draft.ttl)
+                        ? []
+                        : [{ value: String(draft.ttl), label: ttlLabel(draft.ttl) }]),
+                ]}
+                hint={autoTtl ? 'Proxied records always use Auto.' : undefined}
+                error={errors.ttl}
+            />
+            <DialogActions
+                onClose={onClose}
+                processing={busy}
+                label={record ? 'Save record' : 'Add record'}
+                busyLabel={record ? 'Saving…' : 'Adding…'}
+            />
+        </form>
     );
 }
