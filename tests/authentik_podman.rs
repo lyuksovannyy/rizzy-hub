@@ -1,0 +1,329 @@
+//! Sets up a real Authentik the way the hub does, and connects a real Forgejo to it. Needs
+//! rootless Podman, curl, about 2 GB of memory and a few minutes, so it only runs on request:
+//! `cargo test --test authentik_podman -- --ignored --nocapture`. Everything it starts is
+//! called `rizzy-probe-ak-…`, listens on loopback only and is removed again;
+//! `RIZZY_TEST_KEEP=1` leaves it running to look at.
+
+use std::process::Command;
+use std::time::Duration;
+
+use app::config::hub::Hub;
+use app::models::{
+    AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState,
+};
+use app::support::authentik_shell::{Identity, script, shell};
+use app::support::deploys::{self, Action};
+use app::support::{authentik, authentik_setup};
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+const AUTHENTIK: &str = "rizzy-probe-ak";
+const FORGEJO: &str = "rizzy-probe-ak-git";
+const PASSWORD: &str = "a \"quoted\" p$ss'wörd\\";
+
+fn podman(args: &[&str]) -> String {
+    let output = Command::new("podman").args(args).output().expect("podman runs");
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+fn clean_up() {
+    for stack in [FORGEJO, AUTHENTIK] {
+        for id in podman(&["ps", "-aq", "--filter", &format!("name=^{stack}-")]).lines() {
+            podman(&["rm", "--force", "--time", "2", id]);
+        }
+        for volume in podman(&["volume", "ls", "-q", "--filter", &format!("name=^{stack}")]).lines() {
+            podman(&["volume", "rm", "--force", volume]);
+        }
+        for network in podman(&["network", "ls", "-q", "--filter", &format!("name=^{stack}")]).lines() {
+            podman(&["network", "rm", "--force", network]);
+        }
+    }
+}
+
+struct Leftovers;
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        if std::env::var_os("RIZZY_TEST_KEEP").is_none() {
+            clean_up();
+        }
+    }
+}
+
+/// A catalog app on this machine, from a registry that doesn't limit pulls.
+async fn service(project: &Project, app_name: &str, compose: &str, env: String) -> laravel::Result<Service> {
+    create!(Service {
+        project: project,
+        name: app_name,
+        app_name,
+        compose: compose.replace("docker.io/library/", "mirror.gcr.io/library/"),
+        env: Some(env),
+    })
+    .await
+}
+
+/// Deploys, with everything that follows a deploy, and answers with the log.
+async fn deploy(hub: &Hub, service: &Service) -> laravel::Result<String> {
+    let mut deployment = create!(Deployment {
+        service: service,
+        action: "deploy",
+        status: "queued",
+    })
+    .await?;
+    deploys::running(deployment.id, Action::Deploy, hub.clone()).await?;
+    deployment.refresh().await?;
+    let log = deployment.log.unwrap_or_default();
+    println!("--- {}\n{log}", service.name);
+    assert_eq!(deployment.status, "succeeded");
+
+    Ok(log)
+}
+
+async fn setting_up(authentik: &Service) -> laravel::Result<bool> {
+    let state = AuthentikSetup::of(authentik).await?.state;
+    Ok(matches!(state, SetupState::CreatingAdmin | SetupState::Verifying))
+}
+
+/// Where Forgejo sends someone who picks its Authentik sign-in.
+async fn forgejo_redirect() -> String {
+    for _ in 0..40 {
+        let output = Command::new("curl")
+            .args(["-s", "-o", "/dev/null", "-w", "%{redirect_url}"])
+            .arg("http://127.0.0.1:19015/user/oauth2/authentik")
+            .output()
+            .expect("curl runs");
+        let url = String::from_utf8_lossy(&output.stdout).into_owned();
+        if url.contains("client_id=") {
+            return url;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    panic!("Forgejo never offered the sign-in");
+}
+
+/// Lets Forgejo's container open Authentik at the loopback address this machine uses, from
+/// its first second on and again after a restart.
+fn let_forgejo_reach_authentik() {
+    std::thread::spawn(|| {
+        let container = format!("{FORGEJO}-forgejo");
+        loop {
+            podman(&["network", "connect", AUTHENTIK, &container]);
+            podman(&[
+                "exec",
+                "--detach",
+                &container,
+                "nc",
+                "-lk",
+                "-p",
+                "19014",
+                "-e",
+                "nc",
+                &format!("{AUTHENTIK}-server"),
+                "9000",
+            ]);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+}
+
+/// Asks Authentik itself.
+async fn check(hub: &Hub, service: &Service, condition: &str) {
+    let script = script(
+        &format!(
+            "from authentik.core.models import *\nfrom authentik.outposts.models import Outpost\nif not ({condition}):\n    refuse('not so')"
+        ),
+        &json!({ "password": PASSWORD }),
+    );
+    let answer = shell().await.unwrap().run(hub, service, &script).await;
+    assert!(answer.is_ok(), "{condition}: {answer:?}");
+}
+
+#[laravel::test]
+#[ignore]
+async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::Result<()> {
+    clean_up();
+    let _leftovers = Leftovers;
+    let hub = app.config().section::<Hub>().clone();
+    let project = create!(Project { name: "Probe" }).await?;
+    let authentik = service(
+        &project,
+        AUTHENTIK,
+        include_str!("../resources/catalog/authentik.yml"),
+        "BIND_IP=127.0.0.1\nPORT=19014\nROOT_URL=http://127.0.0.1:19014/\nDB_PASSWORD=probe\n\
+         SECRET_KEY=probe-0123456789-0123456789-0123456789-0123456789\nADMIN_PASSWORD=probe-bootstrap\n"
+            .into(),
+    )
+    .await?;
+    let admin = |username: &str| PendingAdmin {
+        username: username.into(),
+        name: "Probe Ünïcode".into(),
+        email: "probe@example.test".into(),
+        password: PASSWORD.into(),
+    };
+
+    // A fresh install.
+    authentik_setup::begin(&authentik, admin("egor")).await?;
+    let log = deploy(&hub, &authentik).await?;
+    assert!(log.contains("egor can sign in and is an admin"), "{log}");
+    let mut setup = AuthentikSetup::of(&authentik).await?;
+    assert_eq!(setup.state, SetupState::Ready);
+    assert!(setup.pending_admin.is_none());
+    let uuid = setup.admin_uuid.clone().expect("the admin's id");
+    check(
+        &hub,
+        &authentik,
+        &format!("User.objects.get(uuid='{uuid}').username == 'egor' and User.objects.get(uuid='{uuid}').check_password(ARGS['password'])"),
+    )
+    .await;
+    let retired = "not User.objects.get(username='akadmin').is_active and not User.objects.get(username='akadmin').has_usable_password()";
+    check(&hub, &authentik, retired).await;
+
+    // It survives a new deploy, and another database's admin isn't taken for it.
+    let log = deploy(&hub, &authentik).await?;
+    assert!(log.contains("is still there"), "{log}");
+    check(&hub, &authentik, retired).await;
+    let other = shell()
+        .await
+        .unwrap()
+        .identify(&hub, &authentik, "0c9d6f3e-0000-4000-8000-000000000000")
+        .await;
+    assert!(matches!(other, Ok(Identity::Different(_))), "{other:?}");
+
+    // A hub that lost track finishes with the same account, under a new name.
+    let forget = async |setup: &mut AuthentikSetup| {
+        update!(setup {
+            state: SetupState::Incomplete,
+            admin_uuid: None,
+        })
+        .await
+    };
+    forget(&mut setup).await?;
+    assert_eq!(
+        authentik_setup::next_step(&hub, &authentik).await?,
+        authentik_setup::NextStep::Finish
+    );
+    authentik_setup::finish(&hub, &authentik, admin("renamed"))
+        .await?
+        .unwrap();
+    while setting_up(&authentik).await? {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    setup.refresh().await?;
+    assert_eq!(setup.state, SetupState::Ready, "{:?}", setup.failure);
+    assert_eq!(setup.admin_uuid.as_deref(), Some(uuid.as_str()));
+
+    // Forgejo, whose sign-in has to follow new credentials.
+    let mut forgejo = service(
+        &project,
+        FORGEJO,
+        include_str!("../resources/catalog/forgejo.yml"),
+        "BIND_IP=127.0.0.1\nPORT=19015\nSSH_PORT=19016\nROOT_URL=http://127.0.0.1:19015/\nDB_PASSWORD=probe\n\
+         SECRET_KEY=probe-secret\n"
+            .into(),
+    )
+    .await?;
+    let_forgejo_reach_authentik();
+    for _ in 0..2 {
+        let ready = authentik_setup::ready(&authentik).await?.expect("ready");
+        authentik::link(&mut forgejo, &ready).await.unwrap();
+        let log = deploy(&hub, &forgejo).await?;
+        assert!(log.contains("✓ Authentik sign-in"), "{log}");
+        let id = forgejo.variables()["SSO_CLIENT_ID"].clone();
+        let redirect = forgejo_redirect().await;
+        assert!(redirect.contains(&id), "{redirect} is not for {id}");
+        let stored = podman(&[
+            "exec",
+            &format!("{FORGEJO}-db"),
+            "psql",
+            "-U",
+            "forgejo",
+            "-Atc",
+            "SELECT cfg::jsonb->>'ClientSecret' FROM login_source",
+        ]);
+        assert_eq!(stored.trim(), forgejo.variables()["SSO_CLIENT_SECRET"]);
+    }
+
+    // A guard, on the outpost as long as its domain is there.
+    let nowhere = create!(Server {
+        name: "nowhere",
+        host: "127.0.0.1",
+        port: 1,
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &nowhere }).await?;
+    let mut guard = create!(ServiceDomain {
+        service_id: Some(forgejo.id),
+        proxy: &proxy,
+        hostname: "guarded.example.test",
+        protocol: "http",
+        port: 3000,
+        public_port: 443,
+        authentik_id: Some(authentik.id),
+    })
+    .await?;
+    let ready = authentik_setup::ready(&authentik).await?.expect("ready");
+    authentik::sync_guard(&hub, &guard, &ready).await.unwrap();
+    let slug = authentik::slug_of_guard(&guard);
+    let guards = format!(
+        "Outpost.objects.get(managed='goauthentik.io/outposts/embedded').providers.filter(name='{slug}').count()"
+    );
+    check(&hub, &authentik, &format!("{guards} == 1")).await;
+    update!(guard { authentik_id: None }).await?;
+    authentik::forget_guard(&hub, &slug, &authentik).await.unwrap();
+    check(
+        &hub,
+        &authentik,
+        &format!("{guards} == 0 and not Application.objects.filter(slug='{slug}').exists()"),
+    )
+    .await;
+
+    // Disconnecting takes the app out of both.
+    let slug = forgejo.variables()["SSO_SLUG"].clone();
+    check(
+        &hub,
+        &authentik,
+        &format!("Application.objects.filter(slug='{slug}').exists()"),
+    )
+    .await;
+    if std::env::var_os("RIZZY_TEST_KEEP").is_none() {
+        authentik::forget_client(&hub, &forgejo, &authentik, &slug)
+            .await
+            .unwrap();
+        check(&hub, &authentik, &format!("not Application.objects.filter(slug='{slug}').exists() and not Provider.objects.filter(name='{slug}').exists()")).await;
+        let listed = podman(&[
+            "exec",
+            "--user",
+            "git",
+            &format!("{FORGEJO}-forgejo"),
+            "forgejo",
+            "admin",
+            "auth",
+            "list",
+        ]);
+        assert!(!listed.contains("authentik"), "{listed}");
+    }
+
+    // Someone else's account ends every chance to make an admin.
+    forget(&mut setup).await?;
+    let someone = script(
+        "User.objects.create_user('someone', 'someone@example.test', 'irrelevant')",
+        &json!({}),
+    );
+    shell().await.unwrap().run(&hub, &authentik, &someone).await.unwrap();
+    assert_eq!(
+        authentik_setup::next_step(&hub, &authentik).await?,
+        authentik_setup::NextStep::StartOver
+    );
+    let refused = shell()
+        .await
+        .unwrap()
+        .create_admin(&hub, &authentik, &admin("late"), "another nonce")
+        .await;
+    assert!(refused.unwrap_err().contains("already has accounts"));
+    check(&hub, &authentik, "not User.objects.filter(username='late').exists()").await;
+
+    Ok(())
+}
