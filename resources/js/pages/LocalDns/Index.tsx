@@ -1,34 +1,172 @@
 import { Form, Link } from '@inertiajs/react';
+import { useState } from 'react';
 
 import Field from '@/components/Field';
+import DialogActions from '@/components/network/DialogActions';
+import { Checkbox } from '@/components/ui/base/checkbox';
+import Dialog from '@/components/ui/Dialog';
+import EmptyState from '@/components/ui/EmptyState';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
+import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import Pagination, { usePagination } from '@/components/ui/Pagination';
-import { Checkbox } from '@/components/ui/base/checkbox';
+import { reachLabel } from '@/lib/reach';
+import type { Reach } from '@/lib/reach';
 
+interface Named {
+    uuid: string;
+    name: string;
+}
+
+/** The DNS server beside one proxy, running or not. */
 interface DnsServer {
-    proxy: {
-        uuid: string;
-        lan_address: string | null;
-        dns: boolean;
-        dns_upstream: string;
-    };
-    server: { uuid: string; name: string; wg_address: string | null };
+    uuid: string;
+    dns: boolean;
+    dns_upstream: string;
+    lan_address: string | null;
+    wg_address: string | null;
+    server: Named;
 }
 
 interface LocalName {
     hostname: string;
     address: string;
+    scope: Reach;
+    /** Whose proxy serves it. */
+    server: Named;
+    service: Named | null;
 }
 
+const addressesOf = ({ lan_address, wg_address }: DnsServer) => [lan_address, wg_address].filter((a) => a !== null);
+
+const serverColumns: Column<DnsServer>[] = [
+    {
+        id: 'server',
+        label: 'Beside the proxy on',
+        value: ({ server }) => server.name,
+        visibility: 'required',
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'status',
+        label: 'DNS server',
+        value: ({ dns }) => (dns ? 'on' : 'off'),
+        cell: ({ dns }) => <Status value={dns ? 'on' : 'off'} />,
+        filter: {
+            kind: 'select',
+            options: [
+                { value: 'on', label: 'On' },
+                { value: 'off', label: 'Off' },
+            ],
+        },
+        mobile: 'secondary',
+        nowrap: true,
+    },
+    {
+        id: 'addresses',
+        label: 'Answers on',
+        value: addressesOf,
+        cell: (server) =>
+            !server.dns ? (
+                <span className="font-sans text-fg-muted">Nothing while off</span>
+            ) : (
+                <>
+                    {addressesOf(server).join(', ')}
+                    {!server.lan_address && (
+                        <span className="block font-sans text-xs text-fg-muted">
+                            Only WireGuard: this proxy has no LAN address
+                        </span>
+                    )}
+                </>
+            ),
+        searchable: true,
+        mono: true,
+        mobile: 'secondary',
+    },
+    {
+        id: 'upstream',
+        label: 'Forwards other names to',
+        value: ({ dns_upstream }) => dns_upstream,
+        searchable: true,
+        mono: true,
+    },
+];
+
+const reaches: Reach[] = ['lan', 'internal'];
+
+const nameColumns: Column<LocalName>[] = [
+    {
+        id: 'name',
+        label: 'Name',
+        value: ({ hostname }) => hostname,
+        visibility: 'required',
+        searchable: true,
+        sortable: true,
+        mono: true,
+    },
+    {
+        id: 'address',
+        label: 'Address',
+        value: ({ address }) => address,
+        searchable: true,
+        sortable: true,
+        mono: true,
+        mobile: 'secondary',
+        nowrap: true,
+    },
+    {
+        id: 'reach',
+        label: 'Reach',
+        value: ({ scope }) => scope,
+        filter: { kind: 'multi', options: reaches.map((value) => ({ value, label: reachLabel[value] })) },
+        sortable: true,
+        nowrap: true,
+    },
+    {
+        id: 'service',
+        label: 'Service',
+        value: ({ service }) => service?.name,
+        cell: ({ service }) =>
+            service ? (
+                <Link href={`/services/${service.uuid}?tab=domains`} className="text-accent-ink hover:underline">
+                    {service.name}
+                </Link>
+            ) : (
+                <span className="text-fg-muted">Outside the hub</span>
+            ),
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'proxy',
+        label: 'Proxy',
+        value: ({ server }) => server.name,
+        filter: { kind: 'multi' },
+        sortable: true,
+    },
+];
+
 export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]; names: LocalName[] }) {
-    const resolvers = servers
-        .filter(({ proxy }) => proxy.dns)
-        .flatMap(({ proxy, server }) => [proxy.lan_address, server.wg_address])
-        .filter(Boolean);
-    const namePage = usePagination(names, 'local-names');
-    const serverPage = usePagination(servers, 'dns-servers');
+    const [editing, setEditing] = useState<DnsServer | null>(null);
+    const resolvers = servers.filter(({ dns }) => dns).flatMap(addressesOf);
+    const machines = new Map(servers.map(({ server }) => [server.uuid, server.name]));
+    const groupings: ListGrouping<LocalName>[] = [
+        {
+            id: 'proxy',
+            label: 'Proxy',
+            key: ({ server }) => server.uuid,
+            format: (key) => machines.get(key) ?? key,
+        },
+        {
+            id: 'reach',
+            label: 'Reach',
+            key: ({ scope }) => scope,
+            groups: reaches.map((key) => ({ key, label: reachLabel[key] })),
+        },
+    ];
 
     return (
         <AppLayout title="Local DNS">
@@ -37,7 +175,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                 title="Local DNS"
                 description={
                     <>
-                        The hub&apos;s own DNS server for .lan, .home and .internal names. Public records live under{' '}
+                        The hub&apos;s own DNS servers for .lan, .home and .internal names. Public records live under{' '}
                         <Link href="/domains" className="underline">
                             Domains
                         </Link>
@@ -47,91 +185,130 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
             />
             <SectionNav section="network" label="Network" />
 
-            <section className="card space-y-2 text-sm text-fg-muted">
-                <p>
-                    {resolvers.length > 0
-                        ? `Point your router's DNS, or a single device's, at ${resolvers.join(' or ')}.`
-                        : 'Turn a DNS server on below, then point your router or a device at it.'}{' '}
-                    If that machine goes down, so does name lookup for whoever uses it, so run a second one on another
-                    proxy and give the router both. Every DNS server answers every local name.
-                </p>
-                <p>
-                    Trust the hub&apos;s authority once per device so local HTTPS names open without warnings:{' '}
-                    <a href="/certificate-authority" className="text-accent-ink hover:underline">
-                        download it
-                    </a>
-                    .
-                </p>
+            <section aria-labelledby="dns-servers-title" className="space-y-3">
+                <div className="space-y-1">
+                    <h2 id="dns-servers-title" className="text-base font-medium">
+                        DNS servers
+                    </h2>
+                    <p className="max-w-prose text-sm text-fg-muted">
+                        {resolvers.length > 0 ? (
+                            <>
+                                Point your router&apos;s DNS, or a single device&apos;s, at{' '}
+                                <span className="font-mono">{resolvers.join(' or ')}</span>.
+                            </>
+                        ) : (
+                            'Turn one on, then point your router or a device at it.'
+                        )}{' '}
+                        Every server answers every local name. If the only one goes down, so does name lookup for
+                        whoever uses it, so run a second one and give the router both.
+                    </p>
+                </div>
+                <DataList
+                    id="dns-servers"
+                    label="DNS servers"
+                    noun={['DNS server', 'DNS servers']}
+                    rowId={({ uuid }) => uuid}
+                    columns={serverColumns}
+                    initial={{ sort: [{ id: 'server', desc: false }] }}
+                    source={{ kind: 'client', rows: servers }}
+                    actions={(server) => ({
+                        primary: {
+                            label: server.dns ? 'Change' : 'Turn on',
+                            onSelect: () => setEditing(server),
+                        },
+                    })}
+                    empty={
+                        <EmptyState icon="localDns" title="No DNS server yet">
+                            <p>
+                                A DNS server runs beside a proxy.{' '}
+                                <Link href="/proxies" className="underline">
+                                    Install a proxy
+                                </Link>{' '}
+                                first.
+                            </p>
+                        </EmptyState>
+                    }
+                />
             </section>
 
-            {servers.length === 0 ? (
-                <p className="text-sm text-fg-subtle">
-                    A DNS server runs next to a reverse proxy.{' '}
-                    <Link href="/proxies" className="underline">
-                        Add a proxy
-                    </Link>{' '}
-                    first.
-                </p>
-            ) : (
-                <>
-                    {serverPage.items.map((entry) => (
-                        <DnsServerForm key={entry.proxy.uuid} entry={entry} />
-                    ))}
-                    <Pagination state={serverPage} label="DNS servers" />
-                </>
-            )}
-
-            <section className="card space-y-2">
-                <h2 className="font-medium">Names it answers</h2>
-                {names.length === 0 && <p className="text-sm text-fg-subtle">No local names yet.</p>}
-                {namePage.items.map((name) => (
-                    <div key={`${name.address}-${name.hostname}`} className="flex gap-3 font-mono text-sm">
-                        <span>{name.hostname}</span>
-                        <span className="text-fg-subtle">{name.address}</span>
-                    </div>
-                ))}
-                <Pagination state={namePage} label="Local names" />
+            <section aria-labelledby="local-names-title" className="space-y-3">
+                <div className="space-y-1">
+                    <h2 id="local-names-title" className="text-base font-medium">
+                        Names they answer
+                    </h2>
+                    <p className="max-w-prose text-sm text-fg-muted">
+                        Trust the hub&apos;s authority once per device, so these names open over HTTPS without warnings:{' '}
+                        <a href="/certificate-authority" className="text-accent-ink hover:underline">
+                            download it
+                        </a>
+                        .
+                    </p>
+                </div>
+                <DataList
+                    id="local-names"
+                    label="Local names"
+                    noun={['name', 'names']}
+                    rowId={({ server, hostname }) => `${server.uuid}:${hostname}`}
+                    columns={nameColumns}
+                    groupings={groupings}
+                    initial={{ group: 'proxy', sort: [{ id: 'name', desc: false }] }}
+                    source={{ kind: 'client', rows: names }}
+                    empty={
+                        <EmptyState icon="localDns" title="No local names yet">
+                            Give a service a domain ending in .lan or .home, or tick WireGuard only, and it is listed
+                            here.
+                        </EmptyState>
+                    }
+                />
             </section>
+
+            <Dialog
+                open={editing !== null}
+                onClose={() => setEditing(null)}
+                title="Change the DNS server"
+                description={`CoreDNS beside the proxy on ${editing?.server.name ?? 'this machine'}. It answers every local name and forwards the rest.`}
+            >
+                {editing && <DnsServerForm server={editing} onClose={() => setEditing(null)} />}
+            </Dialog>
         </AppLayout>
     );
 }
 
-function DnsServerForm({ entry: { proxy, server } }: { entry: DnsServer }) {
+function DnsServerForm({ server, onClose }: { server: DnsServer; onClose: () => void }) {
     return (
         <Form
-            action={`/local-dns/${proxy.uuid}`}
+            action={`/local-dns/${server.uuid}`}
             method="put"
             options={{ preserveScroll: true }}
-            className="card space-y-3"
+            onSuccess={onClose}
+            className="space-y-4"
         >
             {({ errors, processing }) => (
                 <>
-                    <div className="flex items-center gap-3">
-                        <h2 className="font-medium">{server.name}</h2>
-                        <span className="font-mono text-xs text-fg-subtle">
-                            {[proxy.lan_address, server.wg_address].filter(Boolean).join(' · ')}
-                        </span>
-                    </div>
-                    <label className="flex items-center gap-2 text-sm">
-                        <Checkbox name="dns" value="1" defaultChecked={proxy.dns} /> Run a DNS server here (CoreDNS)
-                        that answers every local name and forwards the rest
+                    <label className="tap-line flex items-center gap-2 text-sm">
+                        {/* Someone who pressed "Turn on" gets it ticked; saving is still their step. */}
+                        <Checkbox name="dns" value="1" defaultChecked /> Run a DNS server here
                     </label>
-                    <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
-                        <Field
-                            label="Forward other names to"
-                            name="dns_upstream"
-                            defaultValue={proxy.dns_upstream}
-                            error={errors.dns_upstream}
-                        />
-                        <button className="btn" disabled={processing}>
-                            {processing ? 'Saving…' : 'Save'}
-                        </button>
-                    </div>
-                    {!proxy.lan_address && (
-                        <p className="text-xs text-fg-subtle">
-                            Without a LAN address (set on the Proxy page) it only answers over WireGuard.
+                    <Field
+                        label="Forward other names to"
+                        name="dns_upstream"
+                        placeholder="1.1.1.1 9.9.9.9"
+                        defaultValue={server.dns_upstream}
+                        autoComplete="off"
+                        spellCheck={false}
+                        error={errors.dns_upstream}
+                    />
+                    {!server.lan_address && (
+                        <p className="text-xs text-fg-muted">
+                            Without a LAN address, set on the Proxies tab, it only answers over WireGuard.
                         </p>
                     )}
+                    <DialogActions
+                        onClose={onClose}
+                        processing={processing}
+                        label="Save DNS server"
+                        busyLabel="Saving…"
+                    />
                 </>
             )}
         </Form>

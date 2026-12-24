@@ -579,7 +579,13 @@ async fn the_proxy_and_local_dns_tabs_list_every_proxy(app: Application) -> lara
         .with_cookies_from(&session)
         .await
         .assert_inertia()
-        .component("LocalDns/Index");
+        .component("LocalDns/Index")
+        .equals("servers.0.uuid", proxy.uuid.to_string())
+        .has_count("names", 1)
+        .equals("names.0.hostname", "blog.internal")
+        .equals("names.0.address", "10.213.7.1")
+        .equals("names.0.server.name", "vps")
+        .equals("names.0.service.name", "Blog");
 
     Ok(())
 }

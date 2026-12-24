@@ -1,3 +1,4 @@
+use hub_ops::proxy::Scope;
 use hub_ops::wireguard::{self, Install};
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
@@ -7,24 +8,57 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Proxy, Server};
+use crate::models::{Proxy, Server, ServiceDomain};
 use crate::support::proxies;
 
-/// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one.
+/// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one,
+/// and the names themselves. Every server answers every name; the proxy listed serves it.
 pub async fn index() -> laravel::Result<Page> {
-    let mut servers = Vec::new();
-    for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
-        let server = Server::find_or_fail(proxy.server_id).await?;
+    let (mut servers, mut names) = (Vec::new(), Vec::new());
+    for proxy in Proxy::query()
+        .with(Proxy::server)
+        .order_by(Proxy::id.asc())
+        .get()
+        .await?
+    {
+        let server = &proxy.server;
+        for domain in ServiceDomain::query()
+            .with(ServiceDomain::service)
+            .filter(ServiceDomain::proxy_id.eq(proxy.id))
+            .filter(ServiceDomain::scope.is_in(["lan", "internal"]))
+            .order_by(ServiceDomain::hostname.asc())
+            .get()
+            .await?
+        {
+            let address = match domain.scope_kind() {
+                Scope::Lan => proxy.lan_ip(),
+                _ => server.wireguard_ip(),
+            };
+            // The same name on another port is one answer.
+            let seen = |name: &serde_json::Value| {
+                name["hostname"] == domain.hostname.as_str() && name["server"]["uuid"] == server.uuid.to_string()
+            };
+            if let Some(address) = address
+                && !names.iter().any(seen)
+            {
+                names.push(json!({
+                    "hostname": domain.hostname,
+                    "address": address.to_string(),
+                    "scope": domain.scope,
+                    "server": { "uuid": server.uuid, "name": server.name },
+                    "service": domain.service.as_ref().map(|s| json!({ "uuid": s.uuid, "name": s.name })),
+                }));
+            }
+        }
         servers.push(json!({
-            "proxy": proxy,
-            "server": { "uuid": server.uuid, "name": server.name, "wg_address": server.wg_address },
+            "uuid": proxy.uuid,
+            "dns": proxy.dns,
+            "dns_upstream": proxy.dns_upstream,
+            "lan_address": proxy.lan_address,
+            "wg_address": server.wg_address,
+            "server": { "uuid": server.uuid, "name": server.name },
         }));
     }
-    let names: Vec<_> = proxies::local_hosts()
-        .await?
-        .into_iter()
-        .map(|(address, hostname)| json!({ "hostname": hostname, "address": address.to_string() }))
-        .collect();
 
     Ok(inertia::render("LocalDns/Index", props! { servers, names }))
 }
