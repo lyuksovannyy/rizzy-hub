@@ -67,7 +67,7 @@ Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostna
 - **Columns.** The identity column is `required` and comes first. Show at most 6 by default; everything else useful is `optIn`. Do not drop data the operator may need, offer it.
 - **Filters.** Every column with a small set of values has a filter. Dates get a range. Search covers what a person would type: names, addresses, tags.
 - **Row actions.** At most **one** visible action per row, the one used most. The rest go in the row menu, destructive last, in the danger style, always confirmed. A row has a real link on its name if it has a page.
-- **Slow actions.** While something is being done to a row, `pending` names it next to the row's name ("Removing"). Nothing else in the panel shows that a request is running.
+- **Slow actions.** While something is being done to a row, `pending` names it next to the row's name ("Removing"). Nothing else in the panel shows that a request is running. Send it with `async: true` and keep a set of ids, as `HostList` does: a second visit cancels the answer to the first, and people remove several rows in a row.
 - **Order as data** (S3 priority): `order` mode. The rows keep their order, sorting is off, and Move up and Move down are the one allowed exception to the single visible action.
 - **History** without an upper bound is a `server` source. Never cap a list silently.
 - Detail that would make a row taller than two lines goes in the expanded row.

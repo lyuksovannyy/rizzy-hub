@@ -199,13 +199,15 @@ function groupingsFor(hosts: Host[]): ListGrouping<Host>[] {
 /** Every name the proxies serve. */
 export default function HostList({ hosts }: { hosts: Host[] }) {
     const groupings = useMemo(() => groupingsFor(hosts), [hosts]);
-    const [removing, setRemoving] = useState<string | null>(null);
+    const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
     // Takes seconds: the DNS records go first, then the proxy gets its new config over SSH.
     const remove = ({ domain }: Host) =>
         router.delete(`/service-domains/${domain.uuid}`, {
             preserveScroll: true,
-            onStart: () => setRemoving(domain.uuid),
-            onFinish: () => setRemoving(null),
+            // Or the next removal would cancel this one's answer.
+            async: true,
+            onStart: () => setRemoving((current) => new Set(current).add(domain.uuid)),
+            onFinish: () => setRemoving((current) => new Set([...current].filter((uuid) => uuid !== domain.uuid))),
         });
 
     return (
@@ -219,7 +221,7 @@ export default function HostList({ hosts }: { hosts: Host[] }) {
             initial={{ group: 'reach', sort: [{ id: 'host', desc: false }] }}
             source={{ kind: 'client', rows: hosts }}
             href={(host) => (host.domain.protocol === 'http' ? `https://${host.domain.hostname}` : null)}
-            pending={(host) => (host.domain.uuid === removing ? 'removing' : null)}
+            pending={(host) => (removing.has(host.domain.uuid) ? 'removing' : null)}
             actions={(host) => ({
                 menu: [
                     host.service && {
