@@ -86,7 +86,7 @@ pub const APPS: [App; 3] = [
         key: "authentik",
         name: "Authentik",
         summary: "Single sign-on and identity provider, on PostgreSQL.",
-        first_login: "Sign in as akadmin with ADMIN_PASSWORD from the service's environment.",
+        first_login: "The Single sign-on page shows when its admin account is ready.",
         image: "goauthentik/server",
         compose: include_str!("../../resources/catalog/authentik.yml"),
         web: Port {
@@ -94,7 +94,7 @@ pub const APPS: [App; 3] = [
             default: 9000,
         },
         extra_ports: &[],
-        secrets: &["DB_PASSWORD", "SECRET_KEY", "ADMIN_PASSWORD", "API_TOKEN"],
+        secrets: &["DB_PASSWORD", "SECRET_KEY", "ADMIN_PASSWORD"],
         database: Some("db"),
     },
 ];
