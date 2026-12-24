@@ -2,7 +2,7 @@ use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{InvalidInput, invalid};
 use serde_json::json;
 
 use crate::http::handlers::sso_enforcements;
@@ -78,7 +78,25 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
 }
 
 /// Saves the provider only after its discovery document has answered once.
-pub async fn store(Valid(form): Valid<ProviderForm>) -> laravel::Result<Redirect> {
+pub async fn store(request: Request) -> laravel::Result<Redirect> {
+    create(request).await.or_else(send_back)
+}
+
+pub async fn update(provider: SsoProvider, request: Request) -> laravel::Result<Redirect> {
+    change(provider, request).await.or_else(send_back)
+}
+
+/// Returns a refused form without what was typed. The browser still has that, and the session
+/// would keep the client secret in plain text.
+fn send_back(error: laravel::Error) -> laravel::Result<Redirect> {
+    match error.downcast_ref::<InvalidInput>() {
+        Some(invalid) => Ok(Redirect::back().with_errors(invalid)),
+        None => Err(error),
+    }
+}
+
+async fn create(request: Request) -> laravel::Result<Redirect> {
+    let form: ProviderForm = request.validate().await?;
     let Some(client_secret) = secret(&form) else {
         invalid!(client_secret => "The client secret is required.");
     };
@@ -104,7 +122,8 @@ pub async fn store(Valid(form): Valid<ProviderForm>) -> laravel::Result<Redirect
     Ok(redirect!(index))
 }
 
-pub async fn update(mut provider: SsoProvider, Valid(form): Valid<ProviderForm>) -> laravel::Result<Redirect> {
+async fn change(mut provider: SsoProvider, request: Request) -> laravel::Result<Redirect> {
+    let form: ProviderForm = request.validate().await?;
     if provider.required_since.is_some() {
         refuse_a_way_out(&provider, &form)?;
     }

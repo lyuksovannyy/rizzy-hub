@@ -847,6 +847,30 @@ async fn a_provider_is_added_once_its_discovery_answers(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_refused_form_keeps_the_client_secret_out_of_the_session(app: Application) -> laravel::Result<()> {
+    let _idp = Idp::start();
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let path = format!("/settings/sso-providers/{}", provider.uuid);
+
+    // Refused by the handler, and by the rules before it.
+    for (field, value) in [("issuer", "http://idp.test/hub"), ("name", "")] {
+        for request in [app.post("/settings/sso-providers"), app.put(&path)] {
+            request
+                .with_cookies_from(&session)
+                .from(PAGE)
+                .form(form(&[(field, value)]))
+                .await
+                .assert_redirect_back_with_errors(&[field])
+                .assert_session_missing_input("client_secret");
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn endpoints_on_the_hubs_own_machine_need_an_issuer_there(app: Application) -> laravel::Result<()> {
     let document = |issuer: &str, token_endpoint: &str| {
         json!({
