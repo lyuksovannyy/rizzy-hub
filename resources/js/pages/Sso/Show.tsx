@@ -165,7 +165,11 @@ function ProviderCard({ provider, admin, nextStep }: { provider: Provider; admin
                 </p>
             )}
             {setup.state === 'incomplete' && (
-                <Unready title="The setup is incomplete" reason={setup.failure}>
+                <Unready
+                    title="The setup is incomplete"
+                    reason={setup.failure}
+                    connected="Apps and domains connected before keep working."
+                >
                     <Deferred
                         data="next_steps"
                         fallback={
@@ -180,7 +184,11 @@ function ProviderCard({ provider, admin, nextStep }: { provider: Provider; admin
                 </Unready>
             )}
             {setup.state === 'suspended' && (
-                <Unready title="This is not the Authentik the hub set up" reason={setup.failure}>
+                <Unready
+                    title="This is not the Authentik the hub set up"
+                    reason={setup.failure}
+                    connected="Apps and domains connected before may not be able to sign in through it."
+                >
                     <p className="max-w-prose text-sm text-fg-muted">
                         Restore a backup of it taken after its setup and deploy it. If there is none, start over:
                     </p>
@@ -192,7 +200,17 @@ function ProviderCard({ provider, admin, nextStep }: { provider: Provider; admin
 }
 
 /** Why nothing can be connected, and below it the one thing that helps. */
-function Unready({ title, reason, children }: { title: string; reason: string | null; children: ReactNode }) {
+function Unready({
+    title,
+    reason,
+    connected,
+    children,
+}: {
+    title: string;
+    reason: string | null;
+    connected: string;
+    children: ReactNode;
+}) {
     return (
         <div className="space-y-3 border-t border-line pt-4">
             <div className="max-w-prose space-y-1 text-sm">
@@ -201,9 +219,7 @@ function Unready({ title, reason, children }: { title: string; reason: string | 
                     {title}
                 </h3>
                 {reason && <p className="break-words">{reason}</p>}
-                <p className="text-fg-muted">
-                    Nothing new can be connected to it. Apps and domains connected before keep working.
-                </p>
+                <p className="text-fg-muted">Nothing new can be connected to it. {connected}</p>
             </div>
             {children}
         </div>

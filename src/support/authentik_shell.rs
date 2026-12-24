@@ -216,7 +216,7 @@ impl AuthentikShell for AkShell {
             Ok(if same {
                 Identity::Same
             } else {
-                Identity::Different("the admin made during its setup is not in it.".into())
+                Identity::Different("The admin made during its setup is not in it.".into())
             })
         })
     }
