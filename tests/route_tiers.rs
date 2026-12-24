@@ -1,15 +1,60 @@
-//! Every page belongs to exactly one tier. A route added to the wrong group fails here.
+//! Every route belongs to exactly one tier. One that is new, or in another group than listed, fails here.
 
 use app::models::User;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
-const SIGNED_IN: &[&str] = &["/", "/certificate-authority", "/search-engines/google/icon"];
+/// Open to anyone who can reach the hub. Each checks for itself whatever it needs.
+const PUBLIC: &[&str] = &[
+    "GET /appearance/{file}",
+    "GET /auth/sso/callback",
+    "GET /api/version",
+    "POST /api/git/webhooks/{service}",
+    // The 404 pages...
+    "GET /{fallback}",
+    "GET /api/{fallback}",
+    // The framework's own...
+    "GET /_workflow/resume",
+    "POST /_workflow/resume",
+    "POST /broadcasting/auth",
+];
+
+/// Only while signed out.
+const GUEST: &[&str] = &[
+    "GET /setup",
+    "POST /setup",
+    "GET /login",
+    "POST /login",
+    "GET /auth/sso/{sso_provider}/redirect",
+];
+
+/// The startpage and personal data: never a server, an agent or another account.
+const SIGNED_IN: &[&str] = &[
+    "GET /",
+    "GET /certificate-authority",
+    "GET /search-engines/{engine}/icon",
+    "PUT /appearance/theme",
+    "PUT /home/note",
+    "POST /bookmarks",
+    "PUT /bookmarks/{bookmark}",
+    "DELETE /bookmarks/{bookmark}",
+    "PUT /bookmark-groups",
+    "DELETE /bookmark-groups",
+    "POST /panels",
+    "DELETE /panels/{panel}",
+    "POST /unlock",
+    "DELETE /unlock",
+    "POST /unlock/passkey/options",
+    "POST /unlock/passkey",
+    "POST /logout",
+];
+
 /// One area of the unlocked tier, named after its file in `src/routes/web/`. Paths are written as registered.
 struct Area {
     gets: &'static [&'static str],
     posts: &'static [&'static str],
     puts: &'static [&'static str],
+    deletes: &'static [&'static str],
 }
 
 const UNLOCKED: &[Area] = &[
@@ -25,12 +70,14 @@ const AI: Area = Area {
         "/ai/servers/{server}/sign-in",
     ],
     puts: &["/ai/harnesses", "/ai/servers/{server}/main"],
+    deletes: &[],
 };
 
 const APPS: Area = Area {
     gets: &["/apps/{app}"],
     posts: &["/apps/{app}/installs"],
     puts: &[],
+    deletes: &[],
 };
 
 const BACKUPS: Area = Area {
@@ -51,18 +98,21 @@ const BACKUPS: Area = Area {
         "/s3/{s3_destination}",
         "/s3/{s3_destination}/priority",
     ],
+    deletes: &["/s3/{s3_destination}"],
 };
 
 const CONTAINERS: Area = Area {
     gets: &["/containers", "/containers/{server}/{name}/logs"],
     posts: &["/containers/{server}/{name}/actions"],
     puts: &[],
+    deletes: &[],
 };
 
 const GIT: Area = Area {
     gets: &["/git", "/git/{git_provider}/repositories"],
     posts: &["/git"],
     puts: &[],
+    deletes: &["/git/{git_provider}"],
 };
 
 const NETWORK: Area = Area {
@@ -85,6 +135,11 @@ const NETWORK: Area = Area {
         "/proxies/{proxy}",
         "/local-dns/{proxy}",
         "/servers/{server}/gateway",
+        "/domains/{dns_provider}/zones/{zone}/records/{record}",
+    ],
+    deletes: &[
+        "/proxies/{proxy}",
+        "/domains/providers/{dns_provider}",
         "/domains/{dns_provider}/zones/{zone}/records/{record}",
     ],
 };
@@ -112,6 +167,13 @@ const PROJECTS: Area = Area {
         "/services/{service}",
         "/services/{service}/git-source",
     ],
+    deletes: &[
+        "/projects/{project}",
+        "/services/{service}",
+        "/services/{service}/git-source",
+        "/service-domains/{service_domain}",
+        "/databases/{database}",
+    ],
 };
 
 const SERVERS: Area = Area {
@@ -130,6 +192,7 @@ const SERVERS: Area = Area {
         "/servers/{server}/restores",
     ],
     puts: &["/servers/{server}"],
+    deletes: &["/servers/{server}"],
 };
 
 const SETTINGS: Area = Area {
@@ -148,12 +211,19 @@ const SETTINGS: Area = Area {
         "/settings",
         "/settings/sso-providers/{sso_provider}",
     ],
+    deletes: &[
+        "/settings/sso-providers/{sso_provider}",
+        "/settings/sso-identities/{sso_identity}",
+        "/settings/totp",
+        "/passkeys/{passkey}",
+    ],
 };
 
 const SSO: Area = Area {
     gets: &["/sso"],
     posts: &["/sso", "/services/{service}/sign-in"],
     puts: &["/service-domains/{service_domain}/guard", "/sso/{service}"],
+    deletes: &["/services/{service}/sign-in"],
 };
 
 /// A request path for a registered URI. The gate runs before model binding, so any value fills a parameter.
@@ -177,8 +247,8 @@ async fn user() -> laravel::Result<User> {
 async fn guests_are_sent_to_login(app: Application) -> laravel::Result<()> {
     user().await?;
 
-    for path in SIGNED_IN {
-        app.get(path).await.assert_redirect_to("/login");
+    for uri in SIGNED_IN.iter().filter_map(|route| route.strip_prefix("GET ")) {
+        app.get(path(uri)).await.assert_redirect_to("/login");
     }
     for uri in UNLOCKED.iter().flat_map(|area| area.gets) {
         app.get(path(uri)).await.assert_redirect_to("/login");
@@ -219,40 +289,72 @@ async fn a_login_alone_never_reaches_full_access(app: Application) -> laravel::R
         for uri in area.puts {
             app.put(path(uri)).acting_as(&user).await.assert_status(403);
         }
+        for uri in area.deletes {
+            app.delete(path(uri)).acting_as(&user).await.assert_status(403);
+        }
     }
 
     Ok(())
 }
 
 #[laravel::test]
-async fn every_unlocked_page_and_post_is_listed(app: Application) {
-    let gets: Vec<_> = UNLOCKED.iter().flat_map(|area| area.gets).copied().collect();
-    let posts: Vec<_> = UNLOCKED.iter().flat_map(|area| area.posts).copied().collect();
-
-    assert_listed(&app, "GET", gets);
-    assert_listed(&app, "POST", posts);
-}
-
-fn assert_listed(app: &Application, method: &str, mut listed: Vec<&str>) {
-    let mut registered: Vec<&str> = app
+async fn every_route_is_listed_in_its_tier(app: Application) {
+    let mut listed = Vec::new();
+    for (tier, routes) in [("public", PUBLIC), ("guest", GUEST), ("signed in", SIGNED_IN)] {
+        listed.extend(routes.iter().map(|route| format!("{tier}: {route}")));
+    }
+    for area in UNLOCKED {
+        for (method, uris) in [
+            ("GET", area.gets),
+            ("POST", area.posts),
+            ("PUT", area.puts),
+            ("DELETE", area.deletes),
+        ] {
+            listed.extend(uris.iter().map(|uri| format!("unlocked: {method} {uri}")));
+        }
+    }
+    let mut registered: Vec<String> = app
         .routes()
         .iter()
-        .filter(|route| {
+        .flat_map(|route| {
+            let tier = tier(&route.middleware);
             route
                 .methods
                 .iter()
-                .any(|answered| answered == method || answered == "ANY")
+                .filter(|method| *method != "HEAD")
+                .map(move |method| format!("{tier}: {method} {}", route.uri))
         })
-        .filter(|route| route.middleware.iter().any(|name| name.ends_with("::require_unlock")))
-        .map(|route| route.uri.as_str())
         .collect();
-    registered.sort_unstable();
     listed.sort_unstable();
+    registered.sort_unstable();
 
-    assert_eq!(
-        listed, registered,
-        "the {method} paths listed here (left) must match the unlocked tier in src/routes/web/ (right)"
+    let missing: Vec<_> = registered.iter().filter(|route| !listed.contains(route)).collect();
+    let gone: Vec<_> = listed.iter().filter(|route| !registered.contains(route)).collect();
+    assert!(
+        missing.is_empty() && gone.is_empty(),
+        "registered but not listed here: {missing:#?}\nlisted here but not registered: {gone:#?}"
     );
+}
+
+/// The tier a route really has, by the middleware in front of it.
+fn tier<T: AsRef<str>>(middleware: &[T]) -> &'static str {
+    let has = |name: &str| {
+        middleware
+            .iter()
+            .any(|full| full.as_ref().rsplit("::").next() == Some(name))
+    };
+
+    match (
+        has("Authenticate"),
+        has("require_unlock"),
+        has("RedirectIfAuthenticated"),
+    ) {
+        (true, true, _) => "unlocked",
+        (true, false, _) => "signed in",
+        (false, true, _) => "unlocked without a login",
+        (false, false, true) => "guest",
+        (false, false, false) => "public",
+    }
 }
 
 #[laravel::test]
