@@ -5,6 +5,7 @@ import { TagBadge } from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import Icon from '@/components/ui/Icon';
 import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
+import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import type { Column, RowAction, RowActions } from '@/components/ui/list/types';
 import { confirm } from '@/lib/confirm';
@@ -18,6 +19,7 @@ export interface RowParts<T> {
     rowId: (row: T) => string;
     href?: (row: T) => string | null;
     actions?: (row: T) => RowActions;
+    pending?: (row: T) => string | null;
     expand?: (row: T) => ReactNode;
     isOpen: (row: T) => boolean;
     /** Whether the reader opened it just now, so only then it fades in. */
@@ -60,23 +62,41 @@ export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
 
 /** The naming cell, linked to the row's page when it has one. `stretch` widens its target to its positioned parent. */
 export function NameCell<T>({ parts, row, stretch }: { parts: RowParts<T>; row: T; stretch?: boolean }) {
+    const pending = parts.pending?.(row);
+    const name = <NameLink parts={parts} row={row} stretch={stretch} />;
+    if (!pending) return name;
+
+    return (
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {name}
+            <span role="status">
+                <Status value={pending} variant="badge" />
+            </span>
+        </span>
+    );
+}
+
+function NameLink<T>({ parts, row, stretch }: { parts: RowParts<T>; row: T; stretch?: boolean }) {
     const href = parts.href?.(row);
     const content = <Cell column={parts.name} row={row} />;
     const classes = cn('font-medium text-fg', parts.name.mono && 'font-mono');
 
-    return href ? (
-        <Link
-            href={href}
-            className={cn(
-                classes,
-                'decoration-fg-subtle underline-offset-4 hover:underline',
-                stretch && 'after:absolute after:inset-0',
-            )}
-        >
+    if (!href) return <span className={classes}>{content}</span>;
+
+    const link = cn(
+        classes,
+        'decoration-fg-subtle underline-offset-4 hover:underline',
+        stretch && 'after:absolute after:inset-0',
+    );
+    return /^https?:/.test(href) ? (
+        <a href={href} target="_blank" rel="noreferrer" className={link}>
+            {content}
+            <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+    ) : (
+        <Link href={href} className={link}>
             {content}
         </Link>
-    ) : (
-        <span className={classes}>{content}</span>
     );
 }
 
@@ -106,8 +126,10 @@ export function ActionCell<T>({ parts, row, folded = false }: { parts: RowParts<
     const given = parts.actions?.(row);
     if (!given) return null;
 
-    const { primary } = given;
-    const rest = (given.menu ?? []).filter((action) => !!action);
+    const pending = parts.pending?.(row);
+    const wait = (action: RowAction): RowAction => (pending ? { ...action, reason: statusLabel(pending) } : action);
+    const primary = given.primary && wait(given.primary);
+    const rest = (given.menu ?? []).filter((action) => !!action).map(wait);
     const items = folded && primary ? [primary, ...rest] : rest;
     const safe = items.filter((action) => !action.danger);
     const dangerous = items.filter((action) => action.danger);

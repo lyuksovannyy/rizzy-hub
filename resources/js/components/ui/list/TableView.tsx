@@ -35,8 +35,9 @@ export default function TableView<T>({
     const span = columns.length + (order ? 1 : 0) + (expand ? 1 : 0) + (parts.actions ? 1 : 0);
 
     return (
-        <div className="overflow-x-auto">
-            <table className="data-table" aria-label={label}>
+        <div className="@container overflow-x-auto">
+            {/* Beside the sidebar on a small laptop, tighter cells keep the row's actions in view. */}
+            <table className="data-table @max-3xl:[&_td]:px-2.5 @max-3xl:[&_th]:px-2.5" aria-label={label}>
                 <thead>
                     <tr>
                         {expand && (
@@ -162,7 +163,7 @@ function HeaderCell<T>({
     const end = column.align === 'end';
     if (!onSort) {
         return (
-            <th scope="col" className={cn(end && 'text-right')}>
+            <th scope="col" className={cn('whitespace-nowrap', end && 'text-right')}>
                 {column.label}
             </th>
         );

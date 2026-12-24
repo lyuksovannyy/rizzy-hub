@@ -78,9 +78,11 @@ export interface DataListProps<T> {
     views?: View[];
     /** Draws a card its own way; `actions` is the row's button and menu. */
     renderCard?: (row: T, actions: ReactNode) => ReactNode;
-    /** The row's own page; its name becomes the link. */
+    /** Where the row's name leads: its own page, or with `https://` another site, in a new tab. */
     href?: (row: T) => string | null;
     actions?: (row: T) => RowActions;
+    /** A status such as `removing` while something is being done to the row: shown by its name, and its actions wait. */
+    pending?: (row: T) => string | null;
     /** Detail that opens under the row: a log, a form, long values. */
     expand?: (row: T) => ReactNode;
     /** Rows that start open, until the reader closes them. */

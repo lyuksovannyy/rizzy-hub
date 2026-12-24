@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils';
 export type { Column, DataListProps, ListGrouping, RowAction, RowActions, Source, View } from './types';
 
 /** Narrower than this and a table turns into rows. */
-const PHONE = 640;
+const PHONE = 720;
 
 /** Whether the list itself is narrow, not the window: the sidebar and dialogs take room too. */
 function useCompact() {
@@ -55,6 +55,7 @@ export default function DataList<T>({
     renderCard,
     href,
     actions,
+    pending,
     expand,
     openInitially,
     toolbar,
@@ -112,7 +113,8 @@ export default function DataList<T>({
             ? `${page.matched} of ${count(all)}`
             : narrowed
               ? `${count(page.matched)} found`
-              : count(page.matched);
+              : count(page.matched) +
+                (page.paged < page.matched && !compact ? `, ${page.matched - page.paged} folded` : '');
     const announcement = useAnnouncement(narrowed ? summary : `${summary}, nothing filtered`, waiting, [
         query.q,
         query.filters,
@@ -143,6 +145,7 @@ export default function DataList<T>({
         rowId,
         href,
         actions,
+        pending,
         expand,
         isOpen,
         wasToggled: (row) => row in toggled,
