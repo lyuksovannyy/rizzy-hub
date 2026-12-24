@@ -31,6 +31,10 @@ pub struct ServiceDomain {
     /// The Authentik install whose outpost must let every request through first.
     #[serde(skip)]
     pub authentik_id: Option<u64>,
+    /// Someone asked for a sign-in in front of it. Unlike `authentik_id` this survives the
+    /// Authentik, so a domain that lost it stays closed until the guard is taken away.
+    #[default]
+    pub guarded: bool,
     /// The `.internal` name the hub attached itself; removed only with its service.
     #[default]
     pub managed: bool,
@@ -47,6 +51,10 @@ impl ServiceDomain {
     /// Who owns this domain's DNS records in `managed_dns_records`.
     pub fn dns_owner(&self) -> String {
         format!("domain:{}", self.id)
+    }
+
+    pub fn is_guarded(&self) -> bool {
+        self.guarded || self.authentik_id.is_some()
     }
 
     pub fn scope_kind(&self) -> hub_ops::proxy::Scope {

@@ -181,9 +181,18 @@ pub struct Route {
     /// HTTP routes only: the upstream speaks HTTPS, usually with a self-signed certificate,
     /// so it isn't verified.
     pub upstream_https: bool,
-    /// HTTP routes only: Authentik's embedded outpost, which must let every request through
-    /// first; its own paths on the hostname go straight to it.
-    pub sign_in: Option<SocketAddrV4>,
+    /// HTTP routes only: the sign-in in front of it.
+    pub sign_in: Option<SignIn>,
+}
+
+/// What stands in front of a route that asks for a sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignIn {
+    /// Authentik's outpost, which must let every request through first; its own paths on the
+    /// hostname go straight to it.
+    Outpost(SocketAddrV4),
+    /// Nobody can be asked, so nobody gets in: every request is answered with 503.
+    Unavailable,
 }
 
 /// A socket some program on the server listens on, as `ss` reports it.
@@ -466,8 +475,14 @@ impl Proxy {
             section["routers"][&name] = router;
             section["services"][&name] = service;
 
-            if let (Protocol::Http, Some(outpost)) = (route.protocol, route.sign_in) {
-                add_sign_in(section, &name, route, outpost);
+            match (route.protocol, route.sign_in) {
+                (Protocol::Http, Some(SignIn::Outpost(outpost))) => add_sign_in(section, &name, route, outpost),
+                // Traefik answers 503 for a service without servers, and the app's address
+                // isn't in the file at all...
+                (Protocol::Http, Some(SignIn::Unavailable)) => {
+                    section["services"][&name] = json!({ "loadBalancer": { "servers": [] } });
+                }
+                _ => {}
             }
         }
 
@@ -864,7 +879,7 @@ mod tests {
     #[test]
     fn authentik_answers_for_a_guarded_route_before_the_app_does() {
         let mut proxy = proxy();
-        proxy.routes[0].sign_in = Some(SocketAddrV4::new(Ipv4Addr::new(10, 213, 7, 4), 9000));
+        proxy.routes[0].sign_in = Some(SignIn::Outpost(SocketAddrV4::new(Ipv4Addr::new(10, 213, 7, 4), 9000)));
         let config: Value = serde_norway::from_str(&proxy.dynamic_config()).unwrap();
         let http = &config["http"];
 
@@ -885,6 +900,24 @@ mod tests {
             "http://10.213.7.4:9000"
         );
         assert!(config["tcp"]["middlewares"].is_null());
+    }
+
+    #[test]
+    fn a_guarded_route_with_nobody_to_ask_reaches_nothing() {
+        let mut proxy = proxy();
+        proxy.routes[0].sign_in = Some(SignIn::Unavailable);
+        let text = proxy.dynamic_config();
+        let config: Value = serde_norway::from_str(&text).unwrap();
+        let http = &config["http"];
+
+        assert_eq!(http["routers"]["domain-1"]["rule"], "Host(`web.example.com`)");
+        assert_eq!(http["routers"]["domain-1"]["service"], "domain-1");
+        assert_eq!(http["services"]["domain-1"]["loadBalancer"]["servers"], json!([]));
+        assert!(
+            !text.contains("http://10.213.7.2:8080"),
+            "the app's address is left out"
+        );
+        assert!(http["middlewares"].is_null());
     }
 
     #[test]

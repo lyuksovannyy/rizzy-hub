@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use hub_ops::proxy::{self, Dns, Protocol, Route, Scope, Upstream};
+use hub_ops::proxy::{self, Dns, Protocol, Route, Scope, SignIn, Upstream};
 use hub_ops::wireguard::{self, Install};
 use laravel::model::{create, update};
 use laravel::task;
@@ -21,14 +21,24 @@ pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String
     let server = Server::find_or_fail(proxy.server_id).await?;
     let outcome = match config(proxy, &server).await? {
         Ok(config) => {
-            let logs = config
-                .access_logs
-                .as_ref()
-                .map(|logs| format!("access logs → Grafana's Loki at {}\n", logs.endpoint));
+            let mut notes: String = config
+                .routes
+                .iter()
+                .filter(|route| route.sign_in == Some(SignIn::Unavailable))
+                .map(|route| {
+                    format!(
+                        "! {} answers 503: the Authentik that guards it can't be reached\n",
+                        route.hostname
+                    )
+                })
+                .collect();
+            if let Some(logs) = &config.access_logs {
+                notes.push_str(&format!("access logs → Grafana's Loki at {}\n", logs.endpoint));
+            }
             config
                 .apply(&server.ssh(hub))
                 .await
-                .map(|output| format!("{}{output}", logs.unwrap_or_default()))
+                .map(|output| format!("{notes}{output}"))
                 .map_err(|error| error.to_string())
         }
         Err(error) => Err(error),
@@ -117,7 +127,8 @@ pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy::Proxy, String>> {
+/// Everything the proxy on `server` is told. `Err` says in words why it can't be told anything.
+pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy::Proxy, String>> {
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy.id))
         .order_by(ServiceDomain::id.asc())
@@ -145,19 +156,8 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
             },
         };
         let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
-        let sign_in = match domain.authentik_id {
-            Some(id) if protocol == Protocol::Http => {
-                let authentik = Service::find_or_fail(id).await?;
-                match authentik::outpost_address(&authentik).await? {
-                    Some(address) => Some(address),
-                    None => {
-                        return Ok(Err(format!(
-                            "{} guards {} but its machine has no WireGuard address",
-                            authentik.name, domain.hostname
-                        )));
-                    }
-                }
-            }
+        let sign_in = match protocol {
+            Protocol::Http if domain.is_guarded() => Some(sign_in(&domain).await?),
             _ => None,
         };
         let scope = domain.scope_kind();
@@ -210,6 +210,21 @@ async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy:
         dns,
         access_logs: proxy_logs::for_proxy(server).await?,
     }))
+}
+
+/// Who is asked about a guarded domain's requests. Without an Authentik the proxy can reach
+/// the domain stays closed: a guard that got lost must never publish what it guarded.
+async fn sign_in(domain: &ServiceDomain) -> laravel::Result<SignIn> {
+    let authentik = match domain.authentik_id {
+        Some(id) => Service::find(id).await?,
+        None => None,
+    };
+    let outpost = match &authentik {
+        Some(authentik) => authentik::outpost_address(authentik).await?,
+        None => None,
+    };
+
+    Ok(outpost.map_or(SignIn::Unavailable, SignIn::Outpost))
 }
 
 /// Every local name on every proxy, with the address its proxy serves it on.

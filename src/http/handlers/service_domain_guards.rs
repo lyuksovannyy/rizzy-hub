@@ -38,7 +38,7 @@ pub async fn update(
     };
     let previous = service_domain.authentik_id;
     let next = chosen.as_ref().map(|a| a.id);
-    if previous == next {
+    if previous == next && service_domain.is_guarded() == next.is_some() {
         return Ok(Redirect::back());
     }
     let authentik = match chosen {
@@ -54,7 +54,11 @@ pub async fn update(
         invalid!(authentik => format!("{} runs on a machine without a WireGuard address, so the proxy can't ask it.", authentik.name));
     }
 
-    update!(service_domain { authentik_id: next }).await?;
+    update!(service_domain {
+        authentik_id: next,
+        guarded: next.is_some(),
+    })
+    .await?;
     let synced = proxies::sync_affected(&hub, service_domain.proxy_id).await?;
 
     let (hub, domain) = (Hub::clone(&hub), service_domain.clone());

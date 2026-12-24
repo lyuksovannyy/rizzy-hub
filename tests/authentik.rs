@@ -405,3 +405,56 @@ async fn the_sign_in_secret_is_hidden_on_the_service_page_and_survives_saving(ap
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_domain_whose_authentik_is_gone_stays_closed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2").await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let authentik = handmade_authentik(&project, &home).await?;
+    let grafana = linked_grafana(&project, &home, &authentik).await?;
+    let proxy = create!(Proxy { server: &home }).await?;
+    let domain = create!(ServiceDomain {
+        service_id: Some(grafana.id),
+        proxy: &proxy,
+        hostname: "web.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+        authentik_id: Some(authentik.id),
+        guarded: true,
+    })
+    .await?;
+    let config = async || {
+        app::support::proxies::config(&proxy, &home)
+            .await
+            .map(|config| config.expect("a config").dynamic_config())
+    };
+    let app_address = "http://10.213.7.2:8080";
+    let guarded = config().await?;
+    assert!(guarded.contains("http://10.213.7.2:9000/outpost.goauthentik.io/auth/traefik"));
+    assert!(guarded.contains(app_address));
+
+    authentik.delete().await?;
+
+    let domain = ServiceDomain::find_or_fail(domain.id).await?;
+    assert_eq!(domain.authentik_id, None);
+    let closed = config().await?;
+    assert!(closed.contains("Host(`web.example.com`)"), "still answered, with a 503");
+    assert!(closed.contains("servers: []"), "{closed}");
+    assert!(!closed.contains(app_address), "{closed}");
+
+    let path = format!("/services/{}", grafana.uuid);
+    app.put(format!("/service-domains/{}/guard", domain.uuid))
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("authentik", "")])
+        .await
+        .assert_redirect_to(&path);
+    let opened = config().await?;
+    assert!(opened.contains(app_address), "open once someone says so");
+    assert!(!opened.contains("servers: []"));
+
+    Ok(())
+}

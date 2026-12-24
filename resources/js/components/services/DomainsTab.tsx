@@ -20,6 +20,8 @@ export interface DomainRow {
         srv_service: string | null;
         proxied: boolean;
         managed: boolean;
+        /** Someone asked for a sign-in in front of it. */
+        guarded: boolean;
     };
     server: string;
     proxy_status: string;
@@ -210,11 +212,11 @@ function Domains({
                                   ? `DNS: ${records.join(', ')}`
                                   : 'DNS managed by you'}
                         </p>
-                        {domain.protocol === 'http' && installs.length > 0 && (
+                        {domain.protocol === 'http' && (installs.length > 0 || domain.guarded) && (
                             <select
                                 aria-label={`Sign-in in front of ${domain.hostname}`}
                                 className="input w-auto max-w-full py-1 text-xs"
-                                value={authentik ?? ''}
+                                value={authentik ?? (domain.guarded ? 'gone' : '')}
                                 onChange={(e) =>
                                     router.put(
                                         `/service-domains/${domain.uuid}/guard`,
@@ -224,6 +226,11 @@ function Domains({
                                 }
                             >
                                 <option value="">Open to everyone</option>
+                                {domain.guarded && !authentik && (
+                                    <option value="gone" disabled>
+                                        Closed: its Authentik is gone
+                                    </option>
+                                )}
                                 {installs.map((install) => (
                                     <option
                                         key={install.uuid}
