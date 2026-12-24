@@ -19,7 +19,7 @@ use laravel::str::random;
 use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
-use crate::models::{Service, ServiceDomain, parse_env};
+use crate::models::{Service, ServiceDomain, SsoProvider, parse_env};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{REFUSED, retry, shell};
 use crate::support::{deploys, proxies};
@@ -287,8 +287,8 @@ fn with_sign_in(env: &str, variables: &[(&str, String)]) -> String {
     lines.join("\n") + "\n"
 }
 
-/// What signs in through this install: linked apps by name, guarded domains by hostname.
-/// Removing it, or only forgetting it, would break every one of them.
+/// What signs in through this install: linked apps by name, guarded domains by hostname, and
+/// the hub itself when one of its sign-in providers is this Authentik. Removing it, or only forgetting it, would break every one of them.
 pub async fn dependents(authentik: &Service) -> laravel::Result<Vec<String>> {
     let clients = Service::query()
         .filter(Service::authentik_id.eq(authentik.id))
@@ -310,6 +310,32 @@ pub async fn dependents(authentik: &Service) -> laravel::Result<Vec<String>> {
                 .filter(|domain| domain.service_id != Some(authentik.id))
                 .map(|domain| domain.hostname),
         )
+        .chain(panel_providers(authentik).await?)
+        .collect())
+}
+
+/// The hub's own sign-in providers whose issuer is an address of this install.
+async fn panel_providers(authentik: &Service) -> laravel::Result<Vec<String>> {
+    let host = |url: &str| {
+        let url = url::Url::parse(url).ok()?;
+        Some((url.host_str()?.to_owned(), url.port_or_known_default()?))
+    };
+    let mut addresses: Vec<_> = root_url(authentik).and_then(|url| host(&url)).into_iter().collect();
+    let domains = ServiceDomain::query()
+        .filter(ServiceDomain::service_id.eq(authentik.id))
+        .filter(ServiceDomain::protocol.eq("http"))
+        .get()
+        .await?;
+    addresses.extend(domains.into_iter().map(|domain| (domain.hostname, 443)));
+
+    Ok(SsoProvider::query()
+        .filter(SsoProvider::enabled.eq(true))
+        .order_by(SsoProvider::name.asc())
+        .get()
+        .await?
+        .into_iter()
+        .filter(|provider| host(&provider.issuer).is_some_and(|issuer| addresses.contains(&issuer)))
+        .map(|provider| format!("this hub's own sign-in ({})", provider.name))
         .collect())
 }
 

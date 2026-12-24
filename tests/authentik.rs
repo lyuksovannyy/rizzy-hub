@@ -1,4 +1,4 @@
-use app::models::{AuthentikSetup, Project, Proxy, Server, Service, ServiceDomain, SetupState, User};
+use app::models::{AuthentikSetup, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -455,6 +455,40 @@ async fn a_domain_whose_authentik_is_gone_stays_closed(app: Application) -> lara
     let opened = config().await?;
     assert!(opened.contains(app_address), "open once someone says so");
     assert!(!opened.contains("servers: []"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_authentik_the_hub_itself_signs_in_with_cannot_be_removed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2").await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let authentik = handmade_authentik(&project, &home).await?;
+    let mut provider = create!(SsoProvider {
+        name: "Home",
+        issuer: "https://auth.example.com/application/o/rizzy-hub/",
+        client_id: "id",
+        client_secret: "secret",
+        scopes: "openid",
+        enabled: true,
+    })
+    .await?;
+    let path = format!("/services/{}", authentik.uuid);
+    let forget = async || {
+        app.delete(&path)
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([("forget", "1")])
+            .await
+    };
+
+    forget().await.assert_redirect_to(&path);
+    app.assert_model_exists(&authentik).await;
+
+    update!(provider { enabled: false }).await?;
+    forget().await.assert_redirect_to(format!("/projects/{}", project.uuid));
+    app.assert_model_missing(&authentik).await;
 
     Ok(())
 }
