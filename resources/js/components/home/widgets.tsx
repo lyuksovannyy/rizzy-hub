@@ -148,7 +148,7 @@ const pages: { title: string; href: string; icon: IconName }[] = [
     { title: 'Projects', href: '/projects', icon: 'projects' },
     { title: 'Containers', href: '/containers', icon: 'containers' },
     { title: 'Servers', href: '/servers', icon: 'servers' },
-    { title: 'Hosts', href: '/hosts', icon: 'link' },
+    { title: 'Hosts', href: '/hosts', icon: 'hosts' },
     { title: 'Proxies', href: '/proxies', icon: 'proxy' },
     { title: 'Domains', href: '/domains', icon: 'domains' },
     { title: 'Local DNS', href: '/local-dns', icon: 'localDns' },

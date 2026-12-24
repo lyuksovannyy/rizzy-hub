@@ -33,7 +33,7 @@ export default function HostsIndex({
     return (
         <AppLayout title="Hosts">
             <PageHeader
-                icon="link"
+                icon="hosts"
                 title="Hosts"
                 description="Every name your proxies answer, and who can reach it. Services get theirs on their own page, under Domains."
                 actions={proxies.length > 0 && hosts.length > 0 && add}
@@ -45,12 +45,12 @@ export default function HostsIndex({
                 installs={installs}
                 empty={
                     proxies.length === 0 ? (
-                        <EmptyState icon="link" title="No hosts yet">
+                        <EmptyState icon="hosts" title="No hosts yet">
                             <p className="mb-4">Hosts are served by a proxy, and there is none yet.</p>
                             <Button href="/proxies">Go to Proxies</Button>
                         </EmptyState>
                     ) : (
-                        <EmptyState icon="link" title="No hosts yet">
+                        <EmptyState icon="hosts" title="No hosts yet">
                             <p className="mb-4">
                                 Add a domain on a service&apos;s page, or an outside route to something the hub
                                 didn&apos;t deploy.

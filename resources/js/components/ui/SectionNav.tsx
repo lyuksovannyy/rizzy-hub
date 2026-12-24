@@ -1,4 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
+import { useEffect, useRef } from 'react';
 
 import { tabActiveClass, tabClass, tabListClass } from '@/components/ui/base/tabs';
 import Icon from '@/components/ui/Icon';
@@ -7,7 +8,7 @@ import { cn } from '@/lib/utils';
 
 export const sections = {
     network: [
-        { href: '/hosts', label: 'Hosts', icon: 'link' },
+        { href: '/hosts', label: 'Hosts', icon: 'hosts' },
         { href: '/proxies', label: 'Proxies', icon: 'proxy' },
         { href: '/domains', label: 'Domains', icon: 'domains' },
         { href: '/local-dns', label: 'Local DNS', icon: 'localDns' },
@@ -23,9 +24,19 @@ export type Section = keyof typeof sections;
 /** Pages that share one sidebar entry, shown as tab pills that are real page links. */
 export default function SectionNav({ section, label }: { section: Section; label: string }) {
     const path = usePage().url.split('?')[0];
+    const row = useRef<HTMLElement>(null);
+
+    // On a phone the row scrolls, and the open tab may be past its end. Not `scrollIntoView`, which
+    // would move the page as well.
+    useEffect(() => {
+        const open = row.current?.querySelector('[aria-current="page"]')?.getBoundingClientRect();
+        if (!row.current || !open) return;
+        const { left, width } = row.current.getBoundingClientRect();
+        row.current.scrollLeft += open.left + open.width / 2 - (left + width / 2);
+    }, [path]);
 
     return (
-        <nav aria-label={label} className={tabListClass}>
+        <nav aria-label={label} className={tabListClass} ref={row}>
             {sections[section].map((item) => {
                 const active = path.startsWith(item.href);
                 return (
