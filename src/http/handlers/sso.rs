@@ -133,8 +133,7 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewSignOn>) -> laravel:
         proxy: form.proxy.clone(),
     };
     let admin = checked_admin(&form.username, &form.name, &form.email, &form.password)?;
-    let created = app_installs::create_service(&hub, app, &install, &[]).await?;
-    authentik_setup::begin(&created.service, admin).await?;
+    let created = app_installs::create_service(&hub, app, &install, &[], Some(admin)).await?;
     created.deploy(&hub).await?;
 
     Ok(redirect!(show))

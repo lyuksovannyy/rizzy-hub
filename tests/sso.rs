@@ -1,4 +1,7 @@
-use app::models::{AuthentikSetup, Project, Server, Service, User};
+use app::config::hub::Hub;
+use app::http::handlers::app_installs::{self, NewInstall};
+use app::models::{AuthentikSetup, PendingAdmin, Project, Server, Service, SetupState, User};
+use app::support::catalog;
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -94,6 +97,38 @@ async fn setting_up_sso_installs_authentik_with_the_typed_admin(app: Application
         .missing("providers.0.setup.pending_admin")
         .missing("providers.0.setup.nonce")
         .has_count("missing", 2);
+
+    Ok(())
+}
+
+/// DNS records and proxies can take a while between the service and its first deploy.
+#[laravel::test]
+async fn a_page_opened_during_the_install_does_not_break_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let hub = app.config().section::<Hub>().clone();
+    let install = NewInstall {
+        server: server("home").await?.uuid.to_string(),
+        hostname: None,
+        proxy: None,
+    };
+    let admin = PendingAdmin {
+        username: "egor".into(),
+        name: "Egor".into(),
+        email: "egor@example.test".into(),
+        password: "long enough one".into(),
+    };
+    let authentik = catalog::find("authentik").expect("in the catalog");
+
+    let created = app_installs::create_service(&hub, authentik, &install, &[], Some(admin)).await?;
+    app.get("/sso")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("providers.0.setup.state", "installing");
+
+    let setup = AuthentikSetup::of(&created.service).await?;
+    assert_eq!(setup.state, SetupState::Installing);
+    assert!(setup.pending_admin.is_some());
 
     Ok(())
 }

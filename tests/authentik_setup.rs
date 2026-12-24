@@ -729,7 +729,9 @@ async fn an_app_linked_again_is_not_forgotten_by_the_earlier_disconnect(app: App
     let ready = authentik_setup::ready(&lab.authentik).await?.expect("ready");
     let grafana = &mut lab.grafana;
     update!(grafana {
-        env: Some("BIND_IP=10.213.7.2\nPORT=3000\nLOKI_PORT=3100\nADMIN_PASSWORD=x\nROOT_URL=https://grafana.example.com/\n"),
+        env: Some(
+            "BIND_IP=10.213.7.2\nPORT=3000\nLOKI_PORT=3100\nADMIN_PASSWORD=x\nROOT_URL=https://grafana.example.com/\n"
+        ),
     })
     .await?;
     authentik::link(&mut lab.grafana, &ready).await.unwrap();
@@ -832,6 +834,46 @@ async fn an_app_whose_authentik_is_gone_can_still_be_disconnected(app: Applicati
     assert_eq!(grafana.variables()["ROOT_URL"], "https://grafana.example.com/");
     app.assert_database_count("deployments", 1).await;
     assert!(authentik_itself.scripts().is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_install_the_hub_stopped_in_the_middle_of_is_incomplete(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let lab = lab().await?;
+    let mut setup = authentik_setup::begin(&lab.authentik, admin("egor")).await?;
+    let state = async || authentik_setup::settle(&lab.authentik).await.map(|setup| setup.state);
+
+    app.travel(9.minutes());
+    assert_eq!(state().await?, SetupState::Installing, "still at DNS and the proxies");
+    app.travel(11.minutes());
+    assert_eq!(state().await?, SetupState::Incomplete, "it never got to a deploy");
+    app.travel_back();
+
+    setup.refresh().await?;
+    update!(setup {
+        state: SetupState::Installing,
+        pending_admin: Some(admin("egor")),
+    })
+    .await?;
+    let mut deployment = create!(Deployment {
+        service: &lab.authentik,
+        action: "deploy",
+        status: "running",
+        runner: "web-gone/1",
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    assert_eq!(state().await?, SetupState::Installing);
+    update!(deployment { status: "succeeded" }).await?;
+    assert_eq!(state().await?, SetupState::Installing, "the deploy hook is at work");
+
+    app.travel(3.minutes());
+    assert_eq!(state().await?, SetupState::Incomplete);
+    setup.refresh().await?;
+    assert!(setup.pending_admin.is_none(), "the password is forgotten");
+    assert!(setup.failure.unwrap_or_default().contains("restarted"));
 
     Ok(())
 }

@@ -17,6 +17,7 @@ use std::ops::Deref;
 use laravel::model::{create, update};
 use laravel::str::{random, uuid7};
 use laravel::task;
+use laravel::time::ToSpan;
 use serde::Serialize;
 
 use crate::config::hub::Hub;
@@ -115,7 +116,8 @@ async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup) -> R
     }
 }
 
-/// Records the setup of a service just created for Authentik, before its first deploy.
+/// Records the setup of a service being created for Authentik, in the same transaction: a page
+/// that meets the service without it would take it for one written by hand.
 pub async fn begin(authentik: &Service, admin: PendingAdmin) -> laravel::Result<AuthentikSetup> {
     create!(AuthentikSetup {
         service: authentik,
@@ -306,12 +308,10 @@ pub async fn settle(authentik: &Service) -> laravel::Result<AuthentikSetup> {
     let mut setup = AuthentikSetup::of(authentik).await?;
 
     match setup.state {
-        SetupState::Installing if deploy_failed(authentik).await? => {
-            fail(
-                &mut setup,
-                "Its first deploy failed. Deploy it again until it runs, then finish the setup.",
-            )
-            .await?;
+        SetupState::Installing => {
+            if let Some(reason) = install_ended(authentik, &setup).await? {
+                fail(&mut setup, reason).await?;
+            }
         }
         SetupState::CreatingAdmin | SetupState::Verifying
             if operations::is_cut_off(setup.runner.as_deref(), setup.heartbeat_at, setup.updated_at) =>
@@ -324,15 +324,39 @@ pub async fn settle(authentik: &Service) -> laravel::Result<AuthentikSetup> {
     Ok(setup)
 }
 
-async fn deploy_failed(authentik: &Service) -> laravel::Result<bool> {
+/// How long the install may take from the setup's row to the first deploy: DNS records and
+/// proxies come in between.
+const DEPLOY_STARTS_WITHIN_MINUTES: i64 = 10;
+
+/// Why the first deploy no longer leads to the admin, if it doesn't. A deploy that succeeded
+/// goes on with the setup itself, so its hub process has to be there still.
+async fn install_ended(authentik: &Service, setup: &AuthentikSetup) -> laravel::Result<Option<&'static str>> {
     deploys::recover().await?;
 
-    Deployment::query()
+    let deploys = Deployment::query()
         .filter(Deployment::service_id.eq(authentik.id))
         .filter(Deployment::action.eq("deploy"))
-        .filter(Deployment::status.eq("failed"))
-        .exists()
-        .await
+        .order_by(Deployment::id.desc())
+        .get()
+        .await?;
+    if deploys.iter().any(|deploy| deploy.status == "failed") {
+        return Ok(Some(
+            "Its first deploy failed. Deploy it again until it runs, then finish the setup.",
+        ));
+    }
+
+    Ok(match deploys.first() {
+        None if setup.updated_at < laravel::now().timestamp() - DEPLOY_STARTS_WITHIN_MINUTES.minutes() => {
+            Some("Its first deploy never started. Deploy it, then finish the setup.")
+        }
+        Some(last)
+            if !last.is_active()
+                && operations::is_cut_off(last.runner.as_deref(), last.heartbeat_at, last.updated_at) =>
+        {
+            Some("The hub restarted before it made the admin account.")
+        }
+        _ => None,
+    })
 }
 
 /// What the owner can do about an incomplete setup.

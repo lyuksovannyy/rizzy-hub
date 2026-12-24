@@ -1,15 +1,16 @@
 use hub_ops::proxy::Protocol;
 use laravel::config::Section;
+use laravel::db;
 use laravel::inertia;
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
-use crate::models::{Project, Proxy, Server, Service};
+use crate::models::{PendingAdmin, Project, Proxy, Server, Service};
 use crate::support::deploys::{self, Action};
 use crate::support::proxies::{self, Attachment};
-use crate::support::{authentik, catalog, databases};
+use crate::support::{authentik, authentik_setup, catalog, databases};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -36,7 +37,7 @@ pub async fn store(
     if app.key == "authentik" {
         return Ok(Redirect::to("/sso"));
     }
-    let created = create_service(&hub, app, &form, &[]).await?;
+    let created = create_service(&hub, app, &form, &[], None).await?;
     let service = created.deploy(&hub).await?;
 
     Ok(redirect!(super::services::show, &service))
@@ -62,12 +63,14 @@ impl CreatedApp {
 }
 
 /// Everything of an install but the deploy: the service, its database adopted, its sign-in
-/// and its domain. `extra` variables go after the app's own.
+/// and its domain. `extra` variables go after the app's own. `admin` is the account Authentik's
+/// setup makes.
 pub async fn create_service(
     hub: &Hub,
     app: &'static catalog::App,
     form: &NewInstall,
     extra: &[(&str, String)],
+    admin: Option<PendingAdmin>,
 ) -> laravel::Result<CreatedApp> {
     let server_id = match form.server.as_str() {
         "local" => None,
@@ -98,19 +101,27 @@ pub async fn create_service(
 
     let project = apps_project().await?;
     let name = unique_name(&project, app.name).await?;
-    let mut service = create!(Service {
-        project: &project,
-        server_id,
-        name: &name,
-        app_name: Service::app_name_for(&name),
-        compose: app.compose,
-        env: Some(
-            app.env(&placement)
-                + &extra
-                    .iter()
-                    .map(|(key, value)| format!("{key}={value}\n"))
-                    .collect::<String>()
-        ),
+    let mut service = db::transaction(async |_| {
+        let service = create!(Service {
+            project: &project,
+            server_id,
+            name: &name,
+            app_name: Service::app_name_for(&name),
+            compose: app.compose,
+            env: Some(
+                app.env(&placement)
+                    + &extra
+                        .iter()
+                        .map(|(key, value)| format!("{key}={value}\n"))
+                        .collect::<String>()
+            ),
+        })
+        .await?;
+        if let Some(admin) = &admin {
+            authentik_setup::begin(&service, admin.clone()).await?;
+        }
+
+        Ok(service)
     })
     .await?;
 
