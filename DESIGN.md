@@ -142,3 +142,159 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 - Icons come from `ui/Icon` by name. One icon means one thing. An icon-only button has an `aria-label`.
 - Everything works from the keyboard with a visible focus ring. Escape closes the topmost layer and returns focus.
 - Changes the user caused but cannot see (a result count, a finished save) are announced in a polite live region. Polling is not announced.
+
+## Appendix: declaring a list
+
+A page declares columns, groupings and actions; `DataList` does the rest: toolbar, search, filter panel and chips, column picker, sorting, folding, paging, phone rows, keyboard, empty and no-match states. Every prop is documented in `components/ui/list/types.ts`; the pure logic is `lib/list.ts`, tested by `npm test`.
+
+```tsx
+import { router } from '@inertiajs/react';
+
+import EmptyState from '@/components/ui/EmptyState';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
+import Status, { statusLabel } from '@/components/ui/Status';
+import { reachLabel } from '@/lib/reach';
+import type { Reach } from '@/lib/reach';
+
+interface Host {
+    uuid: string;
+    hostname: string;
+    reach: Reach;
+    service: { uuid: string; name: string } | null;
+    status: string;
+    managed: boolean;
+    created_at: string;
+}
+
+// Outside the component: they never change, and the page stays readable.
+const columns: Column<Host>[] = [
+    // The first required column names the row and becomes its link.
+    {
+        id: 'hostname',
+        label: 'Host',
+        value: (host) => host.hostname,
+        visibility: 'required',
+        mono: true,
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'status',
+        label: 'Status',
+        value: (host) => host.status,
+        cell: (host) => <Status value={host.status} />,
+        filter: {
+            kind: 'multi',
+            options: ['running', 'partial', 'failed'].map((value) => ({ value, label: statusLabel(value) })),
+        },
+        mobile: 'secondary',
+        nowrap: true,
+    },
+    {
+        id: 'service',
+        label: 'Service',
+        value: (host) => host.service?.name,
+        filter: { kind: 'select' },
+        searchable: true,
+        sortable: true,
+        mobile: 'secondary',
+    },
+    // Hidden until asked for, but still searchable, filterable and sortable.
+    {
+        id: 'managed',
+        label: 'Kept by the hub',
+        value: (host) => host.managed,
+        filter: { kind: 'boolean' },
+        visibility: 'optIn',
+    },
+    {
+        id: 'created',
+        label: 'Created',
+        value: (host) => host.created_at,
+        filter: { kind: 'date' },
+        sortable: true,
+        visibility: 'optIn',
+    },
+];
+
+const groupings: ListGrouping<Host>[] = [
+    {
+        id: 'reach',
+        label: 'Reach',
+        key: (host) => (host.service === null ? 'outside' : host.reach),
+        groups: [
+            { key: 'outside', label: 'Outside routes' },
+            { key: 'public', label: reachLabel.public },
+            { key: 'lan', label: reachLabel.lan },
+            { key: 'internal', label: reachLabel.internal, collapsed: true },
+        ],
+    },
+    { id: 'service', label: 'Service', key: (host) => host.service?.name ?? '' },
+];
+
+export function Hosts({ hosts, onEdit }: { hosts: Host[]; onEdit: (host: Host) => void }) {
+    return (
+        <DataList
+            id="hosts"
+            label="Hosts"
+            noun={['host', 'hosts']}
+            rowId={(host) => host.uuid}
+            columns={columns}
+            groupings={groupings}
+            initial={{ group: 'reach', sort: [{ id: 'hostname', desc: false }] }}
+            source={{ kind: 'client', rows: hosts }}
+            href={(host) => host.service && `/services/${host.service.uuid}`}
+            actions={(host) => ({
+                primary: { label: 'Open', href: `https://${host.hostname}`, external: true },
+                menu: [
+                    { label: 'Edit', icon: 'note', onSelect: () => onEdit(host) },
+                    {
+                        label: 'Remove',
+                        icon: 'delete',
+                        danger: true,
+                        confirm: `Remove ${host.hostname}? The site stops answering at once.`,
+                        reason: host.managed ? 'Kept by the hub. It goes when the service is removed.' : null,
+                        onSelect: () => router.delete(`/service-domains/${host.uuid}`, { preserveScroll: true }),
+                    },
+                ],
+            })}
+            empty={
+                <EmptyState icon="proxy" title="No hosts yet">
+                    Attach a domain on a service&apos;s page, or add a route to something outside the hub.
+                </EmptyState>
+            }
+        />
+    );
+}
+```
+
+**Columns.** `value` is what gets searched, filtered and sorted, so return the plain value, not its label; put labels in the filter's `options` and looks in `cell`. Without `options` a `select` or `multi` offers the values found in the rows. An array value (tags) matches when any item does. `searchable` and `sortValue` take a function when people type or expect something else ("Internet" for `public`, worst status first). Set `nowrap` on short values such as statuses and dates.
+
+**Where state lives.** The URL holds `{id}.q`, `{id}.f.{column}`, `{id}.sort`, `{id}.group` and `{id}.page`; this browser holds columns, page size, view and folded groups. So `id` is unique on the page and never renamed. Keep the `usePagination` id when migrating a list, and its stored page size carries over. Open rows are remembered by `rowId`, so polling is safe. While a search or filter is on, every group with a hit starts open.
+
+**Other shapes**
+
+- *Expandable rows:* `expand={(backup) => <Log … />}`, and `openInitially` for the one that starts open.
+- *Cards:* `views={['cards', 'table']}`; the first is the default. `renderCard(row, actions)` draws a custom card and must place `actions`.
+- *Order as data:* `order={{ label: 'Priority', onMove: (row, to) => router.put(…) }}`. `to` counts from 0 in the whole list, never the page. Leave out `groupings` and `sortable`.
+- *A group with a note or button of its own:* `detail` on the grouping. `keepEmpty` keeps a declared group's header when it has no rows, such as an account whose zones could not be read.
+- *Page-owned controls:* `toolbar`. *Problems:* `error` above the rows. *Deferred props:* `loading` until the first answer.
+
+**Server lists.** For history without an upper bound, send one page and the totals:
+
+```tsx
+source={{ kind: 'server', only: ['deployments'], rows: deployments.rows, total: deployments.total, groups: deployments.groups }}
+```
+
+Every change is written to the URL and reloads the props named in `only`. The handler reads the same names (in a `#[laravel::query]` struct: `#[serde(rename = "deployments.q")]`):
+
+| Parameter | Form |
+|---|---|
+| `{id}.q` | words; every one must match |
+| `{id}.f.{column}` | text or select: the value; multi: `a,b` (a comma inside a value is `%2C`); boolean: `yes` or `no`; date and number: `from..to`, either end may be missing |
+| `{id}.sort` | `-created,name`, or `none` |
+| `{id}.group` | a grouping's id, or `none` |
+| `{id}.page`, `{id}.size` | from 1; 10, 25, 50 or 100 |
+
+Missing means the list's `initial`, else no sort, no group, page 1, size 25. Accept only known columns, end every sort with a unique column, order by group first and send `groups` in that order, and count over all matching rows. If the page asked for is past the end, answer with the last one and send its number as `page`. Give `select` and `multi` filters their `options`: the browser only has one page to look at. Dates are days in the reader's time zone; the server decides which zone to assume.
