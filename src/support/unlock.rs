@@ -23,13 +23,23 @@ pub const POLL_HEADER: &str = "x-hub-poll";
 /// Flashed when a locked form submit is sent back, so its page opens the unlock dialog.
 pub const PROMPT: &str = "unlock.prompt";
 
-/// Unlocks with a long-lived connection open, such as the web terminal, keyed by nonce. A
-/// connection can't write the session, so its activity lives here and counts as use...
+/// When each unlock was last used, keyed by nonce. A long-lived connection such as the web
+/// terminal can't write the session, and a poll in flight during a click saves the session as it
+/// was before that click, so the later of the two counts...
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Mutex::default);
 
 struct Live {
     active_at: i64,
     locked: watch::Sender<bool>,
+}
+
+impl Live {
+    fn now() -> Self {
+        Self {
+            active_at: now_secs(),
+            locked: watch::channel(false).0,
+        }
+    }
 }
 
 /// A long-lived connection's hold on the unlock it was opened under.
@@ -62,6 +72,9 @@ impl Lease {
 pub fn grant(session: &Session, hub: &Hub) -> Cookie {
     let now = now_secs();
     let nonce = laravel::str::random(40);
+
+    // Sessions that were dropped without locking leave theirs behind...
+    live().retain(|_, live| live.locked.receiver_count() > 0 || now < live.active_at + hub.unlock_max_hours * 3600);
 
     session.put(STARTED, now);
     session.put(UNTIL, now + hub.unlock_idle_minutes * 60);
@@ -98,10 +111,8 @@ pub fn touch(session: &Session, hub: &Hub) {
     let until = (now_secs() + hub.unlock_idle_minutes * 60).min(started + hub.unlock_max_hours * 3600);
     session.put(UNTIL, until);
 
-    if let Some(nonce) = session.get::<String>(NONCE)
-        && let Some(live) = live().get_mut(&nonce)
-    {
-        live.active_at = now_secs();
+    if let Some(nonce) = session.get::<String>(NONCE) {
+        live().entry(nonce).or_insert_with(Live::now).active_at = now_secs();
     }
 }
 
@@ -111,10 +122,7 @@ pub fn lease(session: &Session, hub: &Hub) -> Option<Lease> {
     let nonce: String = session.get(NONCE)?;
     let started: i64 = session.get(STARTED)?;
     let mut live = live();
-    let entry = live.entry(nonce.clone()).or_insert_with(|| Live {
-        active_at: now_secs(),
-        locked: watch::channel(false).0,
-    });
+    let entry = live.entry(nonce.clone()).or_insert_with(Live::now);
 
     Some(Lease {
         nonce,

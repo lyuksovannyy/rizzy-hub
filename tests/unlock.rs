@@ -123,6 +123,30 @@ async fn a_tab_that_reloads_itself_at_its_deadline_locks(app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_poll_that_ends_after_a_click_does_not_undo_it(app: Application) -> laravel::Result<()> {
+    let login = logged_in(&app).await?;
+    let unlock = app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await;
+    let deadline_the_poll_read = laravel::now().timestamp().as_second() + 3600;
+
+    app.travel(40.minutes());
+    app.get("/settings").with_cookies_from(&unlock).await.assert_ok();
+    app.get("/")
+        .with_cookies_from(&unlock)
+        .with_session(json!({ "unlock.until": deadline_the_poll_read }))
+        .await
+        .assert_ok();
+
+    app.travel(40.minutes());
+    app.get("/settings").with_cookies_from(&unlock).await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_session_alone_is_not_enough_without_the_unlock_cookie(app: Application) -> laravel::Result<()> {
     let login = logged_in(&app).await?;
     let unlock = app
