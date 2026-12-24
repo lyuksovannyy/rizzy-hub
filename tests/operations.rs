@@ -337,6 +337,25 @@ async fn a_container_that_will_not_stop_leaves_the_others_running(app: Applicati
 }
 
 #[laravel::test]
+async fn a_backup_that_was_not_stored_still_says_which_container_is_down(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::failed_connection());
+    let machine = Machine::new().await?;
+    destination().await?;
+    let web = machine.container("web");
+    std::fs::write(machine.dir.join("fail"), format!("start {web}\n"))?;
+
+    let backup = backups::create(&machine.service, "schedule").await?;
+    backups::run(backup.id, machine.hub(&app)).await?;
+
+    let log = Backup::find_or_fail(backup.id).await?.log.unwrap_or_default();
+    let error = log.rsplit_once('✗').map(|(_, error)| error).unwrap_or_default();
+    assert!(error.contains("No destination accepted the backup"), "{log}");
+    assert!(error.contains(&format!("{web} did not start again")), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_backup_cut_off_by_a_restart_stops_blocking_and_says_what_may_be_down(
     app: Application,
 ) -> laravel::Result<()> {

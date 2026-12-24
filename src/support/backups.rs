@@ -355,18 +355,31 @@ async fn archive_and_upload(
     let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
     let (size, mut left) = archive(&containers, service, &volumes, workdir, log).await?;
 
-    update!(backup {
-        volumes: Some(volumes.join("\n")),
-        dumps: Some(dumps.join("\n")).filter(|d| !d.is_empty()),
-        size_bytes: (size + dumped) as i64,
-        log: Some(tail(log)),
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let uploaded = async {
+        update!(backup {
+            volumes: Some(volumes.join("\n")),
+            dumps: Some(dumps.join("\n")).filter(|d| !d.is_empty()),
+            size_bytes: (size + dumped) as i64,
+            log: Some(tail(log)),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
 
-    left.extend(upload(backup, workdir, log).await?);
+        upload(backup, workdir, log).await
+    }
+    .await;
+    left.extend(uploaded.map_err(|error| and_down(error, &left))?);
 
     Ok(left)
+}
+
+/// A backup's error, with the containers that did not start again: those matter more.
+fn and_down(error: String, down: &[String]) -> String {
+    if down.is_empty() {
+        return error;
+    }
+
+    format!("{error}; {}", down.join("; "))
 }
 
 /// Dumps every database the hub adopted from this service's Compose file, while it still runs.
@@ -432,8 +445,7 @@ async fn archive(
 
     match exported {
         Ok(size) => Ok((size, down)),
-        Err(error) if down.is_empty() => Err(error),
-        Err(error) => Err(format!("{error}; {}", down.join("; "))),
+        Err(error) => Err(and_down(error, &down)),
     }
 }
 
