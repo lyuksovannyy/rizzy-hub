@@ -14,6 +14,7 @@ mod error;
 pub mod garage;
 pub mod health;
 pub mod host;
+pub mod outpost;
 pub mod proxy;
 mod runtime;
 pub mod setup;
@@ -23,7 +24,7 @@ pub mod wireguard;
 
 pub use ssh::{forget_host, generate_key};
 
-pub use compose::{Build, Stack, Step, StreamedBuild, Volume, VolumeKind};
+pub use compose::{Build, Stack, StackService, Step, StreamedBuild, Volume, VolumeKind};
 pub use containers::{Action, Container, Containers, ImageRemoval, RunSpec, Service};
 pub use database::{Engine, ManagedDatabase};
 pub use error::{OpsError, Result};

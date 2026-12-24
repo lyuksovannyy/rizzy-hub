@@ -18,7 +18,7 @@ use crate::events::OperationKind;
 use crate::models::{Deployment, GitProvider, Server, Service};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
-use crate::support::{agents, authentik, catalog, databases, proxies, proxy_logs};
+use crate::support::{agents, authentik, catalog, databases, guards, proxies, proxy_logs};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -451,32 +451,10 @@ async fn attempt(
         Action::Stop => {}
     }
     pull(service, action, log).await?;
-    if action == Action::Deploy {
-        keep(deployment).await?;
-        close_lost_guards(service, hub).await?;
-    }
+    keep(deployment).await?;
+    guards::close_before(hub, service, action).await?;
 
     execute(service, action, hub, deployment, log).await
-}
-
-/// Another app is about to answer where the proxies ask Authentik about guarded domains, so
-/// they have to stop asking before it starts.
-async fn close_lost_guards(service: &Service, hub: &Hub) -> Result<(), String> {
-    // A Compose file that can't be read fails the deploy next and replaces nothing...
-    if service.stack().is_err() || authentik::is_authentik(service) {
-        return Ok(());
-    }
-
-    proxies::sync_guarded_by(hub, service)
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|error| {
-            format!(
-                "{} is no longer an Authentik, but domains ask it for their sign-in and a proxy couldn't be told: \
-                 {error}\nTake the sign-in off those domains, or deploy again when the proxy answers.",
-                service.name
-            )
-        })
 }
 
 /// Something may have been connected between the click on Remove and now.

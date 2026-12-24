@@ -46,8 +46,27 @@ async fn handmade_authentik(project: &Project, server: &Server) -> laravel::Resu
         server_id: Some(server.id),
         name: "Authentik",
         app_name: "authentik-old123",
-        compose: "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n",
+        compose: AUTHENTIK,
         env: Some("PORT=9000\nROOT_URL=https://auth.example.com/\n"),
+    })
+    .await
+}
+
+const AUTHENTIK: &str = "services:
+  server:
+    image: ghcr.io/goauthentik/server:2026.11.0
+    command: server
+    ports: ['${PORT}:9000']
+  worker:
+    image: ghcr.io/goauthentik/server:2026.11.0
+    command: worker
+";
+
+/// The hub saw its web server on port 9000 of the machine.
+async fn seen(authentik: &Service) -> laravel::Result<()> {
+    let mut setup = AuthentikSetup::of(authentik).await?;
+    update!(setup {
+        outpost: Some("10.213.7.2:9000")
     })
     .await
 }
@@ -436,6 +455,8 @@ async fn a_domain_whose_authentik_is_gone_stays_closed(app: Application) -> lara
             .map(|config| config.expect("a config").dynamic_config())
     };
     let app_address = "http://10.213.7.2:8080";
+    assert!(!config().await?.contains(app_address), "its Authentik wasn't seen yet");
+    seen(&authentik).await?;
     let guarded = config().await?;
     assert!(guarded.contains("http://10.213.7.2:9000/outpost.goauthentik.io/auth/traefik"));
     assert!(guarded.contains(app_address));
@@ -483,31 +504,43 @@ async fn an_app_that_replaced_authentik_does_not_open_what_it_guarded(app: Appli
     })
     .await?;
 
-    update!(authentik {
-        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['9000:80']\n",
-    })
-    .await?;
-
-    let closed = app::support::proxies::config(&proxy, &home)
-        .await?
-        .expect("a config")
-        .dynamic_config();
-    assert!(!closed.contains("outpost.goauthentik.io"), "{closed}");
-    assert!(closed.contains("servers: []"), "{closed}");
-
-    // Nor may it start while a proxy still asks its address: port 1 takes no config...
-    let mut deployment = create!(Deployment {
-        service: &authentik,
-        action: "deploy",
-        status: "queued",
-    })
-    .await?;
     let hub = app.config().section::<Hub>().clone();
-    deploys::running(deployment.id, Action::Deploy, hub).await?;
-    deployment.refresh().await?;
-    assert_eq!(deployment.status, "failed");
-    let log = deployment.log.unwrap_or_default();
-    assert!(log.contains("is no longer an Authentik"), "{log}");
+    let config = async || {
+        app::support::proxies::config(&proxy, &home)
+            .await
+            .map(|config| config.expect("a config").dynamic_config())
+    };
+    let nginx = |port: &str| format!("image: docker.io/library/nginx:1.27\n    ports: ['{port}']\n");
+    let web_server = "image: ghcr.io/goauthentik/server:2026.11.0\n    command: server\n    ports: ['${PORT}:9000']\n";
+
+    for replaced in [
+        "services:\n  web:\n    ".to_owned() + &nginx("9000:80"),
+        // Its worker still runs the same image...
+        AUTHENTIK.replacen(web_server, &nginx("9000:80"), 1),
+        // ...and here its web server too, on another port.
+        AUTHENTIK.replacen("${PORT}:9000", "9001:9000", 1) + "  web:\n    " + &nginx("9000:80"),
+    ] {
+        seen(&authentik).await?;
+        update!(authentik { compose: replaced }).await?;
+        assert!(config().await?.contains("outpost.goauthentik.io"), "nothing is deployed yet");
+
+        // It may not start while a proxy still asks its address: port 1 takes no config...
+        let mut deployment = create!(Deployment {
+            service: &authentik,
+            action: "deploy",
+            status: "queued",
+        })
+        .await?;
+        deploys::running(deployment.id, Action::Deploy, hub.clone()).await?;
+        deployment.refresh().await?;
+        assert_eq!(deployment.status, "failed");
+        let log = deployment.log.unwrap_or_default();
+        assert!(log.contains("couldn't be told to close them first"), "{log}");
+
+        let closed = config().await?;
+        assert!(!closed.contains("outpost.goauthentik.io"), "{closed}");
+        assert!(closed.contains("servers: []"), "{closed}");
+    }
 
     Ok(())
 }

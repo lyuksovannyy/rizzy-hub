@@ -13,7 +13,6 @@
 //! Disconnecting takes any install, and what was connected before stays connected.
 
 use std::collections::HashMap;
-use std::net::SocketAddrV4;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use hub_ops::{Action, Containers};
@@ -702,16 +701,6 @@ pub fn forget_removed_later(hub: &Hub, removed: &Service) -> laravel::Result<()>
     })?;
 
     Ok(())
-}
-
-/// Where Traefik reaches Authentik's embedded outpost: the install's web port on its machine.
-pub async fn outpost_address(authentik: &Service) -> laravel::Result<Option<SocketAddrV4>> {
-    let Some(ip) = proxies::upstream(authentik).await? else {
-        return Ok(None);
-    };
-    let port = authentik.variables().get("PORT").and_then(|port| port.parse().ok());
-
-    Ok(port.map(|port| SocketAddrV4::new(ip, port)))
 }
 
 /// Pushes something new into Authentik, once Authentik itself confirmed it is still the one the

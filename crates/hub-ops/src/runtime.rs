@@ -158,6 +158,11 @@ impl Runtime {
             Self::Docker => stderr.contains("no such image"),
         }
     }
+
+    /// Whether a failed `inspect` failed only because there is no such container.
+    pub(crate) fn no_such_container(self, stderr: &str) -> bool {
+        stderr.to_ascii_lowercase().contains("no such container")
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +201,13 @@ mod tests {
             "Error response from daemon: conflict: unable to delete 3f2a (must be forced) - image is being used by stopped container 9e8d"
         ));
         assert!(!Runtime::Podman.no_such_image("Error: image used by 9e8d: image is in use by a container"));
+    }
+
+    #[test]
+    fn both_engines_say_a_container_is_gone() {
+        assert!(Runtime::Podman.no_such_container(r#"Error: no such container "blog-web""#));
+        assert!(Runtime::Docker.no_such_container("Error response from daemon: No such container: blog-web"));
+        assert!(!Runtime::Podman.no_such_container("ssh: connect to host 10.0.0.1 port 22: Connection refused"));
     }
 
     #[test]

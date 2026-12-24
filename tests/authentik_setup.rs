@@ -1,6 +1,7 @@
 //! Authentik's setup and the gate it puts in front of everything that connects to it. A stand-in
 //! answers for Authentik itself.
 
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use app::models::{
 };
 use app::support::authentik_shell::{Answer, AuthentikShell, Identity};
 use app::support::deploys::{self, Action};
-use app::support::{authentik, authentik_setup};
+use app::support::{authentik, authentik_setup, guards, proxies};
 use laravel::model::{create, update};
 use laravel::str::Uuid;
 use laravel::testing::TestResponse;
@@ -26,7 +27,6 @@ const NOT_READY: [SetupState; 5] = [
 ];
 
 /// An Authentik that keeps its answers and counts what was asked of it.
-#[derive(Default)]
 struct FakeAuthentik {
     people: Mutex<bool>,
     refuses_admin: Mutex<Option<String>>,
@@ -38,6 +38,26 @@ struct FakeAuthentik {
     /// Usernames with the password each was made with.
     admins: Mutex<Vec<(String, String)>>,
     scripts: Mutex<Vec<String>>,
+    outpost: Mutex<Result<Option<SocketAddrV4>, String>>,
+}
+
+const OUTPOST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(10, 213, 7, 2), 9000);
+
+impl Default for FakeAuthentik {
+    fn default() -> Self {
+        Self {
+            people: Mutex::default(),
+            refuses_admin: Mutex::default(),
+            forgets_admin: Mutex::default(),
+            keeps_akadmin: Mutex::default(),
+            never_starts: Mutex::default(),
+            replaced: Mutex::default(),
+            akadmin_replaced_by: Mutex::default(),
+            admins: Mutex::default(),
+            scripts: Mutex::default(),
+            outpost: Mutex::new(Ok(Some(OUTPOST))),
+        }
+    }
 }
 
 impl FakeAuthentik {
@@ -106,6 +126,10 @@ impl AuthentikShell for FakeAuthentik {
         }))
     }
 
+    fn outpost<'a>(&'a self, _: &'a Hub, _: &'a Service) -> Answer<'a, Option<SocketAddrV4>> {
+        answer(self.outpost.lock().unwrap().clone())
+    }
+
     fn run<'a>(&'a self, _: &'a Hub, _: &'a Service, script: &'a str) -> Answer<'a, ()> {
         self.scripts.lock().unwrap().push(script.to_owned());
         answer(Ok(()))
@@ -167,7 +191,7 @@ async fn lab() -> laravel::Result<Lab> {
         server_id: Some(server.id),
         name: "Authentik",
         app_name: "authentik-abc123",
-        compose: "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n",
+        compose: "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n    command: server\n    ports: ['${PORT}:9000']\n",
         env: Some("PORT=9000\nROOT_URL=https://auth.example.com/\n"),
     })
     .await?;
@@ -203,7 +227,9 @@ async fn lab() -> laravel::Result<Lab> {
 
 /// Puts the setup in `state`, as it looks while that lasts.
 async fn put_in(authentik: &Service, state: SetupState) -> laravel::Result<()> {
-    let mut setup = AuthentikSetup::of(authentik).await?;
+    let mut authentik = authentik.clone();
+    update!(authentik { status: "running" }).await?;
+    let mut setup = AuthentikSetup::of(&authentik).await?;
     let proven = matches!(state, SetupState::Ready | SetupState::Suspended);
     update!(setup {
         state,
@@ -907,6 +933,108 @@ async fn an_admin_password_typed_for_an_earlier_hub_is_forgotten(app: Applicatio
         authentik.refresh().await?;
         assert_eq!(authentik.env.as_deref().map(String::as_str), Some(kept), "{path}");
     }
+
+    Ok(())
+}
+
+/// Whether the proxy asks Authentik about the lab's domain; closed otherwise.
+async fn is_asked(lab: &Lab) -> laravel::Result<bool> {
+    let proxy = Proxy::find_or_fail(lab.domain.proxy_id).await?;
+    let config = proxies::config(&proxy, &lab.server)
+        .await?
+        .expect("a config")
+        .dynamic_config();
+    let asked = config.contains(&format!("http://{OUTPOST}/outpost.goauthentik.io/auth/traefik"));
+    assert_ne!(asked, config.contains("servers: []"), "{config}");
+    assert_eq!(asked, config.contains("http://10.213.7.2:3000"), "{config}");
+
+    Ok(asked)
+}
+
+#[laravel::test]
+async fn proxies_only_ask_where_authentik_was_seen(app: Application) -> laravel::Result<()> {
+    let authentik_itself = fake(&app);
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    let mut proxy = Proxy::find_or_fail(lab.domain.proxy_id).await?;
+    let hub = hub(&app);
+    assert!(!is_asked(&lab).await?, "nobody looked yet");
+
+    // The push itself fails: port 1 takes no config...
+    let _ = proxies::sync(&hub, &mut proxy).await?;
+    assert!(is_asked(&lab).await?);
+
+    *authentik_itself.outpost.lock().unwrap() = Err("the machine is off".into());
+    let _ = proxies::sync(&hub, &mut proxy).await?;
+    assert!(is_asked(&lab).await?, "not being able to look changes nothing");
+
+    *authentik_itself.outpost.lock().unwrap() = Ok(None);
+    let authentik = &mut lab.authentik;
+    update!(authentik { status: "deploying" }).await?;
+    let _ = proxies::sync(&hub, &mut proxy).await?;
+    assert!(is_asked(&lab).await?, "the deploy looks once it is done");
+    let authentik = &mut lab.authentik;
+    update!(authentik { status: "running" }).await?;
+    let _ = proxies::sync(&hub, &mut proxy).await?;
+    assert!(!is_asked(&lab).await?, "something else is there");
+
+    *authentik_itself.outpost.lock().unwrap() = Ok(Some(OUTPOST));
+    authentik::deployed(&hub, &lab.authentik).await?;
+    assert!(is_asked(&lab).await?, "a deploy brought it back");
+
+    Ok(())
+}
+
+/// Runs one operation to its end and answers with its status and log.
+async fn operation(app: &Application, service: &Service, action: Action) -> laravel::Result<(String, String)> {
+    let mut deployment = create!(Deployment {
+        service: service,
+        action: if action == Action::Stop { "stop" } else { "deploy" },
+        status: "queued",
+    })
+    .await?;
+    deploys::running(deployment.id, action, hub(app)).await?;
+    deployment.refresh().await?;
+
+    Ok((deployment.status, deployment.log.unwrap_or_default()))
+}
+
+#[laravel::test]
+async fn nothing_else_gets_the_address_proxies_ask_authentik_at(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let mut lab = lab().await?;
+    connect_by_hand(&mut lab).await?;
+    put_in(&lab.authentik, SetupState::Ready).await?;
+    guards::verify(&hub(&app), &lab.authentik).await?;
+    let mut other = create!(Service {
+        project: &lab.project,
+        server_id: Some(lab.server.id),
+        name: "Other",
+        app_name: "other-abc123",
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['9000:80']\n",
+    })
+    .await?;
+
+    let (status, log) = operation(&app, &other, Action::Deploy).await?;
+    assert_eq!(status, "failed");
+    assert!(log.contains("where the proxies ask Authentik"), "{log}");
+    update!(other {
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['8080:80']\n",
+    })
+    .await?;
+    let (_, log) = operation(&app, &other, Action::Deploy).await?;
+    assert!(!log.contains("where the proxies ask"), "{log}");
+    assert!(is_asked(&lab).await?);
+
+    // The same Authentik again needs no closing; stopping it leaves its port to anyone.
+    let (_, log) = operation(&app, &lab.authentik, Action::Deploy).await?;
+    assert!(!log.contains("told to close"), "{log}");
+    assert!(is_asked(&lab).await?);
+    let (status, log) = operation(&app, &lab.authentik, Action::Stop).await?;
+    assert_eq!(status, "failed", "the proxy can't be told");
+    assert!(log.contains("couldn't be told to close them first"), "{log}");
+    assert!(!is_asked(&lab).await?);
 
     Ok(())
 }

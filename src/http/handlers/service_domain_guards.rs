@@ -7,8 +7,7 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain};
-use crate::support::proxies;
-use crate::support::{authentik, authentik_setup};
+use crate::support::{authentik, authentik_setup, guards, proxies};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -50,9 +49,9 @@ pub async fn update(
         },
     };
     if let Some(authentik) = &authentik
-        && authentik::outpost_address(authentik).await?.is_none()
+        && guards::verify(&hub, authentik).await?.is_none()
     {
-        invalid!(authentik => format!("{} runs on a machine without a WireGuard address, so the proxy can't ask it.", authentik.name));
+        invalid!(authentik => format!("The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. Deploy it again.", authentik.name));
     }
 
     update!(service_domain {

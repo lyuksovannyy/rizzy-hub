@@ -2,9 +2,11 @@
 //! through this one trait, so tests can stand in for it and the setup's rules can be checked
 //! without an Authentik.
 
+use std::net::SocketAddrV4;
 use std::pin::Pin;
 use std::time::Duration;
 
+use hub_ops::outpost;
 use laravel::container::{Inject, singleton};
 use laravel::str::Uuid;
 use serde::de::DeserializeOwned;
@@ -12,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::models::{PendingAdmin, Service};
-use crate::support::deploys;
+use crate::support::{deploys, proxies};
 
 /// How long a freshly started Authentik or Forgejo may take to answer.
 const READY_TIMEOUT: Duration = Duration::from_secs(6 * 60);
@@ -75,6 +77,11 @@ pub trait AuthentikShell: Send + Sync {
     /// and Authentik's own, so another database never has it.
     fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity>;
 
+    /// Where its web server, as it is deployed now, answers the proxies: an address of its
+    /// machine in the WireGuard network. `None` when anything else, or nothing, is in its place.
+    /// Asks once, without waiting.
+    fn outpost<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, Option<SocketAddrV4>>;
+
     /// Runs one of the hub's own Python scripts, made with `script`.
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()>;
 }
@@ -124,7 +131,7 @@ impl AkShell {
     /// Runs a script once and returns what it printed.
     async fn python(&self, hub: &Hub, authentik: &Service, script: &str) -> Result<String, String> {
         let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
-        let container = authentik.stack().map_err(|e| e.to_string())?.container_name("server");
+        let container = authentik.stack().map_err(|e| e.to_string())?.container_name(outpost::WEB_SERVICE);
 
         containers
             .exec_with_input(&container, None, &["ak", "shell", "-c", LOADER], script)
@@ -220,6 +227,19 @@ impl AuthentikShell for AkShell {
             let difference: Option<String> = retry(|| self.ask(hub, authentik, &script)).await?;
 
             Ok(difference.map_or(Identity::Same, Identity::Different))
+        })
+    }
+
+    fn outpost<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, Option<SocketAddrV4>> {
+        Box::pin(async move {
+            let Some(machine) = proxies::upstream(authentik).await.map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
+            let container = format!("{}-{}", authentik.app_name, outpost::WEB_SERVICE);
+            let inspected = containers.inspect(&container).await.map_err(|e| e.to_string())?;
+
+            Ok(inspected.and_then(|inspected| outpost::address(&inspected, machine)))
         })
     }
 

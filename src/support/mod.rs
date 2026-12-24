@@ -14,6 +14,7 @@ pub mod dns;
 pub mod engine_icons;
 pub mod first_run;
 pub mod git;
+pub mod guards;
 pub mod harnesses;
 pub mod hub_backups;
 pub mod lists;

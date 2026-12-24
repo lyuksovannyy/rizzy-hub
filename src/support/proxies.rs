@@ -14,11 +14,12 @@ use laravel::validation::invalid;
 use crate::config::hub::Hub;
 use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::dns::{self, RecordInput, Srv, Zone};
-use crate::support::{authentik, certificates, proxy_logs};
+use crate::support::{authentik, certificates, guards, proxy_logs};
 
 /// Pushes every route of the proxy to its server and records how that went.
 pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String, String>> {
     let server = Server::find_or_fail(proxy.server_id).await?;
+    guards::verify_on(hub, proxy.id).await?;
     let outcome = match config(proxy, &server).await? {
         Ok(config) => {
             let mut notes: String = config
@@ -27,7 +28,7 @@ pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String
                 .filter(|route| route.sign_in == Some(SignIn::Unavailable))
                 .map(|route| {
                     format!(
-                        "! {} answers 503: the Authentik that guards it can't be reached\n",
+                        "! {} answers 503: no Authentik was seen where it would be asked for the sign-in; deploy that again\n",
                         route.hostname
                     )
                 })
@@ -235,17 +236,17 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
     }))
 }
 
-/// Who is asked about a guarded domain's requests. Without an Authentik the proxy can reach
-/// the domain stays closed: a guard that got lost must never publish what it guarded. Any other
-/// app at that address might answer every question with 200, which lets everyone in.
+/// Who is asked about a guarded domain's requests. Without an Authentik seen where the proxy
+/// asks, the domain stays closed: a guard that got lost must never publish what it guarded, and
+/// any other app at that address might answer every question with 200, which lets everyone in.
 pub async fn sign_in(domain: &ServiceDomain) -> laravel::Result<SignIn> {
     let authentik = match domain.authentik_id {
         Some(id) => Service::find(id).await?,
         None => None,
     };
     let outpost = match &authentik {
-        Some(service) if authentik::is_authentik(service) => authentik::outpost_address(service).await?,
-        _ => None,
+        Some(service) => guards::outpost_address(service).await?,
+        None => None,
     };
 
     Ok(outpost.map_or(SignIn::Unavailable, SignIn::Outpost))

@@ -40,6 +40,13 @@ pub struct AuthentikSetup {
     pub runner: Option<String>,
     #[serde(skip)]
     pub heartbeat_at: Option<Timestamp>,
+    /// Where its web server was last seen answering the proxies. Only `support::guards` writes
+    /// this, and the revision with it.
+    #[serde(skip)]
+    pub outpost: Option<String>,
+    #[default]
+    #[serde(skip)]
+    pub outpost_revision: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

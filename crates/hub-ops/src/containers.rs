@@ -440,6 +440,21 @@ impl Containers {
         }
     }
 
+    /// Everything the engine knows about one container; `None` when there is no such container.
+    pub async fn inspect(&self, container: &str) -> Result<Option<serde_json::Value>> {
+        check_name(container)?;
+        match self.run(&["inspect", "--type", "container", container]).await {
+            Ok(json) => serde_json::from_str::<Vec<serde_json::Value>>(&json)
+                .map(|found| found.into_iter().next())
+                .map_err(|error| OpsError::Parse {
+                    program: format!("{} inspect", self.runtime.program()),
+                    message: error.to_string(),
+                }),
+            Err(OpsError::Failed { stderr, .. }) if self.runtime.no_such_container(&stderr) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn inspect_state(&self, container: &str, timeout: Duration) -> Result<State> {
         let output = self
             .exec_for(&["inspect", "--type", "container", container], timeout)
