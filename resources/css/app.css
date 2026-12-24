@@ -167,6 +167,8 @@
     /* Cards, the sidebar and the page panel: 16px at the default 0.5rem. */
     --radius-2xl: calc(var(--radius) * 2);
 
+    --ease-out-soft: var(--ease-out-soft);
+
     --animate-enter: enter var(--motion-base) var(--ease-out-soft) both;
     --animate-fade: fade var(--motion-base) ease-out both;
     --animate-pop: pop var(--motion-base) var(--ease-out-soft) both;
@@ -403,13 +405,10 @@
             @apply px-4 py-2 text-left text-xs font-medium text-fg-muted;
         }
         & td {
-            @apply border-t border-line px-4 py-2.5 align-middle;
+            @apply px-4 py-2.5 align-middle wrap-break-word;
         }
-        & thead th {
-            @apply border-b border-line;
-        }
-        & tbody tr:first-child td {
-            @apply border-t-0;
+        & tbody > tr > * {
+            @apply border-t border-line;
         }
     }
 

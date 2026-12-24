@@ -1,11 +1,15 @@
+import { Link } from '@inertiajs/react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { buttonVariants } from '@/components/ui/base/button';
 import {
     DropdownMenu,
+    DropdownMenuCheckboxItem,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/base/dropdown-menu';
@@ -21,12 +25,18 @@ export default function Menu({
     label,
     trigger,
     primary = false,
+    align,
+    className,
     children,
 }: {
     label: string;
     trigger?: ReactNode;
     /** Styles the trigger as the page's main button. */
     primary?: boolean;
+    /** Which edge of the trigger the panel lines up with; its end by default. */
+    align?: 'start' | 'end';
+    /** Extra classes for the trigger. */
+    className?: string;
     children: (close: () => void) => ReactNode;
 }) {
     const [open, setOpen] = useState(false);
@@ -39,11 +49,14 @@ export default function Menu({
                     event.preventDefault();
                     event.stopPropagation();
                 }}
-                className={buttonVariants({ variant: trigger ? (primary ? 'default' : 'secondary') : 'plain' })}
+                className={cn(
+                    buttonVariants({ variant: trigger ? (primary ? 'default' : 'secondary') : 'plain' }),
+                    className,
+                )}
             >
                 {trigger ?? <Icon name="more" />}
             </DropdownMenuTrigger>
-            <DropdownMenuContent aria-label={label} onClick={(event) => event.stopPropagation()}>
+            <DropdownMenuContent align={align} aria-label={label} onClick={(event) => event.stopPropagation()}>
                 {children(() => setOpen(false))}
             </DropdownMenuContent>
         </DropdownMenu>
@@ -54,6 +67,9 @@ export function MenuItem({
     icon,
     danger,
     hint,
+    href,
+    external,
+    disabled,
     onSelect,
     children,
 }: {
@@ -61,11 +77,22 @@ export function MenuItem({
     danger?: boolean;
     /** A second, quieter line under the label. */
     hint?: string;
-    onSelect: () => void;
+    /** Goes to a page instead; `external` opens it in a new tab. */
+    href?: string;
+    external?: boolean;
+    disabled?: boolean;
+    onSelect?: () => void;
     children: ReactNode;
 }) {
+    const link = external ? <a href={href} target="_blank" rel="noreferrer" /> : <Link href={href} />;
+
     return (
-        <DropdownMenuItem variant={danger ? 'destructive' : 'default'} onClick={onSelect}>
+        <DropdownMenuItem
+            variant={danger ? 'destructive' : 'default'}
+            onClick={onSelect}
+            disabled={disabled}
+            render={href && !disabled ? link : undefined}
+        >
             {icon && (
                 <Icon
                     name={icon}
@@ -84,6 +111,61 @@ export function MenuItem({
                 children
             )}
         </DropdownMenuItem>
+    );
+}
+
+/** An option that turns on and off; the menu stays open. */
+export function MenuCheck({
+    checked,
+    disabled,
+    hint,
+    onChange,
+    children,
+}: {
+    checked: boolean;
+    disabled?: boolean;
+    /** Beside the label, e.g. why it can't be turned off. */
+    hint?: string;
+    onChange: (checked: boolean) => void;
+    children: ReactNode;
+}) {
+    return (
+        <DropdownMenuCheckboxItem checked={checked} disabled={disabled} onCheckedChange={onChange}>
+            {children}
+            {hint && <span className="ml-auto pl-4 text-xs text-fg-muted">{hint}</span>}
+        </DropdownMenuCheckboxItem>
+    );
+}
+
+/** One choice out of a few, under a small heading. */
+export function MenuChoice<V extends string>({
+    label,
+    value,
+    options,
+    onChange,
+}: {
+    label: string;
+    value: V;
+    options: { value: V; label: string }[];
+    onChange: (value: V) => void;
+}) {
+    return (
+        <DropdownMenuRadioGroup aria-label={label} value={value} onValueChange={(next) => onChange(next as V)}>
+            <MenuHeading>{label}</MenuHeading>
+            {options.map((option) => (
+                <DropdownMenuRadioItem key={option.value} value={option.value}>
+                    {option.label}
+                </DropdownMenuRadioItem>
+            ))}
+        </DropdownMenuRadioGroup>
+    );
+}
+
+export function MenuHeading({ children }: { children: ReactNode }) {
+    return (
+        <div aria-hidden className="px-2.5 pt-1.5 pb-0.5 text-xs font-medium text-fg-muted">
+            {children}
+        </div>
     );
 }
 

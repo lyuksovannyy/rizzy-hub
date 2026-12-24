@@ -1,5 +1,6 @@
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
 
+import Icon from '@/components/ui/Icon';
 import { cn } from '@/lib/utils';
 
 function DropdownMenu(props: MenuPrimitive.Root.Props) {
@@ -10,7 +11,7 @@ function DropdownMenuTrigger(props: MenuPrimitive.Trigger.Props) {
     return <MenuPrimitive.Trigger data-slot="dropdown-menu-trigger" {...props} />;
 }
 
-/** Headless UI's MenuItems: frosted, a hairline edge, scales in from the trigger in 100ms. */
+/** Headless UI's MenuItems: frosted, a hairline edge, scales in from the trigger. */
 function DropdownMenuContent({
     align = 'end',
     side = 'bottom',
@@ -30,7 +31,7 @@ function DropdownMenuContent({
                 <MenuPrimitive.Popup
                     data-slot="dropdown-menu-content"
                     className={cn(
-                        'popover max-h-[min(24rem,var(--available-height))] max-w-[calc(100vw-1rem)] min-w-52 origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-[calc(var(--radius)*1.75)] p-1 text-[13px]/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0',
+                        'popover max-h-[min(32rem,var(--available-height))] max-w-[calc(100vw-1rem)] min-w-52 origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-[calc(var(--radius)*1.75)] p-1 text-[13px]/6 outline-none transition-[opacity,scale] duration-(--motion-fast) ease-out-soft data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0',
                         className,
                     )}
                     {...props}
@@ -59,6 +60,44 @@ function DropdownMenuItem({
     );
 }
 
+const choiceClass =
+    'group flex w-full cursor-default items-center gap-2 rounded-lg px-2.5 py-1 text-left text-fg outline-none select-none data-disabled:opacity-50 data-highlighted:bg-hover';
+
+/** An option that turns on and off without closing the menu. */
+function DropdownMenuCheckboxItem({ className, children, ...props }: MenuPrimitive.CheckboxItem.Props) {
+    return (
+        <MenuPrimitive.CheckboxItem
+            data-slot="dropdown-menu-checkbox-item"
+            className={cn(choiceClass, className)}
+            {...props}
+        >
+            <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
+                <MenuPrimitive.CheckboxItemIndicator className="flex">
+                    <Icon name="check" size={14} />
+                </MenuPrimitive.CheckboxItemIndicator>
+            </span>
+            {children}
+        </MenuPrimitive.CheckboxItem>
+    );
+}
+
+function DropdownMenuRadioGroup(props: MenuPrimitive.RadioGroup.Props) {
+    return <MenuPrimitive.RadioGroup data-slot="dropdown-menu-radio-group" {...props} />;
+}
+
+function DropdownMenuRadioItem({ className, children, ...props }: MenuPrimitive.RadioItem.Props) {
+    return (
+        <MenuPrimitive.RadioItem data-slot="dropdown-menu-radio-item" className={cn(choiceClass, className)} {...props}>
+            <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
+                <MenuPrimitive.RadioItemIndicator className="flex">
+                    <Icon name="check" size={14} />
+                </MenuPrimitive.RadioItemIndicator>
+            </span>
+            {children}
+        </MenuPrimitive.RadioItem>
+    );
+}
+
 function DropdownMenuSeparator({ className, ...props }: MenuPrimitive.Separator.Props) {
     return (
         <MenuPrimitive.Separator
@@ -84,6 +123,9 @@ export {
     DropdownMenuTrigger,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuCheckboxItem,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
     DropdownMenuSeparator,
     DropdownMenuShortcut,
 };

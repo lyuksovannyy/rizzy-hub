@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
-
-const SIZES = [10, 25, 50, 100] as const;
+import { PAGE_SIZES } from '@/lib/list';
 
 export interface Paged<T> {
     items: T[];
@@ -14,12 +13,12 @@ export interface Paged<T> {
     setSize: (size: number) => void;
 }
 
-const storageKey = (id: string) => `rizzy:page-size:${id}`;
+export const storageKey = (id: string) => `rizzy:page-size:${id}`;
 
 function storedSize(id: string, fallback: number): number {
     if (typeof window === 'undefined') return fallback;
     const saved = Number(window.localStorage.getItem(storageKey(id)));
-    return (SIZES as readonly number[]).includes(saved) ? saved : fallback;
+    return (PAGE_SIZES as readonly number[]).includes(saved) ? saved : fallback;
 }
 
 /**
@@ -72,8 +71,9 @@ function pageNumbers(page: number, pages: number): (number | 'gap')[] {
  */
 export default function Pagination<T>({ state, label }: { state: Paged<T>; label: string }) {
     const [jump, setJump] = useState('');
+    const jumpId = useId();
 
-    if (state.total <= SIZES[0]) {
+    if (state.total <= PAGE_SIZES[0]) {
         return null;
     }
 
@@ -142,7 +142,7 @@ export default function Pagination<T>({ state, label }: { state: Paged<T>; label
                         value={state.size}
                         onChange={(event) => state.setSize(Number(event.target.value))}
                     >
-                        {SIZES.map((size) => (
+                        {PAGE_SIZES.map((size) => (
                             <option key={size} value={size}>
                                 {size}
                             </option>
@@ -151,9 +151,9 @@ export default function Pagination<T>({ state, label }: { state: Paged<T>; label
                 </label>
                 {state.pages > 2 && (
                     <form onSubmit={go} className="flex items-center gap-2">
-                        <label htmlFor={`jump-${label}`}>Page</label>
+                        <label htmlFor={jumpId}>Page</label>
                         <input
-                            id={`jump-${label}`}
+                            id={jumpId}
                             type="number"
                             min={1}
                             max={state.pages}
