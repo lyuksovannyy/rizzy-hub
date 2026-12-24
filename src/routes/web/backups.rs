@@ -1,0 +1,32 @@
+//! Service, database and hub backups, and the S3 storage they go to.
+
+use laravel::prelude::*;
+
+use crate::http::handlers::{
+    backup_restores, database_backup_schedules, database_backups, database_restores, hub_backups, recovery_keys,
+    recovery_sheets, s3_destination_checks, s3_destination_priorities, s3_destinations, service_backup_schedules,
+    service_backups,
+};
+
+pub fn routes(route: &mut Router) {
+    route.post("/services/{service}/backups", service_backups::store);
+    route.put("/services/{service}/backup-schedule", service_backup_schedules::update);
+    route.post("/backups/{backup}/restores", backup_restores::store);
+    route.post("/databases/{database}/backups", database_backups::store);
+    route.put(
+        "/databases/{database}/backup-schedule",
+        database_backup_schedules::update,
+    );
+    route.post("/database-backups/{database_backup}/restores", database_restores::store);
+    route.get("/backups", hub_backups::index);
+    route.post("/backups", hub_backups::store);
+    route.post("/backups/recovery-key", recovery_keys::store);
+    route.get("/backups/restore-sheet", recovery_sheets::show);
+    route.get("/s3", s3_destinations::index);
+    route.post("/s3", s3_destinations::store);
+    route.get("/s3/{s3_destination}/edit", s3_destinations::edit);
+    route.put("/s3/{s3_destination}", s3_destinations::update);
+    route.delete("/s3/{s3_destination}", s3_destinations::destroy);
+    route.post("/s3/{s3_destination}/checks", s3_destination_checks::store);
+    route.put("/s3/{s3_destination}/priority", s3_destination_priorities::update);
+}

@@ -1,0 +1,32 @@
+//! Projects, their services and their databases.
+
+use laravel::prelude::*;
+
+use crate::http::handlers::{
+    database_deployments, database_dumps, databases, projects, service_database_drafts, service_databases,
+    service_deployments, service_domains, service_git_sources, service_stops, services,
+};
+
+pub fn routes(route: &mut Router) {
+    route.get("/projects", projects::index);
+    route.post("/projects", projects::store);
+    route.get("/projects/{project}", projects::show);
+    route.put("/projects/{project}", projects::update);
+    route.delete("/projects/{project}", projects::destroy);
+    route.post("/projects/{project}/services", services::store);
+    route.get("/services/{service}", services::show);
+    route.put("/services/{service}", services::update);
+    route.delete("/services/{service}", services::destroy);
+    route.post("/services/{service}/deployments", service_deployments::store);
+    route.put("/services/{service}/git-source", service_git_sources::update);
+    route.delete("/services/{service}/git-source", service_git_sources::destroy);
+    route.post("/services/{service}/stops", service_stops::store);
+    route.post("/services/{service}/domains", service_domains::store);
+    route.delete("/service-domains/{service_domain}", service_domains::destroy);
+    route.post("/services/{service}/databases", service_databases::store);
+    route.post("/services/{service}/database-drafts", service_database_drafts::store);
+    route.get("/databases/{database}", databases::show);
+    route.delete("/databases/{database}", databases::destroy);
+    route.post("/databases/{database}/deployments", database_deployments::store);
+    route.get("/databases/{database}/dump", database_dumps::show);
+}

@@ -5,72 +5,152 @@ use laravel::model::create;
 use laravel::testing::prelude::*;
 
 const SIGNED_IN: &[&str] = &["/", "/certificate-authority", "/search-engines/google/icon"];
-const UNLOCKED: &[&str] = &[
-    "/containers",
-    "/projects",
-    "/servers",
-    "/proxies",
-    "/local-dns",
-    "/domains",
-    "/ai",
-    "/settings",
-    "/appearance",
-    "/containers/local/anything/logs",
-    "/projects/1",
-    "/apps/grafana",
-    "/sso",
-    "/services/1",
-    "/s3",
-    "/databases/1",
-    "/databases/1/dump",
-    "/git",
-    "/git/1/repositories",
-    "/backups",
-    "/backups/restore-sheet",
-    "/servers/1/terminal",
-    "/servers/1/terminal/socket",
+/// One area of the unlocked tier, named after its file in `src/routes/web/`. Paths are written as registered.
+struct Area {
+    gets: &'static [&'static str],
+    posts: &'static [&'static str],
+    puts: &'static [&'static str],
+}
+
+const UNLOCKED: &[Area] = &[
+    AI, APPS, BACKUPS, CONTAINERS, GIT, NETWORK, PROJECTS, SERVERS, SETTINGS, SSO,
 ];
-const UNLOCKED_POSTS: &[&str] = &[
-    "/projects",
-    "/projects/1/services",
-    "/apps/grafana/installs",
-    "/sso",
-    "/sso/1/admin",
-    "/services/1/deployments",
-    "/services/1/stops",
-    "/services/1/backups",
-    "/backups/1/restores",
-    "/servers/1/restores",
-    "/services/1/databases",
-    "/services/1/database-drafts",
-    "/databases/1/deployments",
-    "/databases/1/backups",
-    "/database-backups/1/restores",
-    "/backups",
-    "/backups/recovery-key",
-    "/servers",
-    "/domains/providers",
-    "/accounts",
-    "/ai/pairings",
-    "/ai/setup",
-    "/ai/servers/1/instance",
-    "/ai/servers/1/sign-in",
-    "/passkeys/options",
-    "/settings/totp",
-    "/s3",
-    "/s3/1/checks",
-    "/servers/1/s3",
-    "/proxies",
-    "/proxies/1/routes",
-    "/proxies/1/syncs",
-    "/services/1/domains",
-    "/services/1/sign-in",
-    "/servers/1/wireguard",
-    "/servers/local",
-    "/network/syncs",
-    "/git",
-];
-const UNLOCKED_PUTS: &[&str] = &["/home/widgets", "/settings", "/appearance", "/projects/1", "/servers/1"];
+
+const AI: Area = Area {
+    gets: &["/ai"],
+    posts: &[
+        "/ai/pairings",
+        "/ai/setup",
+        "/ai/servers/{server}/instance",
+        "/ai/servers/{server}/sign-in",
+    ],
+    puts: &["/ai/harnesses", "/ai/servers/{server}/main"],
+};
+
+const APPS: Area = Area {
+    gets: &["/apps/{app}"],
+    posts: &["/apps/{app}/installs"],
+    puts: &[],
+};
+
+const BACKUPS: Area = Area {
+    gets: &["/backups", "/backups/restore-sheet", "/s3", "/s3/{s3_destination}/edit"],
+    posts: &[
+        "/services/{service}/backups",
+        "/backups/{backup}/restores",
+        "/databases/{database}/backups",
+        "/database-backups/{database_backup}/restores",
+        "/backups",
+        "/backups/recovery-key",
+        "/s3",
+        "/s3/{s3_destination}/checks",
+    ],
+    puts: &[
+        "/services/{service}/backup-schedule",
+        "/databases/{database}/backup-schedule",
+        "/s3/{s3_destination}",
+        "/s3/{s3_destination}/priority",
+    ],
+};
+
+const CONTAINERS: Area = Area {
+    gets: &["/containers", "/containers/{server}/{name}/logs"],
+    posts: &["/containers/{server}/{name}/actions"],
+    puts: &[],
+};
+
+const GIT: Area = Area {
+    gets: &["/git", "/git/{git_provider}/repositories"],
+    posts: &["/git"],
+    puts: &[],
+};
+
+const NETWORK: Area = Area {
+    gets: &[
+        "/proxies",
+        "/local-dns",
+        "/domains",
+        "/domains/{dns_provider}/zones/{zone}",
+    ],
+    posts: &[
+        "/proxies",
+        "/proxies/{proxy}/routes",
+        "/proxies/{proxy}/syncs",
+        "/servers/{server}/wireguard",
+        "/network/syncs",
+        "/domains/providers",
+        "/domains/{dns_provider}/zones/{zone}/records",
+    ],
+    puts: &[
+        "/proxies/{proxy}",
+        "/local-dns/{proxy}",
+        "/servers/{server}/gateway",
+        "/domains/{dns_provider}/zones/{zone}/records/{record}",
+    ],
+};
+
+const PROJECTS: Area = Area {
+    gets: &[
+        "/projects",
+        "/projects/{project}",
+        "/services/{service}",
+        "/databases/{database}",
+        "/databases/{database}/dump",
+    ],
+    posts: &[
+        "/projects",
+        "/projects/{project}/services",
+        "/services/{service}/deployments",
+        "/services/{service}/stops",
+        "/services/{service}/domains",
+        "/services/{service}/databases",
+        "/services/{service}/database-drafts",
+        "/databases/{database}/deployments",
+    ],
+    puts: &[
+        "/projects/{project}",
+        "/services/{service}",
+        "/services/{service}/git-source",
+    ],
+};
+
+const SERVERS: Area = Area {
+    gets: &[
+        "/servers",
+        "/servers/{server}",
+        "/servers/{server}/terminal",
+        "/servers/{server}/terminal/socket",
+    ],
+    posts: &[
+        "/servers",
+        "/servers/local",
+        "/servers/{server}/checks",
+        "/servers/{server}/setups",
+        "/servers/{server}/s3",
+        "/servers/{server}/restores",
+    ],
+    puts: &["/servers/{server}"],
+};
+
+const SETTINGS: Area = Area {
+    gets: &["/appearance", "/settings"],
+    posts: &["/accounts", "/settings/totp", "/passkeys/options", "/passkeys"],
+    puts: &["/home/widgets", "/appearance", "/settings"],
+};
+
+const SSO: Area = Area {
+    gets: &["/sso"],
+    posts: &["/sso", "/sso/{service}/admin", "/services/{service}/sign-in"],
+    puts: &["/service-domains/{service_domain}/guard"],
+};
+
+/// A request path for a registered URI. The gate runs before model binding, so any value fills a parameter.
+fn path(uri: &str) -> String {
+    uri.split('/')
+        .map(|segment| if segment.starts_with('{') { "1" } else { segment })
+        .collect::<Vec<_>>()
+        .join("/")
+}
 
 async fn user() -> laravel::Result<User> {
     create!(User {
@@ -85,8 +165,11 @@ async fn user() -> laravel::Result<User> {
 async fn guests_are_sent_to_login(app: Application) -> laravel::Result<()> {
     user().await?;
 
-    for path in SIGNED_IN.iter().chain(UNLOCKED) {
+    for path in SIGNED_IN {
         app.get(path).await.assert_redirect_to("/login");
+    }
+    for uri in UNLOCKED.iter().flat_map(|area| area.gets) {
+        app.get(path(uri)).await.assert_redirect_to("/login");
     }
 
     Ok(())
@@ -111,19 +194,53 @@ async fn setup_is_closed_once_an_account_exists(app: Application) -> laravel::Re
 async fn a_login_alone_never_reaches_full_access(app: Application) -> laravel::Result<()> {
     let user = user().await?;
 
-    for path in UNLOCKED {
-        let page = app.get(path).acting_as(&user).await;
-        page.assert_status(403);
-        page.assert_inertia().component("Locked").url(path);
-    }
-    for path in UNLOCKED_POSTS {
-        app.post(path).acting_as(&user).await.assert_status(403);
-    }
-    for path in UNLOCKED_PUTS {
-        app.put(path).acting_as(&user).await.assert_status(403);
+    for area in UNLOCKED {
+        for uri in area.gets {
+            let path = path(uri);
+            let page = app.get(&path).acting_as(&user).await;
+            page.assert_status(403);
+            page.assert_inertia().component("Locked").url(&path);
+        }
+        for uri in area.posts {
+            app.post(path(uri)).acting_as(&user).await.assert_status(403);
+        }
+        for uri in area.puts {
+            app.put(path(uri)).acting_as(&user).await.assert_status(403);
+        }
     }
 
     Ok(())
+}
+
+#[laravel::test]
+async fn every_unlocked_page_and_post_is_listed(app: Application) {
+    let gets: Vec<_> = UNLOCKED.iter().flat_map(|area| area.gets).copied().collect();
+    let posts: Vec<_> = UNLOCKED.iter().flat_map(|area| area.posts).copied().collect();
+
+    assert_listed(&app, "GET", gets);
+    assert_listed(&app, "POST", posts);
+}
+
+fn assert_listed(app: &Application, method: &str, mut listed: Vec<&str>) {
+    let mut registered: Vec<&str> = app
+        .routes()
+        .iter()
+        .filter(|route| {
+            route
+                .methods
+                .iter()
+                .any(|answered| answered == method || answered == "ANY")
+        })
+        .filter(|route| route.middleware.iter().any(|name| name.ends_with("::require_unlock")))
+        .map(|route| route.uri.as_str())
+        .collect();
+    registered.sort_unstable();
+    listed.sort_unstable();
+
+    assert_eq!(
+        listed, registered,
+        "the {method} paths listed here (left) must match the unlocked tier in src/routes/web/ (right)"
+    );
 }
 
 #[laravel::test]
