@@ -11,6 +11,9 @@ with transaction.atomic():
     # An attempt that was cut off may have left the admin behind; it is carried on with.
     left = made_by_hub(ARGS["nonce"]).first()
     taken = User.objects.filter(username__iexact=ARGS["username"])
+    # An attempt the hub gave up may still be trying. The ids sort by when attempts began.
+    if left and left.attributes.get(ATTEMPT, "") > ARGS["attempt"]:
+        refuse("A later attempt has made the admin.")
     if left:
         taken = taken.exclude(pk=left.pk)
     if taken.exists():
@@ -29,7 +32,7 @@ with transaction.atomic():
             "type": "internal",
             "is_active": True,
             "groups": [str(group.pk)],
-            "attributes": {NONCE: ARGS["nonce"]},
+            "attributes": {NONCE: ARGS["nonce"], ATTEMPT: ARGS["attempt"]},
         },
     }
     apply(json.dumps({"version": 1, "metadata": {"name": "Rizzy Hub admin"}, "entries": [admin]}))

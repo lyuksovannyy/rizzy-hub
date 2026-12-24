@@ -7,6 +7,7 @@ from authentik.blueprints.v1.importer import Importer
 from authentik.core.models import User, UserTypes
 
 NONCE = "rizzy-hub-setup"
+ATTEMPT = "rizzy-hub-attempt"
 
 
 def refuse(why):

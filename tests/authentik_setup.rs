@@ -12,6 +12,7 @@ use app::support::authentik_shell::{Answer, AuthentikShell, Identity};
 use app::support::deploys::{self, Action};
 use app::support::{authentik, authentik_setup};
 use laravel::model::{create, update};
+use laravel::str::Uuid;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -65,7 +66,14 @@ impl AuthentikShell for FakeAuthentik {
         answer(Ok(!*self.people.lock().unwrap()))
     }
 
-    fn create_admin<'a>(&'a self, _: &'a Hub, _: &'a Service, admin: &'a PendingAdmin, _: &'a str) -> Answer<'a, ()> {
+    fn create_admin<'a>(
+        &'a self,
+        _: &'a Hub,
+        _: &'a Service,
+        admin: &'a PendingAdmin,
+        _: &'a str,
+        _: Uuid,
+    ) -> Answer<'a, ()> {
         if let Some(error) = self.refuses_admin.lock().unwrap().clone() {
             return answer(Err(error));
         }

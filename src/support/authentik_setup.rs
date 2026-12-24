@@ -213,7 +213,7 @@ async fn make_admin(
         Ok(shell) => shell,
         Err(error) => return Ok(Err(error)),
     };
-    let nonce = setup.nonce.clone();
+    let (nonce, attempt) = (setup.nonce.clone(), setup.attempt);
 
     if !advance(setup, SetupState::CreatingAdmin).await? {
         return Ok(Err(GIVEN_UP.into()));
@@ -230,7 +230,7 @@ async fn make_admin(
         }
         Err(error) => return Ok(Err(error)),
     }
-    if let Err(error) = shell.create_admin(hub, authentik, admin, &nonce).await {
+    if let Err(error) = shell.create_admin(hub, authentik, admin, &nonce, attempt).await {
         return Ok(Err(error));
     }
 

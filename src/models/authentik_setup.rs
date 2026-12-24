@@ -17,7 +17,8 @@ pub struct AuthentikSetup {
     pub uuid: Uuid,
     #[serde(skip)]
     pub service_id: u64,
-    /// One run of the setup. A run that was given up can't write over a later one.
+    /// One run of the setup. A run that was given up can't write over a later one, here or in
+    /// Authentik, which is why these ids have to sort by time.
     #[serde(skip)]
     pub attempt: Uuid,
     pub state: SetupState,

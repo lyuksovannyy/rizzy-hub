@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use laravel::container::{Inject, singleton};
+use laravel::str::Uuid;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -45,13 +46,15 @@ pub trait AuthentikShell: Send + Sync {
 
     /// Creates the admin, marked with `nonce`, or goes on with one a cut-off attempt left.
     /// Fails, never adopts, when the username is anyone else's, and checks that Authentik is
-    /// pristine in the same transaction.
+    /// pristine in the same transaction. An `attempt` older than the one that made the admin
+    /// is refused: it was given up, but may still be trying.
     fn create_admin<'a>(
         &'a self,
         hub: &'a Hub,
         authentik: &'a Service,
         admin: &'a PendingAdmin,
         nonce: &'a str,
+        attempt: Uuid,
     ) -> Answer<'a, ()>;
 
     /// Reads the admin back: active, a superuser, its password right and marked with `nonce`.
@@ -176,9 +179,11 @@ impl AuthentikShell for AkShell {
         authentik: &'a Service,
         admin: &'a PendingAdmin,
         nonce: &'a str,
+        attempt: Uuid,
     ) -> Answer<'a, ()> {
         let arguments = json!({
             "nonce": nonce,
+            "attempt": attempt.to_string(),
             "username": admin.username,
             "name": admin.name,
             "email": admin.email,

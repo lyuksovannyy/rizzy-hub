@@ -15,6 +15,7 @@ use app::support::authentik_shell::{Identity, script, shell};
 use app::support::deploys::{self, Action};
 use app::support::{authentik, authentik_setup};
 use laravel::model::{create, update};
+use laravel::str::uuid7;
 use laravel::testing::prelude::*;
 use serde_json::json;
 
@@ -170,6 +171,7 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     assert_eq!(setup.state, SetupState::Ready);
     assert!(setup.pending_admin.is_none());
     let uuid = setup.admin_uuid.clone().expect("the admin's id");
+    let given_up = setup.attempt;
     check(
         &hub,
         &authentik,
@@ -232,6 +234,20 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     setup.refresh().await?;
     assert_eq!(setup.state, SetupState::Ready, "{:?}", setup.failure);
     assert_eq!(setup.admin_uuid.as_deref(), Some(uuid.as_str()));
+
+    // What is left of an earlier attempt can't touch that admin any more.
+    let late = shell()
+        .await
+        .unwrap()
+        .create_admin(&hub, &authentik, &admin("egor"), &setup.nonce, given_up)
+        .await;
+    assert!(late.unwrap_err().contains("A later attempt"));
+    check(
+        &hub,
+        &authentik,
+        &format!("User.objects.get(uuid='{uuid}').username == 'renamed'"),
+    )
+    .await;
 
     // Forgejo, whose sign-in has to follow new credentials.
     let mut forgejo = service(
@@ -341,7 +357,7 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     let refused = shell()
         .await
         .unwrap()
-        .create_admin(&hub, &authentik, &admin("late"), "another nonce")
+        .create_admin(&hub, &authentik, &admin("late"), "another nonce", uuid7())
         .await;
     assert!(refused.unwrap_err().contains("already has accounts"));
     check(&hub, &authentik, "not User.objects.filter(username='late').exists()").await;
