@@ -1,0 +1,227 @@
+import { Link } from '@inertiajs/react';
+import type { ReactNode } from 'react';
+
+import { TagBadge } from '@/components/ui/Badge';
+import Button from '@/components/ui/Button';
+import Icon from '@/components/ui/Icon';
+import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
+import Time from '@/components/ui/Time';
+import type { Column, RowAction, RowActions } from '@/components/ui/list/types';
+import { confirm } from '@/lib/confirm';
+import { describeFilter } from '@/lib/list';
+import { cn } from '@/lib/utils';
+
+/** What the list hands to whichever view draws its rows. */
+export interface RowParts<T> {
+    columns: Column<T>[];
+    name: Column<T>;
+    rowId: (row: T) => string;
+    href?: (row: T) => string | null;
+    actions?: (row: T) => RowActions;
+    expand?: (row: T) => ReactNode;
+    isOpen: (row: T) => boolean;
+    /** Whether the reader opened it just now, so only then it fades in. */
+    wasToggled: (id: string) => boolean;
+    onToggle: (row: T) => void;
+    order?: { label?: string; total: number; onMove?: (row: T, to: number) => void; blocked: boolean };
+}
+
+/** The row's name in plain text, for labels. */
+export function nameOf<T>(name: Column<T>, row: T): string {
+    const value = name.value(row);
+    return Array.isArray(value) ? value.join(', ') : String((value as string | number | boolean | null) ?? '');
+}
+
+export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
+    if (column.cell) return column.cell(row);
+
+    const value = column.value(row);
+    if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) {
+        return (
+            <span className="text-fg-subtle" aria-label="None">
+                –
+            </span>
+        );
+    }
+    if (typeof value === 'object') {
+        return (
+            <span className="flex flex-wrap gap-1.5">
+                {value.map((item) => (
+                    <TagBadge key={item} name={item} />
+                ))}
+            </span>
+        );
+    }
+    if (column.filter?.kind === 'date' && typeof value === 'string') return <Time value={value} />;
+    if (typeof value === 'boolean') return describeFilter(column.filter ?? { kind: 'boolean' }, value);
+    if (typeof value === 'number') return <span className="tabular-nums">{value}</span>;
+    return column.filter ? describeFilter(column.filter, value) : value;
+}
+
+/** The naming cell, linked to the row's page when it has one. `stretch` widens its target to its positioned parent. */
+export function NameCell<T>({ parts, row, stretch }: { parts: RowParts<T>; row: T; stretch?: boolean }) {
+    const href = parts.href?.(row);
+    const content = <Cell column={parts.name} row={row} />;
+    const classes = cn('font-medium text-fg', parts.name.mono && 'font-mono');
+
+    return href ? (
+        <Link
+            href={href}
+            className={cn(
+                classes,
+                'decoration-fg-subtle underline-offset-4 hover:underline',
+                stretch && 'after:absolute after:inset-0',
+            )}
+        >
+            {content}
+        </Link>
+    ) : (
+        <span className={classes}>{content}</span>
+    );
+}
+
+async function run(action: RowAction) {
+    if (action.confirm && !(await confirm(action.confirm, { action: action.label, danger: !!action.danger }))) return;
+    action.onSelect?.();
+}
+
+function Item({ action }: { action: RowAction }) {
+    return (
+        <MenuItem
+            icon={action.icon}
+            danger={action.danger}
+            hint={action.reason ?? action.hint}
+            disabled={!!action.reason}
+            href={action.href}
+            external={action.external}
+            onSelect={action.href ? undefined : () => void run(action)}
+        >
+            {action.label}
+        </MenuItem>
+    );
+}
+
+/** One visible action and a menu for the rest, destructive ones last. `folded` puts them all in the menu. */
+export function ActionCell<T>({ parts, row, folded = false }: { parts: RowParts<T>; row: T; folded?: boolean }) {
+    const given = parts.actions?.(row);
+    if (!given) return null;
+
+    const { primary } = given;
+    const rest = (given.menu ?? []).filter((action) => !!action);
+    const items = folded && primary ? [primary, ...rest] : rest;
+    const safe = items.filter((action) => !action.danger);
+    const dangerous = items.filter((action) => action.danger);
+
+    return (
+        <span className="inline-flex items-center justify-end gap-1">
+            {primary && !folded && <PrimaryAction action={primary} name={nameOf(parts.name, row)} />}
+            {items.length > 0 && (
+                <Menu label={`Actions for ${nameOf(parts.name, row)}`}>
+                    {() => (
+                        <>
+                            {safe.map((action) => (
+                                <Item key={action.label} action={action} />
+                            ))}
+                            {safe.length > 0 && dangerous.length > 0 && <MenuSeparator />}
+                            {dangerous.map((action) => (
+                                <Item key={action.label} action={action} />
+                            ))}
+                        </>
+                    )}
+                </Menu>
+            )}
+        </span>
+    );
+}
+
+function PrimaryAction({ action, name }: { action: RowAction; name: string }) {
+    const label = `${action.label}: ${name}`;
+    if (action.external && action.href && !action.reason) {
+        return (
+            <a
+                href={action.href}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={label}
+                className="btn-ghost min-h-7 gap-1.5 px-3 py-1 text-[13px]/5"
+            >
+                {action.label}
+                <Icon name="link" size={14} />
+            </a>
+        );
+    }
+    return (
+        <Button
+            type="button"
+            variant={action.danger ? 'danger' : 'ghost'}
+            size="sm"
+            icon={action.icon}
+            reason={action.reason}
+            aria-label={label}
+            {...(action.href && !action.reason ? { href: action.href } : { onClick: () => void run(action) })}
+        >
+            {action.label}
+        </Button>
+    );
+}
+
+/** The disclosure button of an expandable row. */
+export function ExpandButton({
+    open,
+    controls,
+    name,
+    onToggle,
+}: {
+    open: boolean;
+    controls: string;
+    name: string;
+    onToggle: () => void;
+}) {
+    return (
+        <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={open ? controls : undefined}
+            aria-label={`Details of ${name}`}
+            onClick={onToggle}
+            className="tap justify-center rounded-lg p-1.5 text-fg-muted hover:bg-hover hover:text-fg"
+        >
+            <Icon name="chevron" className={cn(turn, open && 'rotate-180')} />
+        </button>
+    );
+}
+
+export const turn = 'transition-[rotate] duration-(--motion-fast) ease-out-soft motion-reduce:transition-none';
+
+/** The row's place, and the two buttons that change it. */
+export function OrderCell<T>({ parts, row, index }: { parts: RowParts<T>; row: T; index: number }) {
+    const { order } = parts;
+    if (!order) return null;
+    const name = nameOf(parts.name, row);
+    const move = (to: number, direction: string, disabled: boolean) => (
+        <button
+            type="button"
+            data-move={direction}
+            aria-label={`Move ${name} ${direction}`}
+            title={order.blocked ? 'Clear the search and filters to change the order' : undefined}
+            // Not `disabled`: at the end of the list the button would drop the focus it was just pressed with.
+            aria-disabled={disabled || undefined}
+            onClick={() => !disabled && order.onMove?.(row, to)}
+            className="tap justify-center rounded-md p-1 text-fg-muted off:cursor-not-allowed off:opacity-35 not-off:hover:bg-hover not-off:hover:text-fg"
+        >
+            <Icon name={direction === 'up' ? 'up' : 'down'} size={14} />
+        </button>
+    );
+
+    return (
+        <span className="inline-flex items-center gap-1">
+            <span className="min-w-5 text-right text-fg-muted tabular-nums">{index + 1}</span>
+            {order.onMove && (
+                <>
+                    {move(index - 1, 'up', order.blocked || index === 0)}
+                    {move(index + 1, 'down', order.blocked || index === order.total - 1)}
+                </>
+            )}
+        </span>
+    );
+}

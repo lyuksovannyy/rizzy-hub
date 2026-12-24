@@ -1,0 +1,326 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+import Pagination from '@/components/ui/Pagination';
+import Icon from '@/components/ui/Icon';
+import Skeleton from '@/components/ui/Skeleton';
+import RowsView from '@/components/ui/list/RowsView';
+import TableView from '@/components/ui/list/TableView';
+import Toolbar from '@/components/ui/list/Toolbar';
+import { nameOf } from '@/components/ui/list/cells';
+import type { RowParts } from '@/components/ui/list/cells';
+import type { Column, DataListProps, View } from '@/components/ui/list/types';
+import { useListState } from '@/components/ui/list/useListState';
+import { arrange, arrangeServer, nextSort, PAGE_SIZES } from '@/lib/list';
+import type { PageSize, Spec } from '@/lib/list';
+import { cn } from '@/lib/utils';
+
+export type { Column, DataListProps, ListGrouping, RowAction, RowActions, Source, View } from './types';
+
+/** Narrower than this and a table turns into rows. */
+const PHONE = 640;
+
+/** Whether the list itself is narrow, not the window: the sidebar and dialogs take room too. */
+function useCompact() {
+    const root = useRef<HTMLDivElement>(null);
+    const [compact, setCompact] = useState(() => window.innerWidth < PHONE);
+
+    useLayoutEffect(() => {
+        const element = root.current;
+        if (!element) return;
+        const measure = () => element.clientWidth > 0 && setCompact(element.clientWidth < PHONE);
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
+
+    return [root, compact] as const;
+}
+
+/**
+ * Every list of records in the panel: search, filters, grouping, sorting, columns, paging, row
+ * actions and all the empty, loading and error states. DESIGN.md has the rules and an example.
+ */
+export default function DataList<T>({
+    id,
+    label,
+    noun = ['item', 'items'],
+    rowId,
+    columns,
+    source,
+    groupings = [],
+    initial,
+    order,
+    views = ['table'],
+    renderCard,
+    href,
+    actions,
+    expand,
+    openInitially,
+    toolbar,
+    loading = false,
+    error,
+    empty,
+}: DataListProps<T>) {
+    const [root, compact] = useCompact();
+    const tools = useRef<HTMLDivElement>(null);
+    const server = source.kind === 'server' ? source : null;
+    const spec: Spec<T> = { fields: columns, groupings, initial, order: !!order, server: !!server };
+    const state = useListState(
+        id,
+        spec,
+        { columns: columns.map((column) => column.id), views, groupings: groupings.map((grouping) => grouping.id) },
+        server,
+    );
+    const { query, setQuery, prefs, setPrefs, folded, fold, narrowed } = state;
+
+    /* What the reader opened or closed, by row and group id, so new data never closes or replays anything. */
+    const [toggled, setToggled] = useState<Record<string, boolean>>({});
+    const [unfolded, setUnfolded] = useState<string | null>(null);
+
+    const rows = source.rows;
+    // Not memoized: pages write columns inline, so they are new on every render anyway.
+    const page = server ? arrangeServer(server, spec, query, folded) : arrange(rows, spec, query, folded);
+
+    // Rows were deleted from the last page: the URL follows to the page that is shown.
+    const waiting = loading || state.busy;
+    useEffect(() => {
+        if (!waiting && page.page !== query.page) setQuery({ page: page.page });
+    }, [waiting, page.page, query.page, setQuery]);
+
+    const isShown = (column: Column<T>) =>
+        column.visibility === 'required' || (prefs.columns[column.id] ?? column.visibility !== 'optIn');
+    const name = columns.find((column) => column.visibility === 'required') ?? columns[0];
+    const wanted = prefs.view as View | null;
+    const view = wanted ?? initial?.view ?? views[0];
+    const shownView: View = compact && view === 'table' ? 'rows' : view;
+    const grouping = order ? undefined : groupings.find((candidate) => candidate.id === query.group);
+
+    const all = server ? server.total : rows.length;
+    const nothing = all === 0 && !narrowed;
+    const customised =
+        Object.keys(prefs.columns).length > 0 || (wanted !== null && wanted !== (initial?.view ?? views[0]));
+    const arranged = query.group !== (order ? null : (initial?.group ?? null));
+    // Once it is there it stays, so clearing a filter on a short list doesn't pull the search box away.
+    const [hadToolbar, setHadToolbar] = useState(false);
+    const hasToolbar = hadToolbar || all > PAGE_SIZES[0] || narrowed || customised || arranged;
+    if (hasToolbar && !hadToolbar) setHadToolbar(true);
+
+    const count = (n: number) => `${n} ${n === 1 ? noun[0] : noun[1]}`;
+    const summary =
+        narrowed && !server
+            ? `${page.matched} of ${count(all)}`
+            : narrowed
+              ? `${count(page.matched)} found`
+              : count(page.matched);
+    const announcement = useAnnouncement(narrowed ? summary : `${summary}, nothing filtered`, waiting, [
+        query.q,
+        query.filters,
+    ]);
+
+    const clear = () => {
+        setQuery({ q: '', filters: {} });
+        requestAnimationFrame(() => tools.current?.querySelector<HTMLElement>('input, button')?.focus());
+    };
+
+    const [moved, setMoved] = useState('');
+    const pendingFocus = useRef<{ row: string; direction: string } | null>(null);
+    // Moving a row moves its element, which drops the focus of the button that was just pressed.
+    useLayoutEffect(() => {
+        const pending = pendingFocus.current;
+        if (!pending || (document.activeElement && document.activeElement !== document.body)) return;
+        const element = [...(root.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find(
+            (candidate) => candidate.dataset.row === pending.row,
+        );
+        element?.querySelector<HTMLElement>(`[data-move="${pending.direction}"]`)?.focus();
+        pendingFocus.current = null;
+    }, [rows, root]);
+
+    const isOpen = (row: T) => toggled[rowId(row)] ?? openInitially?.(row) ?? false;
+    const parts: RowParts<T> = {
+        columns: columns.filter(isShown),
+        name,
+        rowId,
+        href,
+        actions,
+        expand,
+        isOpen,
+        wasToggled: (row) => row in toggled,
+        onToggle: (row) => setToggled((current) => ({ ...current, [rowId(row)]: !isOpen(row) })),
+        order: order && {
+            label: order.label,
+            total: all,
+            blocked: narrowed,
+            onMove:
+                order.onMove &&
+                ((row, to) => {
+                    pendingFocus.current = { row: rowId(row), direction: to < rows.indexOf(row) ? 'up' : 'down' };
+                    setMoved(`${nameOf(name, row)} is now number ${to + 1}`);
+                    order.onMove?.(row, to);
+                }),
+        },
+    };
+
+    const onFold = (key: string, collapsed: boolean) => {
+        setUnfolded(collapsed ? null : key);
+        fold(key, collapsed);
+        if (server) return;
+        // Folding changes what is on each page, so follow the group to the page it starts on now.
+        const after = arrange(rows, spec, query, { ...folded, [key]: collapsed });
+        const start = after.groups.find((group) => group.key === key)?.page ?? 1;
+        if (start !== query.page) setQuery({ page: start });
+    };
+    const fades = (key: string) => unfolded === key;
+
+    const toPage = (next: number) => {
+        setUnfolded(null);
+        setQuery({ page: next });
+        // Start reading the new page at its top.
+        if ((root.current?.getBoundingClientRect().top ?? 0) < 0) root.current?.scrollIntoView({ block: 'start' });
+    };
+
+    const shared = { label, lines: page.lines, parts, grouping, onFold, fades };
+
+    return (
+        <div ref={root} className="scroll-mt-16 space-y-3" aria-busy={waiting || undefined}>
+            {(toolbar || (hasToolbar && !nothing)) && (
+                <div className="flex flex-wrap items-start gap-2">
+                    {hasToolbar && !nothing && (
+                        <div className="min-w-0 flex-1 basis-80">
+                            <Toolbar
+                                root={tools}
+                                label={label}
+                                compact={compact}
+                                columns={columns}
+                                rows={rows}
+                                counted={!server}
+                                query={query}
+                                onQuery={(change) => {
+                                    setUnfolded(null);
+                                    setMoved('');
+                                    setQuery(change);
+                                }}
+                                groupings={order ? [] : groupings}
+                                sorting={shownView !== 'table' && !order}
+                                views={views}
+                                view={view}
+                                onView={(next) => setPrefs((current) => ({ ...current, view: next }))}
+                                isShown={isShown}
+                                onShow={(column, shown) =>
+                                    setPrefs((current) => ({
+                                        ...current,
+                                        columns: { ...current.columns, [column.id]: shown },
+                                    }))
+                                }
+                                customised={customised}
+                                onReset={() => setPrefs((current) => ({ ...current, columns: {}, view: null }))}
+                                summary={summary}
+                            />
+                        </div>
+                    )}
+                    {toolbar && <div className="ml-auto flex flex-wrap items-center gap-2">{toolbar}</div>}
+                </div>
+            )}
+
+            {error && (
+                <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-4 py-3 text-sm"
+                >
+                    <Icon name="warning" className="mt-0.5 text-danger" />
+                    <div className="min-w-0 wrap-anywhere">{error}</div>
+                </div>
+            )}
+
+            {loading && rows.length === 0 ? (
+                <Loading label={label} />
+            ) : nothing ? (
+                !error && empty
+            ) : page.matched === 0 && page.lines.length === 0 ? (
+                <div className="card flex flex-col items-center gap-3 py-10 text-center text-sm">
+                    <p>No {noun[1]} match.</p>
+                    <button type="button" className="btn-ghost" onClick={clear}>
+                        Clear search and filters
+                    </button>
+                </div>
+            ) : (
+                <div
+                    className={cn(
+                        // Held back a moment, so a quick answer never flickers.
+                        'transition-opacity duration-(--motion-fast)',
+                        state.busy && 'opacity-60 delay-300',
+                        shownView !== 'cards' && 'card overflow-clip p-0',
+                    )}
+                >
+                    {shownView === 'table' ? (
+                        <TableView
+                            {...shared}
+                            sort={query.sort}
+                            onSort={(column, add) => setQuery({ sort: nextSort(query.sort, column, add) })}
+                        />
+                    ) : (
+                        <RowsView {...shared} cards={shownView === 'cards'} compact={compact} renderCard={renderCard} />
+                    )}
+                </div>
+            )}
+
+            <Pagination
+                label={label}
+                state={{
+                    items: [],
+                    total: page.paged,
+                    page: page.page,
+                    pages: page.pages,
+                    size: query.size,
+                    setPage: (next) => toPage(Math.min(Math.max(1, Math.round(next)), page.pages)),
+                    setSize: (next) => {
+                        const size = next as PageSize;
+                        setPrefs((current) => ({ ...current, size }));
+                        // The first visible row stays on screen.
+                        setQuery({ size, page: Math.floor(((page.page - 1) * query.size) / size) + 1 });
+                    },
+                }}
+            />
+
+            <p role="status" className="sr-only">
+                {moved || announcement}
+            </p>
+        </div>
+    );
+}
+
+/** Says `text` once `causes` changed and the answer is in, never because the data itself moved. */
+function useAnnouncement(text: string, waiting: boolean, causes: [string, unknown]): string {
+    const [said, setSaid] = useState('');
+    const [q, filters] = causes;
+    const seen = useRef(causes);
+    const latest = useRef(text);
+    latest.current = text;
+
+    useEffect(() => {
+        if (waiting || (seen.current[0] === q && seen.current[1] === filters)) return;
+        const timer = setTimeout(() => {
+            seen.current = [q, filters];
+            setSaid(latest.current);
+        }, 600);
+        return () => clearTimeout(timer);
+    }, [q, filters, waiting]);
+
+    return said;
+}
+
+function Loading({ label }: { label: string }) {
+    return (
+        <div className="card divide-y divide-line p-0" role="status">
+            <span className="sr-only">Loading {label}</span>
+            {[52, 38, 60, 44, 50].map((width) => (
+                <div key={width} className="flex h-11 items-center gap-4 px-4">
+                    <div style={{ width: `${width}%` }}>
+                        <Skeleton className="h-4" />
+                    </div>
+                    <Skeleton className="ml-auto h-4 w-16" />
+                </div>
+            ))}
+        </div>
+    );
+}
