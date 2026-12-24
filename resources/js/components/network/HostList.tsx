@@ -1,6 +1,7 @@
 import { Link, router } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 
+import Breakable from '@/components/ui/Breakable';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
@@ -66,14 +67,15 @@ const columns: Column<Host>[] = [
         label: 'Target',
         value: target,
         cell: (host) => (
-            // Wide enough in a table that an address with its port stays on one line.
-            <span className="block wrap-anywhere min-[88rem]:min-w-56">
+            <span>
                 {host.service ? (
                     <Link href={`/services/${host.service.uuid}`} className="text-accent-ink hover:underline">
                         {host.service.name}
                     </Link>
                 ) : (
-                    <span className="font-mono">{target(host)}</span>
+                    <span className="font-mono">
+                        <Breakable>{target(host)}</Breakable>
+                    </span>
                 )}
                 <span className="font-mono text-fg-muted">:{host.domain.port}</span>
             </span>
@@ -106,11 +108,8 @@ const columns: Column<Host>[] = [
         label: 'Proxy',
         value: (host) => host.server.name,
         cell: (host) => (
-            <Link
-                href={`/servers/${host.server.uuid}`}
-                className="block wrap-anywhere hover:underline min-[88rem]:min-w-24"
-            >
-                {host.server.name}
+            <Link href={`/servers/${host.server.uuid}`} className="hover:underline">
+                <Breakable>{host.server.name}</Breakable>
             </Link>
         ),
         filter: { kind: 'multi' },
@@ -165,10 +164,13 @@ function groupingsFor(hosts: Host[]): ListGrouping<Host>[] {
         {
             id: 'reach',
             label: 'Reach',
-            // Outside wins over reach, so no host is in two groups.
-            key: (host) => (host.service ? host.domain.scope : OUTSIDE),
+            // The name says the reach of an outside route too, because the Reach column is hidden here.
+            key: (host) => (host.service ? '' : `${OUTSIDE}-`) + host.domain.scope,
             groups: [
-                { key: OUTSIDE, label: 'Outside routes' },
+                ...reaches.map((reach) => ({
+                    key: `${OUTSIDE}-${reach}`,
+                    label: `Outside routes, ${reachLabel[reach]}`,
+                })),
                 { key: 'public', label: reachLabel.public },
                 { key: 'lan', label: reachLabel.lan },
                 { key: 'internal', label: reachLabel.internal, collapsed: true },
