@@ -21,6 +21,7 @@ const states: Record<string, State> = {
     succeeded: { label: 'Succeeded', tone: 'success' },
     connected: { label: 'Connected', tone: 'success' },
     adopted: { label: 'Running', tone: 'success' },
+    active: { label: 'Active', tone: 'success' },
     valid: { label: 'Valid', tone: 'success' },
     ok: { label: 'OK', tone: 'success' },
     on: { label: 'On', tone: 'success' },
@@ -39,7 +40,10 @@ const states: Record<string, State> = {
     deleting: now('Deleting'),
     creating_admin: now('Creating the admin'),
     verifying: now('Verifying'),
+    pushing: now('Pushing'),
+    saving: now('Saving'),
 
+    pending: { label: 'Pending', tone: 'warning' },
     partial: { label: 'Partial', tone: 'warning' },
     'needs-attention': { label: 'Needs attention', tone: 'warning' },
     incomplete: { label: 'Incomplete', tone: 'warning' },
