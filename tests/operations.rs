@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use app::config::hub::Hub;
@@ -1409,7 +1409,9 @@ async fn backup_given_up_while(
     machine: &Machine,
     successor: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<()> {
-    destination().await?;
+    if !backups::has_destinations().await? {
+        destination().await?;
+    }
     std::fs::write(machine.dir.join("hold"), "")?;
     let backup = backups::create(&machine.service, "schedule").await?;
     let running = backups::run(backup.id, machine.hub(app));
@@ -1449,10 +1451,46 @@ async fn a_backup_that_was_given_up_leaves_a_service_that_was_stopped_since_alon
 async fn a_backup_that_was_given_up_starts_nothing_while_another_one_archives(app: Application) -> laravel::Result<()> {
     let _http = client::fake();
     let machine = Machine::new().await?;
+    let second = OnceLock::new();
+    let starts = || machine.calls().iter().filter(|call| call.starts_with("start ")).count();
+
+    let first = backup_given_up_while(&app, &machine, async || {
+        let mut backup = backups::create(&machine.service, "manual").await?;
+        update!(backup { status: "running" }).await?;
+        second.set(backup).unwrap();
+        Ok(())
+    });
+    let archiving = async {
+        until(async || Ok(second.get().is_some() && !machine.dir.join("hold").exists())).await?;
+        laravel::task::sleep(Duration::from_millis(500)).await;
+        assert_eq!(starts(), 0, "{:?}", machine.calls());
+
+        let mut backup = second.get().unwrap().clone();
+        update!(backup { status: "failed" }).await
+    };
+    tokio::try_join!(first, archiving)?;
+
+    assert_eq!(starts(), 2, "{:?}", machine.calls());
+
+    Ok(())
+}
+
+/// The second backup finds the containers down, so it doesn't start them itself.
+#[laravel::test(app = crate::hub)]
+async fn what_a_given_up_backup_stopped_runs_again_while_its_successor_uploads(
+    app: Application,
+) -> laravel::Result<()> {
+    let s3 = SlowServer::new("/backups/", |_| Vec::new()).await?;
+    let machine = Machine::new().await?;
+    destination_at("near", &s3.url).await?;
+    let second = OnceLock::new();
 
     backup_given_up_while(&app, &machine, async || {
-        let mut second = backups::create(&machine.service, "manual").await?;
-        update!(second { status: "running" }).await
+        let ps = std::fs::read_to_string(machine.dir.join("ps"))?;
+        std::fs::write(machine.dir.join("ps"), ps.replace("running", "exited"))?;
+        let backup = backups::start(&machine.service, "manual", machine.hub(&app)).await?;
+        second.set(backup.expect("the first was given up").id).unwrap();
+        Ok(())
     })
     .await?;
 

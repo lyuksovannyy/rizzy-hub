@@ -539,10 +539,10 @@ async fn archive(
 
     // All of them, also one whose stop failed: it may still go down later, and starting a
     // container that runs changes nothing. Also for a backup that was given up, because nobody
-    // else knows what it stopped, unless somebody else has the service by now...
+    // else knows what it stopped, unless an operation has had the service since...
     let mut down = Vec::new();
     for name in running.iter().rev() {
-        if keep(backup).await.is_err() && taken_over(service.id, since).await.unwrap_or(true) {
+        if keep(backup).await.is_err() && !may_start_again(service.id, since).await.unwrap_or(false) {
             tracing::warn!(
                 backup = backup.id,
                 container = %name,
@@ -563,12 +563,30 @@ async fn archive(
     }
 }
 
-/// Whether another operation has the service's containers, or has had them `since`.
-async fn taken_over(service_id: u64, since: Timestamp) -> laravel::Result<bool> {
-    Ok(Service::find(service_id).await?.is_none()
-        || is_under_way(service_id).await?
-        || deploys::is_under_way(service_id).await?
-        || deploys::ended_since(service_id, since).await?)
+/// Whether a given-up backup should still start what it stopped. A backup that followed it found
+/// those containers down and leaves them so, which is why this waits until it has its archives.
+/// An operation that has the service, or has had it `since`, decided for itself what runs.
+async fn may_start_again(service_id: u64, since: Timestamp) -> laravel::Result<bool> {
+    while is_archiving(service_id).await? {
+        task::sleep(Duration::from_secs(1)).await;
+    }
+
+    Ok(Service::find(service_id).await?.is_some()
+        && !deploys::is_under_way(service_id).await?
+        && !deploys::ended_since(service_id, since).await?)
+}
+
+/// Whether a backup still needs the service's containers to stay down. One that uploads doesn't:
+/// it has recorded its `volumes`.
+async fn is_archiving(service_id: u64) -> laravel::Result<bool> {
+    recover().await?;
+
+    Backup::query()
+        .filter(Backup::service_id.eq(service_id))
+        .filter(Backup::status.is_in(ACTIVE))
+        .filter(Backup::volumes.is_null())
+        .exists()
+        .await
 }
 
 async fn stop_and_export(
