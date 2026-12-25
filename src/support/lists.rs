@@ -26,7 +26,7 @@ use std::pin::Pin;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use laravel::db::{self, Builder, Condition, Decode, Expr, FromRow, IntoColumn, IntoSelections};
+use laravel::db::{self, AssertSqlSafe, Builder, Condition, Decode, Expr, FromRow, IntoColumn, IntoSelections};
 use laravel::model::Model;
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, civil};
@@ -114,7 +114,7 @@ type Counting = Pin<Box<dyn Future<Output = laravel::Result<Vec<Group>>> + Send>
 enum Grouping {
     Column {
         key: Expr,
-        label: Option<Expr>,
+        label: Option<&'static str>,
         /// The keys that come first, in this order.
         first: Vec<&'static str>,
         count: fn(Builder) -> Counting,
@@ -131,7 +131,7 @@ pub struct List<'a, M> {
     asked: &'a ListQuery,
     id: &'static str,
     rows: Builder<M>,
-    sorts: Vec<(&'static str, Expr)>,
+    sorts: Vec<(&'static str, Vec<Expr>)>,
     groupings: Vec<(&'static str, Grouping)>,
     sort: &'static str,
     group: Option<&'static str>,
@@ -216,7 +216,14 @@ impl<'a, M: Model> List<'a, M> {
 
     /// Lets the reader sort by this column. Rows without a value come last either way.
     pub fn sortable(mut self, column: &'static str, by: impl IntoColumn) -> Self {
-        self.sorts.push((column, by.into_column()));
+        self.sorts.push((column, vec![by.into_column()]));
+        self
+    }
+
+    /// `sortable` for names, given as `table.column`, in the order people read them. See
+    /// [`alphabetical`].
+    pub fn sortable_text(mut self, column: &'static str, by: &'static str) -> Self {
+        self.sorts.push((column, alphabetical(by).to_vec()));
         self
     }
 
@@ -230,21 +237,22 @@ impl<'a, M: Model> List<'a, M> {
         self.group_column::<K>(grouping, key.into_column(), None, first.into_iter().collect())
     }
 
-    /// A grouping by a record, such as a project's UUID, in the order of the records' names.
+    /// A grouping by a record, such as a project's UUID, in the order of the records' names, given
+    /// as `table.column`.
     pub fn group_by_named<K: Decode + Display + Send + 'static>(
         self,
         grouping: &'static str,
         key: impl IntoColumn,
-        name: impl IntoColumn,
+        name: &'static str,
     ) -> Self {
-        self.group_column::<K>(grouping, key.into_column(), Some(name.into_column()), Vec::new())
+        self.group_column::<K>(grouping, key.into_column(), Some(name), Vec::new())
     }
 
     fn group_column<K: Decode + Display + Send + 'static>(
         mut self,
         grouping: &'static str,
         key: Expr,
-        label: Option<Expr>,
+        label: Option<&'static str>,
         first: Vec<&'static str>,
     ) -> Self {
         let count = count_groups::<K>;
@@ -332,13 +340,13 @@ impl<'a, M: Model> List<'a, M> {
             }) => {
                 let order = |query: Builder<M>| {
                     let query = query.in_order_of(key.clone(), first.iter().copied());
-                    match &label {
-                        Some(label) => query.order_by(label.clone().asc()),
-                        None => query,
-                    }
-                    .order_by(key.clone().asc())
+                    label
+                        .into_iter()
+                        .flat_map(alphabetical)
+                        .fold(query, |query, by| query.order_by(by.asc()))
+                        .order_by(key.clone().asc())
                 };
-                let name = label.clone().unwrap_or_else(|| key.clone());
+                let name = label.map_or_else(|| key.clone(), db::col);
                 let counts = narrow(order(self.rows.clone()))
                     .select((
                         key.clone().alias("list_key"),
@@ -374,8 +382,10 @@ impl<'a, M: Model> List<'a, M> {
         };
 
         for (by, descending) in sort {
-            query = query.order_by(db::expr(by.clone().is_null()).asc());
-            query = query.order_by(if descending { by.desc() } else { by.asc() });
+            for by in by {
+                query = query.order_by(db::expr(by.clone().is_null()).asc());
+                query = query.order_by(if descending { by.desc() } else { by.asc() });
+            }
         }
         // An empty list has nothing to skip...
         skip = skip.min(total);
@@ -416,7 +426,7 @@ impl<'a, M: Model> List<'a, M> {
 
     /// The columns to sort by and whether each descends. One that is unknown or repeated is left
     /// out; when none is left, the initial sort stands.
-    fn sorted_by(&self) -> Vec<(Expr, bool)> {
+    fn sorted_by(&self) -> Vec<(Vec<Expr>, bool)> {
         let read = |sort: &str| {
             let mut seen = Vec::new();
             let mut by = Vec::new();
@@ -544,6 +554,15 @@ fn start_of(day: civil::Date, tz: &TimeZone) -> Option<Timestamp> {
 fn day(text: &str) -> Option<civil::Date> {
     let day = text.parse::<civil::Date>().ok()?;
     (day.to_string() == text).then_some(day)
+}
+
+/// What orders text without regard to case, on SQLite as on MariaDB: SQLite puts every capital
+/// before the small letters. Its `lower` knows only ASCII, so other alphabets still sort that way.
+pub fn alphabetical(column: &'static str) -> [Expr; 2] {
+    [
+        db::raw!(AssertSqlSafe(format!("lower({column})"))).into(),
+        db::col(column),
+    ]
 }
 
 /// SQLite's `like` ignores case only in ASCII, so other letters are tried the ways names are

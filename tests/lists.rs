@@ -73,8 +73,9 @@ async fn ids(query: &str) -> laravel::Result<Paged<u64>> {
         .number("id", Deployment::id)
         .sortable("created", Deployment::created_at)
         .sortable("status", Deployment::status)
+        .sortable_text("service", "services.name")
         .group_by::<String>("status", Deployment::status, ["failed", "succeeded"])
-        .group_by_named::<Uuid>("project", Project::uuid, Project::name)
+        .group_by_named::<Uuid>("project", Project::uuid, "projects.name")
         .group_by_day("day", Deployment::created_at, &berlin)
         .initially("-created", None)
         .rows(Deployment::id, [Deployment::id])
@@ -219,6 +220,33 @@ async fn groups_lead_the_order_and_count_every_matching_row(_app: Application) -
 
     assert!(ids("d.group=none").await?.groups.is_none());
     assert!(ids("d.group=log").await?.groups.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn names_are_ordered_whatever_their_case(_app: Application) -> laravel::Result<()> {
+    for name in ["Zigbee2MQTT", "aria2", "Grafana", "qBittorrent"] {
+        let project = create!(Project { name }).await?;
+        let service = create!(Service {
+            project: &project,
+            server_id: None,
+            name,
+            app_name: format!("app-{}", project.id),
+            compose: "services: {}",
+        })
+        .await?;
+        create!(Deployment { service: &service }).await?;
+    }
+
+    assert_eq!(rows("d.sort=service").await?, [2, 3, 4, 1]);
+    assert_eq!(rows("d.sort=-service").await?, [1, 4, 3, 2]);
+    let by_project = ids("d.group=project").await?;
+    assert_eq!(by_project.rows, [2, 3, 4, 1]);
+    assert_eq!(
+        counts(by_project.groups),
+        ["aria2", "Grafana", "qBittorrent", "Zigbee2MQTT"].map(|name| (name.to_owned(), 1))
+    );
 
     Ok(())
 }
