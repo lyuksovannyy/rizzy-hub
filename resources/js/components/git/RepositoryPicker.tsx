@@ -137,10 +137,7 @@ export default function RepositoryPicker({
                                 setOwner(event.target.value);
                                 setActive(-1);
                             }}
-                            options={[
-                                { value: '', label: 'Any owner' },
-                                ...owners.map((value) => ({ value, label: value })),
-                            ]}
+                            options={[{ value: '', label: 'Any' }, ...owners.map((value) => ({ value, label: value }))]}
                         />
                         <SelectField
                             label="Visibility"
@@ -150,7 +147,7 @@ export default function RepositoryPicker({
                                 setActive(-1);
                             }}
                             options={[
-                                { value: '', label: 'Public and private' },
+                                { value: '', label: 'Any' },
                                 { value: 'public', label: 'Public' },
                                 { value: 'private', label: 'Private' },
                             ]}
