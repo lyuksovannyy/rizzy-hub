@@ -26,6 +26,7 @@ use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain, SsoProvider, parse_env};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{ADMINS, retry, script, shell};
+use crate::support::sso_wiring::{self, Subject};
 use crate::support::{catalog, databases, deploys, proxies};
 
 /// The name of Forgejo's login source; it is part of the callback URL.
@@ -98,7 +99,7 @@ pub async fn default_for(project_id: u64) -> laravel::Result<Option<Result<Ready
 }
 
 /// The URL an app calls itself by, always ending in `/`.
-fn root_url(service: &Service) -> Option<String> {
+pub fn root_url(service: &Service) -> Option<String> {
     let url = service.variables().remove("ROOT_URL")?;
     let url = url.trim();
     if url.is_empty() {
@@ -146,6 +147,15 @@ fn plain_slug(name: &str) -> String {
         .collect();
 
     slug.trim_end_matches('-').to_owned()
+}
+
+/// The group whose members may sign in to one application in Authentik. The hub makes it with only
+/// the admin in it; who else belongs there is decided in Authentik.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessGroup {
+    pub name: String,
+    /// Authentik's id of it.
+    pub uuid: Option<String>,
 }
 
 /// What a new guard for `hostname` is called in Authentik.
@@ -221,6 +231,9 @@ pub async fn link(hub: &Hub, client: &mut Service, authentik: &ReadyAuthentik) -
     })
     .await
     .map_err(|e| e.to_string())?;
+    sso_wiring::waits_for_deploy(client, authentik)
+        .await
+        .map_err(|e| e.to_string())?;
 
     Ok(kind)
 }
@@ -292,7 +305,9 @@ pub async fn unlink(client: &mut Service) -> laravel::Result<()> {
         env: Some(env),
         authentik_id: None,
     })
-    .await
+    .await?;
+
+    sso_wiring::turned_off(&Subject::App(Box::new(client.clone()))).await
 }
 
 /// `env` without any `SSO_` line, then `variables` appended.
@@ -473,6 +488,9 @@ async fn authentik_deployed(hub: &Hub, service: &Service) -> laravel::Result<Opt
             client.name
         ));
     }
+    if let Ok(ready) = &ready {
+        report.extend(sso_wiring::ready(hub, ready).await?);
+    }
 
     Ok((!report.is_empty()).then(|| report.join("\n")))
 }
@@ -487,10 +505,22 @@ fn outcome(what: &str, result: Result<String, String>) -> String {
 /// Makes Authentik know the app as an OpenID Connect client, and Forgejo know Authentik as a
 /// login source.
 pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) -> Result<String, String> {
+    let outcome = connect_client(hub, client, authentik).await;
+    sso_wiring::record(&Subject::App(Box::new(client.clone())), authentik, &outcome).await;
+
+    outcome.map(|group| {
+        format!(
+            "signs in through {}, for members of the group {}.",
+            authentik.name, group.name
+        )
+    })
+}
+
+async fn connect_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) -> Result<AccessGroup, String> {
     let slug = client.variables().remove("SSO_SLUG").unwrap_or_default();
     let provider = turn(&provider_turn(authentik, &slug)).await;
     let linked = still_linked(client, authentik).await?;
-    let kind = push_provider(hub, &linked, authentik).await?;
+    let (kind, group) = push_provider(hub, &linked, authentik).await?;
     drop(provider);
 
     if kind == Client::Forgejo {
@@ -507,7 +537,7 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik
         forgejo_source(hub, &linked, Some(credentials)).await?;
     }
 
-    Ok(format!("signs in through {}.", authentik.name))
+    Ok(group)
 }
 
 const NOT_LINKED: &str = "its SSO_ variables are missing. Link it to Authentik again.";
@@ -545,7 +575,11 @@ fn source_turn(client: &Service) -> String {
     format!("source {}", client.id)
 }
 
-async fn push_provider(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) -> Result<Client, String> {
+async fn push_provider(
+    hub: &Hub,
+    client: &Service,
+    authentik: &ReadyAuthentik,
+) -> Result<(Client, AccessGroup), String> {
     let kind = Client::of(client).ok_or("not an app that signs in through Authentik")?;
     let vars = client.variables();
     let (Some(id), Some(secret), Some(slug)) =
@@ -562,10 +596,48 @@ async fn push_provider(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) 
         client_secret: secret,
         callback: &kind.callback(&root),
         launch_url: &root,
+        sub_mode: None,
     });
-    import(hub, authentik, &blueprint, None).await?;
+    let group = import(hub, authentik, &blueprint, slug, None).await?;
 
-    Ok(kind)
+    Ok((kind, group))
+}
+
+/// What the hub itself is called in Authentik.
+pub const PANEL_SLUG: &str = "rizzy-hub-panel";
+
+/// The hub as a client of Authentik. `sub_mode` makes an account's subject its own id there, which
+/// is what the hub knows of the admin it made.
+pub async fn push_panel(
+    hub: &Hub,
+    authentik: &ReadyAuthentik,
+    client_id: &str,
+    client_secret: &str,
+    callback: &str,
+) -> Result<AccessGroup, String> {
+    let _provider = turn(&provider_turn(authentik, PANEL_SLUG)).await;
+    let blueprint = oidc_blueprint(&OidcApp {
+        slug: PANEL_SLUG,
+        name: "Rizzy Hub",
+        client_id,
+        client_secret,
+        callback,
+        launch_url: laravel::config().app.url.as_str(),
+        sub_mode: Some("user_uuid"),
+    });
+
+    import(hub, authentik, &blueprint, PANEL_SLUG, None).await
+}
+
+/// Takes the hub out of Authentik, unless it signs in there after all: password logins may be off.
+pub async fn forget_panel(hub: &Hub, authentik: &Service) -> Result<(), String> {
+    let _provider = turn(&provider_turn(authentik, PANEL_SLUG)).await;
+    if sso_wiring::panel_is_connected().await.map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+
+    let removal = removal_script(PANEL_SLUG, Kind::Oidc);
+    shell().await?.apply(hub, authentik, &removal).await.map(drop)
 }
 
 /// Takes the app out of Authentik and, for Forgejo, its login source out of Forgejo, unless it
@@ -597,7 +669,7 @@ async fn forget_provider(hub: &Hub, authentik: &Service, slug: &str) -> Result<(
     }
 
     let removal = removal_script(slug, Kind::Oidc);
-    shell().await?.run(hub, authentik, &removal).await
+    shell().await?.apply(hub, authentik, &removal).await.map(drop)
 }
 
 async fn forget_source(hub: &Hub, forgejo: &Service) -> Result<(), String> {
@@ -612,6 +684,23 @@ async fn forget_source(hub: &Hub, forgejo: &Service) -> Result<(), String> {
 /// it, added to the outpost, whose own address is set to Authentik's URL so sign-in redirects
 /// land there.
 pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuthentik) -> Result<String, String> {
+    let outcome = connect_guard(hub, domain, authentik).await;
+    sso_wiring::record(&Subject::Guard(Box::new(domain.clone())), authentik, &outcome).await;
+
+    outcome.map(|group| {
+        format!(
+            "{} asks everyone to sign in first, and lets members of the group {} in.",
+            authentik.name, group.name
+        )
+    })
+}
+
+/// `sync_guard` without writing down how it went.
+pub async fn connect_guard(
+    hub: &Hub,
+    domain: &ServiceDomain,
+    authentik: &ReadyAuthentik,
+) -> Result<AccessGroup, String> {
     let url = root_url(authentik).ok_or("Authentik has no ROOT_URL")?;
     let slug = own_slug(domain).await.map_err(|e| e.to_string())?;
     let _provider = turn(&provider_turn(authentik, &slug)).await;
@@ -620,9 +709,8 @@ pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuth
         return Err(format!("{} no longer guards it.", authentik.name));
     }
     let blueprint = guard_blueprint(&slug, &domain.hostname);
-    import(hub, authentik, &blueprint, Some((&slug, &url))).await?;
 
-    Ok(format!("{} asks everyone to sign in first.", authentik.name))
+    import(hub, authentik, &blueprint, &slug, Some(&url)).await
 }
 
 /// The slug of the domain's guard, renamed first if another domain's guard has the same one.
@@ -671,7 +759,7 @@ pub async fn forget_guard(hub: &Hub, slug: &str, authentik: &Service) -> Result<
         return Ok(());
     }
     let removal = removal_script(slug, Kind::Proxy);
-    shell().await?.run(hub, authentik, &removal).await
+    shell().await?.apply(hub, authentik, &removal).await.map(drop)
 }
 
 /// Takes the guards of domains that were just removed out of their Authentik, in the background.
@@ -720,16 +808,32 @@ pub fn forget_removed_later(hub: &Hub, removed: &Service) -> laravel::Result<()>
 
 /// Pushes something new into Authentik, once Authentik itself confirmed it is still the one the
 /// hub set up. The script asks that again as it writes: this can retry for minutes, long enough
-/// for another Authentik to take its place.
+/// for another Authentik to take its place. `slug` names the application in the blueprint, which
+/// only its own group may use, and `outpost` is Authentik's URL when it is a guard.
 async fn import(
     hub: &Hub,
     authentik: &ReadyAuthentik,
     blueprint: &str,
-    outpost: Option<(&str, &str)>,
-) -> Result<(), String> {
+    slug: &str,
+    outpost: Option<&str>,
+) -> Result<AccessGroup, String> {
     authentik_setup::confirm(hub, authentik).await?;
-    let script = apply_script(blueprint, outpost, Some(authentik.admin_uuid()));
-    shell().await?.run(hub, authentik, &script).await
+    let script = script(
+        APPLY,
+        &json!({
+            "blueprint": blueprint,
+            "admin": authentik.admin_uuid(),
+            "access": slug,
+            "forget": null,
+            "outpost": outpost.map(|url| json!({ "provider": slug, "url": url })),
+        }),
+    );
+    let uuid = shell().await?.apply(hub, authentik, &script).await?;
+
+    Ok(AccessGroup {
+        name: slug.to_owned(),
+        uuid,
+    })
 }
 
 /// Adds, updates (`Some`) or deletes (`None`) Forgejo's Authentik login source. Authentik's
@@ -857,6 +961,9 @@ struct OidcApp<'a> {
     client_secret: &'a str,
     callback: &'a str,
     launch_url: &'a str,
+    /// What an account's subject is; `None` leaves Authentik's own choice, which the accounts that
+    /// apps already have are linked by.
+    sub_mode: Option<&'a str>,
 }
 
 const FLOWS: &str =
@@ -892,7 +999,7 @@ entries:
           url: {callback}
           redirect_uri_type: authorization
       signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
-      property_mappings:
+{sub_mode}      property_mappings:
 {openid}{email}{profile}  - model: authentik_core.application
     identifiers:
       slug: {slug}
@@ -908,6 +1015,10 @@ entries:
         callback = quoted(app.callback),
         app_name = quoted(app.name),
         launch_url = quoted(app.launch_url),
+        sub_mode = app
+            .sub_mode
+            .map(|mode| format!("      sub_mode: {mode}\n"))
+            .unwrap_or_default(),
         openid = scope("openid"),
         email = scope("email"),
         profile = scope("profile"),
@@ -971,19 +1082,21 @@ entries:
     )
 }
 
-/// Taking something out is right in any Authentik, so this asks for no admin.
+/// Puts a blueprint into Authentik as long as `admin` is an admin there, lets only the group of the
+/// application `access` use it, and for a guard hands the provider to the embedded outpost.
+const APPLY: &str = include_str!("../../resources/authentik/apply.py");
+
+/// Taking something out, with its group, is right in any Authentik, so this asks for no admin.
 fn removal_script(slug: &str, kind: Kind) -> String {
-    apply_script(&removal_blueprint(slug, kind), None, None)
-}
-
-/// The `ak shell` script that applies a blueprint, as long as `admin` is an admin there, and,
-/// for a guard, hands the provider to the embedded outpost.
-fn apply_script(blueprint: &str, outpost: Option<(&str, &str)>, admin: Option<&str>) -> String {
-    let outpost = outpost.map(|(provider, url)| json!({ "provider": provider, "url": url }));
-
     script(
-        include_str!("../../resources/authentik/apply.py"),
-        &json!({ "blueprint": blueprint, "outpost": outpost, "admin": admin }),
+        APPLY,
+        &json!({
+            "blueprint": removal_blueprint(slug, kind),
+            "admin": null,
+            "access": null,
+            "forget": slug,
+            "outpost": null,
+        }),
     )
 }
 
@@ -1000,6 +1113,7 @@ mod tests {
             client_secret: "secret",
             callback: "https://grafana.example.com/login/generic_oauth",
             launch_url: "https://grafana.example.com/",
+            sub_mode: None,
         });
 
         let entries = blueprint.lines().filter(|line| line.starts_with("  - model:")).count();

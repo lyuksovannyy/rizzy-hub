@@ -27,7 +27,7 @@ use crate::config::hub::Hub;
 use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState};
 use crate::support::authentik_shell::{Completion, Identity, ProvenAdmin, retry, shell};
 use crate::support::operations::{self, BEAT, runner};
-use crate::support::{authentik, deploys};
+use crate::support::{authentik, deploys, sso_wiring};
 
 /// An Authentik whose admin the hub made during setup and read back. It can't be built outside
 /// this module, so code that takes one can't skip the check.
@@ -149,6 +149,7 @@ pub async fn begin(authentik: &Service, admin: PendingAdmin) -> laravel::Result<
         attempt: uuid7(),
         state: SetupState::Installing,
         nonce: random(40),
+        user_id: admin.user_id,
         pending_admin: Some(&admin),
     })
     .await
@@ -165,6 +166,7 @@ pub async fn finish(hub: &Hub, authentik: &Service, admin: PendingAdmin) -> lara
     let taken = update!(incomplete {
         attempt: uuid7(),
         state: SetupState::CreatingAdmin,
+        user_id: admin.user_id,
         pending_admin: Some(&admin),
         failure: None,
         runner: Some(runner()),
@@ -177,7 +179,14 @@ pub async fn finish(hub: &Hub, authentik: &Service, admin: PendingAdmin) -> lara
     setup.refresh().await?;
 
     let (hub, authentik) = (hub.clone(), authentik.clone());
-    task::background(async move { prove(&hub, &authentik, setup).await.map(drop) })?;
+    task::background(async move {
+        if prove(&hub, &authentik, setup).await?.is_ok()
+            && let Ok(ready) = ready(&authentik).await?
+        {
+            sso_wiring::ready(&hub, &ready).await?;
+        }
+        Ok(())
+    })?;
 
     Ok(Ok(()))
 }
@@ -318,6 +327,7 @@ async fn complete(setup: &AuthentikSetup, admin: ProvenAdmin) -> laravel::Result
         admin_uuid: Some(admin.uuid),
         admin_username: Some(admin.username),
         verified_at: laravel::now(),
+        wiring_due: true,
         failure: None,
         runner: None,
         heartbeat_at: None,

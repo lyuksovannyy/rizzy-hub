@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 /// `<host>.routes` is the last proxy configuration a server took, `<host>.commands` every other
-/// command it ran, and `<host>.inspect` what its engine knows about any container. A server with
+/// command it ran, `<host>.inspect` what its engine knows about any container and `<host>.ps` the
+/// containers it lists. A server with
 /// `<host>.down` can't be reached. While `<host>.stall` exists, the first proxy push waits right
 /// before writing its routes, and says so with `<host>.stalled`.
 const SSH: &str = r#"#!/bin/sh
@@ -21,7 +22,7 @@ case "$command" in
     *) printf '%s\n' "$command" >> "$dir/$host.commands"
         case "$command" in
             *"'inspect'"*) cat "$dir/$host.inspect" 2> /dev/null ;;
-            *"'podman' 'ps'"*) echo '[]' ;;
+            *"'podman' 'ps'"*) cat "$dir/$host.ps" 2> /dev/null || echo '[]' ;;
         esac
         exit 0 ;;
 esac
@@ -68,6 +69,12 @@ impl FakeServer {
     /// What its proxy serves: the last routes it took, empty before the first.
     pub fn routes(&self) -> String {
         self.read("routes")
+    }
+
+    /// Lists a container as running from now on, and no other.
+    pub fn runs(&self, name: &str, image: &str) {
+        let listed = format!(r#"[{{ "Id": "1", "Names": ["{name}"], "Image": "{image}", "State": "running" }}]"#);
+        std::fs::write(self.file("ps"), listed).unwrap();
     }
 
     pub fn commands(&self) -> String {

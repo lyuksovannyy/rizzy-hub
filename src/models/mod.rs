@@ -25,6 +25,7 @@ mod service;
 mod service_domain;
 mod sso_identity;
 mod sso_provider;
+mod sso_wiring;
 mod user;
 
 pub use agent_instance::AgentInstance;
@@ -54,6 +55,7 @@ pub use service::{Service, parse_env};
 pub use service_domain::ServiceDomain;
 pub use sso_identity::SsoIdentity;
 pub use sso_provider::{ClientSecret, SsoProvider};
+pub use sso_wiring::{SsoWiring, WiringState};
 pub use user::{User, UserFactory};
 
 /// Gives a model routed by `uuid` a fresh one on create. Pages and URLs only ever see the

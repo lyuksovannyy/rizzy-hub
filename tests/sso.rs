@@ -96,7 +96,8 @@ async fn setting_up_sso_installs_authentik_with_the_typed_admin(app: Application
         .has("providers.0.setup.state")
         .missing("providers.0.setup.pending_admin")
         .missing("providers.0.setup.nonce")
-        .has_count("missing", 2);
+        .has_count("connections", 1)
+        .equals("connections.0.state", "waiting_for_authentik");
 
     Ok(())
 }
@@ -116,6 +117,7 @@ async fn a_page_opened_during_the_install_does_not_break_it(app: Application) ->
         name: "Egor".into(),
         email: "egor@example.test".into(),
         password: "long enough one".into(),
+        user_id: None,
     };
     let authentik = catalog::find("authentik").expect("in the catalog");
 

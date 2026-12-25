@@ -8,6 +8,7 @@ use laravel::time::{Timestamp, ToSpan};
 use ring::hmac;
 
 use crate::support::oidc::{self, Access, Discovery};
+use crate::support::sso_wiring;
 
 /// An OpenID Connect provider that hub accounts can sign in with. It opens the startpage only:
 /// full access still needs an unlock.
@@ -155,7 +156,14 @@ impl SsoProvider {
 
     /// What the hub may connect to for this provider besides the public internet.
     pub async fn access(&mut self) -> laravel::Result<Access> {
-        Ok(self.reaches_local_networks().await?.into())
+        Ok(match sso_wiring::own_host(self).await? {
+            // Its one name is let through by itself, so it opens no network as a whole.
+            Some(own) => Access {
+                local_networks: self.on_local_network.unwrap_or(false),
+                own: Some(own),
+            },
+            None => self.reaches_local_networks().await?.into(),
+        })
     }
 
     /// Where the provider's endpoints are, asked again once the kept answer is an hour old, so

@@ -10,7 +10,7 @@ use crate::config::hub::Hub;
 use crate::models::{Database, Notification};
 use crate::support::{
     agents, authentik_setup, backups, database_backups, databases, deploys, health_watch, hub_backups, notifications,
-    proxies,
+    proxies, sso_wiring,
 };
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
@@ -45,6 +45,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping_for(10.minutes());
 
     schedule
+        .call(resume_wirings)
+        .name("sign-ins")
+        .every_five_minutes()
+        .without_overlapping_for(1.hours());
+
+    schedule
         .call(recover_operations)
         .name("cut-off-work")
         .every_minute()
@@ -66,6 +72,11 @@ fn schedule(schedule: &mut Schedule) {
 /// Ends Authentik setups that were cut off, which forgets the admin password typed for them.
 pub async fn settle_authentik_setups() -> laravel::Result<()> {
     authentik_setup::settle_unfinished().await
+}
+
+/// Goes on connecting things to Authentik where a stopped hub process left off.
+pub async fn resume_wirings(hub: Section<Hub>) -> laravel::Result<()> {
+    sso_wiring::resume(&hub).await
 }
 
 /// Fails what a stopped hub process left behind, so its owner hears of it without opening a page.

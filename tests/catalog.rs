@@ -822,7 +822,8 @@ async fn an_image_only_named_like_an_app_is_not_that_app(app: Application) -> la
         .with_cookies_from(&session)
         .await
         .assert_inertia()
-        .has_count("clients", 0);
+        .has_count("connections", 1)
+        .equals("connections.0.target", "panel");
     app.post("/apps/grafana/installs")
         .with_cookies_from(&session)
         .from("/apps")

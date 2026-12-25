@@ -149,6 +149,7 @@ fn admin(username: &str) -> PendingAdmin {
         name: "Egor".into(),
         email: "egor@example.test".into(),
         password: "long enough one".into(),
+        user_id: None,
     }
 }
 
@@ -770,7 +771,8 @@ async fn an_app_whose_authentik_is_gone_can_still_be_disconnected(app: Applicati
         .with_cookies_from(&session)
         .await
         .assert_inertia()
-        .equals("clients.0.stranded", true);
+        .equals("connections.1.state", "failed")
+        .equals("connections.1.attached", true);
     app.delete(format!("{path}/sign-in"))
         .with_cookies_from(&session)
         .from(&path)

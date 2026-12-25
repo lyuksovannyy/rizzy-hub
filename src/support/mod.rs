@@ -34,6 +34,7 @@ pub mod public_ids;
 pub mod removals;
 pub mod rollbacks;
 pub mod s3;
+pub mod sso_wiring;
 pub mod startup;
 pub mod unlock;
 pub mod user_agents;

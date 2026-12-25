@@ -1,4 +1,5 @@
 use laravel::auth::Authenticated;
+use laravel::config::Section;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{FillValue, create, update};
@@ -6,9 +7,11 @@ use laravel::prelude::*;
 use laravel::validation::{InvalidInput, invalid};
 use serde_json::json;
 
+use crate::config::hub::Hub;
 use crate::http::handlers::sso_enforcements;
 use crate::models::{ClientSecret, SsoIdentity, SsoProvider, User};
 use crate::support::oidc::{self, Discovery};
+use crate::support::sso_wiring;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -208,7 +211,7 @@ async fn save(
 }
 
 /// Takes every account's link with it. Passwords keep working.
-pub async fn destroy(provider: SsoProvider) -> laravel::Result<Redirect> {
+pub async fn destroy(hub: Section<Hub>, provider: SsoProvider) -> laravel::Result<Redirect> {
     let only_way_in = db::transaction(async |_| {
         SsoProvider::take_turn().await?;
         let now = SsoProvider::find_or_fail(provider.id).await?;
@@ -231,6 +234,7 @@ pub async fn destroy(provider: SsoProvider) -> laravel::Result<Redirect> {
         return Ok(redirect!(index));
     }
 
+    sso_wiring::provider_removed(&hub).await?;
     inertia::flash("toast", format!("{} removed.", provider.name))?;
 
     Ok(redirect!(index))

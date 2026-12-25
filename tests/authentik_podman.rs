@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::models::{
-    AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState,
+    AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoIdentity,
+    SsoProvider, User,
 };
 use app::support::authentik_shell::{Identity, script, shell};
 use app::support::deploys::{self, Action};
+use app::support::sso_wiring::{self, Connection, State};
 use app::support::{authentik, authentik_setup};
 use laravel::model::{create, update};
 use laravel::str::{Uuid, uuid7};
@@ -140,6 +142,32 @@ async fn check(hub: &Hub, service: &Service, condition: &str) {
     assert!(answer.is_ok(), "{condition}: {answer:?}");
 }
 
+/// Whether Authentik lets this account into an application, by its own rules.
+async fn lets_in(hub: &Hub, service: &Service, slug: &str, username: &str, expected: bool) {
+    let script = script(
+        "from authentik.core.models import Application, User\n\
+         from authentik.policies.engine import PolicyEngine\n\
+         engine = PolicyEngine(Application.objects.get(slug=ARGS['slug']), User.objects.get(username=ARGS['username']))\n\
+         engine.use_cache = False\n\
+         engine.build()\n\
+         if engine.passing != ARGS['expected']:\n    refuse('not so')",
+        &json!({ "slug": slug, "username": username, "expected": expected }),
+    );
+    let answer = shell().await.unwrap().run(hub, service, &script).await;
+    assert!(answer.is_ok(), "{username} at {slug} should be {expected}: {answer:?}");
+}
+
+/// The hub's own line, once nothing is being wired any more.
+async fn wired_panel() -> laravel::Result<Connection> {
+    loop {
+        let lines = sso_wiring::connections().await?;
+        if !sso_wiring::is_running(&lines).await? {
+            return Ok(lines.into_iter().next().expect("the panel is first"));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 #[laravel::test(app = app::testing::with_real_podman)]
 #[ignore]
 async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::Result<()> {
@@ -156,11 +184,18 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
             .into(),
     )
     .await?;
+    let owner = create!(User {
+        name: "Probe",
+        email: "probe@example.test",
+        password: PASSWORD,
+    })
+    .await?;
     let admin = |username: &str| PendingAdmin {
         username: username.into(),
         name: "Probe Ünïcode".into(),
         email: "probe@example.test".into(),
         password: PASSWORD.into(),
+        user_id: Some(owner.id),
     };
 
     // A fresh install.
@@ -179,6 +214,30 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     .await;
     let retired = "not User.objects.get(username='akadmin').is_active and not User.objects.get(username='akadmin').has_usable_password()";
     check(&hub, &authentik, retired).await;
+
+    // The hub connected itself, for the account that ran the setup and nobody else.
+    let panel = wired_panel().await?;
+    assert_eq!(panel.state, State::Wired, "{panel:?}");
+    assert_eq!(panel.problem, None);
+    assert!(SsoProvider::query().first_or_fail().await?.enabled);
+    let identity = SsoIdentity::query().first_or_fail().await?;
+    assert_eq!((identity.user_id, &identity.subject), (owner.id, &uuid));
+    let stranger = async |code: &str| {
+        let script = script(&format!("from authentik.core.models import Group\n{code}"), &json!({}));
+        shell().await.unwrap().run(&hub, &authentik, &script).await.unwrap();
+    };
+    stranger("User.objects.create_user('stranger', 'stranger@example.test', 'irrelevant')").await;
+    lets_in(&hub, &authentik, authentik::PANEL_SLUG, "egor", true).await;
+    lets_in(&hub, &authentik, authentik::PANEL_SLUG, "stranger", false).await;
+    // Whoever is added gets in, and wiring it again leaves that alone.
+    stranger("User.objects.get(username='stranger').groups.add(Group.objects.get(name='rizzy-hub-panel'))").await;
+    lets_in(&hub, &authentik, authentik::PANEL_SLUG, "stranger", true).await;
+    let ready = authentik_setup::ready(&authentik).await?.expect("ready");
+    sso_wiring::start(&hub, &ready, &["panel".into()]).await?.unwrap();
+    assert_eq!(wired_panel().await?.state, State::Wired);
+    lets_in(&hub, &authentik, authentik::PANEL_SLUG, "stranger", true).await;
+    // It isn't there for what comes next, which needs an Authentik nobody else uses.
+    stranger("User.objects.filter(username='stranger').delete()").await;
 
     // It survives a new deploy, and another database's admin isn't taken for it.
     let log = deploy(&hub, &authentik).await?;
@@ -213,6 +272,8 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
             include_str!("../resources/authentik/apply.py"),
             &json!({
                 "admin": uuid,
+                "access": null,
+                "forget": null,
                 "outpost": null,
                 "blueprint": "version: 1\nmetadata: {name: late}\nentries:\n  - model: authentik_core.application\n    identifiers: {slug: late}\n    attrs: {name: late}\n",
             }),
@@ -372,12 +433,14 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
         &format!("Application.objects.filter(slug='{slug}').exists()"),
     )
     .await;
+    lets_in(&hub, &authentik, &slug, "renamed", true).await;
+    lets_in(&hub, &authentik, &slug, "akadmin", false).await;
     if std::env::var_os("RIZZY_TEST_KEEP").is_none() {
         authentik::unlink(&mut forgejo).await?;
         authentik::forget_client(&hub, &forgejo, Some(&authentik), &slug)
             .await
             .unwrap();
-        check(&hub, &authentik, &format!("not Application.objects.filter(slug='{slug}').exists() and not Provider.objects.filter(name='{slug}').exists()")).await;
+        check(&hub, &authentik, &format!("not Application.objects.filter(slug='{slug}').exists() and not Provider.objects.filter(name='{slug}').exists() and not Group.objects.filter(name='{slug}').exists()")).await;
         let listed = podman(&[
             "exec",
             "--user",

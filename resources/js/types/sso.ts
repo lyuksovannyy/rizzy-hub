@@ -1,0 +1,77 @@
+/** The Single sign-on page, as `src/http/handlers/sso.rs` and `src/support/sso_wiring.rs` send it. */
+
+export interface AuthentikSetup {
+    state: 'installing' | 'creating_admin' | 'verifying' | 'ready' | 'incomplete' | 'suspended';
+    admin_username: string | null;
+    failure: string | null;
+}
+
+/** An Authentik install, and how far its setup got. */
+export interface Provider {
+    uuid: string;
+    name: string;
+    status: string;
+    project: string;
+    server: string | null;
+    url: string | null;
+    setup: AuthentikSetup;
+    /** Apps and domains that sign in through it. */
+    dependents: string[];
+}
+
+/** What an incomplete setup allows; asked of Authentik itself, so it arrives after the page. */
+export type NextStep =
+    | { step: 'finish' }
+    | { step: 'done' }
+    | { step: 'start_over' }
+    | { step: 'unknown'; reason: string };
+
+export type WiringState = 'wired' | 'queued' | 'wiring' | 'failed' | 'not_wired' | 'waiting_for_authentik';
+
+/** Something that signs in through Authentik, or could: the hub, an app or a guarded domain. */
+export interface Connection {
+    /** `panel`, `app:<service>` or `guard:<domain>`. */
+    target: string;
+    kind: 'panel' | 'app' | 'guard';
+    name: string;
+    /** The catalog app it is, or the one behind the domain. */
+    app: string | null;
+    service: string | null;
+    /** Null for the hub's own machine. */
+    server: string | null;
+    state: WiringState;
+    /** Connected right now, whatever the last attempt came to. */
+    connected: boolean;
+    /** Something of a sign-in is set up and can be taken away. */
+    attached: boolean;
+    /** Someone disconnected it, so only asking for it connects it again. */
+    off: boolean;
+    /** The Authentik it goes through, or would. */
+    authentik: string | null;
+    group: string | null;
+    group_url: string | null;
+    wired_at: string | null;
+    /** Why it failed, or what is left to do. */
+    problem: string | null;
+    /** Why it can't be wired now. */
+    blocked: string | null;
+    wiring: string | null;
+}
+
+export interface SetupHost {
+    key: string;
+    name: string;
+    /** Why Authentik can't go here. */
+    reason: string | null;
+}
+
+export interface ProxyOption {
+    uuid: string;
+    server: string;
+}
+
+export interface AdminDefaults {
+    name: string;
+    username: string;
+    email: string;
+}

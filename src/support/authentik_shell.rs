@@ -106,6 +106,10 @@ pub trait AuthentikShell: Send + Sync {
     /// Asks once, without waiting.
     fn outpost<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, Option<SocketAddrV4>>;
 
+    /// Runs `apply.py`, which puts something into Authentik or takes it out. Answers with
+    /// Authentik's id of the group that may sign in to what was put in.
+    fn apply<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, Option<String>>;
+
     /// Runs one of the hub's own Python scripts, made with `script`.
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()>;
 }
@@ -293,6 +297,10 @@ impl AuthentikShell for AkShell {
 
             Ok(inspected.and_then(|inspected| outpost::address(&inspected, machine)))
         })
+    }
+
+    fn apply<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, Option<String>> {
+        Box::pin(async move { retry(|| self.ask(hub, authentik, script)).await })
     }
 
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()> {

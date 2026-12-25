@@ -3,13 +3,14 @@ use std::collections::BTreeMap;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::task;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::app_installs::{self, NewInstall};
-use crate::models::{PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, User};
-use crate::support::{authentik, authentik_setup, catalog, deploys};
+use crate::models::{PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User};
+use crate::support::{authentik, authentik_setup, catalog, deploys, sso_wiring};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -46,7 +47,7 @@ pub struct AdminAccount {
     pub password: String,
 }
 
-/// Single sign-on: the Authentik that apps sign in through, and which apps already do.
+/// Single sign-on: the Authentik everything signs in through, and how each connection to it stands.
 pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let mut providers = Vec::new();
     let mut unfinished = Vec::new();
@@ -62,26 +63,10 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
     }
     let hub = Hub::clone(&hub);
 
-    let mut clients = Vec::new();
-    for service in Service::query().order_by(Service::name.asc()).get().await? {
-        let Some(kind) = authentik::Client::of(&service) else {
-            continue;
-        };
-        let mut row = service_row(&service).await?;
-        row["kind"] = json!(kind.label());
-        row["linked"] = json!(match service.authentik_id {
-            Some(id) => Service::find(id).await?.map(|s| s.uuid),
-            None => None,
-        });
-        row["stranded"] = json!(authentik::is_stranded(&service));
-        clients.push(row);
+    if sso_wiring::has_leftovers().await? {
+        let hub = hub.clone();
+        task::background(async move { sso_wiring::resume(&hub).await })?;
     }
-    let missing: Vec<Value> = ["grafana", "forgejo"]
-        .into_iter()
-        .filter_map(catalog::find)
-        .filter(|app| !clients.iter().any(|c| c["kind"] == app.name))
-        .map(|app| json!({ "key": app.key, "name": app.name }))
-        .collect();
 
     let app = catalog::find("authentik").expect("Authentik is in the catalog");
     let this_machine = Server::this_machine().await?;
@@ -99,6 +84,7 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
         let server = Server::find_or_fail(proxy.server_id).await?;
         proxies.push(json!({ "uuid": proxy.uuid, "server": server.name }));
     }
+    let wiring = sso_wiring::connections().await?;
     let admin = json!({
         "name": user.name,
         "username": username_for(&user.email),
@@ -109,8 +95,10 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
         "Sso/Show",
         props! {
             providers,
-            clients,
-            missing,
+            // Both are asked for again and again while something is being wired.
+            connections => wiring.clone(),
+            wiring_runs => sso_wiring::is_running(&wiring).await?,
+            passwords_off => SsoProvider::is_required().await?,
             hosts,
             proxies,
             admin,
@@ -128,14 +116,18 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
 
 /// Installs Authentik with the admin typed on the page: the setup creates it once Authentik
 /// answers, and proves it before anything may be connected.
-pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewSignOn>) -> laravel::Result<Redirect> {
+pub async fn store(
+    hub: Section<Hub>,
+    Authenticated(user): Authenticated<User>,
+    Valid(form): Valid<NewSignOn>,
+) -> laravel::Result<Redirect> {
     let app = catalog::find("authentik").expect("Authentik is in the catalog");
     let install = NewInstall {
         server: form.server.clone(),
         hostname: form.hostname.clone(),
         proxy: form.proxy.clone(),
     };
-    let admin = checked_admin(&form.username, &form.name, &form.email, &form.password)?;
+    let admin = checked_admin(&user, &form.username, &form.name, &form.email, &form.password)?;
     let created = app_installs::create_service(&hub, app, &install, &[], Some(admin)).await?;
     created.deploy(&hub).await?;
 
@@ -146,13 +138,14 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewSignOn>) -> laravel:
 /// that Authentik; afterwards the hub has no way to add or reset an admin.
 pub async fn update(
     hub: Section<Hub>,
+    Authenticated(user): Authenticated<User>,
     service: Service,
     Valid(form): Valid<AdminAccount>,
 ) -> laravel::Result<Redirect> {
     if !authentik::is_authentik(&service) {
         laravel::abort!(404);
     }
-    let admin = checked_admin(&form.username, &form.name, &form.email, &form.password)?;
+    let admin = checked_admin(&user, &form.username, &form.name, &form.email, &form.password)?;
     if deploys::busy(&service).await? {
         inertia::flash("error", deploys::busy_message(&service).await?)?;
         return Ok(redirect!(show));
@@ -165,7 +158,13 @@ pub async fn update(
 }
 
 /// The typed admin, once the username is one Authentik takes and nobody else's.
-fn checked_admin(username: &str, name: &str, email: &str, password: &str) -> laravel::Result<PendingAdmin> {
+fn checked_admin(
+    user: &User,
+    username: &str,
+    name: &str,
+    email: &str,
+    password: &str,
+) -> laravel::Result<PendingAdmin> {
     let username = username.trim();
     if !username
         .chars()
@@ -182,6 +181,7 @@ fn checked_admin(username: &str, name: &str, email: &str, password: &str) -> lar
         name: name.trim().to_owned(),
         email: email.to_owned(),
         password: password.to_owned(),
+        user_id: Some(user.id),
     })
 }
 

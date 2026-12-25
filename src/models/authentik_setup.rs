@@ -26,6 +26,13 @@ pub struct AuthentikSetup {
     /// just before the hub lost track is recognised when the setup is finished later.
     #[serde(skip)]
     pub nonce: String,
+    /// The hub account that ran the setup, so the admin is that person.
+    #[serde(skip)]
+    pub user_id: Option<u64>,
+    /// It just got ready, and nothing was connected yet. Only `support::sso_wiring` clears it.
+    #[default]
+    #[serde(skip)]
+    pub wiring_due: bool,
     /// Kept only until the admin is proven or the attempt fails.
     #[serde(skip)]
     pub pending_admin: Option<Encrypted<PendingAdmin>>,
@@ -80,6 +87,9 @@ pub struct PendingAdmin {
     pub name: String,
     pub email: String,
     pub password: String,
+    /// The hub account that typed it.
+    #[serde(default)]
+    pub user_id: Option<u64>,
 }
 
 impl std::fmt::Debug for PendingAdmin {

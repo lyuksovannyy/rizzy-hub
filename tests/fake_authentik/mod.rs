@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 
@@ -10,6 +11,7 @@ use app::models::{PendingAdmin, Service};
 use app::support::authentik_shell::{Answer, AuthentikShell, Completion, Identity};
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
+use serde_json::Value;
 
 /// An Authentik that keeps its answers and counts what was asked of it.
 pub struct FakeAuthentik {
@@ -27,6 +29,21 @@ pub struct FakeAuthentik {
     /// Waits here twice, for a test to change things in between.
     pub pauses_at: Mutex<Option<(&'static str, Arc<tokio::sync::Barrier>)>>,
     pub outpost: Mutex<Result<Option<SocketAddrV4>, String>>,
+    pub refuses_import: Mutex<Option<String>>,
+    /// Who may sign in to each application, by its slug.
+    pub groups: Mutex<BTreeMap<String, Vec<String>>>,
+}
+
+/// What the hub gave one of its scripts.
+pub fn arguments(script: &str) -> Value {
+    let line = script
+        .lines()
+        .find(|line| line.starts_with("ARGS = "))
+        .expect("arguments");
+    let literal = line.trim_start_matches("ARGS = json.loads(").trim_end_matches(')');
+    let arguments: String = serde_json::from_str(literal).expect("one string");
+
+    serde_json::from_str(&arguments).expect("JSON")
 }
 
 pub const OUTPOST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(10, 213, 7, 2), 9000);
@@ -46,6 +63,8 @@ impl Default for FakeAuthentik {
             completed: Mutex::default(),
             pauses_at: Mutex::default(),
             outpost: Mutex::new(Ok(Some(OUTPOST))),
+            refuses_import: Mutex::default(),
+            groups: Mutex::default(),
         }
     }
 }
@@ -140,6 +159,29 @@ impl AuthentikShell for FakeAuthentik {
 
     fn outpost<'a>(&'a self, _: &'a Hub, _: &'a Service) -> Answer<'a, Option<SocketAddrV4>> {
         answer(self.outpost.lock().unwrap().clone())
+    }
+
+    fn apply<'a>(&'a self, _: &'a Hub, _: &'a Service, script: &'a str) -> Answer<'a, Option<String>> {
+        let asked = arguments(script);
+        self.scripts.lock().unwrap().push(script.to_owned());
+        if let Some(error) = self.refuses_import.lock().unwrap().clone() {
+            return answer(Err(error));
+        }
+        let mut groups = self.groups.lock().unwrap();
+        if let Some(gone) = asked["forget"].as_str() {
+            groups.remove(gone);
+        }
+        let group = asked["access"].as_str().map(|slug| {
+            // As `apply.py` does: only the admin, and only when the group is new.
+            let admin = asked["admin"].as_str().expect("an admin").to_owned();
+            groups.entry(slug.to_owned()).or_insert_with(|| vec![admin]);
+            format!("group-of-{slug}")
+        });
+        let pause = self.pause("apply");
+        Box::pin(async move {
+            pause.await;
+            Ok(group)
+        })
     }
 
     fn run<'a>(&'a self, _: &'a Hub, _: &'a Service, script: &'a str) -> Answer<'a, ()> {

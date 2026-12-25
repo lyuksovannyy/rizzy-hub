@@ -25,6 +25,7 @@ const states: Record<string, State> = {
     valid: { label: 'Valid', tone: 'success' },
     ok: { label: 'OK', tone: 'success' },
     on: { label: 'On', tone: 'success' },
+    wired: { label: 'Wired', tone: 'success' },
 
     queued: now('Queued'),
     waiting: now('Waiting'),
@@ -43,6 +44,7 @@ const states: Record<string, State> = {
     verifying: now('Verifying'),
     pushing: now('Pushing'),
     saving: now('Saving'),
+    wiring: now('Wiring'),
 
     pending: { label: 'Pending', tone: 'warning' },
     partial: { label: 'Partial', tone: 'warning' },
@@ -68,6 +70,9 @@ const states: Record<string, State> = {
     created: { label: 'Not started', tone: 'neutral' },
     paused: { label: 'Paused', tone: 'neutral' },
     new: { label: 'Not deployed yet', tone: 'neutral' },
+    not_wired: { label: 'Not wired', tone: 'neutral' },
+    not_supported: { label: 'Not supported', tone: 'neutral' },
+    waiting_for_authentik: { label: 'Waiting for Authentik', tone: 'neutral' },
 };
 
 const byKind: Partial<Record<StatusKind, Record<string, State>>> = {
