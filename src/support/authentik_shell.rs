@@ -222,6 +222,11 @@ fn plain(error: String) -> String {
     }
 }
 
+/// A failed command as one line a page can show.
+pub fn in_a_line(error: &str) -> String {
+    plain(reason(error))
+}
+
 impl AuthentikShell for AkShell {
     fn started<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, ()> {
         Box::pin(async move { self.run(hub, authentik, &script(STARTED, &json!({}))).await })
@@ -382,7 +387,7 @@ where
         match attempt().await {
             Ok(value) => return Ok(value),
             Err(error) if error.contains(REFUSED) || tokio::time::Instant::now() >= deadline => {
-                return Err(plain(reason(&error)));
+                return Err(in_a_line(&error));
             }
             Err(_) => tokio::time::sleep(READY_POLL).await,
         }

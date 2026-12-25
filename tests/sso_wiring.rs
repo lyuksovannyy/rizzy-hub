@@ -10,6 +10,7 @@ use app::models::{
     SetupState, SsoIdentity, SsoProvider, SsoWiring, User, WiringState,
 };
 use app::support::authentik_setup::{self, ReadyAuthentik};
+use app::support::authentik_shell::REFUSED;
 use app::support::sso_wiring::{self, Connection, State};
 use app::support::{authentik, catalog, oidc, proxies};
 use laravel::http::client::{self, HttpFake};
@@ -251,7 +252,7 @@ impl Lab {
 
 /// Waits until no run has anything left to do.
 async fn settled() {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         let busy = SsoWiring::query()
             .filter(SsoWiring::state.is_in([WiringState::Queued, WiringState::Wiring]))
             .exists()
@@ -416,6 +417,27 @@ async fn nothing_is_imported_into_an_authentik_that_took_the_place_of_the_proven
     for row in SsoWiring::query().get().await? {
         assert_eq!(row.state, WiringState::Failed);
         assert!(row.problem.is_some(), "{row:?}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_imported_into_an_authentik_that_does_not_answer(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "silent").await?;
+    lab.ready().await?;
+    *lab.itself.unreachable.lock().unwrap() = Some(format!("starting up\n{REFUSED} no route to it"));
+
+    lab.wire(&app, None).await.assert_redirect_to("/sso");
+    settled().await;
+
+    lab.is_untouched("silent").await?;
+    for target in ["panel".to_owned(), lab.app(), lab.guard()] {
+        assert_eq!(
+            line(&target).await?.problem.as_deref(),
+            Some("Authentik didn't confirm that it is ready, so nothing was sent to it. no route to it"),
+            "{target}"
+        );
     }
 
     Ok(())
@@ -799,7 +821,7 @@ async fn t3_code_is_guarded_on_a_public_name_only(app: Application) -> laravel::
     assert_eq!(public.state, State::NotWired);
     assert!(public.blocked.unwrap().contains("cut their link"));
     let line_of_second = line(&format!("guard:{}", nameless.uuid)).await?;
-    assert!(line_of_second.blocked.unwrap().contains("public name"));
+    assert!(line_of_second.blocked.unwrap().contains("public domain"));
     for id in [lab.code.id, internal.id] {
         assert!(!ServiceDomain::find_or_fail(id).await?.is_guarded());
     }

@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState};
-use crate::support::authentik_shell::{Completion, Identity, ProvenAdmin, retry, shell};
+use crate::support::authentik_shell::{Completion, Identity, ProvenAdmin, in_a_line, retry, shell};
 use crate::support::operations::{self, BEAT, runner};
 use crate::support::{authentik, deploys, sso_wiring};
 
@@ -117,7 +117,10 @@ async fn recheck(hub: &Hub, authentik: &Service, mut setup: AuthentikSetup, pati
     let shell = shell().await?;
     let identity = match patience {
         Patience::Wait => retry(|| shell.identify(hub, authentik, &admin_uuid)).await?,
-        Patience::AskOnce => shell.identify(hub, authentik, &admin_uuid).await?,
+        Patience::AskOnce => shell
+            .identify(hub, authentik, &admin_uuid)
+            .await
+            .map_err(|error| in_a_line(&error))?,
     };
     let (state, failure) = match identity {
         Identity::Same => (SetupState::Ready, None),

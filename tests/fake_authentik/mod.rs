@@ -23,6 +23,8 @@ pub struct FakeAuthentik {
     pub keeps_akadmin: Mutex<Option<String>>,
     pub never_starts: Mutex<Option<String>>,
     pub replaced: Mutex<Option<String>>,
+    /// Doesn't say who it is, for this reason.
+    pub unreachable: Mutex<Option<String>>,
     pub akadmin_replaced_by: Mutex<Vec<String>>,
     /// Usernames with the password each was made with.
     pub admins: Mutex<Vec<(String, String)>>,
@@ -66,6 +68,7 @@ impl Default for FakeAuthentik {
             keeps_akadmin: Mutex::default(),
             never_starts: Mutex::default(),
             replaced: Mutex::default(),
+            unreachable: Mutex::default(),
             akadmin_replaced_by: Mutex::default(),
             admins: Mutex::default(),
             scripts: Mutex::default(),
@@ -167,6 +170,9 @@ impl AuthentikShell for FakeAuthentik {
     }
 
     fn identify<'a>(&'a self, _: &'a Hub, _: &'a Service, _: &'a str) -> Answer<'a, Identity> {
+        if let Some(error) = self.unreachable.lock().unwrap().clone() {
+            return answer(Err(error));
+        }
         answer(Ok(match self.replaced.lock().unwrap().clone() {
             Some(reason) => Identity::Different(reason),
             None => Identity::Same,

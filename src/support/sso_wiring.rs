@@ -355,9 +355,7 @@ impl View {
             wired_at: None,
             problem: None,
             blocked: Some(
-                "Authentik can only stand in front of a public name. Give T3 Code a domain first; its .internal \
-                 name stays open to your WireGuard network, because linked copies use it."
-                    .into(),
+                "Only a public domain can be guarded, and it has none. Linked copies use its .internal name.".into(),
             ),
             wiring: None,
             subject: None,
@@ -392,11 +390,9 @@ impl View {
             .zip(through.and_then(authentik::root_url))
             .map(|(uuid, root)| format!("{root}if/admin/#/identity/groups/{uuid}"));
         let problem = match (state, row) {
-            (State::Wired, _) if group.is_none() => Some(
-                "It was connected before the hub made groups, so everyone with an account in Authentik may sign in. \
-                 Wire it again to let only a group in."
-                    .to_owned(),
-            ),
+            (State::Wired, _) if group.is_none() => {
+                Some("Anyone with an account in Authentik gets in. Wire it again to limit that to a group.".to_owned())
+            }
             (State::Wired | State::Failed, Some(row)) => row.problem.clone(),
             _ => None,
         };
@@ -658,6 +654,8 @@ impl Run {
             .map(drop)
         };
         let work = async {
+            // Waiting minutes for an Authentik that starts is worth it once, not for every target.
+            let mut patient = true;
             for (subject, before) in &self.claimed {
                 let row = || mine().filter(SsoWiring::target.eq(subject.target()));
                 let queued = row().filter(SsoWiring::state.eq(WiringState::Queued));
@@ -669,7 +667,19 @@ impl Run {
                 {
                     continue;
                 }
-                let outcome = Box::pin(self.wire(hub, subject, *before)).await;
+                // Asked before each target, because the ones before it can take minutes.
+                let confirmed = match patient {
+                    true => authentik_setup::confirm(hub, &self.authentik).await,
+                    false => authentik_setup::confirm_now(hub, &self.authentik).await,
+                };
+                patient = confirmed.is_ok();
+                let outcome = match confirmed {
+                    Ok(()) => Box::pin(self.wire(hub, subject, *before)).await,
+                    Err(error) => Err(format!(
+                        "{} didn't confirm that it is ready, so nothing was sent to it. {error}",
+                        self.authentik.name
+                    )),
+                };
                 // An app or a domain recorded how it went by itself, and the row isn't this run's
                 // any more then.
                 match outcome {
@@ -714,9 +724,6 @@ impl Run {
     }
 
     async fn wire(&self, hub: &Hub, subject: &Subject, before: Option<WiringState>) -> Result<Wired, String> {
-        // Asked before each target, because the ones before it can take minutes.
-        authentik_setup::confirm(hub, &self.authentik).await?;
-
         // Boxed: each of these is a long way through the hub, and together they fill a stack.
         match subject {
             Subject::Panel => Box::pin(self.wire_panel(hub)).await,
