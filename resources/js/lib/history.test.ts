@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { dayLabel, duration, humanSize, secondsBetween } from '@/lib/history';
+import { dayLabel, duration, humanSize, operationLabel, secondsBetween } from '@/lib/history';
 
 describe('duration', () => {
     test('names the two largest units', () => {
@@ -22,6 +22,11 @@ describe('duration', () => {
 });
 
 describe('labels', () => {
+    test('calls a rollback by its name', () => {
+        expect(operationLabel({ action: 'deploy', trigger: 'rollback' })).toBe('Rollback');
+        expect(operationLabel({ action: 'deploy', trigger: null })).toBe('Deploy');
+    });
+
     test('keeps a day where it is, whatever the time zone', () => {
         expect(dayLabel('2026-12-24')).toContain('24');
         expect(dayLabel('someday')).toBe('someday');

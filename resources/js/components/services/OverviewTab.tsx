@@ -5,7 +5,7 @@ import type { Column } from '@/components/ui/list/DataList';
 import LogView from '@/components/ui/LogView';
 import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
-import { actionLabels, isActive } from '@/lib/history';
+import { isActive, operationLabel } from '@/lib/history';
 import type { Container, Volume, VolumeKind } from '@/types';
 import type { LatestDeployment } from '@/types/history';
 
@@ -99,7 +99,7 @@ export default function OverviewTab({
                 <section className="card space-y-3">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                         <h2 className="text-base font-medium">Last deployment</h2>
-                        <span className="text-fg-muted">{actionLabels[latest.action] ?? latest.action}</span>
+                        <span className="text-fg-muted">{operationLabel(latest)}</span>
                         <Status value={latest.status} kind="job" />
                         <Time value={latest.created_at} className="text-fg-muted" />
                         <button

@@ -10,7 +10,7 @@ import Badge from '@/components/ui/Badge';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
-import { actionLabels, isActive, optionsOf, triggerLabels } from '@/lib/history';
+import { actionLabels, isActive, operationLabel, optionsOf, triggerLabels } from '@/lib/history';
 import { formatTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { DeploymentRow, Paged, ProjectChoice } from '@/types/history';
@@ -24,7 +24,7 @@ const actionColumn = (labels: Record<string, string>): Column<DeploymentRow> => 
     cell: (row) => (
         <span className="block">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                {row.restores ? 'Rollback' : labels[row.action]}
+                {operationLabel(row, labels)}
                 {row.current && <Badge tone="success">Current</Badge>}
             </span>
             {row.restores && (
@@ -101,7 +101,10 @@ const byStatus: ListGrouping<DeploymentRow> = {
 };
 
 const ofService = {
-    columns: [{ ...actionColumn(actionLabels), visibility: 'required', mobile: 'primary' } satisfies Column<DeploymentRow>, ...details],
+    columns: [
+        { ...actionColumn(actionLabels), visibility: 'required', mobile: 'primary' } satisfies Column<DeploymentRow>,
+        ...details,
+    ],
     groupings: [byDay<DeploymentRow>(), byStatus],
 };
 
@@ -187,7 +190,7 @@ export default function DeploymentList({
                         )}
                         <OperationLog
                             url={`/deployments/${row.uuid}/log`}
-                            label={`${actionLabels[row.action] ?? row.action}, ${formatTime(row.created_at)}`}
+                            label={`${operationLabel(row)}, ${formatTime(row.created_at)}`}
                             status={row.status}
                             openedItself={seenRunning.current.has(row.uuid)}
                         />

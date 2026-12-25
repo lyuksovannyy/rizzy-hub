@@ -95,7 +95,7 @@ function Question({ to, busy, onClose }: { to: DeploymentRow; busy?: string | nu
             )}
             {!preview?.reason && <Reason>{busy}</Reason>}
             <div className="flex justify-end gap-2">
-                <Button type="button" variant="ghost" onClick={onClose}>
+                <Button type="button" variant="ghost" data-autofocus onClick={onClose}>
                     {preview?.reason ? 'Close' : 'Cancel'}
                 </Button>
                 {!preview?.reason && (
@@ -166,8 +166,8 @@ function Returns({ preview }: { preview: RollbackPreview }) {
                 <h3 className="text-sm font-medium">Stays as it is</h3>
                 <p className="text-sm text-fg-muted">
                     Volumes and everything in them, databases included. A migration the newer version ran is not undone,
-                    so the older one may not understand its data. A sign-in through Authentik keeps its current
-                    settings.
+                    so the older one may not understand its data. Its sign-in through Authentik and the addresses the
+                    hub gave it stay too.
                 </p>
             </section>
             {(preview.branch || preview.undeployed) && (

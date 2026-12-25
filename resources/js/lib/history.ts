@@ -11,6 +11,12 @@ export const actionLabels: Record<string, string> = {
     remove: 'Remove',
 };
 
+/** What a deployment is called: a rollback is a deploy, but nobody looks for it as one. */
+export const operationLabel = (
+    { action, trigger }: { action: string; trigger: string | null },
+    labels: Record<string, string> = actionLabels,
+) => (trigger === 'rollback' ? 'Rollback' : (labels[action] ?? action));
+
 export const triggerLabels: Record<string, string> = {
     manual: 'By hand',
     push: 'Git push',
