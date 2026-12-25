@@ -1,177 +1,368 @@
 import { Link, router } from '@inertiajs/react';
+import { useMemo, useState } from 'react';
 
+import ContainerDetails from '@/components/containers/ContainerDetails';
+import {
+    answerOf,
+    askAgain,
+    failures,
+    isFailed,
+    machineOptions,
+    notRead,
+    serverGroups,
+    useFleet,
+    Waiting,
+} from '@/components/containers/fleet';
+import type { Fleet, Placed } from '@/components/containers/fleet';
+import OwnerName, { ownerLabel } from '@/components/containers/OwnerName';
+import Breakable from '@/components/ui/Breakable';
+import Button from '@/components/ui/Button';
+import EmptyState from '@/components/ui/EmptyState';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping, RowAction } from '@/components/ui/list/DataList';
 import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
+import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import type { Container } from '@/types';
-import { confirm } from '@/lib/confirm';
-import Pagination, { usePagination } from '@/components/ui/Pagination';
+import type { Container, Machine, Owner } from '@/types/containers';
 
-interface Props {
-    server: string;
-    servers: { id: string; name: string }[];
-    containers: Container[];
-    error: string | null;
+type Row = Placed<Container>;
+type Action = 'start' | 'stop' | 'restart' | 'remove';
+
+/** Worst first, which is also how a sort by state reads. */
+const statuses = ['failed', 'unhealthy', 'restarting', 'running', 'paused', 'created', 'exited'];
+const isUp = (row: Row) => ['running', 'unhealthy', 'restarting', 'paused'].includes(row.status);
+
+const pageOf = (row: Row, page: 'logs' | 'terminal') =>
+    `/containers/${row.machine.id}/${encodeURIComponent(row.name)}/${page}`;
+
+/** `docker.io/library/alpine:3` says no more than `alpine:3`. */
+const shortImage = (image: string) => image.replace(/^docker\.io\/(library\/)?/, '').replace(/@sha256:.*$/, '');
+
+/** What people look for: the port on the machine. */
+const portNumbers = (row: Row) => [...new Set(row.ports.map((port) => port.replace(/^.*?:(\S+)->.*$/, '$1')))];
+
+function columnsFor(machines: Machine[]): Column<Row>[] {
+    return [
+        {
+            id: 'name',
+            label: 'Container',
+            value: (row) => row.name,
+            visibility: 'required',
+            searchable: (row) => `${row.name} ${row.owner?.name ?? ''}`,
+            sortable: true,
+        },
+        {
+            id: 'state',
+            label: 'State',
+            value: (row) => row.status,
+            cell: (row) => <Status value={row.status} detail={row.status_detail ?? undefined} />,
+            filter: {
+                kind: 'multi',
+                options: statuses.map((value) => ({ value, label: statusLabel(value) })),
+            },
+            sortable: true,
+            sortValue: (row) => statuses.indexOf(row.status),
+            mobile: 'secondary',
+            nowrap: true,
+        },
+        {
+            id: 'image',
+            label: 'Image',
+            value: (row) => shortImage(row.image),
+            cell: (row) => (
+                <span title={row.image}>
+                    <Breakable>{shortImage(row.image)}</Breakable>
+                </span>
+            ),
+            filter: { kind: 'text' },
+            searchable: (row) => row.image,
+            sortable: true,
+            mono: true,
+        },
+        {
+            id: 'server',
+            label: 'Server',
+            value: (row) => row.machine.id,
+            filter: { kind: 'multi', options: machineOptions(machines) },
+            searchable: (row) => row.machine.name,
+            sortable: true,
+            sortValue: (row) => row.machine.name,
+            mobile: 'secondary',
+        },
+        {
+            id: 'ports',
+            label: 'Ports',
+            value: (row) => portNumbers(row).join(', '),
+            cell: (row) => (
+                <span title={row.ports.join('\n')} className="font-mono text-xs/5">
+                    {portNumbers(row).join(', ') || <span className="text-fg-subtle">–</span>}
+                </span>
+            ),
+            searchable: true,
+        },
+        {
+            id: 'created',
+            label: 'Created',
+            value: (row) => row.created,
+            filter: { kind: 'date' },
+            sortable: true,
+            nowrap: true,
+        },
+        // The default grouping says it already.
+        {
+            id: 'stack',
+            label: 'Stack',
+            value: (row) => row.owner?.name,
+            cell: (row) => (row.owner ? <OwnerName owner={row.owner} /> : <span className="text-fg-subtle">–</span>),
+            filter: { kind: 'multi' },
+            sortable: true,
+            visibility: 'optIn',
+        },
+        {
+            id: 'restarts',
+            label: 'Restart policy',
+            value: (row) => row.restart_policy,
+            filter: { kind: 'multi' },
+            visibility: 'optIn',
+            nowrap: true,
+        },
+        {
+            id: 'command',
+            label: 'Command',
+            value: (row) => row.command.join(' '),
+            cell: (row) => (
+                <span className="line-clamp-2">
+                    <Breakable>{row.command.join(' ')}</Breakable>
+                </span>
+            ),
+            searchable: true,
+            mono: true,
+            visibility: 'optIn',
+        },
+        {
+            id: 'networks',
+            label: 'Networks',
+            value: (row) => row.networks.map((network) => network.name).join(', '),
+            searchable: true,
+            mono: true,
+            visibility: 'optIn',
+        },
+        {
+            id: 'mounts',
+            label: 'Mounts',
+            value: (row) => row.mounts.map((mount) => mount.source || mount.kind).join(', '),
+            searchable: true,
+            mono: true,
+            visibility: 'optIn',
+        },
+        {
+            id: 'id',
+            label: 'ID',
+            value: (row) => row.id.slice(0, 12),
+            searchable: (row) => row.id,
+            mono: true,
+            visibility: 'optIn',
+        },
+    ];
 }
 
-const questions: Record<string, (name: string) => string> = {
-    remove: (name) => `Remove ${name}? Its data in anonymous volumes is lost.`,
-    stop: (name) => `Stop ${name}?`,
-    restart: (name) => `Restart ${name}?`,
+const HUB = 'hub';
+const NONE = 'none';
+const stackKey = ({ owner, machine }: Row) =>
+    owner === null ? NONE : owner.kind === 'hub' ? HUB : `${machine.id}/${owner.key}`;
+
+function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGrouping<Row>[] {
+    const stacks = new Map<string, { owner: Owner; machine: Machine }>();
+    for (const row of rows) {
+        if (row.owner && row.owner.kind !== 'hub')
+            stacks.set(stackKey(row), { owner: row.owner, machine: row.machine });
+    }
+    const kinds: Owner['kind'][] = ['service', 'database', 'compose', 'removed'];
+    const ordered = [...stacks].sort(
+        ([, a], [, b]) =>
+            kinds.indexOf(a.owner.kind) - kinds.indexOf(b.owner.kind) || a.owner.name.localeCompare(b.owner.name),
+    );
+
+    // The same Compose project may run on two machines.
+    const label = ({ owner, machine }: { owner: Owner; machine: Machine }) =>
+        ordered.filter(([, other]) => other.owner.name === owner.name).length > 1
+            ? `${ownerLabel(owner)} on ${machine.name}`
+            : ownerLabel(owner);
+
+    return [
+        {
+            id: 'stack',
+            label: 'Stack',
+            key: stackKey,
+            groups: [
+                ...ordered.map(([key, stack]) => ({ key, label: label(stack) })),
+                { key: NONE, label: 'Not part of a stack' },
+                // Folded away while it is well; nobody can do much about it here.
+                {
+                    key: HUB,
+                    label: 'Rizzy Hub',
+                    collapsed: !rows.some((row) => row.protected && !isUp(row)),
+                },
+            ],
+            detail: ({ key }) => {
+                const stack = stacks.get(key);
+                if (!stack) return null;
+                return stack.owner.href ? (
+                    <Link href={stack.owner.href} className="text-accent-ink hover:underline">
+                        Open {stack.owner.kind}
+                    </Link>
+                ) : (
+                    stack.owner.kind === 'compose' && 'Compose project'
+                );
+            },
+        },
+        {
+            id: 'server',
+            label: 'Server',
+            key: (row) => row.machine.id,
+            groups: serverGroups(machines, failed),
+            detail: ({ key }) =>
+                isFailed(key, failed) ? notRead : machines.find((machine) => machine.id === key)?.runtime,
+        },
+        {
+            id: 'state',
+            label: 'State',
+            key: (row) => row.status,
+            groups: statuses.map((key) => ({ key, label: statusLabel(key) })),
+            format: (key) => statusLabel(key),
+        },
+        { id: 'image', label: 'Image', key: (row) => shortImage(row.image) },
+    ];
+}
+
+const doing: Record<Action, string> = {
+    start: 'starting',
+    stop: 'stopping',
+    restart: 'restarting',
+    remove: 'removing',
 };
 
-async function act(server: string, name: string, action: string) {
-    const question = questions[action];
-    if (question && !(await confirm(question(name), { action: action[0].toUpperCase() + action.slice(1) }))) {
-        return;
-    }
-    router.post(`/containers/${server}/${encodeURIComponent(name)}/actions`, { action }, { preserveScroll: true });
-}
+export default function ContainersIndex() {
+    const fleet = useFleet<Container>();
+    const { machines, rows, waiting, failed } = fleet;
+    const columns = useMemo(() => columnsFor(machines), [machines]);
+    const groupings = groupingsFor(fleet);
+    const [pending, setPending] = useState<ReadonlyMap<string, string>>(new Map());
+    const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
+    const key = (row: Row) => `${row.machine.id}/${row.id}`;
 
-function StateDot({ state }: { state: string }) {
-    return (
-        <span
-            title={state}
-            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${state === 'running' ? 'bg-success' : 'bg-fg-subtle'}`}
-        />
-    );
-}
+    const refresh = (which: Machine[]) => {
+        setAsking(new Set(which.map((machine) => machine.id)));
+        askAgain(which, ({ id }) => setAsking((current) => new Set([...current].filter((other) => other !== id))));
+    };
 
-function Actions({ server, container, wrap = true }: { server: string; container: Container; wrap?: boolean }) {
-    const button = 'btn-ghost px-3 py-1.5 text-xs';
+    // Only the machine it is on is read again. A stop can take ten seconds, so others can go meanwhile.
+    const act = (row: Row, action: Action) =>
+        router.post(
+            `/containers/${row.machine.id}/${encodeURIComponent(row.name)}/actions`,
+            { action },
+            {
+                only: [answerOf(row.machine)],
+                preserveScroll: true,
+                preserveState: true,
+                async: true,
+                onStart: () => setPending((current) => new Map(current).set(key(row), doing[action])),
+                onFinish: () => setPending((current) => new Map([...current].filter(([other]) => other !== key(row)))),
+            },
+        );
 
-    return (
-        <div className={`flex justify-end gap-1 ${wrap ? 'flex-wrap' : ''}`}>
-            <Link href={`/containers/${server}/${encodeURIComponent(container.name)}/logs`} className={button}>
-                Logs
-            </Link>
-            {container.state === 'running' ? (
-                <>
-                    <button className={button} onClick={() => act(server, container.name, 'restart')}>
-                        Restart
-                    </button>
-                    <button className={button} onClick={() => act(server, container.name, 'stop')}>
-                        Stop
-                    </button>
-                </>
-            ) : (
-                <>
-                    <button className={button} onClick={() => act(server, container.name, 'start')}>
-                        Start
-                    </button>
-                    <button
-                        className="btn-danger px-3 py-1.5 text-xs"
-                        onClick={() => act(server, container.name, 'remove')}
-                    >
-                        Remove
-                    </button>
-                </>
-            )}
-        </div>
-    );
-}
+    const actions = (row: Row): { primary: RowAction; menu: RowAction[] } => {
+        const own = row.protected ? 'Part of Rizzy Hub, so it stays.' : null;
+        const restart: RowAction = {
+            label: 'Restart',
+            confirm: `Restart ${row.name}? It doesn't answer until it is up again.`,
+            reason:
+                row.name === 'rizzy-hub' ? "The hub can't restart itself. Use systemctl on its machine." : undefined,
+            onSelect: () => act(row, 'restart'),
+        };
+        const start: RowAction = { label: 'Start', onSelect: () => act(row, 'start') };
 
-export default function ContainersIndex({ server, servers, containers, error }: Props) {
-    const targets = [{ id: 'local', name: 'This machine' }, ...servers];
-    const page = usePagination(containers, 'containers');
+        return {
+            primary: isUp(row) ? restart : start,
+            menu: [
+                { label: 'Logs', icon: 'note', href: pageOf(row, 'logs') },
+                {
+                    label: 'Shell',
+                    icon: 'code',
+                    href: pageOf(row, 'terminal'),
+                    reason: isUp(row) ? null : 'It has to run first.',
+                },
+                ...(row.owner?.href
+                    ? [{ label: `Open ${row.owner.kind}`, icon: 'projects' as const, href: row.owner.href }]
+                    : []),
+                ...(isUp(row)
+                    ? [
+                          {
+                              label: 'Stop',
+                              icon: 'close' as const,
+                              danger: true,
+                              confirm: `Stop ${row.name}? What it serves is unreachable until it is started again.`,
+                              reason: own,
+                              onSelect: () => act(row, 'stop'),
+                          },
+                      ]
+                    : []),
+                {
+                    label: 'Remove',
+                    icon: 'delete',
+                    danger: true,
+                    confirm:
+                        row.owner?.kind === 'service'
+                            ? `Remove ${row.name}? ${row.owner.name} runs without it until its next deploy. Named volumes stay.`
+                            : `Remove ${row.name}? It is stopped first. Named volumes stay, anything else it wrote is lost.`,
+                    reason: own,
+                    onSelect: () => act(row, 'remove'),
+                },
+            ],
+        };
+    };
 
     return (
         <AppLayout title="Containers">
             <PageHeader
                 icon="containers"
                 title="Containers"
-                description="Everything Podman or Docker runs on a machine, including containers the hub didn't start."
-            />
-            <nav aria-label="Machine" className="flex flex-wrap items-center gap-2">
-                {targets.map((target) => (
-                    <Link
-                        key={target.id}
-                        href={`/containers?server=${target.id}`}
-                        title={target.name}
-                        aria-current={target.id === server ? 'page' : undefined}
-                        className={`max-w-full ${target.id === server ? 'btn' : 'btn-ghost'}`}
+                description="Everything Podman and Docker run on your machines, including what the hub didn't start."
+                actions={
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={asking.size > 0 || waiting.length > 0}
+                        onClick={() => refresh(machines)}
                     >
-                        <span className="truncate">{target.name}</span>
-                    </Link>
-                ))}
-            </nav>
-
-            {error && <div className="card border-danger/40 text-sm text-danger">{error}</div>}
-
-            {containers.length === 0 && !error && (
-                <div className="card text-center text-sm text-fg-subtle">No containers on this machine.</div>
-            )}
-
-            {containers.length > 0 && (
-                <>
-                    <ul className="space-y-2 xl:hidden">
-                        {page.items.map((container) => (
-                            <li key={container.id} className="card space-y-2">
-                                <div className="flex items-start gap-2">
-                                    <StateDot state={container.state} />
-                                    <span className="min-w-0 flex-1 font-medium break-words">{container.name}</span>
-                                    <span className="text-xs whitespace-nowrap text-fg-muted">{container.status}</span>
-                                </div>
-                                <p className="text-sm break-all text-fg-muted">{container.image}</p>
-                                {container.ports.length > 0 && (
-                                    <p className="font-mono text-xs break-all text-fg-muted">
-                                        {container.ports.join(', ')}
-                                    </p>
-                                )}
-                                <Actions server={server} container={container} />
-                            </li>
-                        ))}
-                    </ul>
-
-                    <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface xl:block">
-                        <table className="w-full text-sm">
-                            <thead className="bg-surface-2 text-left text-xs text-fg-muted uppercase">
-                                <tr>
-                                    <th className="px-3 py-2">Name</th>
-                                    <th className="px-3 py-2">Image</th>
-                                    <th className="px-3 py-2">Status</th>
-                                    <th className="px-3 py-2">Ports</th>
-                                    <th className="px-3 py-2">
-                                        <span className="sr-only">Actions</span>
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {page.items.map((container) => (
-                                    <tr key={container.id} className="border-t border-line align-top">
-                                        <td className="min-w-48 px-3 py-2 font-medium">
-                                            <span className="flex items-start gap-2">
-                                                <StateDot state={container.state} />
-                                                {container.name}
-                                            </span>
-                                        </td>
-                                        <td className="max-w-xs min-w-40 px-3 py-2 break-all text-fg-muted">
-                                            {container.image}
-                                        </td>
-                                        <td className="px-3 py-2 whitespace-nowrap text-fg-muted">
-                                            {container.status}
-                                        </td>
-                                        <td className="px-3 py-2 font-mono text-xs text-fg-muted">
-                                            {container.ports.map((port) => (
-                                                <span key={port} className="block whitespace-nowrap">
-                                                    {port}
-                                                </span>
-                                            ))}
-                                        </td>
-                                        <td className="px-3 py-2">
-                                            <Actions server={server} container={container} wrap={false} />
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                    <Pagination state={page} label="Containers" />
-                </>
-            )}
-            <p className="text-xs text-fg-subtle">
-                Containers with a <code>rizzy.url</code> (or Homepage&apos;s <code>homepage.href</code>) label show up
-                on Home automatically.
-            </p>
+                        {asking.size > 0 ? 'Refreshing…' : 'Refresh'}
+                    </Button>
+                }
+            />
+            <SectionNav section="containers" label="Containers" />
+            <Waiting machines={waiting} />
+            <DataList
+                id="containers"
+                label="Containers"
+                noun={['container', 'containers']}
+                rowId={key}
+                columns={columns}
+                groupings={groupings}
+                initial={{ group: 'stack', sort: [{ id: 'name', desc: false }] }}
+                source={{ kind: 'client', rows }}
+                href={(row) => pageOf(row, 'logs')}
+                pending={(row) => pending.get(key(row)) ?? null}
+                actions={actions}
+                expand={(row) => <ContainerDetails container={row} />}
+                loading={waiting.length > 0}
+                error={failures(failed, () => refresh(failed.map(({ machine }) => machine)))}
+                empty={
+                    <EmptyState icon="containers" title="No containers yet">
+                        Deploy a service, or start one yourself: every container on your machines shows up here.
+                    </EmptyState>
+                }
+            />
         </AppLayout>
     );
 }

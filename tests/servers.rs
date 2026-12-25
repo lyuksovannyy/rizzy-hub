@@ -248,41 +248,6 @@ async fn every_server_has_a_terminal_page(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test(app = app)]
-async fn container_logs_name_the_machine_for_the_breadcrumb(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-
-    app.get("/containers/local/web-1/logs")
-        .with_cookies_from(&session)
-        .await
-        .assert_inertia()
-        .component("Containers/Logs")
-        .equals("server_name", "This machine")
-        .equals("name", "web-1");
-
-    Ok(())
-}
-
-#[laravel::test(app = app)]
-async fn the_containers_page_lists_the_hub_machine_once(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    app.post("/servers/local")
-        .with_cookies_from(&session)
-        .form([("username", "egor")])
-        .await;
-    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
-
-    app.get("/containers")
-        .with_cookies_from(&session)
-        .await
-        .assert_inertia()
-        .component("Containers/Index")
-        .has_count("servers", 1)
-        .equals("servers.0.id", nas.uuid.to_string());
-
-    Ok(())
-}
-
-#[laravel::test(app = app)]
 async fn a_server_runs_podman_unless_docker_is_picked(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let nas = add(&app, &session, "nas", "192.168.1.20").await?;

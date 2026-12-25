@@ -1,0 +1,232 @@
+//! What runs on every machine, whoever started it: the machines themselves, and which service,
+//! database or other stack a container, image or volume belongs to.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use hub_ops::compose::STACK_LABEL;
+use hub_ops::database::DATABASE_LABEL;
+use hub_ops::{Containers, OpsError, inventory};
+use laravel::task;
+use serde::Serialize;
+
+use crate::config::hub::Hub;
+use crate::models::{Database, Deployment, Server, Service};
+use crate::support::{databases, deploys};
+
+/// A machine that doesn't answer in this time is shown as an error, not waited for.
+const ANSWER_WITHIN: Duration = Duration::from_secs(25);
+
+/// How Docker Compose and podman-compose mark what they start.
+const COMPOSE_LABELS: [&str; 2] = ["com.docker.compose.project", "io.podman.compose.project"];
+
+/// One machine as the pages name it: `local` for the hub's own, a server's UUID otherwise.
+#[derive(Clone, Serialize)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub runtime: &'static str,
+    #[serde(skip)]
+    pub engine: Containers,
+}
+
+impl Machine {
+    fn local(row: Option<Server>, hub: &Hub) -> Self {
+        let engine = hub.containers();
+
+        Self {
+            id: "local".into(),
+            name: row.map_or_else(|| "This machine".to_owned(), |server| server.name),
+            runtime: engine.runtime().label(),
+            engine,
+        }
+    }
+
+    fn remote(server: &Server, hub: &Hub) -> Self {
+        let engine = server.containers(hub);
+
+        Self {
+            id: server.uuid.to_string(),
+            name: server.name.clone(),
+            runtime: engine.runtime().label(),
+            engine,
+        }
+    }
+
+    /// The `{server}` route segment. The hub's own machine also answers to its server's UUID.
+    pub async fn find(id: &str, hub: &Hub) -> laravel::Result<Self> {
+        if id == "local" {
+            return Ok(Self::local(Server::this_machine().await?, hub));
+        }
+        let server = Server::by_uuid(id).await?.ok_or_else(|| laravel::abort(404))?;
+
+        Ok(if server.local {
+            Self::local(Some(server), hub)
+        } else {
+            Self::remote(&server, hub)
+        })
+    }
+
+    /// The hub's own machine first, then every server by name.
+    pub async fn all(hub: &Hub) -> laravel::Result<Vec<Self>> {
+        let mut machines = vec![Self::local(Server::this_machine().await?, hub)];
+        machines.extend(
+            Server::placeable()
+                .await?
+                .iter()
+                .map(|server| Self::remote(server, hub)),
+        );
+
+        Ok(machines)
+    }
+
+    pub fn is_hub(&self) -> bool {
+        self.id == "local"
+    }
+
+    /// Whether a deploy, restore, stop or removal of a service or database is under way here. It
+    /// may be about to use an image no container holds yet.
+    pub async fn is_busy(&self) -> laravel::Result<bool> {
+        deploys::recover().await?;
+        let server_id = match self.id.as_str() {
+            "local" => None,
+            uuid => Server::by_uuid(uuid).await?.map(|server| server.id),
+        };
+        let services: Vec<u64> = Deployment::query()
+            .filter(Deployment::status.is_in(["queued", "running", "waiting"]))
+            .get()
+            .await?
+            .into_iter()
+            .map(|deployment| deployment.service_id)
+            .collect();
+
+        let in_services = Service::query()
+            .filter(Service::id.is_in(services))
+            .get()
+            .await?
+            .iter()
+            .any(|service| service.server_id == server_id);
+
+        Ok(in_services
+            || Database::query()
+                .filter(Database::service_id.is_null())
+                .get()
+                .await?
+                .iter()
+                .any(|database| database.server_id == server_id && databases::is_busy(database)))
+    }
+}
+
+/// Waits for a machine's answer, but not for long. The error is what the page shows.
+pub async fn answer<T>(work: impl Future<Output = hub_ops::Result<T>>) -> Result<T, String> {
+    match task::timeout(ANSWER_WITHIN, work).await {
+        Ok(Ok(found)) => Ok(found),
+        Ok(Err(OpsError::Failed { stderr, .. })) if !stderr.is_empty() => Err(cause(&stderr)),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!("No answer within {} seconds.", ANSWER_WITHIN.as_secs())),
+    }
+}
+
+/// What went wrong, without the warnings `ssh` prints before it.
+fn cause(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().filter(|line| !line.starts_with("Warning: ")).collect();
+
+    if lines.is_empty() {
+        stderr.to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// What a container, image or volume is part of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Owner {
+    /// `service`, `database`, `removed`, `compose` or `hub`.
+    pub kind: &'static str,
+    /// Unique on its machine.
+    pub key: String,
+    pub name: String,
+    pub href: Option<String>,
+}
+
+/// Every service and database the hub knows, by the name their containers carry.
+pub struct Owners {
+    services: HashMap<String, Owner>,
+    databases: HashMap<String, Owner>,
+}
+
+impl Owners {
+    pub async fn load() -> laravel::Result<Self> {
+        let services = Service::query().get().await?.into_iter().map(|service| {
+            let owner = Owner {
+                kind: "service",
+                key: service.app_name.clone(),
+                name: service.name,
+                href: Some(format!("/services/{}", service.uuid)),
+            };
+            (service.app_name, owner)
+        });
+        let databases = Database::query()
+            .filter(Database::service_id.is_null())
+            .get()
+            .await?
+            .into_iter()
+            .map(|database| {
+                let owner = Owner {
+                    kind: "database",
+                    key: database.container.clone(),
+                    name: database.name,
+                    href: Some(format!("/databases/{}", database.uuid)),
+                };
+                (database.container, owner)
+            });
+
+        Ok(Self {
+            services: services.collect(),
+            databases: databases.collect(),
+        })
+    }
+
+    /// Who `name` belongs to, by its labels. `None` for something started by hand.
+    pub fn of(&self, name: &str, labels: &BTreeMap<String, String>) -> Option<Owner> {
+        if inventory::is_hubs_own(name) {
+            return Some(Owner {
+                kind: "hub",
+                key: "rizzy-hub".into(),
+                name: "Rizzy Hub".into(),
+                href: None,
+            });
+        }
+        if let Some(stack) = labels.get(STACK_LABEL) {
+            return Some(self.services.get(stack).cloned().unwrap_or_else(|| removed(stack)));
+        }
+        if let Some(database) = labels.get(DATABASE_LABEL) {
+            return Some(
+                self.databases
+                    .get(database)
+                    .cloned()
+                    .unwrap_or_else(|| removed(database)),
+            );
+        }
+
+        COMPOSE_LABELS
+            .iter()
+            .find_map(|label| labels.get(*label))
+            .map(|project| Owner {
+                kind: "compose",
+                key: format!("compose/{project}"),
+                name: project.clone(),
+                href: None,
+            })
+    }
+}
+
+/// The hub started it, for something that has since been removed.
+fn removed(name: &str) -> Owner {
+    Owner {
+        kind: "removed",
+        key: name.to_owned(),
+        name: name.to_owned(),
+        href: None,
+    }
+}

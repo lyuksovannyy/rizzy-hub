@@ -1,4 +1,4 @@
-//! Containers on any machine.
+//! Containers, images and volumes on any machine.
 
 use laravel::prelude::*;
 
