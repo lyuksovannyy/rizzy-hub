@@ -24,6 +24,9 @@ export type { Column, DataListProps, ListGrouping, RowAction, RowActions, Source
 /** Narrower than this and a table turns into rows. */
 const PHONE = 720;
 
+/** A little longer than `--motion-base`, so the fade is over. */
+const FADE = 300;
+
 /** Whether the list itself is narrow, not the window: the sidebar and dialogs take room too. */
 function useCompact() {
     const root = useRef<HTMLDivElement>(null);
@@ -82,7 +85,13 @@ export default function DataList<T>({
 
     /* What the reader opened or closed, by row and group id, so new data never closes or replays anything. */
     const [toggled, setToggled] = useState<Record<string, boolean>>({});
-    const [unfolded, setUnfolded] = useState<string | null>(null);
+    /* The group or row opened a moment ago. Only then it fades in, not when new data arrives in it. */
+    const [appearing, setAppearing] = useState<{ group?: string; row?: string } | null>(null);
+    useEffect(() => {
+        if (!appearing) return;
+        const timer = setTimeout(() => setAppearing(null), FADE);
+        return () => clearTimeout(timer);
+    }, [appearing]);
     /* Groups opened since the last search or regrouping. The page they were opened on makes room for them. */
     const [grown, setGrown] = useState<string[]>([]);
 
@@ -179,8 +188,11 @@ export default function DataList<T>({
         pending,
         expand,
         isOpen,
-        wasToggled: (row) => row in toggled,
-        onToggle: (row) => setToggled((current) => ({ ...current, [rowId(row)]: !isOpen(row) })),
+        wasToggled: (row) => appearing?.row === row,
+        onToggle: (row) => {
+            setAppearing({ row: rowId(row) });
+            setToggled((current) => ({ ...current, [rowId(row)]: !isOpen(row) }));
+        },
         order: order && {
             label: order.label,
             total: all,
@@ -196,7 +208,7 @@ export default function DataList<T>({
     };
 
     const onFold = (key: string, collapsed: boolean) => {
-        setUnfolded(collapsed ? null : key);
+        setAppearing(collapsed ? null : { group: key });
         fold(key, collapsed);
         if (server) return;
         // Folding a group that began on an earlier page takes the reader back to its header.
@@ -207,17 +219,17 @@ export default function DataList<T>({
         const start = after.groups.find((group) => group.key === key)?.page ?? 1;
         if (start !== query.page) setQuery({ page: start });
     };
-    const fades = (key: string) => unfolded === key;
+    const fades = (key: string) => appearing?.group === key;
 
     const toPage = (next: number) => {
-        setUnfolded(null);
+        setAppearing(null);
         setQuery({ page: next });
         // Start reading the new page at its top.
         if ((root.current?.getBoundingClientRect().top ?? 0) < 0) root.current?.scrollIntoView({ block: 'start' });
     };
 
     const change = (part: Partial<Query>) => {
-        setUnfolded(null);
+        setAppearing(null);
         setGrown([]);
         setMoved('');
         setQuery(part);
