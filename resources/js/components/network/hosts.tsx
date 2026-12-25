@@ -55,7 +55,7 @@ const guardLabel: Record<Guard, string> = {
     open: 'No sign-in',
     guarded: 'Authentik',
     closed: 'Closed, no Authentik',
-    pending: 'Not confirmed by the proxy',
+    pending: 'Waits for the proxy',
 };
 
 const OUTSIDE = 'outside';
@@ -141,7 +141,7 @@ const columns = {
             guard === 'closed' ? (
                 <Status value="failed" detail="no Authentik, answers 503" />
             ) : guard === 'pending' ? (
-                <Status value="pending" detail="not confirmed by the proxy" />
+                <Status value="pending" detail="waits for the proxy" />
             ) : (
                 <span className={guard === 'open' ? 'text-fg-muted' : undefined}>{guardLabel[guard]}</span>
             ),
