@@ -9,7 +9,7 @@ import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { usePending } from '@/lib/pending';
-import { byUrgency, isUp, workloadStatusOptions } from '@/lib/workload';
+import { byUrgency, isOff, workloadStatusOptions } from '@/lib/workload';
 import type { Database } from '@/types';
 import type { ServiceRow } from '@/types/inventories';
 
@@ -233,7 +233,7 @@ export default function ServiceList({ services, empty }: { services: ServiceRow[
                             label: 'Stop',
                             icon: 'close',
                             confirm: `Stop ${service.name}? Its containers are kept, and it answers nobody until you deploy it again.`,
-                            reason: busy ?? (isUp(service.status) ? null : 'It is not running.'),
+                            reason: busy ?? (isOff(service.status) ? 'It is not running.' : null),
                             onSelect: () => run(service, 'stops'),
                         },
                         { label: 'Domains', icon: 'domains', href: `/services/${service.uuid}?tab=domains` },

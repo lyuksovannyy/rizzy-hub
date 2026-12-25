@@ -14,7 +14,7 @@ export const workloadStatuses = [
     'new',
     'running',
 ];
-/** Deployed and not stopped, whatever its containers do since. */
-export const isUp = (status: string) => ['running', 'down', 'missing', 'partial', 'unhealthy'].includes(status);
+/** Nothing of it runs. A failed deploy or stop is not that: the containers from before it may be up. */
+export const isOff = (status: string) => ['new', 'stopped'].includes(status);
 export const workloadStatusOptions = workloadStatuses.map((value) => ({ value, label: statusLabel(value) }));
 export const byUrgency = ({ status }: { status: string }) => workloadStatuses.indexOf(status);
