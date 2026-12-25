@@ -149,6 +149,8 @@ services:
             .to_vec(),
             timeout: std::time::Duration::from_secs(30),
             may_fail: false,
+            replaces: false,
+            finishes: false,
             wait: None,
             env: Vec::new(),
         })
