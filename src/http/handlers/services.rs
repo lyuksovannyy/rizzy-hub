@@ -151,7 +151,7 @@ fn saved_message(adopted: &[String]) -> String {
 
 pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> laravel::Result<Page> {
     let activity = json!({
-        "deploying": deploys::busy(&service).await?,
+        "deploying": deploys::unfinished(&service).await?,
         "backing_up": backups::running(&service).await?,
     });
     proxies::internal_host(&service).await?;
@@ -347,10 +347,6 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
         )?;
         return Ok(Redirect::back());
     }
-    if !form.forget && deploys::busy(&service).await? {
-        inertia::flash("error", "Wait for the running operation to finish.")?;
-        return Ok(Redirect::back());
-    }
 
     if form.forget {
         proxies::detach(&hub, &service).await?;
@@ -361,7 +357,14 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
         return Ok(redirect!(super::projects::show, &project));
     }
 
-    deploys::start(&service, Action::Remove { volumes: form.volumes }, Hub::clone(&hub)).await?;
+    let removal = Action::Remove { volumes: form.volumes };
+    if deploys::start_if_free(&service, removal, Hub::clone(&hub))
+        .await?
+        .is_none()
+    {
+        inertia::flash("error", deploys::busy_message(&service).await?)?;
+        return Ok(Redirect::back());
+    }
     inertia::flash("toast", format!("Removing {}…", service.name))?;
 
     Ok(redirect!(super::projects::show, &project))

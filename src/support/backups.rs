@@ -7,7 +7,9 @@
 //! they still run, so a backup holds an engine-level copy next to the raw volume. Background
 //! work like deploys: a backup cut short by a restart is simply retried by the next scheduled run.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hub_ops::{Action as ContainerAction, Containers};
 use laravel::db::Builder;
@@ -30,23 +32,41 @@ const ACTIVE: [&str; 2] = ["queued", "running"];
 const CUT_OFF: &str = "The hub restarted before this backup finished. Containers it had stopped may still be down: \
                        deploy the service to start them.";
 
+const NOT_AFTER_FAILED_RESTORE: &str =
+    "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.";
+
 pub async fn has_destinations() -> laravel::Result<bool> {
     S3Destination::query().exists().await
 }
 
+/// Whether the service is being backed up, or anything else is going on with it.
 pub async fn busy(service: &Service) -> laravel::Result<bool> {
-    Ok(running(service).await? || deploys::busy(service).await?)
+    deploys::busy(service).await
 }
 
 /// Whether a backup of the service is under way.
 pub async fn running(service: &Service) -> laravel::Result<bool> {
     recover().await?;
 
+    is_under_way(service.id).await
+}
+
+/// Whether a backup has the service's containers right now, or is about to.
+pub(crate) async fn is_under_way(service_id: u64) -> laravel::Result<bool> {
     Backup::query()
-        .filter(Backup::service_id.eq(service.id))
+        .filter(Backup::service_id.eq(service_id))
         .filter(Backup::status.is_in(ACTIVE))
         .exists()
         .await
+}
+
+pub(crate) async fn services_under_way() -> laravel::Result<HashSet<u64>> {
+    let services = Backup::query()
+        .filter(Backup::status.is_in(ACTIVE))
+        .pluck(Backup::service_id)
+        .await?;
+
+    Ok(services.into_iter().collect())
 }
 
 /// Fails the backups whose hub process stopped before they finished, so they no longer block
@@ -293,25 +313,31 @@ pub async fn create(service: &Service, trigger: &str) -> laravel::Result<Backup>
 pub async fn start(service: &Service, trigger: &str, hub: Hub) -> laravel::Result<Backup> {
     let backup = create(service, trigger).await?;
     let id = backup.id;
-    task::background(async move { run(id, hub).await })?;
+    // Boxed, because handing a future this large over takes its size from the stack several times...
+    task::background(Box::pin(run(id, hub)))?;
 
     Ok(backup)
 }
 
+/// Backs up, then does the deploy that waited for it.
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
     let backup = Backup::find_or_fail(id).await?;
-    let row = owned(&backup);
+    let (row, service_id) = (owned(&backup), backup.service_id);
 
-    operations::alive(backup.runner.clone(), BEAT, || beat(&row), back_up(backup, hub)).await
+    let work = back_up(backup.clone(), hub.clone());
+    let outcome = operations::alive(backup.runner, BEAT, || beat(&row, service_id), work).await;
+    deploys::run_waiting(service_id, hub).await?;
+
+    outcome
 }
 
-async fn beat(row: &Builder<Backup>) -> laravel::Result<()> {
+async fn beat(row: &Builder<Backup>, service_id: u64) -> laravel::Result<()> {
     update!(row.clone() {
         heartbeat_at: laravel::now()
     })
     .await?;
 
-    Ok(())
+    deploys::beat_waiting(service_id).await
 }
 
 /// Asked before every step that changes something, so a backup that was given up stops.
@@ -321,6 +347,11 @@ async fn keep(backup: &Backup) -> Result<(), String> {
 
 async fn back_up(mut backup: Backup, hub: Hub) -> laravel::Result<()> {
     let id = backup.id;
+    // Another process may have started an operation just before this backup was recorded. New
+    // ones see the backup and wait or are refused...
+    while deploys::is_under_way(backup.service_id).await? {
+        task::sleep(Duration::from_secs(1)).await;
+    }
     let service = Service::find_or_fail(backup.service_id).await?;
     let queued = owned(&backup).filter(Backup::status.eq("queued"));
     if update!(queued { status: "running" }).await? == 0 {
@@ -671,18 +702,12 @@ async fn delete_objects(backup: &Backup) -> bool {
 /// Restoring onto another server moves the service; whatever still runs on the old one stays.
 pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> laravel::Result<Deployment> {
     let service = Service::find_or_fail(backup.service_id).await?;
-    let deployment = create!(Deployment {
-        service: &service,
-        action: "restore",
-        trigger: Trigger::Manual.name(),
-        status: "queued",
-        runner: operations::runner(),
-        heartbeat_at: laravel::now(),
-    })
-    .await?;
+    let deployment = deploys::claim(&service, "restore", Trigger::Manual)
+        .await?
+        .ok_or_else(|| laravel::Error::msg(format!("{} is busy with another operation", service.name)))?;
 
     let (started, backup_id, server_id) = (deployment.clone(), backup.id, server.map(|s| s.id));
-    task::background(async move {
+    task::background(Box::pin(async move {
         operations::alive(
             started.runner.clone(),
             BEAT,
@@ -690,7 +715,7 @@ pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> lara
             run_restore(started.clone(), backup_id, server_id, hub),
         )
         .await
-    })?;
+    }))?;
 
     Ok(deployment)
 }
@@ -716,13 +741,20 @@ async fn run_restore(
     let outcome = download_and_import(&service, &deployment, &backup, &hub, &workdir, &mut log).await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 
-    // Recorded before the restore ends, so nobody finds the service free in between...
     let restored = outcome.is_ok();
-    let follow_up = match restored {
-        true => Some(deploys::record(&service, deploys::Action::Deploy, Trigger::Hub).await?),
-        false => None,
+    let (ended, follow_up) = match outcome {
+        Ok(()) => {
+            // Recorded before the restore ends, so nobody finds the service free in between...
+            let follow_up = deploys::record_queued(&service, deploys::Action::Deploy.name(), Trigger::Hub).await?;
+            let ended = deploys::end(&mut deployment, Ok(()), log).await?;
+            (ended, Some(follow_up))
+        }
+        Err(error) => {
+            let ended = deploys::end_with_waiting(&mut deployment, error, log, NOT_AFTER_FAILED_RESTORE).await?;
+            (ended, None)
+        }
     };
-    if !deploys::end(&mut deployment, outcome, log).await? {
+    if !ended {
         tracing::warn!(
             deployment = deployment.id,
             restored,
@@ -733,15 +765,11 @@ async fn run_restore(
         }
         return Ok(());
     }
-    let Some(follow_up) = follow_up else {
-        return deploys::refuse_waiting(
-            service.id,
-            "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.",
-        )
-        .await;
-    };
 
-    task::background(deploys::running(follow_up.id, deploys::Action::Deploy, hub))
+    match follow_up {
+        Some(follow_up) => task::background(deploys::running(follow_up.id, deploys::Action::Deploy, hub)),
+        None => Ok(()),
+    }
 }
 
 async fn download_and_import(

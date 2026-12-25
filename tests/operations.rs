@@ -324,6 +324,120 @@ async fn a_deploy_that_waited_for_a_failed_restore_does_not_start(app: Applicati
 }
 
 #[laravel::test]
+async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
+    let session = unlocked(&app).await?;
+    let machine = Machine::new().await?;
+    let service = &machine.service;
+    destination().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let page = format!("/services/{}", service.uuid);
+
+    let backup = backups::start(service, "schedule", machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.contains(" --create ")))).await?;
+    let archiving = machine.calls().len();
+    for request in [
+        app.post(format!("{page}/deployments")),
+        app.post(format!("{page}/stops")),
+        app.delete(&page),
+    ] {
+        let refused = request.with_cookies_from(&session).from(&page).await;
+        refused.assert_redirect_to(&page);
+        let shown = app.get(&page).with_cookies_from(&session).await;
+        assert!(
+            json!(shown.assert_inertia().page())
+                .to_string()
+                .contains("A backup of this service is running"),
+            "says why"
+        );
+    }
+    app.assert_database_count("deployments", 0).await;
+    app.get(&page)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("activity", json!({ "deploying": false, "backing_up": true }));
+
+    let waiting = deploys::start(service, deploys::Action::Deploy, machine.hub(&app)).await?;
+    let pushed_again = deploys::start_or_wait(service, machine.hub(&app)).await?;
+    assert_eq!((waiting.status.as_str(), waiting.id), ("waiting", pushed_again.id));
+    app.travel(3.minutes());
+    deploys::recover().await?;
+    assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
+    let touched: Vec<String> = machine.calls().split_off(archiving);
+    assert!(touched.iter().all(|call| call.starts_with("ps ")), "{touched:?}");
+
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, "succeeded");
+    app.assert_database_count("deployments", 1).await;
+
+    Ok(())
+}
+
+/// The scheduler's process ends soon after its tasks do, and a deploy still running then is cut
+/// off.
+#[laravel::test]
+async fn a_backup_is_over_only_once_the_deploy_that_waited_is(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
+    let machine = Machine::new().await?;
+    destination().await?;
+    let backup = backups::create(&machine.service, "schedule").await?;
+    let pushed = deploys::start_or_wait(&machine.service, machine.hub(&app)).await?;
+    assert_eq!(pushed.status, "waiting");
+
+    backups::run(backup.id, machine.hub(&app)).await?;
+
+    assert_eq!(Deployment::find_or_fail(pushed.id).await?.status, "succeeded");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_lets_an_operation_that_was_first_finish(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
+    let machine = Machine::new().await?;
+    destination().await?;
+    let mut theirs = create!(Deployment {
+        service: &machine.service,
+        status: "running",
+        runner: "cli-the-scheduler",
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+
+    let backup = backups::start(&machine.service, "manual", machine.hub(&app)).await?;
+    laravel::task::sleep(Duration::from_millis(300)).await;
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+
+    update!(theirs { status: "succeeded" }).await?;
+    until(async || Ok(Backup::find_or_fail(backup.id).await?.finished_at.is_some())).await?;
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, "succeeded");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_shows_signs_of_life_until_its_follow_up_work_is_done(_app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let long_ago = laravel::now().timestamp() - 5.minutes();
+    let deployment = create!(Deployment {
+        service: &machine.service,
+        status: "succeeded",
+        runner: "web-gone/1",
+        heartbeat_at: long_ago,
+    })
+    .await?;
+
+    deploys::beat(&deployment).await?;
+
+    let seen = Deployment::find_or_fail(deployment.id).await?.heartbeat_at;
+    assert!(seen.is_some_and(|seen| seen > long_ago), "{seen:?}");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_container_that_will_not_stop_leaves_the_others_running(app: Application) -> laravel::Result<()> {
     let _http = client::fake();
     let machine = Machine::new().await?;

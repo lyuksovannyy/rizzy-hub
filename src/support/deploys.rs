@@ -18,15 +18,19 @@ use crate::events::OperationKind;
 use crate::models::{Deployment, GitProvider, Server, Service};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
-use crate::support::{agents, authentik, catalog, databases, forgejo, guards, proxies, proxy_logs};
+use crate::support::{agents, authentik, backups, catalog, databases, forgejo, guards, proxies, proxy_logs};
 
 const MAX_LOG: usize = 256 * 1024;
 
 /// Not finished: waiting behind another operation, about to start, or under way.
 const ACTIVE: [&str; 3] = ["waiting", "queued", "running"];
 
-/// Held while a waiting deploy is recorded or started, so an operation that finishes at that
-/// moment can't miss it.
+/// About to change the service's containers, or changing them.
+const UNDER_WAY: [&str; 2] = ["queued", "running"];
+
+/// Held while an operation is recorded or a waiting deploy started, so two of them don't both
+/// find the service free and one that finishes at that moment doesn't miss the waiting deploy.
+/// The scheduler is another process with a lock of its own; `claim` says how those two agree.
 static HANDOVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +44,7 @@ pub enum Action {
 }
 
 impl Action {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Action::Deploy => "deploy",
             Action::Stop => "stop",
@@ -74,7 +78,14 @@ pub async fn containers(service: &Service, hub: &Hub) -> laravel::Result<Contain
     Server::containers_for(service.server_id, hub).await
 }
 
+/// Whether anything is going on with the service: a deploy, stop, removal or restore, one that
+/// waits, or a backup, which has its containers stopped while it copies their volumes.
 pub async fn busy(service: &Service) -> laravel::Result<bool> {
+    Ok(unfinished(service).await? || backups::is_under_way(service.id).await?)
+}
+
+/// `busy` without backups.
+pub async fn unfinished(service: &Service) -> laravel::Result<bool> {
     recover().await?;
 
     Deployment::query()
@@ -82,6 +93,26 @@ pub async fn busy(service: &Service) -> laravel::Result<bool> {
         .filter(Deployment::status.is_in(ACTIVE))
         .exists()
         .await
+}
+
+/// Whether an operation has the service's containers right now. A deploy that waits doesn't.
+pub(crate) async fn is_under_way(service_id: u64) -> laravel::Result<bool> {
+    recover().await?;
+
+    Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
+        .filter(Deployment::status.is_in(UNDER_WAY))
+        .exists()
+        .await
+}
+
+/// Why an operation can't start now, for whoever asked for it.
+pub async fn busy_message(service: &Service) -> laravel::Result<&'static str> {
+    Ok(if backups::is_under_way(service.id).await? {
+        "A backup of this service is running. Try again when it's done."
+    } else {
+        "Wait for the running operation to finish."
+    })
 }
 
 /// Whether the service is being removed right now, or about to be.
@@ -96,54 +127,106 @@ pub async fn being_removed(service: &Service) -> laravel::Result<bool> {
         .await
 }
 
-/// Deploys after a push: now, or right after the operation that is running. One waiting deploy is enough for
-/// any number of pushes: it reads the branch head when it starts.
-pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deployment> {
-    let _handover = HANDOVER.lock().await;
-    if !busy(service).await? {
-        return start_by(Trigger::Push, service, Action::Deploy, hub).await;
-    }
-
-    let waiting = Deployment::query()
-        .filter(Deployment::service_id.eq(service.id))
-        .filter(Deployment::status.eq("waiting"))
-        .first()
-        .await?;
-    match waiting {
-        Some(deployment) => Ok(deployment),
-        None => {
-            create!(Deployment {
-                service: service,
-                action: Action::Deploy.name(),
-                trigger: Trigger::Push.name(),
-                status: "waiting",
-                runner: runner(),
-                heartbeat_at: laravel::now(),
-            })
-            .await
-        }
-    }
-}
-
-/// Records the operation someone asked for and starts it without waiting for it.
+/// Starts the operation someone asked for without waiting for it. See `start_by`.
 pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Result<Deployment> {
     start_by(Trigger::Manual, service, action, hub).await
 }
 
+/// Starts the operation without waiting for it. A deploy that finds the service busy follows
+/// what is going on; anything else is an error then, so ask `start_if_free` when that can happen.
 pub async fn start_by(trigger: Trigger, service: &Service, action: Action, hub: Hub) -> laravel::Result<Deployment> {
-    let deployment = record(service, action, trigger).await?;
-    task::background(running(deployment.id, action, hub))?;
+    if action == Action::Deploy {
+        return deploy_or_wait(trigger, service, hub).await;
+    }
+
+    start_now(trigger, service, action, hub)
+        .await?
+        .ok_or_else(|| laravel::Error::msg(format!("{} is busy with another operation", service.name)))
+}
+
+/// Starts the operation someone asked for. `None` when something else is going on with the
+/// service.
+pub async fn start_if_free(service: &Service, action: Action, hub: Hub) -> laravel::Result<Option<Deployment>> {
+    start_now(Trigger::Manual, service, action, hub).await
+}
+
+async fn start_now(
+    trigger: Trigger,
+    service: &Service,
+    action: Action,
+    hub: Hub,
+) -> laravel::Result<Option<Deployment>> {
+    let claimed = claim(service, action.name(), trigger).await?;
+    if let Some(deployment) = &claimed {
+        task::background(running(deployment.id, action, hub))?;
+    }
+
+    Ok(claimed)
+}
+
+/// Deploys after a push: now, or right after the operation or backup that is running.
+pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deployment> {
+    deploy_or_wait(Trigger::Push, service, hub).await
+}
+
+/// One waiting deploy is enough for any number of pushes: it reads the branch head when it
+/// starts.
+async fn deploy_or_wait(trigger: Trigger, service: &Service, hub: Hub) -> laravel::Result<Deployment> {
+    if let Some(started) = start_now(trigger, service, Action::Deploy, hub.clone()).await? {
+        return Ok(started);
+    }
+
+    let _handover = HANDOVER.lock().await;
+    let mut deployment = match waiting(service.id).await? {
+        Some(deployment) => deployment,
+        None => record(service, Action::Deploy.name(), trigger, "waiting").await?,
+    };
+    // What it waits for may have ended before the row could be seen...
+    if let Some(id) = hand_over(service.id).await? {
+        task::background(running(id, Action::Deploy, hub))?;
+        deployment.refresh().await?;
+    }
 
     Ok(deployment)
 }
 
+/// Records an operation if nothing else is going on with the service.
+///
+/// The web server and the scheduler can do this at the same moment without seeing each other,
+/// so each looks again once its own row is there. The older of two operations stays, and a
+/// backup always does: it waits for operations that were here first (see `backups::run`).
+pub(crate) async fn claim(service: &Service, action: &str, trigger: Trigger) -> laravel::Result<Option<Deployment>> {
+    let _handover = HANDOVER.lock().await;
+    if busy(service).await? {
+        return Ok(None);
+    }
+
+    let deployment = record_queued(service, action, trigger).await?;
+    let overtaken = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::status.is_in(ACTIVE))
+        .filter(Deployment::id.lt(deployment.id))
+        .exists()
+        .await?;
+    if overtaken || backups::is_under_way(service.id).await? {
+        deployment.delete().await?;
+        return Ok(None);
+    }
+
+    Ok(Some(deployment))
+}
+
 /// Records an operation that `running` is about to do. The service is busy from here on.
-pub(crate) async fn record(service: &Service, action: Action, trigger: Trigger) -> laravel::Result<Deployment> {
+pub(crate) async fn record_queued(service: &Service, action: &str, trigger: Trigger) -> laravel::Result<Deployment> {
+    record(service, action, trigger, "queued").await
+}
+
+async fn record(service: &Service, action: &str, trigger: Trigger, status: &str) -> laravel::Result<Deployment> {
     create!(Deployment {
         service: service,
-        action: action.name(),
+        action,
         trigger: trigger.name(),
-        status: "queued",
+        status,
         runner: runner(),
         heartbeat_at: laravel::now(),
     })
@@ -162,7 +245,7 @@ pub fn running(
         let (seen, runner) = (deployment.clone(), deployment.runner.clone());
         let work = run(deployment, action, hub.clone());
         let outcome = operations::alive(runner, BEAT, || beat(&seen), work).await;
-        start_waiting(id, hub).await?;
+        run_waiting(seen.service_id, hub).await?;
         outcome
     })
 }
@@ -170,10 +253,13 @@ pub fn running(
 /// The operation's row for as long as its runner has not finished it. Everything a running
 /// operation writes to it goes through here.
 fn owned(deployment: &Deployment) -> Builder<Deployment> {
+    started_by_its_runner(deployment).filter(Deployment::status.is_in(ACTIVE))
+}
+
+fn started_by_its_runner(deployment: &Deployment) -> Builder<Deployment> {
     Deployment::query()
         .filter(Deployment::id.eq(deployment.id))
         .filter(Deployment::runner.eq(deployment.runner.clone()))
-        .filter(Deployment::status.is_in(ACTIVE))
 }
 
 /// Takes a queued operation on. Answers false when it had been given up before it started.
@@ -190,18 +276,22 @@ pub(crate) async fn begin(deployment: &Deployment) -> laravel::Result<bool> {
     Ok(begun)
 }
 
-/// Says the operation still runs, and the same for the deploy waiting behind it, which nobody
-/// runs yet.
-pub(crate) async fn beat(deployment: &Deployment) -> laravel::Result<()> {
-    if !owned(deployment).exists().await? {
-        return Ok(());
-    }
-    update!(owned(deployment) {
+/// Says the operation still runs, and so does the wait of the deploy behind it. Goes on once the
+/// outcome is recorded, because what a deploy does after that (names, sign-ins, Authentik's
+/// setup) can take minutes and another process has to know that someone is still at it.
+pub async fn beat(deployment: &Deployment) -> laravel::Result<()> {
+    update!(started_by_its_runner(deployment) {
         heartbeat_at: laravel::now()
     })
     .await?;
+
+    beat_waiting(deployment.service_id).await
+}
+
+/// Nobody runs a waiting deploy yet, so what it waits for keeps it alive.
+pub(crate) async fn beat_waiting(service_id: u64) -> laravel::Result<()> {
     let waiting = Deployment::query()
-        .filter(Deployment::service_id.eq(deployment.service_id))
+        .filter(Deployment::service_id.eq(service_id))
         .filter(Deployment::status.eq("waiting"));
     update!(waiting {
         heartbeat_at: laravel::now()
@@ -225,28 +315,37 @@ async fn save_log(deployment: &Deployment, log: &str) -> Result<(), String> {
     keep(deployment).await
 }
 
-/// Starts the deploy that waited behind the operation `finished`, if there is one. When that was
-/// given up and another one runs by now, the deploy goes on waiting for that.
-async fn start_waiting(finished: u64, hub: Hub) -> laravel::Result<()> {
-    let _handover = HANDOVER.lock().await;
-    let Some(finished) = Deployment::find(finished).await? else {
-        return Ok(());
-    };
-    let another_runs = Deployment::query()
-        .filter(Deployment::service_id.eq(finished.service_id))
-        .filter(Deployment::id.ne(finished.id))
-        .filter(Deployment::status.is_in(["queued", "running"]))
-        .exists()
-        .await?;
-    if another_runs {
-        return Ok(());
-    }
-    let waiting = Deployment::query()
-        .filter(Deployment::service_id.eq(finished.service_id))
+async fn waiting(service_id: u64) -> laravel::Result<Option<Deployment>> {
+    Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
         .filter(Deployment::status.eq("waiting"))
         .first()
-        .await?;
-    if let Some(deployment) = waiting {
+        .await
+}
+
+/// Does the deploy that waited for an operation or backup that just ended, if there is one. Not
+/// in the background: the scheduler's process, which takes the nightly backups, leaves
+/// background work only seconds once its tasks are done.
+pub(crate) async fn run_waiting(service_id: u64, hub: Hub) -> laravel::Result<()> {
+    let ready = {
+        let _handover = HANDOVER.lock().await;
+        beat_waiting(service_id).await?;
+        hand_over(service_id).await?
+    };
+
+    match ready {
+        Some(id) => running(id, Action::Deploy, hub).await,
+        None => Ok(()),
+    }
+}
+
+/// Queues the service's waiting deploy once nothing has its containers, for the caller to run.
+/// When what it waited for was given up and something else runs by now, it goes on waiting.
+async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
+    while !is_under_way(service_id).await? && !backups::is_under_way(service_id).await? {
+        let Some(mut deployment) = waiting(service_id).await? else {
+            return Ok(None);
+        };
         let still_waiting = owned(&deployment).filter(Deployment::status.eq("waiting"));
         let queued = update!(still_waiting {
             status: "queued",
@@ -254,46 +353,49 @@ async fn start_waiting(finished: u64, hub: Hub) -> laravel::Result<()> {
             heartbeat_at: laravel::now(),
         })
         .await?;
-        if queued == 1 {
-            task::background(running(deployment.id, Action::Deploy, hub))?;
+        if queued == 0 {
+            return Ok(None);
         }
+        if !backups::is_under_way(service_id).await? {
+            return Ok(Some(deployment.id));
+        }
+
+        // The scheduler began a backup at the same moment, and that goes first...
+        deployment.refresh().await?;
+        update!(owned(&deployment) { status: "waiting" }).await?;
     }
 
-    Ok(())
+    Ok(None)
 }
 
-/// Fails the deploy that waited behind an operation it must not follow.
-pub(crate) async fn refuse_waiting(service_id: u64, reason: &str) -> laravel::Result<()> {
+/// Ends an operation that failed in a way no deploy may follow, and the deploy that waited for it.
+pub(crate) async fn end_with_waiting(
+    deployment: &mut Deployment,
+    error: String,
+    log: String,
+    reason: &str,
+) -> laravel::Result<bool> {
     let _handover = HANDOVER.lock().await;
-    let waiting = Deployment::query()
-        .filter(Deployment::service_id.eq(service_id))
-        .filter(Deployment::status.eq("waiting"))
-        .get()
-        .await?;
-    for mut deployment in waiting {
-        finish(
-            owned(&deployment),
-            &mut deployment,
-            Err(reason.to_owned()),
-            String::new(),
-        )
-        .await?;
+    let ended = end(deployment, Err(error), log).await?;
+    if ended && let Some(mut waiting) = waiting(deployment.service_id).await? {
+        finish(owned(&waiting), &mut waiting, Err(reason.to_owned()), String::new()).await?;
     }
 
-    Ok(())
+    Ok(ended)
 }
 
 /// Fails the operations whose hub process stopped before they finished, so they no longer
 /// block the service. One another process still runs, such as the scheduler, is left alone, and
-/// so is a deploy waiting behind an operation that is still going.
+/// so is a deploy waiting behind an operation or backup that is still going.
 pub async fn recover() -> laravel::Result<()> {
+    backups::recover().await?;
     let active = Deployment::query()
         .filter(Deployment::status.is_in(ACTIVE))
         .get()
         .await?;
 
     let (waiting, started): (Vec<_>, Vec<_>) = active.into_iter().partition(|d| d.status == "waiting");
-    let mut going = HashSet::new();
+    let mut going: HashSet<u64> = backups::services_under_way().await?;
     for deployment in started.into_iter().chain(waiting) {
         if deployment.status == "waiting" && going.contains(&deployment.service_id) {
             continue;
