@@ -68,7 +68,7 @@ pub const APPS: [App; 3] = [
         key: "forgejo",
         name: "Forgejo",
         summary: "Git server with issues, pull requests and packages, on PostgreSQL.",
-        first_login: "Register right away: the first account becomes the admin. Then set DISABLE_REGISTRATION=true and redeploy.",
+        first_login: "The hub makes its admin once a new install runs: sign in with ADMIN_USERNAME and ADMIN_PASSWORD from the service's environment. Registration is closed.",
         image: "forgejo/forgejo",
         compose: include_str!("../../resources/catalog/forgejo.yml"),
         web: Port {

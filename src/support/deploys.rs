@@ -18,7 +18,7 @@ use crate::events::OperationKind;
 use crate::models::{Deployment, GitProvider, Server, Service};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
-use crate::support::{agents, authentik, catalog, databases, guards, proxies, proxy_logs};
+use crate::support::{agents, authentik, catalog, databases, forgejo, guards, proxies, proxy_logs};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -422,6 +422,12 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
             Ok(Some(report)) => append_log(&mut deployment, &report).await?,
             Ok(None) => {}
             Err(error) => append_log(&mut deployment, &format!("! T3 Code: {error}")).await?,
+        }
+        // Before the sign-in through Authentik, which could take the admin's name first...
+        match forgejo::deployed(&hub, &service).await {
+            Ok(Some(report)) => append_log(&mut deployment, &report).await?,
+            Ok(None) => {}
+            Err(error) => append_log(&mut deployment, &format!("! Forgejo admin: {error}")).await?,
         }
         match authentik::deployed(&hub, &service).await {
             Ok(Some(report)) => append_log(&mut deployment, &report).await?,

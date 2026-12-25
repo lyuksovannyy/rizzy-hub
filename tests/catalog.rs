@@ -204,6 +204,35 @@ async fn an_app_tab_lists_every_host_and_finds_installs_by_image(app: Applicatio
 }
 
 #[laravel::test]
+async fn forgejo_starts_closed_with_an_admin_for_the_hub_to_make(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+
+    app.post("/apps/forgejo/installs")
+        .with_cookies_from(&session)
+        .form([("server", home.uuid.to_string())])
+        .await
+        .assert_redirect();
+
+    let service = Service::query().first().await?.expect("installed");
+    let env = service.variables();
+    assert_eq!(env["DISABLE_REGISTRATION"], "true");
+    assert_eq!(env["ADMIN_USERNAME"], "egor");
+    assert_eq!(env["ADMIN_EMAIL"], "egor@example.test");
+    assert!(!env.contains_key("ADMIN_PASSWORD"), "Forgejo makes it up once it runs");
+    let stack = service.stack().unwrap();
+    let forgejo = stack.services.iter().find(|s| s.name == "forgejo").expect("forgejo");
+    assert!(
+        forgejo
+            .env
+            .contains(&("FORGEJO__service__DISABLE_REGISTRATION".into(), "true".into()))
+    );
+    assert!(!forgejo.env.iter().any(|(key, _)| key.starts_with("ADMIN_")));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn installs_go_into_one_apps_project(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", Some("10.213.7.2")).await?;

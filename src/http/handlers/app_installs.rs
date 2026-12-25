@@ -7,10 +7,10 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
-use crate::models::{PendingAdmin, Project, Proxy, Server, Service};
+use crate::models::{PendingAdmin, Project, Proxy, Server, Service, User};
 use crate::support::deploys::{self, Action};
 use crate::support::proxies::{self, Attachment};
-use crate::support::{authentik, authentik_setup, catalog, databases};
+use crate::support::{authentik, authentik_setup, catalog, databases, forgejo};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -27,6 +27,7 @@ pub struct NewInstall {
 /// fresh secrets, its database adopted for backups, an optional domain, then the first deploy.
 pub async fn store(
     hub: Section<Hub>,
+    Authenticated(user): Authenticated<User>,
     Params(key): Params<String>,
     Valid(form): Valid<NewInstall>,
 ) -> laravel::Result<Redirect> {
@@ -37,7 +38,11 @@ pub async fn store(
     if app.key == "authentik" {
         return Ok(Redirect::to("/sso"));
     }
-    let created = create_service(&hub, app, &form, &[], None).await?;
+    let extra = match app.key {
+        "forgejo" => forgejo::first_variables(&user),
+        _ => Vec::new(),
+    };
+    let created = create_service(&hub, app, &form, &extra, None).await?;
     let service = created.deploy(&hub).await?;
 
     Ok(redirect!(super::services::show, &service))
