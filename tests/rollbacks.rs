@@ -534,7 +534,7 @@ async fn a_cancelled_deploy_leaves_no_container_taken_down(app: Application) -> 
     assert_eq!(deployment.status, "cancelled");
     let log = deployment.log.clone().unwrap_or_default();
     assert!(log.contains("Cancelled before “Replace web”"), "{log}");
-    assert!(log.contains("Replace db, Start db"), "{log}");
+    assert!(log.contains("Already on the new version: db."), "{log}");
     assert!(wiki.runs("db").is_some(), "started again before it stopped");
     assert_eq!(wiki.runs("web"), Some(web));
     assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::TooLate);
@@ -611,7 +611,7 @@ async fn a_failed_deploy_rolls_back_once_where_that_is_wanted(app: Application) 
     assert_eq!(wiki.deploy().await?.status, "failed");
     assert_eq!(wiki.latest().await?.trigger.as_deref(), Some("manual"));
 
-    wiki.put("fail", &format!("^run .*-web:latest$"));
+    wiki.put("fail", "^run .*-web:latest$");
     let failed = wiki.deploy().await?;
     assert_eq!(failed.status, "failed");
     until(async || Notification::query().exists().await).await?;

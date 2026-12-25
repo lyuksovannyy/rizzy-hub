@@ -419,6 +419,8 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
             args: ["exec", &container, "sh", "-c", script].map(String::from).to_vec(),
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
+            replaces: false,
+            finishes: false,
             wait: None,
             env: Vec::new(),
         };
@@ -470,6 +472,8 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
             .to_vec(),
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
+            replaces: false,
+            finishes: false,
             wait: None,
             env: Vec::new(),
         };

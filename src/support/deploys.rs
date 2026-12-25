@@ -852,9 +852,18 @@ async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &
     }
 
     progress.cancelled = true;
-    let left = match progress.changes.as_slice() {
-        [] => "No container was touched: what ran before still runs.".to_owned(),
-        changes => format!("Done by then, and left as it is: {}.", changes.join(", ")),
+    let started: Vec<&str> = progress
+        .changes
+        .iter()
+        .filter_map(|title| title.strip_prefix("Start "))
+        .collect();
+    let left = if started.is_empty() {
+        "No container was touched: what ran before still runs.".to_owned()
+    } else {
+        format!(
+            "Already on the new version: {}. The rest is as it was.",
+            started.join(", ")
+        )
     };
     Err(format!("Cancelled before {next}. {left}"))
 }
