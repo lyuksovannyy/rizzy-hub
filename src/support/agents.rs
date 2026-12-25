@@ -188,9 +188,9 @@ pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel:
     }
 
     let address = link_address(&service).await?;
-    proxies::detach(hub, &service).await?;
     match removal {
         Removal::Forget => {
+            proxies::detach(hub, &service).await?;
             service.delete().await?;
         }
         Removal::Containers { volumes } => {
