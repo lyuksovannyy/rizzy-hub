@@ -185,8 +185,8 @@ impl Machine {
         };
         let left = format!(
             "{} left of {}.",
-            size(disk.total_bytes - disk.used_bytes),
-            size(disk.total_bytes)
+            backups::human_size((disk.total_bytes - disk.used_bytes).max(0) as u64),
+            backups::human_size(disk.total_bytes.max(0) as u64)
         );
         let (status, title) = match self.problems.look(Kind::Disks, "disk", look).await? {
             Some(News::Broke) => ("warn", format!("Disk {}% full on {}", disk.percent(), self.name)),
@@ -683,15 +683,6 @@ fn ago(since: Timestamp) -> String {
     format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
-fn size(bytes: i64) -> String {
-    let gigabytes = bytes as f64 / 1e9;
-    match gigabytes {
-        ..1.0 => format!("{:.0} MB", bytes as f64 / 1e6),
-        ..100.0 => format!("{gigabytes:.1} GB"),
-        _ => format!("{gigabytes:.0} GB"),
-    }
-}
-
 fn one_line(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
 
@@ -752,12 +743,5 @@ mod tests {
         assert_eq!(judge(&with(9), Some(&with(2))).0, Look::Bad);
         // Replaced by a new one, which counts from zero.
         assert_eq!(judge(&with(0), Some(&with(9))).0, Look::Good);
-    }
-
-    #[test]
-    fn sizes_read_like_a_label_on_a_disk() {
-        assert_eq!(size(1_300_000_000), "1.3 GB");
-        assert_eq!(size(867_000_000_000), "867 GB");
-        assert_eq!(size(700_000_000), "700 MB");
     }
 }
