@@ -212,15 +212,19 @@ pub fn runs(service: &Service, app: &App) -> bool {
 }
 
 /// The app whose variables a service's environment holds: the one the hub installed there while
-/// it still runs, else the first its images name.
-async fn main_app(service: &Service) -> laravel::Result<Option<&'static App>> {
+/// it still runs, else the first its images name. Says too whether it is the hub's own install.
+async fn main_app(service: &Service) -> laravel::Result<Option<(&'static App, bool)>> {
     let record = AppInstall::query()
         .filter(AppInstall::service_id.eq(service.id))
         .first()
         .await?;
     let recorded = record.and_then(|record| find(&record.app_key));
 
-    Ok(recorded.into_iter().chain(&APPS).find(|app| runs(service, app)))
+    Ok(recorded
+        .into_iter()
+        .chain(&APPS)
+        .find(|app| runs(service, app))
+        .map(|app| (app, recorded == Some(app))))
 }
 
 /// A service running a catalog app, with the hub's record of it unless it was written by hand
@@ -497,13 +501,14 @@ pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<u
 /// WireGuard moves onto the WireGuard address, and its `ROOT_URL` follows its first public
 /// domain, or else the address it listens on. A `ROOT_URL` someone set to another HTTPS
 /// address is left alone, and so is everything in a Compose file somebody wrote or edited: there
-/// only the variables it reads change. Returns a line for the deploy log when something changed.
+/// only the variables it reads change. Returns lines for the deploy log when something changed, or
+/// when an edited file of an install left something out.
 pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<String>> {
     let vars = service.variables();
     let Some(bind_ip) = vars.get("BIND_IP") else {
         return Ok(None);
     };
-    let Some(app) = main_app(service).await? else {
+    let Some((app, recorded)) = main_app(service).await? else {
         return Ok(None);
     };
     let mut changes = BTreeMap::new();
@@ -549,9 +554,21 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<Strin
     } else {
         service.compose.clone()
     };
+    let note = if recorded && !app.released(&compose) {
+        // Beside what changed, the ports a later catalog file added and this install never got...
+        let new_ports = app.extra_ports.iter().map(|port| port.variable);
+        let wanted: Vec<&str> = changes
+            .keys()
+            .copied()
+            .chain(new_ports.filter(|name| !vars.contains_key(*name)))
+            .collect();
+        left_out(app, &compose, &wanted)
+    } else {
+        None
+    };
     changes.retain(|key, _| reads(&compose, key));
     if changes.is_empty() {
-        return Ok(None);
+        return Ok(note);
     }
     let line = changes
         .iter()
@@ -565,10 +582,41 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<Strin
     })
     .await?;
 
-    Ok(Some(match replaced {
+    let updated = match replaced {
         true => format!("▸ Updated {line} and the Compose file, which was an earlier version from the catalog"),
         false => format!("▸ Updated {line}"),
-    }))
+    };
+    Ok(Some(
+        [Some(updated), note]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ))
+}
+
+/// What to do about a deploy's `wanted` variables in an install whose Compose file somebody edited:
+/// the hub neither replaces that file nor lets a variable go missing from it without a word.
+fn left_out(app: &App, compose: &str, wanted: &[&str]) -> Option<String> {
+    let missing: Vec<&str> = wanted
+        .iter()
+        .copied()
+        .filter(|name| reads(app.compose, name) && !reads(compose, name))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let lines = app
+        .compose
+        .lines()
+        .filter(|line| missing.iter().any(|name| reads(line, name)))
+        .map(|line| format!("\n    {}", line.trim()))
+        .collect::<String>();
+
+    Some(format!(
+        "! Its Compose file was edited, so the hub left it alone, but the file doesn't use {}. In the catalog's file these lines do:{lines}",
+        missing.join(", ")
+    ))
 }
 
 /// Whether a Compose file uses the variable, in any of the forms Compose has for it.

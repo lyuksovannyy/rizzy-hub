@@ -988,3 +988,81 @@ async fn installs_that_lose_a_race_say_why(app: Application) -> laravel::Result<
 
     Ok(())
 }
+
+/// Installs an app and waits until its first deploy is over.
+async fn installed(app: &Application, session: &TestResponse, key: &str) -> laravel::Result<Service> {
+    let home = server("home", Some("10.213.7.2")).await?;
+    app.post(format!("/apps/{key}/installs"))
+        .with_cookies_from(session)
+        .form([("server", home.uuid.to_string())])
+        .await
+        .assert_redirect();
+    idle().await?;
+
+    Ok(Service::query().first().await?.expect("installed"))
+}
+
+fn without(text: &str, word: &str) -> String {
+    text.lines()
+        .filter(|line| !line.contains(word))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+#[laravel::test]
+async fn a_deploy_says_what_an_edited_install_goes_without(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut service = installed(&app, &session, "forgejo").await?;
+    let compose = without(&service.compose, "ALLOWED_HOST_LIST").replace("forgejo:17.0", "forgejo:17.0.4");
+    let env = without(service.env.as_deref().expect("its variables"), "HUB_HOST");
+    update!(service {
+        compose: compose.clone(),
+        env: Some(env),
+    })
+    .await?;
+
+    let report = app::support::catalog::keep_current(&mut service)
+        .await?
+        .expect("a line");
+
+    assert_eq!(service.compose, compose);
+    assert!(report.starts_with("! Its Compose file was edited"), "{report}");
+    assert!(report.contains("doesn't use HUB_HOST."), "{report}");
+    let line = "FORGEJO__webhook__ALLOWED_HOST_LIST: external,${HUB_HOST}";
+    assert!(report.ends_with(&format!("\n    {line}")), "{report}");
+
+    // Once the line is in, the hub fills it again.
+    let environment = "        environment:\n            USER_UID";
+    let mended = compose.replace(
+        environment,
+        &environment.replace("USER_UID", &format!("{line}\n            USER_UID")),
+    );
+    update!(service { compose: mended }).await?;
+    let report = app::support::catalog::keep_current(&mut service)
+        .await?
+        .expect("a line");
+    assert!(report.starts_with("▸ Updated HUB_HOST="), "{report}");
+    assert_eq!(app::support::catalog::keep_current(&mut service).await?, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_says_that_an_edited_older_grafana_has_no_loki(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut service = installed(&app, &session, "grafana").await?;
+    let env = without(service.env.as_deref().expect("its variables"), "LOKI_PORT");
+    update!(service {
+        compose: format!("# mine\n{}", include_str!("fixtures/grafana-before-loki.yml")),
+        env: Some(env),
+    })
+    .await?;
+
+    let report = app::support::catalog::keep_current(&mut service)
+        .await?
+        .expect("a line");
+
+    assert!(report.contains("doesn't use LOKI_PORT."), "{report}");
+
+    Ok(())
+}
