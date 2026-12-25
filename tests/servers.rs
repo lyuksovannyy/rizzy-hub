@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::models::{Project, Server, Service, User};
+use app::models::{Project, Proxy, Server, Service, ServiceDomain, User};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -434,6 +434,63 @@ async fn an_unreachable_server_keeps_the_reason_until_it_is_repointed(app: Appli
     assert_eq!(repointed.sample_error, None);
     assert_eq!(repointed.cpu_percent, None);
     assert_eq!(repointed.disk_total_bytes, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_list_gives_the_reason_a_server_is_kept_for(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    app.post("/servers/local")
+        .with_cookies_from(&session)
+        .form([("username", "egor")])
+        .await;
+    let mut local = Server::this_machine().await?.unwrap();
+    update!(local { name: "hub" }).await?;
+    let project = create!(Project { name: "Home" }).await?;
+    let service = create!(Service {
+        project: &project,
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: "services: {}",
+    })
+    .await?;
+    let kept = async || {
+        app.get("/servers")
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .prop("servers.0.kept")
+            .and_then(|reason| reason.as_str().map(str::to_owned))
+    };
+
+    // The hub's machine keeps running what it runs without its row; only a route needs the row...
+    assert_eq!(kept().await, None);
+
+    let vps = create!(Server {
+        name: "vps",
+        host: "203.0.113.9",
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &vps }).await?;
+    create!(ServiceDomain {
+        service_id: Some(service.id),
+        proxy: &proxy,
+        hostname: "blog.example.test",
+        protocol: "http",
+        scope: "public",
+        port: 80,
+        public_port: 443,
+    })
+    .await?;
+    assert!(
+        kept()
+            .await
+            .unwrap()
+            .starts_with("Domains route to services on this machine")
+    );
 
     Ok(())
 }

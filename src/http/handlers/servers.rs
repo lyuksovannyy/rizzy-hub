@@ -47,39 +47,35 @@ pub async fn index() -> laravel::Result<Page> {
         *hosted.entry(server_id).or_default() += 1;
     }
     let proxies = Proxy::query().pluck(Proxy::server_id).await?;
-    let servers: Vec<_> = Server::query()
-        .order_by(Server::name.asc())
-        .get()
-        .await?
-        .into_iter()
-        .map(|server| {
-            json!({
-                "uuid": server.uuid,
-                "name": server.name,
-                "host": server.host,
-                "port": server.port,
-                "username": server.username,
-                "runtime": server.runtime,
-                "status": server.status,
-                "status_detail": server.status_detail,
-                "checked_at": server.checked_at,
-                "wg_address": server.wg_address,
-                "wg_gateway": server.wg_gateway,
-                "wg_endpoint": server.wg_endpoint,
-                "local": server.local,
-                "hosted": hosted.get(&server.placement()).copied().unwrap_or_default(),
-                "proxy": proxies.contains(&server.id),
-                "sampled_at": server.sampled_at,
-                "sample_error": server.sample_error,
-                "cpu_percent": server.cpu_percent,
-                "memory_used_bytes": server.memory_used_bytes,
-                "memory_total_bytes": server.memory_total_bytes,
-                "disk_used_bytes": server.disk_used_bytes,
-                "disk_total_bytes": server.disk_total_bytes,
-                "created_at": server.created_at,
-            })
-        })
-        .collect();
+    let mut servers = Vec::new();
+    for server in Server::query().order_by(Server::name.asc()).get().await? {
+        servers.push(json!({
+            "uuid": server.uuid,
+            "name": server.name,
+            "host": server.host,
+            "port": server.port,
+            "username": server.username,
+            "runtime": server.runtime,
+            "status": server.status,
+            "status_detail": server.status_detail,
+            "checked_at": server.checked_at,
+            "wg_address": server.wg_address,
+            "wg_gateway": server.wg_gateway,
+            "wg_endpoint": server.wg_endpoint,
+            "local": server.local,
+            "hosted": hosted.get(&server.placement()).copied().unwrap_or_default(),
+            "proxy": proxies.contains(&server.id),
+            "kept": why_kept(&server).await?,
+            "sampled_at": server.sampled_at,
+            "sample_error": server.sample_error,
+            "cpu_percent": server.cpu_percent,
+            "memory_used_bytes": server.memory_used_bytes,
+            "memory_total_bytes": server.memory_total_bytes,
+            "disk_used_bytes": server.disk_used_bytes,
+            "disk_total_bytes": server.disk_total_bytes,
+            "created_at": server.created_at,
+        }));
+    }
     let local_user = std::env::var("HUB_HOST_USER")
         .or_else(|_| std::env::var("USER"))
         .ok()

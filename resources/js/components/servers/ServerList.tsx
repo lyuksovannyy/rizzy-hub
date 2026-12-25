@@ -263,7 +263,7 @@ export default function ServerList({ servers, empty }: { servers: ServerRow[]; e
             source={{ kind: 'client', rows: servers }}
             href={({ uuid }) => `/servers/${uuid}`}
             pending={({ uuid }) => pending[uuid] ?? null}
-            actions={({ uuid, name, status, hosted, proxy }) => ({
+            actions={({ uuid, name, status, kept }) => ({
                 primary:
                     status === 'new'
                         ? { label: 'Set up', href: `/servers/${uuid}?tab=setup` }
@@ -281,12 +281,7 @@ export default function ServerList({ servers, empty }: { servers: ServerRow[]; e
                         icon: 'delete',
                         danger: true,
                         confirm: removalQuestion(name),
-                        reason:
-                            hosted > 0
-                                ? 'Remove its services and databases first.'
-                                : proxy
-                                  ? 'Remove its reverse proxy first.'
-                                  : null,
+                        reason: kept,
                         onSelect: () => router.delete(`/servers/${uuid}`, during(uuid, 'removing')),
                     },
                 ],

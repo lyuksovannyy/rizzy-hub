@@ -68,6 +68,8 @@ export interface ServerRow extends Figures {
     /** How many services and separate databases run on it. */
     hosted: number;
     proxy: boolean;
+    /** Why it can't be removed yet. */
+    kept: string | null;
     created_at: string;
 }
 
