@@ -151,7 +151,8 @@ pub async fn create_service(
     };
 
     catalog::release(app).await?;
-    let created = db::transaction(async |_| {
+    let created = db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
+        catalog::take_turn().await?;
         let project = apps_project().await?;
         let name = unique_name(&project, app.name).await?;
         let service = create!(Service {

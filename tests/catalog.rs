@@ -12,16 +12,21 @@ async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
         password: "correct-horse"
     })
     .await?;
+
+    Ok(sign_in(app).await)
+}
+
+/// A session of its own, unlocked.
+async fn sign_in(app: &Application) -> TestResponse {
     let login = app
         .post("/login")
         .form([("email", "egor@example.test"), ("password", "correct-horse")])
         .await;
 
-    Ok(app
-        .post("/unlock")
+    app.post("/unlock")
         .with_cookies_from(&login)
         .form([("password", "correct-horse")])
-        .await)
+        .await
 }
 
 /// Port 1 on loopback refuses at once, so the background deploy fails fast instead of hanging.
@@ -917,6 +922,69 @@ async fn an_outpost_is_listed_by_its_record_and_takes_no_place(app: Application)
         .has_count("catalog.2.installs", 2)
         .equals("catalog.2.installs.0.sign_in.state", "connected")
         .equals("catalog.2.installs.0.sign_in.through", "Authentik");
+
+    Ok(())
+}
+
+/// On a database file of its own, where every request has its own connection.
+fn app_with_connections() -> Application {
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/catalog.sqlite");
+    for left_over in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{file}{left_over}"));
+    }
+
+    app::testing::without_refresh()
+        .with_envs([
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", &format!("sqlite://{file}?mode=rwc&journal_mode=wal")),
+        ])
+        .create()
+}
+
+/// SQLite fails a transaction that read before another one wrote, which must not end in an error page.
+#[laravel::test(app = app_with_connections)]
+async fn installs_that_lose_a_race_say_why(app: Application) -> laravel::Result<()> {
+    app.command("migrate").await.assert_successful();
+    // Refusals are flashed, so each request needs a session of its own.
+    let sessions = [unlocked(&app).await?, sign_in(&app).await, sign_in(&app).await];
+    let home = server("home", Some("10.213.7.2")).await?;
+    let agents = format!("/ai/servers/{}/instance", home.uuid);
+
+    for _ in 0..5 {
+        for (path, reason) in [
+            ("/apps/forgejo/installs", Some("Forgejo already runs on home")),
+            ("/apps/grafana/installs", Some("Grafana already runs on home")),
+            ("/sso", Some("Authentik already runs on home")),
+            ("/apps/t3code/installs", Some("home already has T3 Code.")),
+            (agents.as_str(), None),
+        ] {
+            let post = |session: &TestResponse| {
+                app.post(path).with_cookies_from(session).from("/apps").form([
+                    ("server", home.uuid.to_string()),
+                    ("name", "Egor".to_owned()),
+                    ("username", "egor".to_owned()),
+                    ("email", "egor@example.test".to_owned()),
+                    ("password", "long enough one".to_owned()),
+                    ("password_confirmation", "long enough one".to_owned()),
+                ])
+            };
+            let [one, two, three] = &sessions;
+            let (first, second, third) = tokio::join!(post(one), post(two), post(three));
+
+            let mut refused = 0;
+            for (answer, session) in [first, second, third].iter().zip(&sessions) {
+                answer.assert_redirect();
+                let page = app.get("/apps").with_cookies_from(session).await;
+                let page = serde_json::json!(page.assert_inertia().page());
+                let error = page["props"]["errors"]["server"].as_str().unwrap_or_default();
+                refused += usize::from(reason.is_some_and(|reason| error.starts_with(reason)));
+            }
+            assert!(reason.is_none() || refused == 2, "{path}: {refused} were told why");
+            assert_eq!(Service::query().count().await?, 1, "{path}");
+            idle().await?;
+            Service::query().delete().await?;
+        }
+    }
 
     Ok(())
 }

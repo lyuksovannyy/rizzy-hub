@@ -94,6 +94,9 @@ pub const LOKI_PORT: Port = Port {
     default: 3100,
 };
 
+/// How often an install starts over when MariaDB ends it over a deadlock.
+pub const INSTALL_ATTEMPTS: u32 = 3;
+
 /// T3 Code runs on a plain Node image, so nothing marks its services but the hub's record of
 /// them. `support::agents` installs it.
 pub const T3_CODE: App = App {
@@ -317,6 +320,14 @@ pub async fn release(app: &App) -> laravel::Result<()> {
     if !holds {
         record.delete().await?;
     }
+
+    Ok(())
+}
+
+/// Belongs first in an install's transaction: a write that changes nothing, which makes SQLite wait
+/// for its turn. One that begins with a read fails at once when another request wrote after it.
+pub async fn take_turn() -> laravel::Result<()> {
+    AppInstall::query().filter(AppInstall::id.eq(0)).delete().await?;
 
     Ok(())
 }

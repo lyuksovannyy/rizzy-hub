@@ -123,7 +123,8 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     env = catalog::with_variables(&env, &harnesses::variables(&chosen));
 
     let name = format!("T3 Code {}", server.name);
-    let created = db::transaction(async |_| {
+    let created = db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
+        catalog::take_turn().await?;
         let project = project().await?;
         let service = create!(Service {
             project: &project,
@@ -131,7 +132,7 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
             name: &name,
             app_name: Service::app_name_for(&name),
             compose: APP.compose,
-            env: Some(env),
+            env: Some(env.as_str()),
         })
         .await?;
         let main = AgentInstance::main_one().await?.is_none();
