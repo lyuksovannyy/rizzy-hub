@@ -26,6 +26,12 @@ export interface DeploymentRow extends Operation {
     project: { uuid: string; name: string };
 }
 
+/** A project the deployments can be filtered by. Names repeat. */
+export interface ProjectChoice {
+    uuid: string;
+    name: string;
+}
+
 /** The newest deployment with the last lines of its log, for the service's overview. */
 export interface LatestDeployment extends Pick<
     DeploymentRow,

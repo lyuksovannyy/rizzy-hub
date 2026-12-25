@@ -10,7 +10,7 @@ use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::{failure, reason};
 use crate::models::{Deployment, Project, Service};
 use crate::support::deploys;
-use crate::support::lists::{ListQuery, Paged, day_of};
+use crate::support::lists::{ListQuery, Paged, alphabetical, day_of};
 
 const STATUSES: [&str; 5] = ["running", "queued", "waiting", "failed", "succeeded"];
 
@@ -29,7 +29,8 @@ struct Row {
     project_name: String,
 }
 
-/// Every deploy, stop, restore and removal of every service.
+/// Every deploy, stop and restore of the services there are. A service's rows go with it, so a
+/// removal is here only until it succeeds.
 pub async fn index(hub: Section<Hub>, asked: ListQuery) -> laravel::Result<Page> {
     deploys::recover().await?;
     let tz = hub.timezone();
@@ -42,9 +43,24 @@ pub async fn index(hub: Section<Hub>, asked: ListQuery) -> laravel::Result<Page>
             deployments => inertia::lazy(async move || {
                 page(&asked, "deployments", Deployment::query(), Some("day"), &tz).await
             }),
-            projects => inertia::lazy(async || Project::query().order_by(Project::name.asc()).pluck(Project::name).await),
+            projects => inertia::lazy(project_choices),
         },
     ))
+}
+
+/// The projects to filter by. Two can have the same name, so the UUID tells them apart.
+async fn project_choices() -> laravel::Result<Vec<Value>> {
+    let [name, spelling] = alphabetical("projects.name");
+    let projects = Project::query()
+        .order_by(name.asc())
+        .order_by(spelling.asc())
+        .get()
+        .await?;
+
+    Ok(projects
+        .iter()
+        .map(|project| json!({ "uuid": project.uuid, "name": project.name }))
+        .collect())
 }
 
 /// One page of these deployments, without their logs.
@@ -65,7 +81,9 @@ pub async fn page(
         .multi("status", |status| Some(Deployment::status.eq(status)))
         .multi("action", |action| Some(Deployment::action.eq(action)))
         .multi("trigger", |trigger| Some(Deployment::trigger.eq(trigger)))
-        .multi("project", |project| Some(Project::name.eq(project)))
+        .multi("project", |project| {
+            project.parse::<Uuid>().ok().map(|uuid| Project::uuid.eq(uuid))
+        })
         .date("created", Deployment::created_at, tz)
         .sortable_text("service", "services.name")
         .sortable_text("project", "projects.name")

@@ -8,7 +8,7 @@ import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
 import { actionLabels, isActive, optionsOf, triggerLabels } from '@/lib/history';
 import { formatTime } from '@/lib/time';
-import type { DeploymentRow, Paged } from '@/types/history';
+import type { DeploymentRow, Paged, ProjectChoice } from '@/types/history';
 
 const statuses = ['running', 'queued', 'waiting', 'failed', 'succeeded'];
 
@@ -54,7 +54,7 @@ const ofService = {
     groupings: [byDay<DeploymentRow>(), byStatus],
 };
 
-const ofEveryService = (projects: string[]) => ({
+const ofEveryService = (projects: ProjectChoice[]) => ({
     columns: [
         {
             id: 'service',
@@ -67,12 +67,22 @@ const ofEveryService = (projects: string[]) => ({
         {
             id: 'project',
             label: 'Project',
-            value: (row) => row.project.name,
-            filter: { kind: 'multi', options: projects.map((name) => ({ value: name, label: name })) },
+            value: (row) => row.project.uuid,
+            cell: (row) => (
+                <span className="block max-w-48 truncate" title={row.project.name}>
+                    {row.project.name}
+                </span>
+            ),
+            nowrap: true,
+            filter: { kind: 'multi', options: projects.map(({ uuid, name }) => ({ value: uuid, label: name })) },
             searchable: true,
             sortable: true,
         } satisfies Column<DeploymentRow>,
-        action,
+        {
+            ...action,
+            // A removal that succeeds takes the service and these rows with it.
+            filter: { kind: 'multi', options: optionsOf({ ...actionLabels, remove: 'Remove (not completed)' }) },
+        } satisfies Column<DeploymentRow>,
         ...details.map((column) => (column.id === 'duration' ? { ...column, visibility: 'optIn' as const } : column)),
     ],
     groupings: [
@@ -83,14 +93,14 @@ const ofEveryService = (projects: string[]) => ({
     ],
 });
 
-/** The history of one service, or with `projects` (their names, to filter by) of all of them. */
+/** The history of one service, or with `projects` (the ones to filter by) of all of them. */
 export default function DeploymentList({
     deployments,
     projects,
     empty,
 }: {
     deployments: Paged<DeploymentRow>;
-    projects?: string[];
+    projects?: ProjectChoice[];
     empty: ReactNode;
 }) {
     const { columns, groupings } = projects ? ofEveryService(projects) : ofService;
@@ -100,7 +110,7 @@ export default function DeploymentList({
 
     return (
         <DataList
-            id="deployments"
+            id={projects ? 'deployments' : 'service-deployments'}
             label="Deployments"
             noun={['deployment', 'deployments']}
             rowId={(row) => row.uuid}
@@ -116,6 +126,7 @@ export default function DeploymentList({
                         url={`/deployments/${row.uuid}/log`}
                         label={`${actionLabels[row.action] ?? row.action}, ${formatTime(row.created_at)}`}
                         status={row.status}
+                        openedItself={seenRunning.current.has(row.uuid)}
                     />
                 </div>
             )}

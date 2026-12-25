@@ -57,12 +57,15 @@ async fn a_long_history_can_be_paged_to_its_end(app: Application) -> laravel::Re
     for _ in 0..120 {
         deployment(&wiki, "succeeded", "▸ Start").await?;
     }
+    // Another service's history is not this one's...
+    let blog = service("Lab", "Blog").await?;
+    let foreign = deployment(&blog, "succeeded", "▸ Start").await?.uuid.to_string();
 
     let mut seen = Vec::new();
     for page in 1..=5 {
         let answer = app
             .get(format!(
-                "/services/{}?tab=deployments&deployments.page={page}",
+                "/services/{}?tab=deployments&service-deployments.page={page}",
                 wiki.uuid
             ))
             .with_cookies_from(&session)
@@ -81,6 +84,7 @@ async fn a_long_history_can_be_paged_to_its_end(app: Application) -> laravel::Re
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), 120);
+    assert!(!seen.contains(&foreign));
 
     Ok(())
 }
@@ -92,6 +96,9 @@ async fn deployments_of_every_project_are_in_one_list(app: Application) -> larav
     let blog = service("Public", "Blog").await?;
     deployment(&wiki, "succeeded", "").await?;
     let failed = deployment(&blog, "failed", "▸ Pull\n\n✗ podman failed:\n  no such image\n").await?;
+
+    let public = Project::find_or_fail(blog.project_id).await?;
+    let home = Project::find_or_fail(wiki.project_id).await?;
 
     let get = async |query: &str| {
         app.get(format!("/deployments?{query}"))
@@ -105,7 +112,10 @@ async fn deployments_of_every_project_are_in_one_list(app: Application) -> larav
         .await
         .component("Deployments/Index")
         .equals("active", false)
-        .equals("projects", json!(["Public", "Дом"]))
+        .equals(
+            "projects",
+            json!([{ "uuid": public.uuid, "name": "Public" }, { "uuid": home.uuid, "name": "Дом" }]),
+        )
         .equals("deployments.total", 2)
         .has_count("deployments.groups", 1)
         .equals("deployments.rows.0.uuid", failed.uuid.to_string())
@@ -116,17 +126,35 @@ async fn deployments_of_every_project_are_in_one_list(app: Application) -> larav
     get("deployments.group=project")
         .await
         .equals("deployments.groups.0.label", "Public")
-        .equals(
-            "deployments.groups.1.key",
-            Project::find_or_fail(wiki.project_id).await?.uuid.to_string(),
-        );
+        .equals("deployments.groups.1.key", home.uuid.to_string());
     get("deployments.q=дом").await.equals("deployments.total", 1);
     get("deployments.f.status=failed").await.equals("deployments.total", 1);
     get("deployments.f.status=exploded")
         .await
         .equals("deployments.total", 0);
     get("deployments.f.trigger=manual").await.equals("deployments.total", 0);
-    get("deployments.f.project=Public").await.equals("deployments.total", 1);
+    get("deployments.f.project=Public").await.equals("deployments.total", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn projects_of_one_name_are_filtered_apart(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let first = service("Playground", "Wiki").await?;
+    let second = service("Playground", "Blog").await?;
+    deployment(&first, "succeeded", "").await?;
+    deployment(&second, "succeeded", "").await?;
+    let project = Project::find_or_fail(first.project_id).await?;
+
+    app.get(format!("/deployments?deployments.f.project={}", project.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("projects", 2)
+        .equals("deployments.total", 1)
+        .equals("deployments.rows.0.service.name", "Wiki");
 
     Ok(())
 }
@@ -164,7 +192,7 @@ async fn the_service_page_knows_what_runs_whatever_the_list_shows(app: Applicati
     })
     .await?;
 
-    app.get(format!("/services/{}?deployments.f.status=failed", wiki.uuid))
+    app.get(format!("/services/{}?service-deployments.f.status=failed", wiki.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok()

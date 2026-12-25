@@ -3,7 +3,7 @@ import EmptyState from '@/components/ui/EmptyState';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { useFollow } from '@/lib/useFollow';
-import type { DeploymentRow, Paged } from '@/types/history';
+import type { DeploymentRow, Paged, ProjectChoice } from '@/types/history';
 
 export default function DeploymentsIndex({
     deployments,
@@ -12,7 +12,7 @@ export default function DeploymentsIndex({
 }: {
     deployments: Paged<DeploymentRow>;
     active: boolean;
-    projects: string[];
+    projects: ProjectChoice[];
 }) {
     useFollow(active, ['deployments', 'active']);
 
@@ -21,7 +21,7 @@ export default function DeploymentsIndex({
             <PageHeader
                 icon="clock"
                 title="Deployments"
-                description="Every deploy, stop, restore and removal, over all projects."
+                description="Every deploy, stop and restore, over all projects. Removing a service removes its history too."
             />
             <DeploymentList
                 deployments={deployments}
