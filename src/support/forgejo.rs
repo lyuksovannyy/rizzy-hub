@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use hub_ops::Containers;
 use laravel::model::update;
+use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{Service, User};
@@ -28,7 +29,7 @@ const RESERVED: [&str; 7] = ["admin", "api", "ghost", "org", "repo", "user", "fo
 /// What a new install starts with: no registration, and the admin to make.
 pub fn first_variables(user: &User) -> Vec<(&'static str, String)> {
     vec![
-        ("DISABLE_REGISTRATION", "true".to_owned()),
+        (CLOSED, "true".to_owned()),
         (USERNAME, username_for(&user.email)),
         (EMAIL, user.email.clone()),
     ]
@@ -56,6 +57,61 @@ pub fn awaits_admin(service: &Service) -> bool {
     let variables = service.variables();
 
     [USERNAME, EMAIL].iter().all(|name| variables.contains_key(*name)) && !variables.contains_key(PASSWORD)
+}
+
+const CLOSED: &str = "DISABLE_REGISTRATION";
+
+/// A Forgejo in which strangers can make themselves an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OpenRegistration {
+    /// Its Compose file says so. Otherwise the file leaves it to Forgejo's own configuration.
+    pub certain: bool,
+    /// What closes it, as a line of the `place` it goes to.
+    pub setting: &'static str,
+    pub place: Place,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    Environment,
+    Compose,
+}
+
+/// Whether a service's Forgejo takes registrations, as its saved Compose file and environment have
+/// it. `None` when it doesn't, or when there is no Forgejo to read about.
+pub fn open_registration(service: &Service) -> Option<OpenRegistration> {
+    let forgejo = catalog::find("forgejo")?;
+    let stack = service.stack().ok()?;
+    let container = stack.services.iter().find(|compose| forgejo.is_image(&compose.image))?;
+    let setting = |name: &str| {
+        container.env.iter().rev().find_map(|(key, value)| {
+            let mut parts = key.splitn(3, "__");
+            let is_it = ["FORGEJO", "GITEA"].contains(&parts.next()?)
+                && parts.next()?.eq_ignore_ascii_case("service")
+                && parts.next()? == name;
+            is_it.then(|| is_true(value))
+        })
+    };
+    let closed = setting(CLOSED);
+    if closed == Some(true) || setting("ALLOW_ONLY_EXTERNAL_REGISTRATION") == Some(true) {
+        return None;
+    }
+
+    let (setting, place) = match catalog::reads(&service.compose, CLOSED) {
+        true => ("DISABLE_REGISTRATION=true", Place::Environment),
+        false => ("FORGEJO__service__DISABLE_REGISTRATION: 'true'", Place::Compose),
+    };
+    Some(OpenRegistration {
+        certain: closed.is_some(),
+        setting,
+        place,
+    })
+}
+
+/// The words Forgejo's configuration takes for yes.
+fn is_true(value: &str) -> bool {
+    ["1", "t", "true", "y", "yes", "on"].contains(&value.trim().to_ascii_lowercase().as_str())
 }
 
 /// Runs after a successful deploy and makes the admin of an install that has none yet. Returns a

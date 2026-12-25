@@ -25,6 +25,14 @@ export type SignInState =
     | { state: 'stranded' }
     | { state: 'setup'; setup: string };
 
+export interface OpenRegistration {
+    /** Its Compose file says so; otherwise the file leaves it to the app's own settings. */
+    certain: boolean;
+    /** The setting that closes it, and where it goes. */
+    setting: string;
+    place: 'environment' | 'compose';
+}
+
 /** A service that runs a catalog app. */
 export interface AppInstall {
     uuid: string;
@@ -40,6 +48,8 @@ export interface AppInstall {
     host: Machine;
     url: string | null;
     sign_in: SignInState;
+    /** Set while strangers can make themselves an account in it. */
+    open_registration: OpenRegistration | null;
     created_at: string;
 }
 
@@ -47,6 +57,7 @@ export interface CatalogApp {
     key: string;
     name: string;
     summary: string;
+    /** How to sign in to the copy there is, or the first time to a new one. */
     first_login: string;
     category: AppCategory;
     topology: Topology;

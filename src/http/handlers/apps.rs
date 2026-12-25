@@ -14,6 +14,8 @@ use crate::support::{authentik, authentik_setup, deploys, forgejo};
 struct Entry {
     #[serde(flatten)]
     app: &'static App,
+    /// How to sign in to the copy there is, or the first time to a new one.
+    first_login: &'static str,
     installs: Vec<Install>,
     /// Why no machine can take another copy.
     blocked: Option<String>,
@@ -36,6 +38,7 @@ struct Install {
     host: Machine,
     url: Option<String>,
     sign_in: SignIn,
+    open_registration: Option<forgejo::OpenRegistration>,
     created_at: laravel::time::Timestamp,
 }
 
@@ -123,7 +126,12 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for app in apps {
         let mut installs = Vec::new();
-        for install in installed.iter().filter(|install| install.app.key == app.key) {
+        let copies = installed.iter().filter(|install| install.app.key == app.key);
+        let first_login = copies
+            .clone()
+            .next()
+            .map_or(app.first_login, |copy| app.sign_in_to(&copy.service));
+        for install in copies {
             installs.push(install_row(install, &servers).await?);
         }
         let hosts = servers
@@ -139,6 +147,7 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
             .collect();
         entries.push(Entry {
             app,
+            first_login,
             installs,
             blocked: catalog::taken(app).await?,
             hosts,
@@ -226,6 +235,9 @@ async fn install_row(install: &Installed, servers: &[Option<Server>]) -> laravel
         host: machine(host.and_then(Option::as_ref)),
         url,
         sign_in: sign_in(install, &domains).await?,
+        open_registration: (install.app.key == "forgejo")
+            .then(|| forgejo::open_registration(service))
+            .flatten(),
         created_at: service.created_at,
     })
 }

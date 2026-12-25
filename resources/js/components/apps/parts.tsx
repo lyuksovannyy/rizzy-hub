@@ -2,7 +2,16 @@ import { usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
 import Status from '@/components/ui/Status';
-import type { AppCategory, AppInstall, CatalogApp, Machine, SignInState, SignOn, Topology } from '@/types/apps';
+import type {
+    AppCategory,
+    AppInstall,
+    CatalogApp,
+    Machine,
+    OpenRegistration,
+    SignInState,
+    SignOn,
+    Topology,
+} from '@/types/apps';
 
 export const categoryLabel: Record<AppCategory, string> = { development: 'Development', operations: 'Operations' };
 
@@ -18,6 +27,9 @@ export const signOnLabel: Record<SignOn, string> = {
     oidc: 'Can sign in through Authentik',
     guard: 'Authentik can guard its domain',
 };
+
+export const registrationTitle = (registration: OpenRegistration) =>
+    registration.certain ? 'Registration is open' : 'Registration may be open';
 
 /** Where an app is looked after: a page of its own, or its page in the catalog. */
 export const homeOf = (app: CatalogApp) => app.page ?? `/apps/${app.key}`;

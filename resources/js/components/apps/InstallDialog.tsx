@@ -372,7 +372,7 @@ function Review({
                 <>
                     The hub makes the admin <span className="font-mono wrap-anywhere">{username}</span> and puts its
                     password in the service&apos;s environment, as <span className="font-mono">ADMIN_PASSWORD</span>.
-                    Registration is closed.
+                    Registration starts closed.
                 </>
             ) : (
                 app.first_login

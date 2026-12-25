@@ -1098,6 +1098,57 @@ async fn a_service_page_is_followed_until_forgejos_admin_is_made(app: Applicatio
     Ok(())
 }
 
+#[laravel::test]
+async fn an_open_forgejo_is_never_called_closed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let forgejo = app::support::catalog::find("forgejo").expect("in the catalog");
+    let own = "The hub made no account in this copy. Sign in with the one you set up in it yourself.";
+    let shown = async |expected: &[(&str, serde_json::Value)]| {
+        let response = app.get("/apps/forgejo").with_cookies_from(&session).await;
+        let page = response.assert_ok().assert_inertia();
+        for (path, value) in expected {
+            page.equals(path, value.clone());
+        }
+    };
+    shown(&[("app.first_login", forgejo.first_login.into())]).await;
+
+    let mut service = handmade("Git", "codeberg.org/forgejo/forgejo:17.0", &home).await?;
+    shown(&[
+        ("app.first_login", own.into()),
+        ("app.installs.0.open_registration.certain", false.into()),
+        ("app.installs.0.open_registration.place", "compose".into()),
+    ])
+    .await;
+
+    // As the catalog installed it before the hub made its admin.
+    let old = "BIND_IP=10.213.7.2\nPORT=3000\nSSH_PORT=2222\nROOT_URL=http://10.213.7.2:3000/\n\
+               HUB_HOST=hub.test\nDB_PASSWORD=x\nSECRET_KEY=y\n";
+    update!(service {
+        compose: forgejo.compose,
+        env: Some(old.to_owned()),
+    })
+    .await?;
+    shown(&[
+        ("app.first_login", own.into()),
+        ("app.installs.0.open_registration.certain", true.into()),
+        (
+            "app.installs.0.open_registration.setting",
+            "DISABLE_REGISTRATION=true".into(),
+        ),
+        ("app.installs.0.open_registration.place", "environment".into()),
+    ])
+    .await;
+
+    update!(service {
+        env: Some(format!("{old}DISABLE_REGISTRATION=true\n"))
+    })
+    .await?;
+    shown(&[("app.installs.0.open_registration", serde_json::Value::Null)]).await;
+
+    Ok(())
+}
+
 fn without(text: &str, word: &str) -> String {
     text.lines()
         .filter(|line| !line.contains(word))

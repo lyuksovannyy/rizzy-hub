@@ -11,6 +11,7 @@ import {
     useFollowInstalls,
 } from '@/components/apps/parts';
 import UninstallAgentDialog from '@/components/apps/UninstallAgentDialog';
+import OpenRegistrationNote from '@/components/apps/OpenRegistrationNote';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
@@ -157,6 +158,10 @@ export default function AppShow({
                     </>
                 }
             />
+
+            {app.installs.map((install) => (
+                <OpenRegistrationNote key={install.uuid} install={install} />
+            ))}
 
             <DataList
                 id="app-installs"

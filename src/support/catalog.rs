@@ -50,7 +50,8 @@ pub struct App {
     pub key: &'static str,
     pub name: &'static str,
     pub summary: &'static str,
-    /// Shown after the install: how to sign in the first time.
+    /// How to sign in to a new install the first time. For one that is there, see `sign_in_to`.
+    #[serde(skip)]
     pub first_login: &'static str,
     pub category: Category,
     pub topology: Topology,
@@ -125,7 +126,7 @@ pub const APPS: [App; 4] = [
         key: "forgejo",
         name: "Forgejo",
         summary: "Git server with issues, pull requests and packages, on PostgreSQL.",
-        first_login: "The hub makes its admin once a new install runs: sign in with ADMIN_USERNAME and ADMIN_PASSWORD from the service's environment. Registration is closed.",
+        first_login: "The hub makes its admin once a new install runs: sign in with ADMIN_USERNAME and ADMIN_PASSWORD from the service's environment. Registration starts closed.",
         category: Category::Development,
         topology: Topology::Single,
         sign_on: SignOn::Oidc,
@@ -414,6 +415,20 @@ impl App {
         })
     }
 
+    /// How to sign in to a copy that is there. One from before the hub made accounts, or somebody's
+    /// own, has none of the variables `first_login` speaks of.
+    pub fn sign_in_to(&self, service: &Service) -> &'static str {
+        let variables = service.variables();
+        let has_account = ["ADMIN_USERNAME", "ADMIN_PASSWORD"]
+            .iter()
+            .any(|name| variables.contains_key(*name));
+        if has_account || !self.first_login.contains("ADMIN_PASSWORD") {
+            return self.first_login;
+        }
+
+        "The hub made no account in this copy. Sign in with the one you set up in it yourself."
+    }
+
     /// Whether a Compose file is one the catalog handed out, now or earlier, that nobody edited.
     /// Only such a file may be replaced with the current one.
     pub fn released(&self, compose: &str) -> bool {
@@ -620,7 +635,7 @@ fn left_out(app: &App, compose: &str, wanted: &[&str]) -> Option<String> {
 }
 
 /// Whether a Compose file uses the variable, in any of the forms Compose has for it.
-fn reads(compose: &str, variable: &str) -> bool {
+pub fn reads(compose: &str, variable: &str) -> bool {
     ["${", "$"].iter().any(|opening| {
         compose
             .split(&format!("{opening}{variable}"))

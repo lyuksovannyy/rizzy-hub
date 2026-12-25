@@ -8,6 +8,7 @@ import {
     homeOf,
     installBlocked,
     MachineName,
+    registrationTitle,
     ruleLabel,
     SignIn,
     signOnLabel,
@@ -265,6 +266,12 @@ function InstallLine({ install }: { install: AppInstall }) {
             <Status value={install.status} />
             {install.main && <span className="text-xs text-fg-muted">main</span>}
             {!install.managed && <span className="text-xs text-fg-muted">detected by its image</span>}
+            {install.open_registration && (
+                <span className="inline-flex items-center gap-1 text-xs text-warning">
+                    <Icon name="warning" size={14} className="shrink-0" />
+                    {registrationTitle(install.open_registration)}
+                </span>
+            )}
         </li>
     );
 }
