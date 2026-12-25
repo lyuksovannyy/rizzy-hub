@@ -961,6 +961,23 @@ async fn a_recovery_never_overtakes_its_alert_and_a_late_message_says_when_it_is
 }
 
 #[laravel::test]
+async fn a_text_no_service_would_take_is_sent_shortened(app: Application) -> laravel::Result<()> {
+    let http = client::fake().with("https://ntfy.home.test*", 200);
+    let session = unlocked(&app).await?;
+    channel(&app, &session, ntfy()).await?;
+
+    let notification = notifications::send(Message {
+        body: Some("ж".repeat(5000)),
+        ..trouble()
+    })
+    .await?;
+    assert_eq!(notification.body.unwrap().chars().count(), 5000);
+    http.assert_sent(|request| request.data()["message"].as_str().unwrap().len() < 4096);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_channel_that_comes_back_after_days_does_not_send_what_is_long_over(app: Application) -> laravel::Result<()> {
     let http = client::fake().with(
         "https://ntfy.home.test*",

@@ -32,6 +32,9 @@ const KEPT_HOURS: i64 = 24;
 const LATE_MINUTES: i64 = 5;
 /// A title fits the lock screen of a phone and the database's column.
 const LONGEST_TITLE: usize = 200;
+/// Telegram, Discord and ntfy refuse or mangle texts from 4096 on, and a message that is always
+/// refused would hold up the ones after it.
+const LONGEST_TEXT: usize = 1500;
 
 /// What a notification is about, and what a channel can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
@@ -379,7 +382,8 @@ fn request(settings: &ChannelSettings, outgoing: &Outgoing) -> PendingRequest {
     let Outgoing {
         status, title, body, ..
     } = outgoing;
-    let body = [body.as_deref(), outgoing.late.as_deref()]
+    let start: Option<String> = body.as_ref().map(|body| body.chars().take(LONGEST_TEXT).collect());
+    let body = [start.as_deref(), outgoing.late.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
