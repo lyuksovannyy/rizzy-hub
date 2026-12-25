@@ -748,3 +748,46 @@ export function givingWay<C extends { id: string; visibility?: string; mobile?: 
         .reverse()
         .sort((a, b) => worth(a) - worth(b));
 }
+
+/** What a table gave up to fit its list. */
+export interface Fit {
+    /** The columns in its rows' details, the first to go first. */
+    tucked: string[];
+    /** Not even the columns that must stay fit, so there is no table. */
+    crowded: boolean;
+    /** What the table needed each time it gave something up, so that returns only when there is room. */
+    needs: number[];
+}
+
+export const roomy: Fit = { tucked: [], crowded: false, needs: [] };
+
+/**
+ * One step towards a table that fits; the same object once there is nothing left to do. What is in
+ * use stays: taking it away would close it and lose the focus. Then the table is too wide for a while.
+ */
+export function nextFit(
+    fit: Fit,
+    {
+        room,
+        needed,
+        spare,
+        inUse,
+    }: {
+        room: number;
+        /** The width of the table with these columns; null while none is drawn. */
+        needed: number | null;
+        /** The columns that may go, the first to go first. */
+        spare: string[];
+        /** The columns the reader is working in; '' stands for any other place in the table. */
+        inUse: string[];
+    },
+): Fit {
+    const { tucked, crowded, needs } = fit;
+    if (needed !== null && needed > room + 1) {
+        const next = spare.find((id) => !tucked.includes(id) && !inUse.includes(id));
+        if (next !== undefined) return { tucked: [...tucked, next], crowded, needs: [...needs, needed] };
+        return crowded || inUse.length > 0 ? fit : { tucked, crowded: true, needs: [...needs, needed] };
+    }
+    if (needs.length === 0 || room < needs[needs.length - 1]) return fit;
+    return { tucked: crowded ? tucked : tucked.slice(0, -1), crowded: false, needs: needs.slice(0, -1) };
+}

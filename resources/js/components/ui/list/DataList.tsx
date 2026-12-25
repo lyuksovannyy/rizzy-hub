@@ -120,15 +120,21 @@ export default function DataList<T>({
     const hasToolbar = hadToolbar || all > PAGE_SIZES[0] || narrowed || arranged || (views.length > 1 && !nothing);
     if (hasToolbar && !hadToolbar) setHadToolbar(true);
 
-    // A short list on a phone has no column picker, so its details hold everything there is.
-    const visible = columns.filter((column) => (isShown(column) || (compact && !hasToolbar)) && !repeated(column));
-    const spare = givingWay(visible, prefs.columns);
-    const given = useColumnFit(root, visible.map((column) => column.id).join(), spare.length);
-    const tucked = new Set(spare.slice(0, given));
-    // Not even the columns that must stay fit beside the actions, so it is drawn as on a phone.
-    const crowded = given > spare.length;
-    const shownView: View = (compact || crowded) && view === 'table' ? 'rows' : view;
-    const isTucked = (column: Column<T>) => shownView === 'table' && tucked.has(column);
+    const visible = columns.filter((column) => isShown(column) && !repeated(column));
+    // The query the rows on screen answer: a change the reader made measures afresh, once it is in.
+    const answered = useRef(query);
+    if (!waiting) answered.current = query;
+    const { tucked, crowded } = useColumnFit(
+        root,
+        JSON.stringify([visible.map((column) => column.id), answered.current]),
+        givingWay(visible, prefs.columns).map((column) => column.id),
+    );
+    // When not even the columns that must stay fit beside the actions, it is drawn as on a phone.
+    const stacked = compact || crowded;
+    const shownView: View = stacked && view === 'table' ? 'rows' : view;
+    const isTucked = (column: Column<T>) => shownView === 'table' && tucked.includes(column.id);
+    // Stacked and short, it has no column picker, so its details hold everything there is.
+    const drawn = stacked && !hasToolbar ? columns.filter((column) => !repeated(column)) : visible;
 
     const count = (n: number) => `${n} ${n === 1 ? noun[0] : noun[1]}`;
     const summary =
@@ -164,8 +170,8 @@ export default function DataList<T>({
 
     const isOpen = (row: T) => toggled[rowId(row)] ?? openInitially?.(row) ?? false;
     const parts: RowParts<T> = {
-        columns: visible.filter((column) => !isTucked(column)),
-        tucked: visible.filter(isTucked),
+        columns: drawn.filter((column) => !isTucked(column)),
+        tucked: drawn.filter(isTucked),
         name,
         rowId,
         href,

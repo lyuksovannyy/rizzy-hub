@@ -134,9 +134,11 @@ export default function TableView<T>({
                                         {columns.map((column) => (
                                             <td
                                                 key={column.id}
+                                                data-column={column.id}
                                                 className={cn(
                                                     column.align === 'end' && 'text-right',
-                                                    column.nowrap && 'whitespace-nowrap',
+                                                    // A line may break at a <wbr> even here.
+                                                    column.nowrap && 'whitespace-nowrap [&_wbr]:hidden',
                                                     column.mono && column.id !== parts.name.id && 'font-mono',
                                                 )}
                                             >
@@ -212,6 +214,7 @@ function HeaderCell<T>({
     return (
         <th
             scope="col"
+            data-column={column.id}
             // ARIA allows one sorted column at a time; the others say it with their number.
             aria-sort={current && place === 0 ? (current.desc ? 'descending' : 'ascending') : undefined}
             className={cn('whitespace-nowrap', (onSort || filtering) && 'py-1!', end && 'text-right')}

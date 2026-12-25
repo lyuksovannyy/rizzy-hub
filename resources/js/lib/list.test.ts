@@ -10,15 +10,17 @@ import {
     givingWay,
     initialQuery,
     isTyped,
+    nextFit,
     nextSort,
     optionsFor,
     readPrefs,
     readQuery,
     receive,
+    roomy,
     sortRows,
     writeQuery,
 } from './list';
-import type { Arranged, Field, Grouping, Query, Spec } from './list';
+import type { Arranged, Field, Fit, Grouping, Query, Spec } from './list';
 
 interface Host {
     name: string;
@@ -481,4 +483,57 @@ test("columns that do not fit leave from the least important, and the reader's o
     const ids = (chosen: Record<string, boolean>) => givingWay(columns, chosen).map((column) => column.id);
     expect(ids({})).toEqual(['note', 'issuer', 'accounts', 'used', 'status']);
     expect(ids({ issuer: true })).toEqual(['note', 'accounts', 'used', 'status', 'issuer']);
+});
+
+/** A table whose columns and actions are this wide, fitted until it settles, as `useColumnFit` does. */
+function fitted(from: Fit, room: number, widths: Record<string, number>, spare: string[], inUse: string[] = []): Fit {
+    let fit = from;
+    for (let step = 0; step < 50; step++) {
+        const drawn = Object.keys(widths).filter((id) => !fit.tucked.includes(id));
+        const needed = fit.crowded
+            ? null
+            : Math.max(
+                  room,
+                  drawn.reduce((sum, id) => sum + widths[id], 0),
+              );
+        const next = nextFit(fit, { room, needed, spare, inUse });
+        if (next === fit) return fit;
+        fit = next;
+    }
+    throw new Error('it never settles');
+}
+
+const widths = { name: 300, kind: 100, note: 200, count: 100 };
+const spare = ['count', 'note', 'kind'];
+
+test('a table gives up its least columns and takes them back when there is room', () => {
+    expect(fitted(roomy, 700, widths, spare)).toBe(roomy);
+    const narrow = fitted(roomy, 450, widths, spare);
+    expect(narrow.tucked).toEqual(['count', 'note']);
+    expect(fitted(narrow, 599, widths, spare).tucked).toEqual(['count', 'note']);
+    expect(fitted(narrow, 600, widths, spare).tucked).toEqual(['count']);
+    expect(fitted(narrow, 700, widths, spare)).toEqual(roomy);
+});
+
+test('rows that get narrower do not bring a column back by themselves, starting over does', () => {
+    const long = fitted(roomy, 700, { ...widths, note: 900 }, spare);
+    expect(long.tucked).toEqual(['count', 'note']);
+    expect(fitted(long, 700, widths, spare).tucked).toEqual(['count', 'note']);
+    expect(fitted(roomy, 700, widths, spare).tucked).toEqual([]);
+});
+
+test('a table without room for its required columns is no table until there is', () => {
+    const crowded = fitted(roomy, 250, widths, spare);
+    expect(crowded).toMatchObject({ tucked: spare, crowded: true });
+    expect(fitted(crowded, 299, widths, spare).crowded).toBe(true);
+    expect(fitted(crowded, 300, widths, spare)).toMatchObject({ tucked: spare, crowded: false });
+});
+
+test('a column in use stays while the others make room, and leaves once it is not', () => {
+    const typing = fitted(roomy, 450, widths, spare, ['count']);
+    expect(typing.tucked).toEqual(['note', 'kind']);
+    const tight = fitted(roomy, 350, widths, spare, ['count']);
+    expect(tight).toMatchObject({ tucked: ['note', 'kind'], crowded: false });
+    expect(fitted(tight, 350, widths, spare).tucked).toEqual(['note', 'kind', 'count']);
+    expect(fitted(roomy, 250, widths, spare, ['']).crowded).toBe(false);
 });
