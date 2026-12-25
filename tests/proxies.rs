@@ -741,6 +741,46 @@ async fn each_wireguard_name_gets_a_certificate_of_its_own(_app: Application) ->
 }
 
 #[laravel::test]
+async fn a_service_says_its_guard_is_closed_like_the_hosts_tab(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let Setup { proxy, service } = setup(None).await?;
+    let project = Project::find_or_fail(service.project_id).await?;
+    // There, but its web server was never seen.
+    let authentik = create!(Service {
+        project: &project,
+        name: "Authentik",
+        app_name: "authentik-abc123",
+        compose: "services: {}",
+    })
+    .await?;
+    create!(ServiceDomain {
+        service_id: Some(service.id),
+        proxy: &proxy,
+        hostname: "mail.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+        guarded: true,
+        authentik_id: Some(authentik.id),
+    })
+    .await?;
+
+    for (page, guard) in [
+        ("/hosts".to_owned(), "hosts.0.guard"),
+        (format!("/services/{}?tab=domains", service.uuid), "domains.0.guard"),
+    ] {
+        app.get(&page)
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .equals(guard, "closed");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_wireguard_only_name_refuses_udp(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2", None).await?;

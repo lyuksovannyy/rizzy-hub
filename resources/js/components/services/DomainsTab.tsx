@@ -6,7 +6,7 @@ import DialogActions from '@/components/network/DialogActions';
 import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { useHostActions } from '@/components/network/HostList';
 import { protocolLabel, reachGrouping, serviceHostColumns } from '@/components/network/hosts';
-import type { Host, Protocol } from '@/components/network/hosts';
+import type { Guard, Host, Protocol } from '@/components/network/hosts';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -21,10 +21,8 @@ export interface DomainRow {
     domain: Omit<
         Host,
         'guard' | 'authentik' | 'certificate' | 'records' | 'service' | 'project' | 'server' | 'proxy_status'
-    > & {
-        /** Someone asked for a sign-in in front of it. */
-        guarded: boolean;
-    };
+    >;
+    guard: Guard;
     server: string;
     proxy_status: string;
     records: string[];
@@ -224,10 +222,10 @@ const openReachGrouping = {
     groups: reachGrouping.groups?.map((group) => ({ ...group, collapsed: false })),
 };
 
-function hostOf({ domain, server, proxy_status, records, authentik }: DomainRow, service: ProjectService): Host {
+function hostOf({ domain, guard, server, proxy_status, records, authentik }: DomainRow, service: ProjectService): Host {
     return {
         ...domain,
-        guard: domain.guarded ? (authentik ? 'guarded' : 'closed') : 'open',
+        guard,
         authentik,
         records,
         service: { uuid: service.uuid, name: service.name },

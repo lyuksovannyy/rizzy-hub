@@ -82,7 +82,7 @@ fn by_id<T>(rows: Vec<T>, id: impl Fn(&T) -> u64) -> HashMap<u64, T> {
 
 /// Whether a visitor meets a sign-in first, and `closed` when nothing can answer it, which the
 /// proxy turns into a 503.
-async fn guard(domain: &ServiceDomain) -> laravel::Result<&'static str> {
+pub(super) async fn guard(domain: &ServiceDomain) -> laravel::Result<&'static str> {
     if domain.protocol != "http" || !domain.is_guarded() {
         return Ok("open");
     }

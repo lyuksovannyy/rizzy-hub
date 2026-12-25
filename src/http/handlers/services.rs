@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::http::handlers::service_git_sources::{self, GitSource};
-use crate::http::handlers::{deployments, dump_backups, service_backups};
+use crate::http::handlers::{deployments, dump_backups, hosts, service_backups};
 use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
@@ -397,6 +397,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
         };
         rows.push(json!({
             "domain": domain,
+            "guard": hosts::guard(&domain).await?,
             "server": server.name,
             "proxy_status": proxy.status,
             "records": records,
