@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::http::handlers::zones;
 use crate::models::{DnsProvider, ManagedDnsRecord};
-use crate::support::dns::{self, DnsError, RecordInput, Srv};
+use crate::support::dns::{self, DnsError, Record, RecordInput, Srv};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -55,7 +55,7 @@ pub async fn store(
         Err(error) => Err(error),
     };
 
-    report(outcome.map(|record| format!("Created {} {}.", record.record_type, record.name)))
+    saved(outcome, "Created")
 }
 
 pub async fn update(
@@ -64,7 +64,7 @@ pub async fn update(
     Valid(form): Valid<RecordForm>,
 ) -> laravel::Result<Redirect> {
     if let Some(refusal) = managed_refusal(&params.record).await? {
-        return Ok(refusal);
+        invalid!(record => refusal);
     }
     let input = input(form)?;
 
@@ -73,17 +73,21 @@ pub async fn update(
         Err(error) => Err(error),
     };
 
-    report(outcome.map(|record| format!("Saved {} {}.", record.record_type, record.name)))
+    saved(outcome, "Saved")
 }
 
 pub async fn destroy(dns_provider: DnsProvider, Params(params): Params<RecordParams>) -> laravel::Result<Redirect> {
     if let Some(refusal) = managed_refusal(&params.record).await? {
-        return Ok(refusal);
+        inertia::flash("error", refusal)?;
+        return Ok(Redirect::back());
     }
 
-    let outcome = dns::delete_record(&dns_provider, &params.zone, &params.record).await;
+    match dns::delete_record(&dns_provider, &params.zone, &params.record).await {
+        Ok(()) => inertia::flash("toast", "Record deleted.")?,
+        Err(error) => inertia::flash("error", error.to_string())?,
+    }
 
-    report(outcome.map(|()| "Record deleted.".to_owned()))
+    Ok(Redirect::back())
 }
 
 fn input(form: RecordForm) -> laravel::Result<RecordInput> {
@@ -119,26 +123,26 @@ fn input(form: RecordForm) -> laravel::Result<RecordInput> {
 }
 
 /// Hub-owned records are changed through their owner, never by hand...
-async fn managed_refusal(record_id: &str) -> laravel::Result<Option<Redirect>> {
+async fn managed_refusal(record_id: &str) -> laravel::Result<Option<String>> {
     let managed = ManagedDnsRecord::query()
         .filter(ManagedDnsRecord::record_id.eq(record_id))
         .first()
         .await?;
 
     match managed {
-        Some(managed) => report(Err(DnsError::Api(format!(
+        Some(managed) => Ok(Some(format!(
             "The hub keeps this record for {}. Change it there.",
             zones::owner(&managed).await?.0
-        ))))
-        .map(Some),
+        ))),
         None => Ok(None),
     }
 }
 
-fn report(outcome: Result<String, DnsError>) -> laravel::Result<Redirect> {
+/// What the provider refused goes back as an error of the form, which keeps what was typed.
+fn saved(outcome: Result<Record, DnsError>, verb: &str) -> laravel::Result<Redirect> {
     match outcome {
-        Ok(message) => inertia::flash("toast", message)?,
-        Err(error) => inertia::flash("error", error.to_string())?,
+        Ok(record) => inertia::flash("toast", format!("{verb} {} {}.", record.record_type, record.name))?,
+        Err(error) => invalid!(record => error.to_string()),
     }
 
     Ok(Redirect::back())

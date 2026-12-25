@@ -275,7 +275,11 @@ export default function DomainsZone(props: Props) {
                                     router.put(
                                         `${base}/${record.id}`,
                                         payload({ ...draftOf(record, zoneName), proxied: !record.proxied }),
-                                        during(record.id, 'saving'),
+                                        {
+                                            ...during(record.id, 'saving'),
+                                            // No form is open to show why it was refused.
+                                            onError: (errors) => router.flash('error', Object.values(errors)[0]),
+                                        },
                                     ),
                             },
                             {
@@ -458,6 +462,7 @@ function RecordForm({
             <DialogActions
                 onClose={onClose}
                 processing={busy}
+                error={errors.record}
                 label={record ? 'Save record' : 'Add record'}
                 busyLabel={record ? 'Saving…' : 'Adding…'}
             />

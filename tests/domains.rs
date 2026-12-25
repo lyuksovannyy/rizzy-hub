@@ -354,6 +354,35 @@ async fn an_edit_leaves_the_comment_at_cloudflare_alone(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_record_the_provider_refuses_goes_back_to_its_form(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let _http = client::fake().with("api.cloudflare.com/*", |request: &Request| match *request.method() {
+        Method::GET => client::response().json(ok(zone())),
+        _ => client::response().status(400).json(json!({
+            "success": false, "errors": [{ "code": 81058, "message": "An identical record already exists." }],
+            "result": null,
+        })),
+    });
+    let records = format!("/domains/{}/zones/{ZONE}/records", provider.uuid);
+    let form = [("type", "A"), ("name", "web"), ("content", "203.0.113.7")];
+    let refused = [("record", "An identical record already exists. (81058)")];
+
+    app.post(&records)
+        .with_cookies_from(&unlock)
+        .form(form)
+        .await
+        .assert_invalid_messages(&refused);
+    app.put(format!("{records}/{RECORD}"))
+        .with_cookies_from(&unlock)
+        .form(form)
+        .await
+        .assert_invalid_messages(&refused);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn hub_owned_records_cannot_be_edited_by_hand(app: Application) -> laravel::Result<()> {
     let unlock = unlocked(&app).await?;
     let provider = cloudflare().await?;
@@ -373,7 +402,13 @@ async fn hub_owned_records_cannot_be_edited_by_hand(app: Application) -> laravel
         .await
         .assert_redirect();
 
-    http.assert_not_sent(|request| *request.method() == Method::DELETE);
+    app.put(format!("/domains/{}/zones/{ZONE}/records/{RECORD}", provider.uuid))
+        .with_cookies_from(&unlock)
+        .form([("type", "A"), ("name", "web"), ("content", "203.0.113.7")])
+        .await
+        .assert_invalid(&["record"]);
+
+    http.assert_not_sent(|request| [Method::DELETE, Method::PATCH].contains(request.method()));
 
     Ok(())
 }

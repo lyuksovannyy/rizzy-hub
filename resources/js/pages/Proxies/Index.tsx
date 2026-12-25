@@ -278,6 +278,7 @@ function InstallDialog({ machines, open, onClose }: { machines: Machine[]; open:
                         <DialogActions
                             onClose={onClose}
                             processing={processing}
+                            error={errors.install}
                             label="Install proxy"
                             busyLabel="Installing…"
                         />

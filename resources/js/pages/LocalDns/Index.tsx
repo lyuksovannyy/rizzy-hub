@@ -306,6 +306,7 @@ function DnsServerForm({ server, onClose }: { server: DnsServer; onClose: () => 
                     <DialogActions
                         onClose={onClose}
                         processing={processing}
+                        error={errors.dns}
                         label="Save DNS server"
                         busyLabel="Saving…"
                     />

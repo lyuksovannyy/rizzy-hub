@@ -262,7 +262,7 @@ async fn an_unreachable_server_gets_no_proxy(app: Application) -> laravel::Resul
             ("acme_email", "me@example.com".to_owned()),
         ])
         .await
-        .assert_redirect();
+        .assert_invalid(&["install"]);
 
     app.assert_database_count("proxies", 0).await;
 
@@ -442,7 +442,14 @@ async fn a_proxy_lan_address_must_be_private(app: Application) -> laravel::Resul
         .form([("dns_upstream", "9.9.9.9")])
         .await
         .assert_redirect();
+    // Its server doesn't answer, so the DNS server can't be prepared there.
+    app.put(format!("/local-dns/{}", proxy.uuid))
+        .with_cookies_from(&session)
+        .form([("dns", "1"), ("dns_upstream", "8.8.8.8")])
+        .await
+        .assert_invalid(&["dns"]);
     let saved = Proxy::find_or_fail(proxy.id).await?;
+    assert!(!saved.dns);
     assert_eq!(saved.lan_address.as_deref(), Some("192.168.1.5"));
     assert_eq!(saved.dns_upstream, "9.9.9.9");
 

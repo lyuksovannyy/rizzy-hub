@@ -95,18 +95,11 @@ pub async fn update(hub: Section<Hub>, mut proxy: Proxy, Valid(form): Valid<DnsS
             match wireguard::install(&ssh).await {
                 Ok(Install::Installed(_)) => {}
                 Ok(Install::NeedsRoot { command, reason }) => {
-                    inertia::flash(
-                        "error",
-                        format!(
-                            "The DNS server needs root once to bind port 53. On the server, run:\n{command}\n\nThen turn it on again. ({reason})"
-                        ),
-                    )?;
-                    return Ok(Redirect::back());
+                    invalid!(dns => format!(
+                        "The DNS server needs root once to bind port 53. On the server, run:\n{command}\n\nThen try again. ({reason})"
+                    ));
                 }
-                Err(error) => {
-                    inertia::flash("error", error.to_string())?;
-                    return Ok(Redirect::back());
-                }
+                Err(error) => invalid!(dns => error.to_string()),
             }
         }
     }

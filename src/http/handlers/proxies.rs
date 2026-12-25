@@ -68,14 +68,17 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewProxy>) -> laravel::
         invalid!(server => "Pick a machine.");
     };
     if Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await? {
-        inertia::flash("error", "This server already has a proxy.")?;
-        return Ok(Redirect::back());
+        invalid!(server => "This server already has a proxy.");
     }
 
     let acme_email = form.acme_email.as_deref().map(str::trim).filter(|e| !e.is_empty());
     match proxies::install(&hub, &server, acme_email).await? {
         Ok(output) => inertia::flash("toast", output)?,
-        Err(error) => inertia::flash("error", error)?,
+        // It is there but didn't start: the list shows it, and installing again can't help.
+        Err(error) if Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await? => {
+            inertia::flash("error", error)?;
+        }
+        Err(error) => invalid!(install => error),
     }
 
     Ok(Redirect::back())
