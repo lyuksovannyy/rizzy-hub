@@ -22,7 +22,7 @@ function DialogContent({ className, ...props }: DialogPrimitive.Popup.Props) {
                 <DialogPrimitive.Popup
                     data-slot="dialog-content"
                     className={cn(
-                        'popover w-full max-w-md overscroll-contain rounded-2xl p-5 outline-none transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0',
+                        'popover m-auto w-full max-w-md overscroll-contain rounded-2xl p-5 outline-none transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0',
                         className,
                     )}
                     {...props}
