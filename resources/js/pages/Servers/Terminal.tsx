@@ -76,7 +76,11 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
                         </span>
                         ,{' '}
                         <span role="status">
-                            {status === 'open' ? 'Connected, tmux session "rizzy"' : statusLabel(status)}
+                            {status !== 'open'
+                                ? statusLabel(status)
+                                : tmuxMissing
+                                  ? 'Connected'
+                                  : 'Connected, tmux session "rizzy"'}
                         </span>
                     </>
                 }
