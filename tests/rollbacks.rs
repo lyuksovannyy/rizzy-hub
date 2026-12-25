@@ -565,6 +565,35 @@ async fn a_cancelled_rollback_says_that_the_settings_went_back(app: Application)
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_rollback_cancelled_halfway_says_what_runs_the_older_version(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (good, _) = wiki.release("one").await?;
+    let (_, web) = wiki.release("two").await?;
+    let removals = || {
+        let calls = wiki.calls();
+        calls
+            .iter()
+            .filter(|call| call.starts_with("rm ") && call.ends_with("-db"))
+            .count()
+    };
+    let before = removals();
+    wiki.put("hold", "^rm .*-db$");
+
+    let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
+    let mut rollback = started.expect("nothing else is going on");
+    until(async || Ok(removals() > before)).await?;
+    assert_eq!(deploys::cancel(&mut rollback).await?, deploys::Cancellation::Asked);
+    wiki.take("hold");
+    let rollback = wiki.ended(rollback.id).await?;
+
+    let log = rollback.log.unwrap_or_default();
+    assert!(log.contains("Already on the older version: db."), "{log}");
+    assert_eq!(wiki.runs("web"), Some(web));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_waiting_deploy_is_cancelled_at_once(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     wiki.save("one").await?;

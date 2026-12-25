@@ -20,7 +20,7 @@ const statuses = ['running', 'queued', 'waiting', 'failed', 'cancelled', 'succee
 const actionColumn = (labels: Record<string, string>): Column<DeploymentRow> => ({
     id: 'action',
     label: 'Action',
-    value: (row) => row.action,
+    value: (row) => operationLabel(row, labels),
     cell: (row) => (
         <span className="block">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -78,7 +78,7 @@ function actionsOf(row: DeploymentRow, busy: string | null, onRollBack: (row: De
         if (row.action !== 'deploy') return {};
         return {
             primary: {
-                label: 'Cancel deploy',
+                label: row.trigger === 'rollback' ? 'Cancel rollback' : 'Cancel deploy',
                 reason: row.cancelling ? 'It stops once the step that runs now is done.' : null,
                 onSelect: () =>
                     router.post(`/deployments/${row.uuid}/cancels`, {}, { preserveScroll: true, async: true }),

@@ -880,8 +880,13 @@ async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &
     } else if started.is_empty() {
         "No container was touched: what ran before still runs.".to_owned()
     } else {
+        let version = if deployment.restores_id.is_some() {
+            "older"
+        } else {
+            "new"
+        };
         format!(
-            "Already on the new version: {}. The rest is as it was.",
+            "Already on the {version} version: {}. The rest is as it was.",
             started.join(", ")
         )
     };
