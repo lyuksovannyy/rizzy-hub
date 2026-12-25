@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import ConnectionList from '@/components/sso/ConnectionList';
 import { isMoving, isWireable } from '@/components/sso/connections';
+import Outposts from '@/components/sso/Outposts';
 import SetupCard, { isSettingUp } from '@/components/sso/SetupCard';
 import SetupDialog from '@/components/sso/SetupDialog';
 import Button from '@/components/ui/Button';
@@ -10,6 +11,7 @@ import EmptyState from '@/components/ui/EmptyState';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { useFollow } from '@/lib/useFollow';
+import type { OutpostOverview } from '@/types/outposts';
 import type { AdminDefaults, Connection, NextStep, Provider, ProxyOption, SetupHost } from '@/types/sso';
 
 /** Authentik's setup, and everything that signs in through it. */
@@ -21,6 +23,7 @@ export default function SsoShow({
     hosts,
     proxies,
     admin,
+    outposts,
     next_steps,
 }: {
     providers: Provider[];
@@ -31,6 +34,7 @@ export default function SsoShow({
     hosts: SetupHost[];
     proxies: ProxyOption[];
     admin: AdminDefaults;
+    outposts: OutpostOverview | null;
     next_steps?: Record<string, NextStep>;
 }) {
     const [settingUp, setSettingUp] = useState(false);
@@ -124,6 +128,7 @@ export default function SsoShow({
                 </div>
                 <ConnectionList connections={connections} />
             </section>
+            <Outposts outposts={outposts} />
         </AppLayout>
     );
 }
