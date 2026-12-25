@@ -20,6 +20,7 @@ pub mod certificate_authorities;
 pub mod container_actions;
 pub mod container_log_streams;
 pub mod container_logs;
+pub mod container_terminals;
 pub mod containers;
 pub mod database_backup_schedules;
 pub mod database_backups;

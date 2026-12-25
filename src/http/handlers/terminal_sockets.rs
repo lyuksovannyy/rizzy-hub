@@ -3,7 +3,6 @@ use std::time::Duration;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::http::header::{HOST, ORIGIN};
-use hub_ops::SshTarget;
 use hub_ops::terminal::{self, Terminal};
 use laravel::config::Section;
 use laravel::prelude::*;
@@ -12,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::hub::Hub;
 use crate::models::Server;
+use crate::support::machines::Machine;
 use crate::support::unlock::{self, Lease};
 
 #[laravel::query]
@@ -30,8 +30,19 @@ struct Resize {
     cols: u16,
 }
 
+impl TerminalSize {
+    fn rows(&self) -> u16 {
+        u16::try_from(self.rows).unwrap_or(24)
+    }
+
+    fn cols(&self) -> u16 {
+        u16::try_from(self.cols).unwrap_or(80)
+    }
+}
+
 /// Upgrades to a WebSocket that carries a shell on the server: binary frames are terminal
-/// bytes both ways, text frames from the browser are `{"rows","cols"}` resizes.
+/// bytes both ways, text frames from the browser are `{"rows","cols"}` resizes. Closing it
+/// detaches from tmux; the session keeps running on the server.
 pub async fn show(
     hub: Section<Hub>,
     session: Session,
@@ -40,18 +51,47 @@ pub async fn show(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> laravel::Result<Response> {
-    if !is_same_origin(&headers) {
-        return Err(laravel::abort(403));
-    }
-
-    let lease = unlock::lease(&session, &hub).ok_or_else(|| laravel::abort(403))?;
+    let lease = admit(&headers, &session, &hub)?;
     let ssh = server.ssh(&hub);
-    let rows = u16::try_from(size.rows).unwrap_or(24);
-    let cols = u16::try_from(size.cols).unwrap_or(80);
 
     Ok(upgrade
-        .on_upgrade(move |socket| relay(socket, ssh, rows, cols, lease))
+        .on_upgrade(async move |socket| {
+            relay(socket, terminal::open(&ssh, size.rows(), size.cols()), lease).await;
+        })
         .into_response())
+}
+
+/// The same for a shell in a container. That one has no tmux, so closing it ends it and what
+/// was started in it.
+pub async fn container(
+    hub: Section<Hub>,
+    session: Session,
+    Params((server, name)): Params<(String, String)>,
+    Query(size): Query<TerminalSize>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> laravel::Result<Response> {
+    let lease = admit(&headers, &session, &hub)?;
+    let machine = Machine::find(&server, &hub).await?;
+
+    Ok(upgrade
+        .on_upgrade(async move |socket| {
+            match terminal::open_container(&machine.engine, &name, size.rows(), size.cols()) {
+                Ok((terminal, shell)) => {
+                    relay(socket, Ok(terminal), lease).await;
+                    // Fails when the container is gone, and the shell with it...
+                    let _ = shell.hang_up().await;
+                }
+                Err(error) => relay(socket, Err(error), lease).await,
+            }
+        })
+        .into_response())
+}
+
+fn admit(headers: &HeaderMap, session: &Session, hub: &Hub) -> laravel::Result<Lease> {
+    laravel::abort_unless(is_same_origin(headers), 403)?;
+
+    unlock::lease(session, hub).ok_or_else(|| laravel::abort(403))
 }
 
 /// Cookies ride along on cross-site WebSocket handshakes, so the browser's Origin must be
@@ -70,9 +110,9 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
 }
 
 /// Pumps bytes until either side ends or full access ends: Lock now, the idle timeout or the
-/// hard cap. Killing the local `ssh` detaches from tmux; the session keeps running on the server.
-async fn relay(mut socket: WebSocket, ssh: SshTarget, rows: u16, cols: u16, mut lease: Lease) {
-    let Terminal { pty, mut child } = match terminal::open(&ssh, rows, cols) {
+/// hard cap.
+async fn relay(mut socket: WebSocket, terminal: hub_ops::Result<Terminal>, mut lease: Lease) {
+    let Terminal { pty, mut child } = match terminal {
         Ok(terminal) => terminal,
         Err(error) => {
             let _ = socket.send(Message::Text(format!("\r\n{error}\r\n").into())).await;

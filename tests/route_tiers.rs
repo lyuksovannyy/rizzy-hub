@@ -113,6 +113,8 @@ const CONTAINERS: Area = Area {
         "/containers",
         "/containers/{server}/{name}/logs",
         "/containers/{server}/{name}/logs/stream",
+        "/containers/{server}/{name}/terminal",
+        "/containers/{server}/{name}/terminal/socket",
     ],
     posts: &["/containers/{server}/{name}/actions"],
     puts: &[],
