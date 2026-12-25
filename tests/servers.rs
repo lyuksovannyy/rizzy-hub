@@ -411,3 +411,44 @@ async fn a_server_says_what_runs_on_it_and_stays_while_something_does(app: Appli
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn an_unreachable_server_keeps_the_reason_until_it_is_repointed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = add(&app, &session, "nas", "127.0.0.1").await?;
+    let update = |port: &'static str| {
+        app.put(format!("/servers/{}", nas.uuid))
+            .with_cookies_from(&session)
+            .from("/servers")
+            .form([
+                ("name", "nas"),
+                ("host", "127.0.0.1"),
+                ("username", "podman"),
+                ("port", port),
+            ])
+    };
+    // Nothing listens there, so the answer is a refusal at once...
+    update("1").await.assert_redirect_to("/servers");
+
+    app.post(format!("/servers/{}/checks", nas.uuid))
+        .with_cookies_from(&session)
+        .from("/servers")
+        .await
+        .assert_redirect_to("/servers");
+
+    let checked = Server::find_or_fail(nas.id).await?;
+    assert_eq!(checked.status, "unreachable");
+    let reason = checked.status_detail.expect("a reason is kept");
+    app.get("/servers")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .satisfies("servers.0.status_detail", |shown: String| shown == reason);
+
+    update("2222").await.assert_redirect_to("/servers");
+    let repointed = Server::find_or_fail(nas.id).await?;
+    assert_eq!(repointed.status, "new");
+    assert_eq!(repointed.status_detail, None);
+
+    Ok(())
+}

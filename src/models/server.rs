@@ -26,6 +26,8 @@ pub struct Server {
     pub public_key: String,
     #[default]
     pub status: String,
+    /// Why the last check could not reach it.
+    pub status_detail: Option<String>,
     #[serde(skip)]
     pub preflight: Option<String>,
     pub checked_at: Option<Timestamp>,

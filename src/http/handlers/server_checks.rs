@@ -17,6 +17,7 @@ pub async fn store(hub: Section<Hub>, mut server: Server) -> laravel::Result<Red
             };
             update!(server {
                 status,
+                status_detail: None::<String>,
                 preflight: serde_json::to_string(&preflight)?,
                 checked_at: laravel::now(),
             })
@@ -25,7 +26,8 @@ pub async fn store(hub: Section<Hub>, mut server: Server) -> laravel::Result<Red
         Err(error) => {
             update!(server {
                 status: "unreachable",
-                checked_at: laravel::now()
+                status_detail: Some(error.to_string()),
+                checked_at: laravel::now(),
             })
             .await?;
             inertia::flash("error", error.to_string())?;

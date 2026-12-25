@@ -56,6 +56,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "username": server.username,
                 "runtime": server.runtime,
                 "status": server.status,
+                "status_detail": server.status_detail,
                 "checked_at": server.checked_at,
                 "wg_address": server.wg_address,
                 "wg_gateway": server.wg_gateway,
@@ -226,13 +227,18 @@ pub async fn update(
     if switched {
         update!(server {
             status: "new",
+            status_detail: None::<String>,
             preflight: None::<String>,
         })
         .await?;
         inertia::flash("toast", "Runtime changed. Check the server again.")?;
     }
     if moved {
-        update!(server { status: "new" }).await?;
+        update!(server {
+            status: "new",
+            status_detail: None::<String>,
+        })
+        .await?;
         inertia::flash(
             "toast",
             "Repointed. Authorize the hub's key on the new machine, then check it and connect WireGuard.",

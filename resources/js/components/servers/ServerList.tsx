@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import Badge from '@/components/ui/Badge';
+import Breakable from '@/components/ui/Breakable';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
@@ -93,11 +94,24 @@ const columns: Column<ServerRow>[] = [
         id: 'checked',
         label: 'Last check',
         value: ({ checked_at }) => checked_at,
-        cell: ({ checked_at }) =>
-            checked_at ? <Time value={checked_at} /> : <span className="text-fg-muted">Never</span>,
+        // The reason stands here and not beside the status, which the default grouping hides.
+        cell: ({ checked_at, status_detail }) =>
+            checked_at ? (
+                <span className="block space-y-1">
+                    <span className="block whitespace-nowrap">
+                        <Time value={checked_at} />
+                    </span>
+                    {status_detail && (
+                        <span className="block max-w-prose text-xs text-danger">
+                            <Breakable>{status_detail}</Breakable>
+                        </span>
+                    )}
+                </span>
+            ) : (
+                <span className="text-fg-muted">Never</span>
+            ),
         filter: { kind: 'date' },
         sortable: true,
-        nowrap: true,
     },
     {
         id: 'ssh',

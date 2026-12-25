@@ -16,7 +16,7 @@ import Status from '@/components/ui/Status';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import type { Preflight, Server } from '@/types';
-import type { DestinationRow, Gateway, HostedRow } from '@/types/inventories';
+import type { DestinationRow, Gateway, HostedRow, ServerRow } from '@/types/inventories';
 
 const tabKeys = ['overview', 'setup', 's3', 'danger'] as const;
 
@@ -32,7 +32,7 @@ export default function ServerShow({
     destinations,
     kept,
 }: {
-    server: Server;
+    server: Server & Pick<ServerRow, 'status_detail'>;
     preflight: Preflight | null;
     gateway: Gateway | null;
     bootstrap: string;
@@ -118,6 +118,12 @@ export default function ServerShow({
                     </>
                 }
             />
+
+            {server.status_detail && running !== 'checks' && (
+                <p className="max-w-prose text-sm wrap-anywhere text-danger">
+                    The last check could not reach it: {server.status_detail}
+                </p>
+            )}
 
             <Tabs
                 label="Server"

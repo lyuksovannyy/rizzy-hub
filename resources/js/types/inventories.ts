@@ -53,6 +53,8 @@ export interface ServerRow {
     username: string;
     runtime: 'podman' | 'docker';
     status: string;
+    /** Why the last check could not reach it. */
+    status_detail: string | null;
     checked_at: string | null;
     wg_address: string | null;
     wg_gateway: boolean;
