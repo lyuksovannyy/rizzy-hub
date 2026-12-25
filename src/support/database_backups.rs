@@ -45,18 +45,24 @@ pub async fn due(tz: &TimeZone) -> laravel::Result<Vec<Database>> {
 }
 
 pub async fn busy(database: &Database) -> laravel::Result<bool> {
-    Ok(running(database).await? || databases::is_busy(database))
+    Ok(running(database).await?
+        || Database::find(database.id)
+            .await?
+            .is_some_and(|now| databases::is_busy(&now)))
 }
 
 /// Whether a backup of the database is under way.
 pub async fn running(database: &Database) -> laravel::Result<bool> {
     recover().await?;
 
+    under_way(database.id).exists().await
+}
+
+/// The backups of a database that are under way, or about to be.
+pub(crate) fn under_way(database_id: u64) -> Builder<DatabaseBackup> {
     DatabaseBackup::query()
-        .filter(DatabaseBackup::database_id.eq(database.id))
+        .filter(DatabaseBackup::database_id.eq(database_id))
         .filter(DatabaseBackup::status.is_in(ACTIVE))
-        .exists()
-        .await
 }
 
 /// Fails the backups whose hub process stopped before they finished, so they no longer block
@@ -113,21 +119,30 @@ pub async fn create(database: &Database, trigger: &str) -> laravel::Result<Datab
     .await
 }
 
+/// Whether the database can be dumped now, whatever it was when the caller read it: the nightly
+/// run takes hours. That run also skips one that doesn't run, because a restore that failed
+/// halfway leaves contents that must not push out a good backup.
+async fn can_be_dumped(database_id: u64, trigger: &str) -> laravel::Result<bool> {
+    Ok(Database::find(database_id)
+        .await?
+        .is_some_and(|now| !databases::is_busy(&now) && (trigger != "schedule" || now.status == "running")))
+}
+
 /// Records a backup if nothing else is going on with the database. Two that are recorded at the
-/// same moment, also by two processes, agree like `backups::claim`: the older one stays.
+/// same moment, also by two processes, agree like `backups::claim`: the older one stays. An
+/// operation on the database doesn't start once the backup is recorded, see `databases::start`,
+/// and one that started just before is seen by looking again.
 pub async fn claim(database: &Database, trigger: &str) -> laravel::Result<Option<DatabaseBackup>> {
-    if busy(database).await? {
+    if running(database).await? || !can_be_dumped(database.id, trigger).await? {
         return Ok(None);
     }
 
     let backup = create(database, trigger).await?;
-    let overtaken = DatabaseBackup::query()
-        .filter(DatabaseBackup::database_id.eq(database.id))
-        .filter(DatabaseBackup::status.is_in(ACTIVE))
+    let overtaken = under_way(database.id)
         .filter(DatabaseBackup::id.lt(backup.id))
         .exists()
         .await?;
-    if overtaken {
+    if overtaken || !can_be_dumped(database.id, trigger).await? {
         backup.delete().await?;
         return Ok(None);
     }

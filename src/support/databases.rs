@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use hub_ops::{Engine, Stack, Step};
-use laravel::db::Builder;
+use laravel::db::{self, Builder};
 use laravel::model::update;
 use laravel::task;
 
@@ -14,7 +14,7 @@ use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::models::{Database, DatabaseBackup, Server, Service};
 use crate::support::operations::{self, BEAT, CUT_OFF};
-use crate::support::{backups, deploys};
+use crate::support::{backups, database_backups, deploys};
 
 /// How long a freshly started engine gets to initialise before a restore gives up on it.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
@@ -187,15 +187,17 @@ async fn finish(
 }
 
 /// Marks the database busy and starts the work without waiting for it. Answers false, and does
-/// nothing, when another operation has the database.
+/// nothing, when another operation or a backup has the database.
 pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel::Result<bool> {
     recover(database).await?;
+    database_backups::recover().await?;
 
     let id = database.id;
     let runner = operations::runner();
     let idle = Database::query()
         .filter(Database::id.eq(id))
-        .filter(Database::status.is_not_in(BUSY));
+        .filter(Database::status.is_not_in(BUSY))
+        .filter(!db::exists(database_backups::under_way(id)));
     let claimed = update!(idle {
         status: action.status(),
         log: Some(String::new()),

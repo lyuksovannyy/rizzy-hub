@@ -251,8 +251,15 @@ async fn stored_backup(service: &Service) -> laravel::Result<Backup> {
     Ok(backup)
 }
 
+async fn stored_dump(database: &Database) -> laravel::Result<DatabaseBackup> {
+    let mut backup = database_backups::create(database, "manual").await?;
+    update!(backup { status: "succeeded" }).await?;
+
+    Ok(backup)
+}
+
 async fn managed_database(machine: &Machine) -> laravel::Result<Database> {
-    create!(Database {
+    let mut database = create!(Database {
         project_id: machine.service.project_id,
         server_id: None,
         service_id: None,
@@ -267,7 +274,10 @@ async fn managed_database(machine: &Machine) -> laravel::Result<Database> {
         log: None,
         runner: None,
     })
-    .await
+    .await?;
+    update!(database { status: "running" }).await?;
+
+    Ok(database)
 }
 
 async fn until(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel::Result<()> {
@@ -521,6 +531,10 @@ async fn meanwhile(ours: &str, theirs: &str) -> laravel::Result<()> {
             "CREATE TRIGGER meanwhile AFTER INSERT ON database_backups WHEN NEW.status = 'queued'
              BEGIN UPDATE database_backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
         ),
+        ("database backup", "restore") => db::query!(
+            "CREATE TRIGGER meanwhile AFTER INSERT ON database_backups WHEN NEW.status = 'queued'
+             BEGIN UPDATE databases SET status = 'restoring', runner = 'web-the-panel'; END"
+        ),
         ("hub backup", "hub backup") => db::query!(
             "CREATE TRIGGER meanwhile AFTER INSERT ON hub_backups WHEN NEW.status = 'queued'
              BEGIN UPDATE hub_backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
@@ -608,6 +622,84 @@ async fn a_dump_steps_back_when_another_process_was_first(app: Application) -> l
 
     assert!(second.is_none());
     app.assert_database_count("database_backups", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_dump_steps_back_for_a_restore_that_began_meanwhile(_app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let database = managed_database(&machine).await?;
+    meanwhile("database backup", "restore").await?;
+
+    assert!(database_backups::claim(&database, "schedule").await?.is_none());
+    assert!(!database_backups::running(&database).await?);
+
+    Ok(())
+}
+
+/// The nightly run lists what is due once and then takes hours, so what it knows of a database is
+/// old by the time its turn comes.
+#[laravel::test(app = crate::hub)]
+async fn the_nightly_run_leaves_a_database_alone_that_is_restored_since(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body("select 1;"));
+    let machine = Machine::new().await?;
+    destination().await?;
+    let listed = managed_database(&machine).await?;
+    let backup = stored_dump(&listed).await?;
+    let mut database = Database::find_or_fail(listed.id).await?;
+    std::fs::write(machine.dir.join("hold-exec"), "")?;
+
+    assert!(database_backups::restore(&mut database, &backup, machine.hub(&app)).await?);
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("exec ")))).await?;
+    assert!(database_backups::claim(&listed, "schedule").await?.is_none());
+
+    // A restore that failed halfway leaves a database that answers, but not one worth keeping...
+    update!(database { status: "failed" }).await?;
+    std::fs::remove_file(machine.dir.join("hold-exec"))?;
+    assert!(database_backups::claim(&listed, "schedule").await?.is_none());
+    assert!(database_backups::claim(&listed, "manual").await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn the_nightly_run_leaves_a_service_alone_whose_restore_failed_since(_app: Application) -> laravel::Result<()> {
+    let mut machine = Machine::new().await?;
+    let listed = machine.service.clone();
+    update!(machine.service { status: "failed" }).await?;
+
+    assert!(backups::claim(&listed, "schedule").await?.is_none());
+    assert!(backups::claim(&listed, "manual").await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn nothing_touches_a_database_while_it_is_dumped(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let mut database = managed_database(&machine).await?;
+    let backup = stored_dump(&database).await?;
+    let mut dump = database_backups::claim(&database, "schedule")
+        .await?
+        .expect("nothing else is going on");
+
+    for action in [
+        databases::Action::Deploy,
+        databases::Action::Remove { volume: true },
+        databases::Action::Restore { backup_id: backup.id },
+    ] {
+        assert!(!databases::start(&mut database, action, machine.hub(&app)).await?);
+        assert_eq!(Database::find_or_fail(database.id).await?.status, "running");
+    }
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+
+    // One whose process died is in nobody's way...
+    update!(dump {
+        heartbeat_at: laravel::now().timestamp() - 5.minutes()
+    })
+    .await?;
+    assert!(databases::start(&mut database, databases::Action::Deploy, machine.hub(&app)).await?);
 
     Ok(())
 }
@@ -1364,10 +1456,15 @@ async fn a_backup_that_was_given_up_starts_nothing_while_another_one_archives(ap
     })
     .await?;
 
-    let calls = machine.calls();
-    assert!(!calls.iter().any(|call| call.starts_with("start ")), "{calls:?}");
-
-    Ok(())
+    let second = *second.get().unwrap();
+    for name in ["db", "web"] {
+        let start = format!("start {}", machine.container(name));
+        assert!(machine.calls().contains(&start), "{:?}", machine.calls());
+    }
+    s3.until_asked_for("/backups/").await?;
+    assert_eq!(Backup::find_or_fail(second).await?.status, "running");
+    s3.release();
+    until(async || Ok(Backup::find_or_fail(second).await?.status == "succeeded")).await
 }
 
 const FIRST_COMMIT: &str = "1111111111111111111111111111111111111111";
@@ -1555,7 +1652,7 @@ async fn a_database_restore_that_was_given_up_does_not_load_the_dump(app: Applic
     let machine = Machine::new().await?;
     destination().await?;
     let mut database = managed_database(&machine).await?;
-    let backup = database_backups::create(&database, "manual").await?;
+    let backup = stored_dump(&database).await?;
     std::fs::write(machine.dir.join("hold-exec"), "")?;
 
     assert!(database_backups::restore(&mut database, &backup, machine.hub(&app)).await?);

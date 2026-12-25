@@ -302,10 +302,19 @@ pub async fn create(service: &Service, trigger: &str) -> laravel::Result<Backup>
 
 /// Records a backup if nothing else is going on with the service. The web server and the
 /// scheduler agree on one like `deploys::claim`: each looks again once its own row is there, and
-/// the older one stays.
+/// the older one stays. The nightly run lists its services hours before the last one's turn, so
+/// it skips one that no longer runs: a restore that failed halfway leaves contents that must not
+/// push out a good backup.
 pub async fn claim(service: &Service, trigger: &str) -> laravel::Result<Option<Backup>> {
     let _handover = deploys::HANDOVER.lock().await;
     if busy(service).await? {
+        return Ok(None);
+    }
+    if trigger == "schedule"
+        && Service::find(service.id)
+            .await?
+            .is_none_or(|now| now.status != "running")
+    {
         return Ok(None);
     }
 
