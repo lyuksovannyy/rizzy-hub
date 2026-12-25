@@ -127,11 +127,12 @@ function LeftToYou({ provider, passwordsOff }: { provider: Provider; passwordsOf
                 <li>
                     <span className="text-fg">Decide about passwords.</span>{' '}
                     {passwordsOff
-                        ? 'Password logins to the hub are off. '
-                        : 'Password logins to the hub stay on until you turn them off. '}
-                    <Link href="/settings/sign-in" className="text-accent-ink hover:underline">
-                        Open Settings, Sign-in
+                        ? 'Password logins to the hub are off. Allow them again in '
+                        : 'Password logins to the hub stay on until you turn them off in '}
+                    <Link href="/settings/sign-in" className="whitespace-nowrap text-accent-ink hover:underline">
+                        Settings, Sign-in
                     </Link>
+                    .
                 </li>
             </ul>
         </div>

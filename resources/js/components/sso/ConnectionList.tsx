@@ -29,7 +29,7 @@ const columns: Column<Connection>[] = [
         label: 'Target',
         value: (line) => line.name,
         cell: (line) => (
-            <span className="inline-flex items-center gap-2.5">
+            <span className="flex items-center gap-2.5">
                 {line.kind === 'panel' ? (
                     <Icon name="home" size={20} className="shrink-0 text-fg-muted" />
                 ) : line.app ? (

@@ -120,9 +120,9 @@ export default function SsoShow({
                     </h2>
                     <p className="max-w-prose text-sm text-fg-muted" role="status">
                         {wiring_runs
-                            ? `Wiring ${moving.length > 0 ? `${moving.length} of ${connections.length}` : 'everything'}, one after the other. It goes on when you leave this page.`
+                            ? `${moving.length > 0 ? `${moving.length} left to wire` : 'About to wire everything'}, one after the other. It goes on when you leave this page.`
                             : ready
-                              ? 'Only members of its group may sign in to each. Authentik’s admins are admins in the apps too.'
+                              ? 'Each lets only the members of its group sign in. Authentik’s admins are admins in the apps too.'
                               : 'These are connected once Authentik’s setup is ready.'}
                     </p>
                 </div>
