@@ -1,4 +1,5 @@
 mod agent_instance;
+mod app_install;
 pub mod appearance;
 mod authentik_setup;
 mod backup;
@@ -23,6 +24,7 @@ mod sso_provider;
 mod user;
 
 pub use agent_instance::AgentInstance;
+pub use app_install::{AppInstall, InstallRole};
 pub use appearance::Appearance;
 pub use authentik_setup::{AuthentikSetup, PendingAdmin, SetupState};
 pub use backup::{Backup, BackupCopy, DatabaseBackup, HubBackup, RecoveryKey};

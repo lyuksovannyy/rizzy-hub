@@ -2,7 +2,7 @@ use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
 use crate::models::{AgentInstance, Server, Service};
-use crate::support::{agents, harnesses};
+use crate::support::{agents, catalog, harnesses};
 
 #[derive(Serialize)]
 struct HarnessChoice {
@@ -15,6 +15,8 @@ struct HarnessChoice {
 struct Row {
     server: Server,
     instance: Option<Instance>,
+    /// Why T3 Code can't go on it.
+    unfit: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -40,7 +42,11 @@ pub async fn index() -> laravel::Result<Page> {
             }
             None => None,
         };
-        rows.push(Row { server, instance });
+        rows.push(Row {
+            unfit: catalog::unfit(&catalog::T3_CODE, Some(&server)),
+            server,
+            instance,
+        });
     }
     rows.sort_by_key(|row| row.instance.is_none());
 

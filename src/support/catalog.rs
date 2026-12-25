@@ -1,6 +1,8 @@
 //! One-click installs of supporting services. An entry is a vetted Compose file plus the
 //! variables it needs, installed as an ordinary service so deploys, domains, databases and
-//! backups treat it like any other.
+//! backups treat it like any other. Each entry says how many copies there may be and where
+//! (`Topology`); whatever installs one asks `taken` and `unfit` first, and the unique
+//! `app_installs.singleton_key` settles what two requests at once can't see of each other.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,7 +10,38 @@ use laravel::model::update;
 use laravel::str::random;
 use serde::Serialize;
 
-use crate::models::{Server, Service, ServiceDomain};
+use crate::models::{AppInstall, InstallRole, Server, Service, ServiceDomain};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Development,
+    Operations,
+}
+
+/// How many copies of an app there may be, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topology {
+    /// One on the whole hub.
+    Single,
+    /// One on each server.
+    PerServer,
+    /// One core on the whole hub, and outposts on other servers that report to it.
+    CoreWithOutposts,
+}
+
+/// How single sign-on works for an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignOn {
+    /// It is what the others sign in through.
+    Provider,
+    /// It signs people in through Authentik itself.
+    Oidc,
+    /// It can't, but Authentik can stand guard in front of its domain.
+    Guard,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct App {
@@ -17,9 +50,15 @@ pub struct App {
     pub summary: &'static str,
     /// Shown after the install: how to sign in the first time.
     pub first_login: &'static str,
-    /// Part of the image name that marks a service as this app, however it was created.
+    pub category: Category,
+    pub topology: Topology,
+    pub sign_on: SignOn,
+    /// The page that manages it, for an app with one of its own.
+    pub page: Option<&'static str>,
+    /// Part of the image name that marks a service as this app, however it was created. An app
+    /// on somebody else's image has none, and only the hub's own record tells it.
     #[serde(skip)]
-    pub image: &'static str,
+    pub image: Option<&'static str>,
     #[serde(skip)]
     pub compose: &'static str,
     /// The Compose service whose port the web UI and its domain use.
@@ -48,28 +87,39 @@ pub const LOKI_PORT: Port = Port {
     default: 3100,
 };
 
-pub const APPS: [App; 3] = [
-    App {
-        key: "grafana",
-        name: "Grafana",
-        summary: "Dashboards and alerting, with every reverse proxy's access log in its Loki. Embedding is on, so shared panels can go on the startpage.",
-        first_login: "Sign in as admin with ADMIN_PASSWORD from the service's environment.",
-        image: "grafana/grafana",
-        compose: include_str!("../../resources/catalog/grafana.yml"),
-        web: Port {
-            variable: "PORT",
-            default: 3000,
-        },
-        extra_ports: &[LOKI_PORT],
-        secrets: &["ADMIN_PASSWORD"],
-        database: None,
+/// T3 Code runs on a plain Node image, so nothing marks its services but the hub's record of
+/// them. `support::agents` installs it.
+pub const T3_CODE: App = App {
+    key: "t3code",
+    name: "T3 Code",
+    summary: "Coding agents (Claude Code, Codex, Pi and more) driven from the browser. Linked copies let one agent work on every server.",
+    first_login: "Sign in to Claude or ChatGPT inside T3 Code with your own account.",
+    category: Category::Development,
+    topology: Topology::PerServer,
+    sign_on: SignOn::Guard,
+    page: Some("/ai"),
+    image: None,
+    compose: include_str!("../../resources/catalog/t3code.yml"),
+    web: Port {
+        variable: "PORT",
+        default: 3773,
     },
+    extra_ports: &[],
+    secrets: &[],
+    database: None,
+};
+
+pub const APPS: [App; 4] = [
     App {
         key: "forgejo",
         name: "Forgejo",
         summary: "Git server with issues, pull requests and packages, on PostgreSQL.",
         first_login: "The hub makes its admin once a new install runs: sign in with ADMIN_USERNAME and ADMIN_PASSWORD from the service's environment. Registration is closed.",
-        image: "forgejo/forgejo",
+        category: Category::Development,
+        topology: Topology::Single,
+        sign_on: SignOn::Oidc,
+        page: None,
+        image: Some("forgejo/forgejo"),
         compose: include_str!("../../resources/catalog/forgejo.yml"),
         web: Port {
             variable: "PORT",
@@ -82,12 +132,17 @@ pub const APPS: [App; 3] = [
         secrets: &["DB_PASSWORD", "SECRET_KEY"],
         database: Some("db"),
     },
+    T3_CODE,
     App {
         key: "authentik",
         name: "Authentik",
         summary: "Single sign-on and identity provider, on PostgreSQL.",
         first_login: "The Single sign-on page shows when its admin account is ready.",
-        image: "goauthentik/server",
+        category: Category::Operations,
+        topology: Topology::CoreWithOutposts,
+        sign_on: SignOn::Provider,
+        page: Some("/sso"),
+        image: Some("goauthentik/server"),
         compose: include_str!("../../resources/catalog/authentik.yml"),
         web: Port {
             variable: "PORT",
@@ -97,22 +152,159 @@ pub const APPS: [App; 3] = [
         secrets: &["DB_PASSWORD", "SECRET_KEY", "ADMIN_PASSWORD"],
         database: Some("db"),
     },
+    App {
+        key: "grafana",
+        name: "Grafana",
+        summary: "Dashboards and alerting, with every reverse proxy's access log in its Loki. Embedding is on, so shared panels can go on the startpage.",
+        first_login: "Sign in as admin with ADMIN_PASSWORD from the service's environment.",
+        category: Category::Operations,
+        topology: Topology::Single,
+        sign_on: SignOn::Oidc,
+        page: None,
+        image: Some("grafana/grafana"),
+        compose: include_str!("../../resources/catalog/grafana.yml"),
+        web: Port {
+            variable: "PORT",
+            default: 3000,
+        },
+        extra_ports: &[LOKI_PORT],
+        secrets: &["ADMIN_PASSWORD"],
+        database: None,
+    },
 ];
 
 pub fn find(key: &str) -> Option<&'static App> {
     APPS.iter().find(|app| app.key == key)
 }
 
-/// Apps with a tab of their own. Authentik has the SSO page instead.
-pub fn tabs() -> impl Iterator<Item = &'static App> {
-    APPS.iter().filter(|app| app.key != "authentik")
-}
-
 /// The catalog app a service runs, told by its images so edited or hand-written installs count.
 pub fn of(service: &Service) -> Option<&'static App> {
     let stack = service.stack().ok()?;
-    APPS.iter()
-        .find(|app| stack.services.iter().any(|compose| compose.image.contains(app.image)))
+    APPS.iter().find(|app| {
+        app.image
+            .is_some_and(|marker| stack.services.iter().any(|compose| compose.image.contains(marker)))
+    })
+}
+
+/// A service running a catalog app, with the hub's record of it unless it was written by hand
+/// or is a copy the hub doesn't manage.
+#[derive(Debug, Clone)]
+pub struct Installed {
+    pub app: &'static App,
+    pub service: Service,
+    pub record: Option<AppInstall>,
+}
+
+impl Installed {
+    pub fn role(&self) -> InstallRole {
+        match (&self.record, self.app.topology) {
+            (Some(record), _) => record.role,
+            (None, Topology::CoreWithOutposts) => InstallRole::Core,
+            (None, _) => InstallRole::Instance,
+        }
+    }
+}
+
+/// Every catalog app that runs somewhere, the hub's own installs before the ones it only found.
+pub async fn installed() -> laravel::Result<Vec<Installed>> {
+    let mut records: BTreeMap<u64, AppInstall> = AppInstall::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|record| (record.service_id, record))
+        .collect();
+
+    let mut found: Vec<Installed> = Service::query()
+        .order_by(Service::id.asc())
+        .get()
+        .await?
+        .into_iter()
+        .filter_map(|service| {
+            let record = records.remove(&service.id);
+            let by_record = || {
+                let app = find(&record.as_ref()?.app_key)?;
+                app.image.is_none().then_some(app)
+            };
+            let app = of(&service).or_else(by_record)?;
+            let record = record.filter(|record| record.app_key == app.key);
+            Some(Installed { app, service, record })
+        })
+        .collect();
+    found.sort_by_key(|install| install.record.is_none());
+
+    Ok(found)
+}
+
+/// Why the hub takes no more copies of `app` anywhere, naming the machine the one it has runs on.
+pub async fn taken(app: &App) -> laravel::Result<Option<String>> {
+    if app.topology == Topology::PerServer {
+        return Ok(None);
+    }
+    let holder = match installed()
+        .await?
+        .into_iter()
+        .find(|install| install.app.key == app.key && install.role() != InstallRole::Outpost)
+    {
+        Some(install) => Some(install.service),
+        None => holder(app).await?,
+    };
+    let Some(service) = holder else {
+        return Ok(None);
+    };
+    let host = match Server::machine(service.server_id).await? {
+        Some(server) => server.name,
+        None => "the hub's own machine".to_owned(),
+    };
+
+    Ok(Some(format!(
+        "{} already runs on {host}, and a hub takes only one. Remove the service {} first to move it.",
+        app.name, service.name
+    )))
+}
+
+/// The service that holds the app's singleton key though its Compose file no longer shows the
+/// app. One that can't be read right now keeps the key; one that became something else gives it up.
+async fn holder(app: &App) -> laravel::Result<Option<Service>> {
+    let Some(record) = AppInstall::query()
+        .filter(AppInstall::singleton_key.eq(app.key))
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let service = Service::find_or_fail(record.service_id).await?;
+    if service.stack().is_err() {
+        return Ok(Some(service));
+    }
+    record.delete().await?;
+
+    Ok(None)
+}
+
+/// Why `app` can't go on a machine, whatever runs elsewhere. `None` is the hub's own machine
+/// before it was added as a server.
+pub fn unfit(app: &App, server: Option<&Server>) -> Option<String> {
+    let Some(server) = server else {
+        return (app.topology == Topology::PerServer)
+            .then(|| "Add this machine on the Servers page and connect it to WireGuard first.".to_owned());
+    };
+    // The hub reaches its own machine without SSH, and there an app can listen on every interface...
+    if server.local && app.topology != Topology::PerServer {
+        return None;
+    }
+    if server.status == "unreachable" && !server.local {
+        return Some(format!(
+            "{} was unreachable when last checked. Check it again on its server page.",
+            server.name
+        ));
+    }
+
+    server.wireguard_ip().is_none().then(|| {
+        format!(
+            "{} isn't in the WireGuard network yet. Connect it on its server page first.",
+            server.name
+        )
+    })
 }
 
 /// Where an installed app is reached: the address its ports bind to, the ports it got, and
@@ -350,7 +542,12 @@ mod tests {
     #[test]
     fn every_entry_parses_cleanly_with_its_generated_env() {
         for app in &APPS {
-            let env = parse_env(&app.env(&placement(app.extra_ports.len())));
+            let mut env = parse_env(&app.env(&placement(app.extra_ports.len())));
+            env.extend([
+                ("IMAGE".to_owned(), "docker.io/library/node:22-bookworm".to_owned()),
+                ("T3_VERSION".to_owned(), "0.1.16".to_owned()),
+                ("HUB_CA".to_owned(), "2d2d".to_owned()),
+            ]);
             let stack = Stack::parse("check", app.compose, &env).unwrap_or_else(|e| panic!("{}: {e}", app.key));
 
             assert!(stack.warnings.is_empty(), "{}: {:?}", app.key, stack.warnings);

@@ -17,7 +17,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/base/dropdown-menu';
-import Icon, { BrandIcon } from '@/components/ui/Icon';
+import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import { sections } from '@/components/ui/SectionNav';
 import { MenuChoice } from '@/components/ui/Menu';
@@ -36,12 +36,14 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
         icon: 'projects',
         covers: ['/projects', '/services', '/databases', '/deployments'],
     },
+    { href: '/apps', label: 'Apps', icon: 'apps' },
     { href: '/containers', label: 'Containers', icon: 'containers' },
     { href: '/servers', label: 'Servers', icon: 'servers' },
     { href: '/hosts', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },
     { href: '/backups', label: 'Backups', icon: 'backups', covers: sections.backups.map((tab) => tab.href) },
     { href: '/git', label: 'Git', icon: 'git' },
     { href: '/ai', label: 'AI', icon: 'ai' },
+    { href: '/sso', label: 'SSO', icon: 'sso' },
 ];
 
 /** Pages that sit under a sidebar entry without being a tab of it. */
@@ -87,7 +89,7 @@ export default function AppLayout({
  */
 export function PanelShell({ children }: { children: ReactNode }) {
     const [{ title, crumbs }, describe] = useState<PageInfo>({ crumbs: [] });
-    const { auth, appearance, apps } = usePage<SharedProps>().props;
+    const { auth, appearance } = usePage<SharedProps>().props;
     const locked = !useUnlocked();
     useReloadWhenLocked();
     const path = usePage().url.split('?')[0];
@@ -186,7 +188,6 @@ export function PanelShell({ children }: { children: ReactNode }) {
                     </button>
                 </div>
                 <nav aria-label="Main" className="-mx-1 flex-1 space-y-0.5 overflow-y-auto px-1 text-sm">
-                    <p className="px-2.5 pt-2 pb-1.5 text-xs font-medium text-fg-muted">Panel</p>
                     {nav.map((item) => (
                         <NavLink
                             key={item.href}
@@ -203,35 +204,6 @@ export function PanelShell({ children }: { children: ReactNode }) {
                             {item.label}
                         </NavLink>
                     ))}
-                    <p className="px-2.5 pt-4 pb-1.5 text-xs font-medium text-fg-muted">Apps</p>
-                    <NavLink
-                        href="/sso"
-                        active={isActive('/sso', path)}
-                        locked={locked}
-                        icon={<Icon name="sso" className={isActive('/sso', path) ? 'text-accent-ink' : ''} />}
-                    >
-                        SSO
-                    </NavLink>
-                    {apps.map((app) => {
-                        const href = `/apps/${app.key}`;
-                        const active = isActive(href, path);
-                        return (
-                            <NavLink
-                                key={app.key}
-                                href={href}
-                                active={active}
-                                locked={locked}
-                                icon={
-                                    <BrandIcon
-                                        name={app.key}
-                                        className={`transition-[filter,opacity] duration-[var(--motion-fast)] ${active ? '' : 'opacity-70 grayscale'}`}
-                                    />
-                                }
-                            >
-                                {app.name}
-                            </NavLink>
-                        );
-                    })}
                 </nav>
                 <NavLink
                     href="/settings"
@@ -320,32 +292,8 @@ function TopBarNotifications() {
  * tab inside a grouped section (Network › Domains), then whatever the page passed.
  */
 function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[]; locked: boolean }) {
-    const { apps } = usePage<SharedProps>().props;
     const active = (href: string) => path === href || path.startsWith(`${href}/`);
 
-    const app = apps.find((candidate) => active(`/apps/${candidate.key}`));
-    if (app) {
-        return (
-            <Breadcrumb
-                icon={<BrandIcon name={app.key} />}
-                section={{ label: app.name, href: `/apps/${app.key}` }}
-                crumbs={crumbs}
-                path={path}
-                locked={locked}
-            />
-        );
-    }
-    if (active('/sso')) {
-        return (
-            <Breadcrumb
-                icon={<Icon name="sso" />}
-                section={{ label: 'SSO', href: '/sso' }}
-                crumbs={crumbs}
-                path={path}
-                locked={locked}
-            />
-        );
-    }
     if (active('/notifications')) {
         return (
             <Breadcrumb

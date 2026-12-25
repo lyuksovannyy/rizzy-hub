@@ -24,6 +24,8 @@ interface Instance {
 interface Row {
     server: Server;
     instance: Instance | null;
+    /** Why T3 Code can't go on it. */
+    unfit: string | null;
 }
 
 interface Harness {
@@ -42,8 +44,6 @@ const STATE: Record<string, string> = {
     deploying: 'text-warning',
     failed: 'text-danger',
 };
-
-const notInNetwork = 'Connect this server to WireGuard on its server page first.';
 
 function openBlocked(instance: Instance): string | null {
     if (instance.service.status !== 'running') {
@@ -106,7 +106,7 @@ function Harnesses({ harnesses }: { harnesses: Harness[] }) {
 
 export default function Ai({ servers, harnesses }: Props) {
     const installed = servers.filter((row) => row.instance).length;
-    const missing = servers.filter((row) => !row.instance && row.server.wg_address).length;
+    const missing = servers.filter((row) => !row.instance && !row.unfit).length;
     const page = usePagination(servers, 'ai-servers');
     const [uninstalling, setUninstalling] = useState<Parameters<typeof UninstallAgentDialog>[0]['target']>(null);
 
@@ -146,7 +146,7 @@ export default function Ai({ servers, harnesses }: Props) {
             )}
 
             <div className="space-y-2">
-                {page.items.map(({ server, instance }) => (
+                {page.items.map(({ server, instance, unfit }) => (
                     <div key={server.uuid} className="card flex flex-wrap items-center gap-3 text-sm">
                         <div className="min-w-48">
                             <div className="font-medium">
@@ -235,16 +235,16 @@ export default function Ai({ servers, harnesses }: Props) {
                             <>
                                 <div className="flex-1 text-fg-subtle">Not installed</div>
                                 <Button
-                                    reason={server.wg_address ? null : notInNetwork}
+                                    reason={unfit}
                                     onClick={() =>
                                         router.post(`/ai/servers/${server.uuid}/instance`, {}, { preserveScroll: true })
                                     }
                                 >
                                     Install
                                 </Button>
-                                {!server.wg_address && (
+                                {unfit && (
                                     <div className="basis-full">
-                                        <Reason>{notInNetwork}</Reason>
+                                        <Reason>{unfit}</Reason>
                                     </div>
                                 )}
                             </>

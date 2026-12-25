@@ -344,6 +344,7 @@ async fn uninstalling_the_main_instance_leaves_another_one_to_open(app: Applicat
     uninstall(&[("forget", "1")]).await;
     assert!(AgentInstance::for_server(&vps).await?.is_none());
     app.assert_database_count("services", 1).await;
+    app.assert_database_count("app_installs", 1).await;
 
     Ok(())
 }

@@ -346,6 +346,11 @@ async fn a_new_app_is_only_linked_to_a_ready_authentik(app: Application) -> lara
     let session = unlocked(&app).await?;
     let lab = lab().await?;
     let install = async || {
+        // A hub takes one Grafana.
+        Service::query()
+            .filter(Service::id.ne(lab.authentik.id))
+            .delete()
+            .await?;
         app.post("/apps/grafana/installs")
             .with_cookies_from(&session)
             .form([("server", lab.server.uuid.to_string())])

@@ -146,6 +146,7 @@ type PanelHit = { title: string; sub: string; href: string; icon: IconName; exte
 const pages: { title: string; href: string; icon: IconName }[] = [
     { title: 'Home', href: '/', icon: 'home' },
     { title: 'Projects', href: '/projects', icon: 'projects' },
+    { title: 'Apps', href: '/apps', icon: 'apps' },
     { title: 'Containers', href: '/containers', icon: 'containers' },
     { title: 'Servers', href: '/servers', icon: 'servers' },
     { title: 'Hosts', href: '/hosts', icon: 'hosts' },
@@ -826,7 +827,7 @@ function BookmarkDialog({
 
     const guessTitle = (url: string) => {
         if (isPanelLink(url)) {
-            return pageFor(url)?.title ?? '';
+            return apps.find((app) => url === `/apps/${app.key}`)?.name ?? pageFor(url)?.title ?? '';
         }
         try {
             const host = new URL(url).hostname.replace(/^www\./, '');

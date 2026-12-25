@@ -7,10 +7,11 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
-use crate::models::{PendingAdmin, Project, Proxy, Server, Service, User};
+use crate::models::{AppInstall, InstallRole, PendingAdmin, Project, Proxy, Server, Service, User};
+use crate::support::catalog::Topology;
 use crate::support::deploys::{self, Action};
 use crate::support::proxies::{self, Attachment};
-use crate::support::{authentik, authentik_setup, catalog, databases, forgejo};
+use crate::support::{agents, authentik, authentik_setup, catalog, databases, forgejo};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -38,14 +39,41 @@ pub async fn store(
     if app.key == "authentik" {
         return Ok(Redirect::to("/sso"));
     }
+    if app.key == catalog::T3_CODE.key {
+        install_agents(&hub, &form).await?;
+        return Ok(Redirect::back());
+    }
     let extra = match app.key {
         "forgejo" => forgejo::first_variables(&user),
         _ => Vec::new(),
     };
     let created = create_service(&hub, app, &form, &extra, None).await?;
-    let service = created.deploy(&hub).await?;
+    created.deploy(&hub).await?;
 
-    Ok(redirect!(super::services::show, &service))
+    Ok(Redirect::back())
+}
+
+async fn install_agents(hub: &Hub, form: &NewInstall) -> laravel::Result<()> {
+    let server = match form.server.as_str() {
+        "local" => Server::this_machine().await?,
+        uuid => Server::by_uuid(uuid).await?,
+    };
+    let Some(server) = server else {
+        let reason = catalog::unfit(&catalog::T3_CODE, None).filter(|_| form.server == "local");
+        invalid!(server => reason.unwrap_or_else(|| "Pick a server.".to_owned()));
+    };
+    if let Err(reason) = agents::install(hub, &server).await? {
+        invalid!(server => reason);
+    }
+    inertia::flash(
+        "toast",
+        format!(
+            "Installing T3 Code on {}. The first start downloads it and takes a few minutes.",
+            server.name
+        ),
+    )?;
+
+    Ok(())
 }
 
 /// An app's service that is set up but not deployed yet, so its installer can record what
@@ -85,6 +113,12 @@ pub async fn create_service(
         },
     };
     let machine = Server::machine(server_id).await?;
+    if let Some(reason) = catalog::taken(app).await? {
+        invalid!(server => reason);
+    }
+    if let Some(reason) = catalog::unfit(app, machine.as_ref()) {
+        invalid!(server => reason);
+    }
     let hostname = form.hostname.as_deref().map(str::trim).filter(|h| !h.is_empty());
     if hostname.is_some() && machine.as_ref().and_then(Server::wireguard_ip).is_none() {
         invalid!(hostname => "Domains need the app on a machine in the WireGuard network.");
@@ -104,9 +138,9 @@ pub async fn create_service(
         invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
     };
 
-    let project = apps_project().await?;
-    let name = unique_name(&project, app.name).await?;
-    let mut service = db::transaction(async |_| {
+    let created = db::transaction(async |_| {
+        let project = apps_project().await?;
+        let name = unique_name(&project, app.name).await?;
         let service = create!(Service {
             project: &project,
             server_id,
@@ -122,19 +156,37 @@ pub async fn create_service(
             ),
         })
         .await?;
+        create!(AppInstall {
+            service: &service,
+            app_key: app.key,
+            role: match app.topology {
+                Topology::CoreWithOutposts => InstallRole::Core,
+                Topology::Single | Topology::PerServer => InstallRole::Instance,
+            },
+            singleton_key: Some(app.key),
+        })
+        .await?;
         if let Some(admin) = &admin {
             authentik_setup::begin(&service, admin.clone()).await?;
         }
 
         Ok(service)
     })
-    .await?;
+    .await;
+    let mut service = match created {
+        // Another request installed it since the check above...
+        Err(error) if db::is_unique_violation(&error) => match catalog::taken(app).await? {
+            Some(reason) => invalid!(server => reason),
+            None => return Err(error),
+        },
+        created => created?,
+    };
 
     databases::adopt_detected(&service).await?;
 
     let mut report = vec![format!("Installing {}. {}", app.name, app.first_login)];
     if authentik::Client::of(&service).is_some()
-        && let Some(sign_in) = authentik::default_for(project.id).await?
+        && let Some(sign_in) = authentik::default_for(service.project_id).await?
     {
         report.push(match sign_in {
             Ok(ready) => match authentik::link(hub, &mut service, &ready).await {

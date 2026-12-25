@@ -19,8 +19,8 @@ use serde::Deserialize;
 use crate::config::hub::Hub;
 use tokio::sync::Mutex;
 
-use crate::models::{AgentInstance, Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::catalog::{self, App, Port};
+use crate::models::{AgentInstance, AppInstall, InstallRole, Project, Proxy, Server, Service, ServiceDomain};
+use crate::support::catalog::{self, T3_CODE as APP};
 use crate::support::deploys::{self, Action};
 use crate::support::{certificates, harnesses, proxies};
 
@@ -33,23 +33,6 @@ const READY_POLL: Duration = Duration::from_secs(10);
 /// Every finished deploy pairs, so setting up several servers at once would otherwise link
 /// the same instance twice.
 static PAIRING: Mutex<()> = Mutex::const_new(());
-
-const APP: App = App {
-    key: "t3code",
-    name: "T3 Code",
-    summary: "Coding agents (Claude Code, Codex, Pi and more) driven from the browser.",
-    first_login: "Sign in to Claude or ChatGPT inside T3 Code with your own account.",
-    // Not in the catalog, so never looked up by image.
-    image: "",
-    compose: include_str!("../../resources/catalog/t3code.yml"),
-    web: Port {
-        variable: "PORT",
-        default: 3773,
-    },
-    extra_ports: &[],
-    secrets: &[],
-    database: None,
-};
 
 /// Puts T3 Code on every server in the WireGuard network that lacks it, with a proxy to serve
 /// the `.internal` names the links go over. Each finished deploy links itself to the main
@@ -117,11 +100,8 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     if AgentInstance::for_server(server).await?.is_some() {
         return Ok(Err(format!("{} already has T3 Code.", server.name)));
     }
-    if server.wireguard_ip().is_none() {
-        return Ok(Err(format!(
-            "{} isn't in the WireGuard network yet. Connect it on the Servers page first.",
-            server.name
-        )));
+    if let Some(reason) = catalog::unfit(&APP, Some(server)) {
+        return Ok(Err(reason));
     }
     let Some(placement) = catalog::place(&APP, server.placement(), Some(server), None).await? else {
         return Ok(Err("That server has no WireGuard address yet.".into()));
@@ -138,28 +118,48 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     let chosen = chosen_harnesses().await?;
     env = catalog::with_variables(&env, &harnesses::variables(&chosen));
 
-    let project = project().await?;
     let name = format!("T3 Code {}", server.name);
-    let service = create!(Service {
-        project: &project,
-        server_id: server.placement(),
-        name: &name,
-        app_name: Service::app_name_for(&name),
-        compose: APP.compose,
-        env: Some(env),
+    let created = db::transaction(async |_| {
+        let project = project().await?;
+        let service = create!(Service {
+            project: &project,
+            server_id: server.placement(),
+            name: &name,
+            app_name: Service::app_name_for(&name),
+            compose: APP.compose,
+            env: Some(env),
+        })
+        .await?;
+        let main = AgentInstance::main_one().await?.is_none();
+        let instance = create!(AgentInstance {
+            server: server,
+            service: &service,
+            main,
+        })
+        .await?;
+        create!(AppInstall {
+            service: &service,
+            app_key: APP.key,
+            role: InstallRole::Instance,
+        })
+        .await?;
+
+        Ok((service, instance))
     })
-    .await?;
-    let main = AgentInstance::main_one().await?.is_none();
-    let instance = create!(AgentInstance {
-        server: server,
-        service: &service,
-        main,
-    })
-    .await?;
+    .await;
+    let (service, instance) = match created {
+        // Another request put it there since the check above...
+        Err(error) if db::is_unique_violation(&error) => {
+            return Ok(Err(format!("{} already has T3 Code.", server.name)));
+        }
+        created => created?,
+    };
 
     deploys::start(&service, Action::Deploy, hub.clone()).await?;
 
     Ok(Ok(instance))
+}
+
 /// Takes T3 Code off a server. When it was the main instance, the oldest one left takes over at
 /// once, so there is always one to open. `Err` says why it can't be done now.
 pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel::Result<Result<(), String>> {
@@ -248,8 +248,6 @@ async fn unlink(hub: &Hub, address: &str) -> laravel::Result<()> {
     }
 
     Ok(())
-}
-
 }
 
 /// Brings a T3 Code instance up to date before its deploy. Its Compose file is the hub's, so
@@ -416,10 +414,10 @@ struct Issued {
     pair_url: Option<String>,
 }
 
-    #[serde(rename = "environmentId", default)]
-    id: Option<String>,
 #[derive(Deserialize)]
 struct Linked {
+    #[serde(rename = "environmentId", default)]
+    id: Option<String>,
     urls: Vec<String>,
     status: String,
     #[serde(rename = "lastError")]

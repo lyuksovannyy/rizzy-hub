@@ -1,4 +1,4 @@
-use app::models::{Database, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::models::{AppInstall, Database, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -160,45 +160,287 @@ async fn on_the_hubs_own_machine_an_app_listens_on_its_wireguard_address(app: Ap
     Ok(())
 }
 
-#[laravel::test]
-async fn an_app_tab_lists_every_host_and_finds_installs_by_image(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    let home = server("home", Some("10.213.7.2")).await?;
-    server("outside", None).await?;
+/// A service somebody wrote by hand: the catalog's image, none of its variables.
+async fn handmade(name: &str, image: &str, server: &Server) -> laravel::Result<Service> {
     let project = create!(Project { name: "Lab" }).await?;
     create!(Service {
         project: &project,
-        server_id: Some(home.id),
-        name: "Dashboards",
-        app_name: "dashboards-abc123",
-        compose: "services:\n  grafana:\n    image: docker.io/grafana/grafana:12.0.0\n",
+        server_id: Some(server.id),
+        name,
+        app_name: Service::app_name_for(name),
+        compose: format!("services:\n  app:\n    image: {image}\n"),
     })
-    .await?;
+    .await
+}
 
-    app.get("/apps/grafana")
+#[laravel::test]
+async fn the_catalog_lists_every_app_with_its_rule_and_where_it_runs(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    handmade("Dashboards", "docker.io/grafana/grafana:12.0.0", &home).await?;
+    handmade("Web", "docker.io/library/nginx:1.27", &home).await?;
+
+    app.get("/apps")
         .with_cookies_from(&session)
         .await
         .assert_ok()
         .assert_inertia()
-        .component("Apps/Show")
-        .has_count("hosts", 3)
-        .equals("hosts.0.key", "local")
-        .has_count("hosts.0.installs", 0)
-        .equals("hosts.1.name", "home")
-        .equals("hosts.1.installs.0.name", "Dashboards")
-        .equals("hosts.1.installs.0.project", "Lab")
-        .equals("hosts.2.reason", "outside isn't on the WireGuard network yet.");
+        .component("Apps/Index")
+        .has_count("catalog", 4)
+        .equals("catalog.0.key", "forgejo")
+        .equals("catalog.0.topology", "single")
+        .equals("catalog.0.blocked", serde_json::Value::Null)
+        .equals("catalog.1.key", "t3code")
+        .equals("catalog.1.topology", "per_server")
+        .has_count("catalog.1.installs", 0)
+        .equals("catalog.2.key", "authentik")
+        .equals("catalog.2.topology", "core_with_outposts")
+        .equals("catalog.3.key", "grafana")
+        .has_count("catalog.3.installs", 1)
+        .equals("catalog.3.installs.0.name", "Dashboards")
+        .equals("catalog.3.installs.0.host.name", "home")
+        .equals("catalog.3.installs.0.managed", false)
+        .equals(
+            "catalog.3.blocked",
+            "Grafana already runs on home, and a hub takes only one. Remove the service Dashboards first to move it.",
+        );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_apps_page_says_why_a_machine_cannot_take_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    server("home", Some("10.213.7.2")).await?;
+    server("outside", None).await?;
+    let mut gone = server("gone", Some("10.213.7.3")).await?;
+    update!(gone { status: "unreachable" }).await?;
 
     app.get("/apps/forgejo")
         .with_cookies_from(&session)
         .await
         .assert_ok()
         .assert_inertia()
-        .has_count("hosts.1.installs", 0);
+        .component("Apps/Show")
+        .has_count("app.hosts", 4)
+        .equals("app.hosts.0.key", "local")
+        .equals("app.hosts.0.reason", serde_json::Value::Null)
+        .equals("app.hosts.1.name", "gone")
+        .equals(
+            "app.hosts.1.reason",
+            "gone was unreachable when last checked. Check it again on its server page.",
+        )
+        .equals("app.hosts.2.reason", serde_json::Value::Null)
+        .equals(
+            "app.hosts.3.reason",
+            "outside isn't in the WireGuard network yet. Connect it on its server page first.",
+        );
+    app.post("/apps/forgejo/installs")
+        .with_cookies_from(&session)
+        .from("/apps")
+        .form([("server", gone.uuid.to_string())])
+        .await
+        .assert_redirect_back_with_errors(&["server"]);
+    app.assert_database_count("services", 0).await;
     app.get("/apps/wordpress")
         .with_cookies_from(&session)
         .await
         .assert_status(404);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_second_copy_is_refused_naming_the_machine_of_the_first(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let admin = [
+        ("name", "Egor"),
+        ("username", "egor"),
+        ("email", "egor@example.test"),
+        ("password", "long enough one"),
+        ("password_confirmation", "long enough one"),
+    ];
+
+    for (path, name) in [
+        ("/apps/forgejo/installs", "Forgejo"),
+        ("/apps/grafana/installs", "Grafana"),
+        ("/sso", "Authentik"),
+    ] {
+        let install = async |server: &Server| {
+            let mut form = vec![("server", server.uuid.to_string())];
+            form.extend(admin.map(|(key, value)| (key, value.to_owned())));
+            app.post(path)
+                .with_cookies_from(&session)
+                .from("/apps")
+                .form(form)
+                .await
+        };
+        install(&home).await.assert_redirect().assert_valid(&[]);
+        let refusal = format!(
+            "{name} already runs on home, and a hub takes only one. Remove the service {name} first to move it."
+        );
+        install(&vps)
+            .await
+            .assert_redirect_back()
+            .assert_invalid_messages(&[("server", &refusal)]);
+    }
+    app.assert_database_count("services", 3).await;
+    app.assert_database_count("app_installs", 3).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn of_two_installs_at_once_only_one_wins(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let post = |path: &'static str, server: &Server| {
+        app.post(path).with_cookies_from(&session).from("/apps").form([
+            ("server", server.uuid.to_string()),
+            ("name", "Egor".to_owned()),
+            ("username", "egor".to_owned()),
+            ("email", "egor@example.test".to_owned()),
+            ("password", "long enough one".to_owned()),
+            ("password_confirmation", "long enough one".to_owned()),
+        ])
+    };
+
+    for path in ["/apps/forgejo/installs", "/apps/grafana/installs", "/sso"] {
+        let before = Service::query().count().await?;
+        let (first, second) = tokio::join!(post(path, &home), post(path, &vps));
+        first.assert_redirect();
+        second.assert_redirect();
+        assert_eq!(Service::query().count().await?, before + 1, "{path}");
+        idle().await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn of_two_t3_code_installs_on_one_server_only_one_wins(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let post = |path: String| {
+        app.post(path)
+            .with_cookies_from(&session)
+            .from("/apps")
+            .form([("server", home.uuid.to_string())])
+    };
+
+    let (from_the_catalog, from_the_ai_page) = tokio::join!(
+        post("/apps/t3code/installs".to_owned()),
+        post(format!("/ai/servers/{}/instance", home.uuid))
+    );
+    from_the_catalog.assert_redirect();
+    from_the_ai_page.assert_redirect();
+    app.assert_database_count("agent_instances", 1).await;
+    app.assert_database_count("services", 1).await;
+
+    Ok(())
+}
+
+/// Waits for the background deploys, which fail at once against port 1.
+async fn idle() -> laravel::Result<()> {
+    for _ in 0..100 {
+        let mut busy = false;
+        for service in Service::query().get().await? {
+            busy |= app::support::deploys::busy(&service).await?;
+        }
+        if !busy {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    Ok(())
+}
+
+/// What stops the second request when the first one's service isn't visible to it yet.
+#[laravel::test]
+async fn the_database_itself_takes_one_holder_of_an_apps_key(_app: Application) -> laravel::Result<()> {
+    let home = server("home", Some("10.213.7.2")).await?;
+    let first = handmade("One", "codeberg.org/forgejo/forgejo:17.0", &home).await?;
+    let second = handmade("Two", "codeberg.org/forgejo/forgejo:17.0", &home).await?;
+    let claim = async |service: &Service| {
+        create!(AppInstall {
+            service: service,
+            app_key: "forgejo",
+            role: InstallRole::Instance,
+            singleton_key: Some("forgejo"),
+        })
+        .await
+    };
+
+    claim(&first).await?;
+    let error = claim(&second).await.expect_err("the key is taken");
+    assert!(laravel::db::is_unique_violation(&error), "{error}");
+
+    first.delete().await?;
+    claim(&second).await?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_service_that_became_something_else_gives_its_place_up(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let install = async || {
+        app.post("/apps/forgejo/installs")
+            .with_cookies_from(&session)
+            .from("/apps")
+            .form([("server", home.uuid.to_string())])
+            .await
+    };
+    install().await.assert_redirect();
+    let mut service = Service::query().first().await?.expect("installed");
+
+    update!(service { compose: "services: [" }).await?;
+    install().await.assert_redirect_back_with_errors(&["server"]);
+    update!(service {
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n"
+    })
+    .await?;
+    install().await.assert_redirect().assert_valid(&[]);
+    app.assert_database_count("services", 2).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn t3_code_installs_from_the_catalog_once_per_server(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let install = async |server: &str| {
+        app.post("/apps/t3code/installs")
+            .with_cookies_from(&session)
+            .from("/apps")
+            .form([("server", server.to_owned())])
+            .await
+    };
+
+    install(&home.uuid.to_string()).await.assert_redirect_to("/apps");
+    install(&vps.uuid.to_string()).await.assert_redirect_to("/apps");
+    install(&home.uuid.to_string())
+        .await
+        .assert_redirect_back_with_errors(&["server"]);
+    install("local").await.assert_redirect_back_with_errors(&["server"]);
+    app.assert_database_count("agent_instances", 2).await;
+
+    app.get("/apps")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("catalog.1.installs", 2)
+        .equals("catalog.1.installs.0.main", true)
+        .equals("catalog.1.installs.0.managed", true)
+        .equals("catalog.1.hosts.1.reason", "T3 Code is already on it.")
+        .has_count("catalog.0.installs", 0);
 
     Ok(())
 }

@@ -1,91 +1,275 @@
-use laravel::inertia::{self, props};
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::catalog::{self, App};
+use crate::models::{AgentInstance, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User};
+use crate::support::catalog::{self, App, Installed, SignOn};
+use crate::support::{authentik, authentik_setup, deploys, forgejo};
 
-/// One catalog app across every machine: where it runs, and where it could be installed.
-pub async fn show(Params(key): Params<String>) -> laravel::Result<Response> {
+/// An app as its card, its row and its own page show it.
+#[derive(Serialize)]
+struct Entry {
+    #[serde(flatten)]
+    app: &'static App,
+    installs: Vec<Install>,
+    /// Why no machine can take another copy.
+    blocked: Option<String>,
+    hosts: Vec<Host>,
+}
+
+#[derive(Serialize)]
+struct Install {
+    uuid: laravel::str::Uuid,
+    name: String,
+    status: String,
+    /// The last line of the deploy that failed.
+    failure: Option<String>,
+    role: InstallRole,
+    /// The hub installed it; otherwise it only recognised the image.
+    managed: bool,
+    /// The T3 Code people open; `None` for apps without a main copy.
+    main: Option<bool>,
+    project: String,
+    host: Machine,
+    url: Option<String>,
+    sign_in: SignIn,
+    created_at: laravel::time::Timestamp,
+}
+
+#[derive(Clone, Serialize)]
+struct Machine {
+    /// `local`, or the server's UUID.
+    key: String,
+    /// The server's page. The hub's own machine has none until it is added.
+    server: Option<laravel::str::Uuid>,
+    name: String,
+    local: bool,
+    status: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Host {
+    #[serde(flatten)]
+    machine: Machine,
+    /// Why the app can't go here.
+    reason: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum SignIn {
+    /// People sign in to the app itself.
+    Own,
+    Connected {
+        through: String,
+    },
+    /// Authentik asks for a sign-in in front of its domain.
+    Guarded {
+        through: Option<String>,
+    },
+    /// It still points at an Authentik that is gone.
+    Stranded,
+    /// It is the Authentik; how far its setup got.
+    Setup {
+        setup: Value,
+    },
+}
+
+/// Every app the hub can install: where it runs, and where it still could.
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    let entries = entries(&catalog::APPS.iter().collect::<Vec<_>>()).await?;
+
+    Ok(inertia::render(
+        "Apps/Index",
+        props! {
+            catalog => entries,
+            proxies => proxies().await?,
+            username => forgejo::username_for(&user.email),
+        },
+    ))
+}
+
+/// One app: the copies there are, and installing it.
+pub async fn show(Params(key): Params<String>, Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
     let Some(app) = catalog::find(&key) else {
         laravel::abort!(404);
     };
     if app.key == "authentik" {
         return Ok(Redirect::to("/sso").into_response());
     }
+    let app = entries(&[app]).await?.remove(0);
 
-    let mut installs = Vec::new();
-    for service in Service::query().order_by(Service::name.asc()).get().await? {
-        if catalog::of(&service).is_some_and(|found| found.key == app.key) {
-            installs.push(service);
-        }
-    }
+    Ok(inertia::render(
+        "Apps/Show",
+        props! {
+            app,
+            proxies => proxies().await?,
+            username => forgejo::username_for(&user.email),
+        },
+    )
+    .into_response())
+}
 
+async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
+    deploys::recover().await?;
+    let installed = catalog::installed().await?;
     let this_machine = Server::this_machine().await?;
-    let mut hosts = vec![host_row(app, "local", this_machine.as_ref(), None, &installs).await?];
-    for server in Server::placeable().await? {
-        let reason = server
-            .wireguard_ip()
-            .is_none()
-            .then(|| format!("{} isn't on the WireGuard network yet.", server.name));
-        hosts.push(host_row(app, &server.uuid.to_string(), Some(&server), reason, &installs).await?);
+    let mut servers = vec![this_machine];
+    servers.extend(Server::placeable().await?.into_iter().map(Some));
+
+    let mut entries = Vec::new();
+    for app in apps {
+        let mut installs = Vec::new();
+        for install in installed.iter().filter(|install| install.app.key == app.key) {
+            installs.push(install_row(install, &servers).await?);
+        }
+        let hosts = servers
+            .iter()
+            .map(|server| {
+                let machine = machine(server.as_ref());
+                let reason = catalog::unfit(app, server.as_ref()).or_else(|| {
+                    (app.topology == catalog::Topology::PerServer && installs.iter().any(|i| i.host.key == machine.key))
+                        .then(|| format!("{} is already on it.", app.name))
+                });
+                Host { machine, reason }
+            })
+            .collect();
+        entries.push(Entry {
+            app,
+            installs,
+            blocked: catalog::taken(app).await?,
+            hosts,
+        });
     }
 
+    Ok(entries)
+}
+
+/// `None` is the hub's own machine before it was added as a server.
+fn machine(server: Option<&Server>) -> Machine {
+    match server {
+        Some(server) => Machine {
+            key: match server.local {
+                true => "local".to_owned(),
+                false => server.uuid.to_string(),
+            },
+            server: Some(server.uuid),
+            name: server.name.clone(),
+            local: server.local,
+            status: Some(server.status.clone()),
+        },
+        None => Machine {
+            key: "local".to_owned(),
+            server: None,
+            name: "This machine".to_owned(),
+            local: true,
+            status: None,
+        },
+    }
+}
+
+async fn install_row(install: &Installed, servers: &[Option<Server>]) -> laravel::Result<Install> {
+    let service = &install.service;
+    let project = Project::find_or_fail(service.project_id).await?;
+    let host = match service.server_id {
+        Some(id) => servers
+            .iter()
+            .find(|server| server.as_ref().is_some_and(|s| s.id == id)),
+        None => servers.first(),
+    };
+    let latest = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+    let status = match &latest {
+        Some(latest) if latest.is_active() && latest.action == "remove" => "removing",
+        Some(latest) if latest.is_active() => "deploying",
+        _ => &service.status,
+    };
+    let main = match AgentInstance::query()
+        .filter(AgentInstance::service_id.eq(service.id))
+        .first()
+        .await?
+    {
+        Some(instance) => Some(instance.main),
+        None => None,
+    };
+    let domains = ServiceDomain::query()
+        .filter(ServiceDomain::service_id.eq(service.id))
+        .filter(ServiceDomain::protocol.eq("http"))
+        .order_by(ServiceDomain::managed.asc())
+        .order_by(ServiceDomain::hostname.asc())
+        .get()
+        .await?;
+    // T3 Code opens only with a pairing link, which its own page makes...
+    let url = match domains.iter().find(|domain| !domain.managed) {
+        _ if main.is_some() => None,
+        Some(domain) => Some(format!("https://{}/", domain.hostname)),
+        None => service.variables().remove("ROOT_URL"),
+    };
+
+    Ok(Install {
+        uuid: service.uuid,
+        name: service.name.clone(),
+        status: status.to_owned(),
+        failure: latest
+            .filter(|_| status == "failed")
+            .and_then(|latest| failure_in(latest.log.as_deref()?)),
+        role: install.role(),
+        managed: install.record.is_some(),
+        main,
+        project: project.name,
+        host: machine(host.and_then(Option::as_ref)),
+        url,
+        sign_in: sign_in(install, &domains).await?,
+        created_at: service.created_at,
+    })
+}
+
+fn failure_in(log: &str) -> Option<String> {
+    let (_, reason) = log.rsplit_once("✗ ")?;
+
+    Some(reason.trim().chars().take(400).collect())
+}
+
+async fn sign_in(install: &Installed, domains: &[ServiceDomain]) -> laravel::Result<SignIn> {
+    let service = &install.service;
+    if install.app.sign_on == SignOn::Provider {
+        let setup = authentik_setup::settle(service).await?;
+        return Ok(SignIn::Setup {
+            setup: json!(setup.state),
+        });
+    }
+    if let Some(through) = named(service.authentik_id).await? {
+        return Ok(SignIn::Connected { through });
+    }
+    if authentik::is_stranded(service) {
+        return Ok(SignIn::Stranded);
+    }
+    if let Some(guarded) = domains.iter().find(|domain| domain.is_guarded()) {
+        return Ok(SignIn::Guarded {
+            through: named(guarded.authentik_id).await?,
+        });
+    }
+
+    Ok(SignIn::Own)
+}
+
+async fn named(service_id: Option<u64>) -> laravel::Result<Option<String>> {
+    Ok(match service_id {
+        Some(id) => Service::find(id).await?.map(|service| service.name),
+        None => None,
+    })
+}
+
+async fn proxies() -> laravel::Result<Vec<Value>> {
     let mut proxies = Vec::new();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
         let server = Server::find_or_fail(proxy.server_id).await?;
         proxies.push(json!({ "uuid": proxy.uuid, "server": server.name }));
     }
 
-    Ok(inertia::render("Apps/Show", props! { app, hosts, proxies }).into_response())
-}
-
-async fn host_row(
-    app: &App,
-    key: &str,
-    server: Option<&Server>,
-    reason: Option<String>,
-    installs: &[Service],
-) -> laravel::Result<Value> {
-    let server_id = server.and_then(Server::placement);
-    let mut rows = Vec::new();
-    for service in installs.iter().filter(|s| s.server_id == server_id) {
-        rows.push(install_row(service).await?);
-    }
-    let name = match (key, server) {
-        ("local", _) => "This machine".to_owned(),
-        (_, Some(server)) => server.name.clone(),
-        _ => key.to_owned(),
-    };
-
-    Ok(json!({
-        "key": key,
-        "name": name,
-        "status": server.map(|s| s.status.clone()),
-        "reason": reason,
-        "installs": rows,
-        "app": app.key,
-    }))
-}
-
-async fn install_row(service: &Service) -> laravel::Result<Value> {
-    let project = Project::find_or_fail(service.project_id).await?;
-    let domain = ServiceDomain::query()
-        .filter(ServiceDomain::service_id.eq(service.id))
-        .order_by(ServiceDomain::hostname.asc())
-        .first()
-        .await?;
-    let url = match domain {
-        Some(domain) => Some(format!("https://{}/", domain.hostname)),
-        None => service.variables().get("ROOT_URL").cloned(),
-    };
-
-    Ok(json!({
-        "uuid": service.uuid,
-        "name": service.name,
-        "status": service.status,
-        "project": project.name,
-        "url": url,
-        "created_at": service.created_at,
-    }))
+    Ok(proxies)
 }

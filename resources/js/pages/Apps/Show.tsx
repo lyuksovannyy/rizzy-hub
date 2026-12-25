@@ -1,184 +1,224 @@
-import { Form, Link } from '@inertiajs/react';
-import type { CSSProperties } from 'react';
 import { useState } from 'react';
 
-import Field from '@/components/Field';
-import StatusDot, { ServerStatus, statusLabel } from '@/components/StatusDot';
+import InstallDialog from '@/components/apps/InstallDialog';
+import {
+    installBlocked,
+    MachineName,
+    ruleLabel,
+    SignIn,
+    signInText,
+    signOnLabel,
+    useFollowInstalls,
+} from '@/components/apps/parts';
+import UninstallAgentDialog from '@/components/apps/UninstallAgentDialog';
+import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
-import Dialog from '@/components/ui/Dialog';
-import Icon, { BrandIcon } from '@/components/ui/Icon';
+import EmptyState from '@/components/ui/EmptyState';
+import { BrandIcon } from '@/components/ui/Icon';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import PageHeader, { PAGE_ICON_SIZE } from '@/components/ui/PageHeader';
+import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import Pagination, { usePagination } from '@/components/ui/Pagination';
+import type { AppInstall, CatalogApp, ProxyOption } from '@/types/apps';
 
-interface CatalogApp {
-    key: string;
-    name: string;
-    summary: string;
-    first_login: string;
-}
+const columns: Column<AppInstall>[] = [
+    {
+        id: 'name',
+        label: 'Service',
+        value: (install) => install.name,
+        cell: (install) => (
+            <span className="inline-flex flex-wrap items-center gap-2">
+                {install.name}
+                {install.main && <Badge tone="accent">Main</Badge>}
+            </span>
+        ),
+        visibility: 'required',
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'server',
+        label: 'Server',
+        value: (install) => install.host.name,
+        cell: (install) => <MachineName machine={install.host} />,
+        filter: { kind: 'multi' },
+        searchable: true,
+        sortable: true,
+        mobile: 'secondary',
+    },
+    {
+        id: 'status',
+        label: 'Status',
+        value: (install) => install.status,
+        cell: (install) => (
+            <span className="block space-y-0.5">
+                <Status value={install.status} />
+                {install.failure && (
+                    <span className="line-clamp-2 max-w-80 text-xs wrap-anywhere text-danger" title={install.failure}>
+                        {install.failure}
+                    </span>
+                )}
+            </span>
+        ),
+        filter: {
+            kind: 'multi',
+            options: ['running', 'deploying', 'stopped', 'failed'].map((value) => ({
+                value,
+                label: statusLabel(value),
+            })),
+        },
+        mobile: 'secondary',
+    },
+    {
+        id: 'sign_in',
+        label: 'Sign-in',
+        value: (install) => signInText(install.sign_in),
+        cell: (install) => <SignIn signIn={install.sign_in} />,
+        filter: { kind: 'multi' },
+    },
+    {
+        id: 'address',
+        label: 'Address',
+        value: (install) => install.url,
+        searchable: true,
+        mono: true,
+    },
+    {
+        id: 'project',
+        label: 'Project',
+        value: (install) => install.project,
+        filter: { kind: 'multi' },
+        visibility: 'optIn',
+    },
+    {
+        id: 'installed',
+        label: 'Installed',
+        value: (install) => install.created_at,
+        filter: { kind: 'date' },
+        sortable: true,
+        visibility: 'optIn',
+        nowrap: true,
+    },
+];
 
-interface Install {
-    uuid: string;
-    name: string;
-    status: string;
-    project: string;
-    url: string | null;
-}
+const groupings: ListGrouping<AppInstall>[] = [
+    {
+        id: 'origin',
+        label: 'Installed by',
+        key: (install) => (install.managed ? 'hub' : 'detected'),
+        groups: [
+            { key: 'hub', label: 'Installed by the hub' },
+            { key: 'detected', label: 'Detected by their image' },
+        ],
+    },
+];
 
-interface Host {
-    key: string;
-    name: string;
-    status: string | null;
-    reason: string | null;
-    installs: Install[];
-}
-
-interface ProxyOption {
-    uuid: string;
-    server: string;
-}
-
-export default function AppShow({ app, hosts, proxies }: { app: CatalogApp; hosts: Host[]; proxies: ProxyOption[] }) {
-    const [installOn, setInstallOn] = useState<Host | null>(null);
-    const installed = hosts.filter((host) => host.installs.length > 0).length;
-    const page = usePagination(hosts, 'app-hosts');
+/** One app of the catalog: the copies there are, and installing it. */
+export default function AppShow({
+    app,
+    proxies,
+    username,
+}: {
+    app: CatalogApp;
+    proxies: ProxyOption[];
+    username: string;
+}) {
+    const [installing, setInstalling] = useState(false);
+    const [uninstalling, setUninstalling] = useState<AppInstall | null>(null);
+    useFollowInstalls(app.installs, 'app');
+    const blocked = installBlocked(app);
+    const mixed = app.installs.some((install) => !install.managed);
+    const offered = app.installs.length === 0 || (app.topology === 'per_server' && !blocked);
+    const facts: [string, string][] = [
+        ['Placement', app.blocked ? `${ruleLabel[app.topology]}. ${app.blocked}` : ruleLabel[app.topology]],
+        ['Single sign-on', signOnLabel[app.sign_on]],
+        ['First sign-in', app.first_login],
+    ];
 
     return (
-        <AppLayout title={app.name}>
+        <AppLayout title={app.name} crumbs={[{ label: app.name }]}>
             <PageHeader
                 status={<BrandIcon name={app.key} size={PAGE_ICON_SIZE} />}
                 title={app.name}
                 description={app.summary}
+                actions={
+                    <>
+                        {app.page && (
+                            <Button variant="ghost" href={app.page}>
+                                Manage on the AI page
+                            </Button>
+                        )}
+                        {offered && (
+                            <Button type="button" icon="add" onClick={() => setInstalling(true)}>
+                                {app.installs.length > 0 ? 'Install on more servers' : `Install ${app.name}`}
+                            </Button>
+                        )}
+                    </>
+                }
             />
 
-            <p className="text-sm text-fg-muted">
-                {installed === 0
-                    ? `${app.name} isn't installed anywhere yet.`
-                    : `Installed on ${installed} of ${hosts.length} ${hosts.length === 1 ? 'machine' : 'machines'}.`}
-            </p>
+            <DataList
+                id="app-installs"
+                label="Installed copies"
+                noun={['copy', 'copies']}
+                rowId={(install) => install.uuid}
+                // T3 Code opens only through a link its own page makes.
+                columns={app.page ? columns.filter((column) => column.id !== 'address') : columns}
+                groupings={groupings}
+                initial={{ group: mixed ? 'origin' : null }}
+                source={{ kind: 'client', rows: app.installs }}
+                href={(install) => `/services/${install.uuid}`}
+                actions={(install) => ({
+                    primary: install.url ? { label: 'Open', href: install.url, external: true } : null,
+                    menu: [
+                        { label: 'Open the service', icon: 'projects', href: `/services/${install.uuid}` },
+                        install.main !== null && {
+                            label: 'Uninstall',
+                            icon: 'delete',
+                            danger: true,
+                            reason: install.host.server ? null : 'Its server is no longer in the hub.',
+                            onSelect: () => setUninstalling(install),
+                        },
+                    ],
+                })}
+                empty={
+                    <EmptyState icon="apps" title={`${app.name} isn't installed`}>
+                        {blocked ?? 'Install it on a server, and it runs there as a service like any other.'}
+                    </EmptyState>
+                }
+            />
 
-            <ul className="card divide-y divide-line p-0">
-                {page.items.map((host, index) => (
-                    <li
-                        key={host.key}
-                        className="space-y-2 px-5 py-4"
-                        style={{ animationDelay: `${Math.min(index, 8) * 30}ms` } as CSSProperties}
-                    >
-                        <div className="flex flex-wrap items-center gap-2">
-                            <Icon name={host.key === 'local' ? 'system' : 'servers'} className="text-fg-muted" />
-                            <span className="min-w-0 font-medium break-words">{host.name}</span>
-                            {host.status && <ServerStatus status={host.status} />}
-                            {host.installs.length === 0 && !host.reason && (
-                                <Button
-                                    variant="ghost"
-                                    icon="add"
-                                    className="ml-auto"
-                                    onClick={() => setInstallOn(host)}
-                                >
-                                    Install here
-                                </Button>
-                            )}
+            <section className="card">
+                <h2 className="sr-only">About {app.name}</h2>
+                <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+                    {facts.map(([label, value]) => (
+                        <div key={label} className="contents">
+                            <dt className="text-fg-muted max-sm:-mb-2">{label}</dt>
+                            <dd className="min-w-0 max-w-prose wrap-anywhere">{value}</dd>
                         </div>
+                    ))}
+                </dl>
+            </section>
 
-                        {host.installs.length === 0 ? (
-                            <p className="text-sm text-fg-muted">
-                                {host.reason ??
-                                    `${app.name} is not installed on ${host.key === 'local' ? 'this machine' : host.name}.`}
-                            </p>
-                        ) : (
-                            host.installs.map((install) => (
-                                <div key={install.uuid} className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-6">
-                                    <StatusDot status={install.status} />
-                                    <Link
-                                        href={`/services/${install.uuid}`}
-                                        className="min-w-0 font-medium break-words hover:text-accent-ink"
-                                    >
-                                        {install.name}
-                                    </Link>
-                                    <span className="text-xs text-fg-subtle">
-                                        {statusLabel(install.status)} · in {install.project}
-                                    </span>
-                                    {install.url && (
-                                        <a
-                                            href={install.url}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="tap ml-auto inline-flex items-center gap-1 text-sm text-accent-ink hover:underline"
-                                        >
-                                            Open
-                                            <Icon name="link" size={14} />
-                                        </a>
-                                    )}
-                                </div>
-                            ))
-                        )}
-                    </li>
-                ))}
-            </ul>
-            <Pagination state={page} label="Machines" />
-
-            <InstallDialog app={app} host={installOn} proxies={proxies} onClose={() => setInstallOn(null)} />
+            <InstallDialog
+                app={app}
+                proxies={proxies}
+                username={username}
+                open={installing}
+                onClose={() => setInstalling(false)}
+            />
+            <UninstallAgentDialog
+                target={
+                    uninstalling && {
+                        server: uninstalling.host.server ?? '',
+                        name: uninstalling.host.name,
+                        main: uninstalling.main === true,
+                        others: app.installs.length - 1,
+                    }
+                }
+                onClose={() => setUninstalling(null)}
+            />
         </AppLayout>
-    );
-}
-
-function InstallDialog({
-    app,
-    host,
-    proxies,
-    onClose,
-}: {
-    app: CatalogApp;
-    host: Host | null;
-    proxies: ProxyOption[];
-    onClose: () => void;
-}) {
-    return (
-        <Dialog open={host !== null} onClose={onClose} title={`Install ${app.name} on ${host?.name ?? ''}`}>
-            {host && (
-                <Form action={`/apps/${app.key}/installs`} method="post" className="space-y-3">
-                    {({ errors, processing }) => (
-                        <>
-                            <input type="hidden" name="server" value={host.key} />
-                            {errors.server && <p className="error">{errors.server}</p>}
-                            {proxies.length > 0 && (
-                                <div className="grid gap-3 sm:grid-cols-[3fr_2fr]">
-                                    <Field
-                                        label="Domain (optional)"
-                                        name="hostname"
-                                        placeholder={`${app.key}.example.com`}
-                                        error={errors.hostname}
-                                    />
-                                    <label className="block">
-                                        <span className="label">Proxy</span>
-                                        <select name="proxy" className="input">
-                                            {proxies.map((proxy) => (
-                                                <option key={proxy.uuid} value={proxy.uuid}>
-                                                    {proxy.server}
-                                                </option>
-                                            ))}
-                                        </select>
-                                        {errors.proxy && <p className="error">{errors.proxy}</p>}
-                                    </label>
-                                </div>
-                            )}
-                            <p className="text-sm text-fg-muted">
-                                Pinned images and fresh secrets; its database is backed up with the rest.{' '}
-                                {app.first_login}
-                            </p>
-                            <div className="flex justify-end gap-2 pt-1">
-                                <Button type="button" variant="ghost" onClick={onClose}>
-                                    Cancel
-                                </Button>
-                                <Button data-autofocus disabled={processing}>
-                                    Install
-                                </Button>
-                            </div>
-                        </>
-                    )}
-                </Form>
-            )}
-        </Dialog>
     );
 }

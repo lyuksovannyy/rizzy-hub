@@ -74,7 +74,7 @@ const AI: Area = Area {
 };
 
 const APPS: Area = Area {
-    gets: &["/apps/{app}"],
+    gets: &["/apps", "/apps/{app}"],
     posts: &["/apps/{app}/installs"],
     puts: &[],
     deletes: &[],
