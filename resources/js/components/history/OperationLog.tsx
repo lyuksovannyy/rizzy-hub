@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import LogView from '@/components/ui/LogView';
 import Skeleton from '@/components/ui/Skeleton';
+import { followLog } from '@/lib/followLog';
 import { isActive } from '@/lib/history';
 import { getJson } from '@/lib/http';
 import { POLL_HEADER } from '@/lib/unlock';
@@ -12,13 +13,22 @@ interface Answer {
     finished_at: string | null;
 }
 
-const EVERY = 1500;
-
 /**
  * The log of a deployment or a backup, fetched when its row is opened: a list never carries logs.
  * While the operation runs, it is asked for again and the end stays in view.
  */
-export default function OperationLog({ url, label, status }: { url: string; label: string; status: string }) {
+export default function OperationLog({
+    url,
+    label,
+    status,
+    openedItself = false,
+}: {
+    url: string;
+    label: string;
+    status: string;
+    /** Nobody opened the row, so loading its log doesn't count as using the hub. */
+    openedItself?: boolean;
+}) {
     const [answer, setAnswer] = useState<Answer | null>(null);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
@@ -27,31 +37,27 @@ export default function OperationLog({ url, label, status }: { url: string; labe
     follow.current ||= isActive(status);
     const running = isActive(answer?.status ?? status);
 
-    // `status` is in here so that a row the list says is done gets its final log.
-    useEffect(() => {
-        let gone = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
+    // The attempt whose request counted as someone using the hub. A run for a changed `status`,
+    // so that a row the list says is done gets its final log, doesn't count again.
+    const counted = useRef(openedItself ? 0 : null);
 
-        const ask = async (unattended: boolean) => {
-            let next = isActive(status);
-            try {
-                const fresh = await getJson<Answer>(url, unattended ? { [POLL_HEADER]: '1' } : {});
-                if (gone) return;
+    const latest = useRef(answer);
+    latest.current = answer;
+    useEffect(() => {
+        const unattended = counted.current === attempt;
+        counted.current = attempt;
+
+        return followLog<Answer>({
+            // A list may say it is done while the log on screen still lacks its end...
+            status: latest.current?.status ?? status,
+            ask: (unattended) => getJson<Answer>(url, unattended ? { [POLL_HEADER]: '1' } : {}),
+            unattended,
+            onAnswer: (fresh) => {
                 setAnswer(fresh);
                 setFailed(false);
-                next = isActive(fresh.status);
-            } catch {
-                if (gone) return;
-                setFailed(true);
-            }
-            if (next) timer = setTimeout(() => void ask(true), EVERY);
-        };
-        void ask(false);
-
-        return () => {
-            gone = true;
-            clearTimeout(timer);
-        };
+            },
+            onFailure: () => setFailed(true),
+        });
     }, [url, status, attempt]);
 
     if (answer) {
