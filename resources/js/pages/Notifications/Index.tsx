@@ -160,7 +160,9 @@ function Details({ row }: { row: NotificationRow }) {
                                 </span>
                             ) : (
                                 <span className="min-w-0 wrap-anywhere text-fg-muted">
-                                    not delivered after {delivery.attempts} {delivery.attempts === 1 ? 'try' : 'tries'}
+                                    {delivery.attempts === 0
+                                        ? 'not sent, because an earlier message did not arrive'
+                                        : `not delivered after ${delivery.attempts} ${delivery.attempts === 1 ? 'try' : 'tries'}`}
                                     {delivery.error && `: ${delivery.error}`}
                                 </span>
                             )}

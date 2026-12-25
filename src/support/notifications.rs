@@ -2,9 +2,8 @@
 //! every channel that wants to hear about it.
 //!
 //! No queue worker runs in production, so messages go out from whichever process noticed. A
-//! channel gets ten seconds; what doesn't arrive is tried again by the scheduler.
-
-use std::collections::HashSet;
+//! channel gets ten seconds a message; what doesn't arrive is tried again, in order, with the
+//! next message or by the scheduler.
 
 use laravel::http::client::{self, PendingRequest, reqwest::redirect::Policy};
 use laravel::model::{create, update};
@@ -16,14 +15,21 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::config::hub::Hub;
 use crate::events::{OperationFinished, OperationKind, Outcome};
 use crate::models::{ChannelSettings, Notification, NotificationChannel, NotificationDelivery};
 
 const TIMEOUT_SECONDS: i64 = 10;
 /// How much of a refusal is read: enough for the sentence that says why.
 const LONGEST_ANSWER: usize = 2048;
-/// Tries again after 2, 4, 8... minutes, so the last of these comes most of a day later.
-const ATTEMPTS: i64 = 10;
+/// The start of a secret that is taken for one. A shorter one says little and may be a word.
+const SHORTEST_PIECE: usize = 4;
+/// Tries again after 2, 4, 8... minutes, and then once an hour...
+const LONGEST_WAIT_MINUTES: i64 = 60;
+/// ...until nobody needs to be told any more. A channel that was off for weeks starts afresh.
+const KEPT_HOURS: i64 = 24;
+/// A message this late says when it is from: it may be over by now.
+const LATE_MINUTES: i64 = 5;
 /// A title fits the lock screen of a phone and the database's column.
 const LONGEST_TITLE: usize = 200;
 
@@ -107,16 +113,14 @@ pub fn about_operation(event: &OperationFinished) -> Option<Message> {
 /// Keeps the notification and sends it out. Fails only when it can't be kept: a channel that
 /// doesn't take it says so on its own row.
 pub async fn send(message: Message) -> laravel::Result<Notification> {
-    let (notification, deliveries) = keep(message).await?;
-    deliver(&notification, deliveries).await;
+    let (notification, channels) = keep(message).await?;
+    send_waiting(channels).await;
 
     Ok(notification)
 }
 
-/// The deliveries a notification still has to make.
-pub type Deliveries = Vec<(NotificationDelivery, NotificationChannel)>;
-
-pub async fn keep(message: Message) -> laravel::Result<(Notification, Deliveries)> {
+/// Stores the notification and a delivery for every channel that wants it.
+async fn keep(message: Message) -> laravel::Result<(Notification, Vec<NotificationChannel>)> {
     let title: String = without_logins(&message.title).chars().take(LONGEST_TITLE).collect();
     let notification = create!(Notification {
         kind: message.kind,
@@ -127,25 +131,45 @@ pub async fn keep(message: Message) -> laravel::Result<(Notification, Deliveries
     })
     .await?;
 
-    let mut deliveries = Vec::new();
+    let mut channels = Vec::new();
     for channel in NotificationChannel::query().get().await? {
         if channel.wants(message.kind) {
-            let delivery = create!(NotificationDelivery {
+            create!(NotificationDelivery {
                 notification: &notification,
                 notification_channel: &channel,
             })
             .await?;
-            deliveries.push((delivery, channel));
+            channels.push(channel);
         }
     }
 
-    Ok((notification, deliveries))
+    Ok((notification, channels))
 }
 
-/// Sends to every channel at once, so a dead one holds nobody up.
-pub async fn deliver(notification: &Notification, deliveries: Deliveries) {
-    let sending = task::map(deliveries, 8, async |(mut delivery, mut channel)| {
-        if let Err(error) = attempt(notification, &mut delivery, &mut channel).await {
+/// Tries again what didn't arrive. For the scheduler. Each channel waits longer the more often
+/// it failed, but not when there is something new to send: `send` tries at once.
+pub async fn retry() -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let mut due = Vec::new();
+    for channel in NotificationChannel::query()
+        .filter(NotificationChannel::enabled.eq(true))
+        .get()
+        .await?
+    {
+        let oldest = oldest_waiting(&channel).await?;
+        if oldest.is_some_and(|delivery| is_due(delivery.attempts, delivery.updated_at, now)) {
+            due.push(channel);
+        }
+    }
+    send_waiting(due).await;
+
+    Ok(())
+}
+
+/// Empties the channels all at once, so a dead one holds nobody up.
+async fn send_waiting(channels: Vec<NotificationChannel>) {
+    let sending = task::map(channels, 8, async |channel| {
+        if let Err(error) = empty(channel).await {
             laravel::report(error);
         }
         Ok::<_, laravel::Error>(())
@@ -155,69 +179,77 @@ pub async fn deliver(notification: &Notification, deliveries: Deliveries) {
     }
 }
 
-/// Tries again what didn't arrive. For the scheduler. A channel that fails once is left alone
-/// until the next round.
-pub async fn retry() -> laravel::Result<()> {
-    let now = laravel::now().timestamp();
-    let undelivered = NotificationDelivery::query()
-        .filter(NotificationDelivery::sent_at.is_null())
-        .filter(NotificationDelivery::attempts.lt(ATTEMPTS))
-        .order_by(NotificationDelivery::id.asc())
-        .get()
-        .await?;
-
-    let mut failing = HashSet::new();
-    for mut delivery in undelivered {
-        if !is_due(delivery.attempts, delivery.updated_at, now) || failing.contains(&delivery.notification_channel_id) {
-            continue;
+/// Sends what waits for a channel, the oldest first, until one doesn't arrive: a recovery must
+/// not overtake the alert it ends.
+async fn empty(mut channel: NotificationChannel) -> laravel::Result<()> {
+    while let Some(mut delivery) = oldest_waiting(&channel).await? {
+        // Another process has it, and goes on with the rest.
+        if is_going_out(&delivery) || !claim(&mut delivery).await? {
+            break;
         }
-        let notification = Notification::find(delivery.notification_id).await?;
-        let channel = NotificationChannel::find(delivery.notification_channel_id).await?;
-        let (Some(notification), Some(mut channel)) = (notification, channel) else {
-            continue;
+        let Some(notification) = Notification::find(delivery.notification_id).await? else {
+            break;
         };
-        if channel.enabled && !attempt(&notification, &mut delivery, &mut channel).await? {
-            failing.insert(channel.id);
+        match transmit(&mut channel, &Outgoing::from(&notification)).await {
+            Ok(()) => {
+                update!(delivery {
+                    sent_at: Some(laravel::now().timestamp()),
+                })
+                .await?;
+            }
+            Err(error) => {
+                update!(delivery { error: Some(error) }).await?;
+                break;
+            }
         }
     }
 
     Ok(())
 }
 
-/// The first try happens at once, by whoever noticed; the wait covers one that is still going.
-fn is_due(attempts: i64, last_try: Timestamp, now: Timestamp) -> bool {
-    let minutes = 2_i64.pow(attempts.clamp(1, ATTEMPTS) as u32);
+async fn oldest_waiting(channel: &NotificationChannel) -> laravel::Result<Option<NotificationDelivery>> {
+    let too_old = laravel::now().timestamp() - KEPT_HOURS.hours();
 
-    last_try + minutes.minutes() <= now
+    NotificationDelivery::query()
+        .filter(NotificationDelivery::notification_channel_id.eq(channel.id))
+        .filter(NotificationDelivery::sent_at.is_null())
+        .filter(NotificationDelivery::created_at.gt(too_old))
+        .order_by(NotificationDelivery::id.asc())
+        .first()
+        .await
 }
 
-async fn attempt(
-    notification: &Notification,
-    delivery: &mut NotificationDelivery,
-    channel: &mut NotificationChannel,
-) -> laravel::Result<bool> {
-    let outcome = transmit(channel, &Outgoing::from(notification)).await;
-    let sent = outcome.is_ok();
-    let attempts = delivery.attempts + 1;
-    match outcome {
-        Ok(()) => {
-            update!(delivery {
-                attempts,
-                sent_at: Some(laravel::now().timestamp()),
-                error: None::<String>,
-            })
-            .await?;
-        }
-        Err(error) => {
-            update!(delivery {
-                attempts,
-                error: Some(error),
-            })
-            .await?;
-        }
+/// Counts the try before it is made, so that no two processes make the same one.
+async fn claim(delivery: &mut NotificationDelivery) -> laravel::Result<bool> {
+    let claimed = update!(NotificationDelivery::query()
+        .filter(NotificationDelivery::id.eq(delivery.id))
+        .filter(NotificationDelivery::attempts.eq(delivery.attempts))
+        .filter(NotificationDelivery::sent_at.is_null())
+    {
+        attempts: delivery.attempts + 1,
+        error: None::<String>,
+    })
+    .await?;
+    if claimed == 0 {
+        return Ok(false);
     }
+    delivery.refresh().await?;
 
-    Ok(sent)
+    Ok(true)
+}
+
+/// A try without an outcome, unless whoever made it is long gone.
+fn is_going_out(delivery: &NotificationDelivery) -> bool {
+    delivery.attempts > 0
+        && delivery.error.is_none()
+        && delivery.updated_at + (2 * TIMEOUT_SECONDS).seconds() > laravel::now().timestamp()
+}
+
+/// The first try happens at once, by whoever noticed; the wait covers one that is still going.
+fn is_due(attempts: i64, last_try: Timestamp, now: Timestamp) -> bool {
+    let minutes = 2_i64.pow(attempts.clamp(1, 6) as u32).min(LONGEST_WAIT_MINUTES);
+
+    last_try + minutes.minutes() <= now
 }
 
 /// What a channel gets: a notification, or a test that is kept nowhere.
@@ -229,10 +261,13 @@ struct Outgoing {
     body: Option<String>,
     path: Option<String>,
     created_at: Timestamp,
+    /// When it is from, for people, if it comes late.
+    late: Option<String>,
 }
 
 impl From<&Notification> for Outgoing {
     fn from(notification: &Notification) -> Self {
+        let is_late = notification.created_at + LATE_MINUTES.minutes() <= laravel::now().timestamp();
         Self {
             id: notification.uuid,
             kind: notification.kind,
@@ -241,6 +276,11 @@ impl From<&Notification> for Outgoing {
             body: notification.body.clone(),
             path: notification.path.clone(),
             created_at: notification.created_at,
+            late: is_late.then(|| {
+                let tz = laravel::config().section::<Hub>().timezone();
+                let at = notification.created_at.to_zoned_datetime(tz).strftime("%-d %B, %H:%M");
+                format!("This is from {at}. The hub could not send it sooner.")
+            }),
         }
     }
 }
@@ -255,6 +295,7 @@ pub async fn test(channel: &mut NotificationChannel) -> Result<(), String> {
         body: Some(format!("{} receives notifications.", channel.name)),
         path: Some("/settings/notifications".into()),
         created_at: laravel::now().timestamp(),
+        late: None,
     };
 
     transmit(channel, &message).await
@@ -263,9 +304,7 @@ pub async fn test(channel: &mut NotificationChannel) -> Result<(), String> {
 /// Sends one message and notes on the channel how it went.
 async fn transmit(channel: &mut NotificationChannel, message: &Outgoing) -> Result<(), String> {
     let outcome = match channel.target() {
-        Some(settings) => post(&settings, message)
-            .await
-            .map_err(|error| without_secrets(&error, &settings)),
+        Some(settings) => post(&settings, message).await,
         None => Err("The stored address can't be decrypted, because APP_KEY has changed. Enter it again.".into()),
     };
 
@@ -304,7 +343,7 @@ async fn post(settings: &ChannelSettings, message: &Outgoing) -> Result<(), Stri
         Ok(Ok((status @ 300..=399, _))) => Err(format!(
             "It answered {status}, a redirect, which the hub doesn't follow. Use the final address."
         )),
-        Ok(Ok((status, body))) => Err(match reason(&body) {
+        Ok(Ok((status, body))) => Err(match reason(&body, settings) {
             Some(reason) => format!("It answered {status}: {reason}"),
             None => format!("It answered {status}."),
         }),
@@ -340,7 +379,11 @@ fn request(settings: &ChannelSettings, outgoing: &Outgoing) -> PendingRequest {
     let Outgoing {
         status, title, body, ..
     } = outgoing;
-    let body = body.as_deref().unwrap_or_default();
+    let body = [body.as_deref(), outgoing.late.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
     let url = outgoing
         .path
         .as_deref()
@@ -352,7 +395,7 @@ fn request(settings: &ChannelSettings, outgoing: &Outgoing) -> PendingRequest {
             let mut message = json!({
                 "topic": topic,
                 "title": title,
-                "message": if body.is_empty() { title } else { body },
+                "message": if body.is_empty() { title } else { &body },
                 "priority": match urgency { Urgency::Now => 4, Urgency::Soon => 3, Urgency::Over => 2 },
                 "tags": [match urgency { Urgency::Over => "white_check_mark", _ => "warning" }],
             });
@@ -366,7 +409,7 @@ fn request(settings: &ChannelSettings, outgoing: &Outgoing) -> PendingRequest {
             chat_id,
             thread_id,
         } => {
-            let lines = [Some(title.as_str()), Some(body), url.as_deref()];
+            let lines = [Some(title.as_str()), Some(body.as_str()), url.as_deref()];
             let text = lines
                 .into_iter()
                 .flatten()
@@ -437,8 +480,9 @@ impl Urgency {
 }
 
 /// Why it was refused: Telegram's `description`, ntfy's `error`, Discord's `message`, or the
-/// start of whatever text came back. A page of HTML says nothing.
-fn reason(body: &[u8]) -> Option<String> {
+/// start of whatever text came back. A page of HTML says nothing. Secrets are taken out while the
+/// text is still whole: half of one would not be recognized.
+fn reason(body: &[u8], settings: &ChannelSettings) -> Option<String> {
     let text = String::from_utf8_lossy(body);
     let answer: Value = serde_json::from_str(&text).unwrap_or_default();
     let named = ["description", "error", "message"]
@@ -449,23 +493,37 @@ fn reason(body: &[u8]) -> Option<String> {
         None if text.trim_start().starts_with('<') => return None,
         None => &text,
     };
-    let line: String = reason
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(200)
-        .collect();
+    let line = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = without_secrets(&line, settings).chars().take(200).collect();
 
     (!line.is_empty()).then_some(line)
 }
 
 fn without_secrets(text: &str, settings: &ChannelSettings) -> String {
-    settings
+    let secrets: Vec<_> = settings
         .secrets()
         .into_iter()
         .filter(|secret| !secret.is_empty())
-        .fold(text.to_owned(), |text, secret| text.replace(secret, "[hidden]"))
+        .collect();
+    let mut text = secrets
+        .iter()
+        .fold(text.to_owned(), |text, secret| text.replace(secret, "[hidden]"));
+
+    // The answer is only read up to a limit, which can fall inside a secret.
+    let kept = text.trim_end_matches(char::REPLACEMENT_CHARACTER).len();
+    text.truncate(kept);
+    let cut = secrets
+        .iter()
+        .flat_map(|secret| (SHORTEST_PIECE..secret.len()).filter_map(|end| secret.get(..end)))
+        .filter(|piece| text.ends_with(piece))
+        .map(str::len)
+        .max();
+    if let Some(cut) = cut {
+        text.truncate(text.len() - cut);
+        text.push_str("[hidden]");
+    }
+
+    text
 }
 
 /// A tool's error can repeat the address it was given, login included. These lines go to other
@@ -497,7 +555,8 @@ mod tests {
         assert!(is_due(0, at(0), at(2)));
         assert!(!is_due(3, at(0), at(7)));
         assert!(is_due(3, at(0), at(8)));
-        assert!(!is_due(9, at(0), at(8 * 60)));
+        assert!(!is_due(9, at(0), at(59)));
+        assert!(is_due(9, at(0), at(60)));
     }
 
     #[test]
@@ -509,11 +568,15 @@ mod tests {
         };
 
         assert_eq!(
-            reason(br#"{"ok":false,"description":"Bad Request:\nchat not found"}"#).as_deref(),
+            reason(
+                br#"{"ok":false,"description":"Bad Request:\nchat not found"}"#,
+                &settings
+            )
+            .as_deref(),
             Some("Bad Request: chat not found")
         );
-        assert_eq!(reason(b"<html>nope</html>"), None);
-        assert_eq!(reason(b""), None);
+        assert_eq!(reason(b"<html>nope</html>", &settings), None);
+        assert_eq!(reason(b"", &settings), None);
         assert_eq!(
             without_secrets("no bot 123:abc here", &settings),
             "no bot [hidden] here"
@@ -527,6 +590,23 @@ mod tests {
             without_secrets("The webhook 4f1c9a77 with key abcdef12 is not active", &settings),
             "The webhook [hidden] with key [hidden] is not active"
         );
+    }
+
+    #[test]
+    fn a_secret_across_a_limit_is_not_kept_in_part() {
+        let token = "tk_0123456789abcdefghijklmnopqrstuvwxyz";
+        let settings = ChannelSettings::Webhook {
+            url: "http://n8n.lan/in".into(),
+            token: Some(token.into()),
+        };
+
+        let long = format!("{} {token} is not known here", "x".repeat(180));
+        let told = reason(long.as_bytes(), &settings).unwrap();
+        assert!(told.ends_with(" [hidden] is not kno"), "{told}");
+
+        let cut = format!("nobody knows {}", &token[..20]);
+        assert_eq!(reason(cut.as_bytes(), &settings).unwrap(), "nobody knows [hidden]");
+        assert_eq!(reason(b"no such token", &settings).unwrap(), "no such token");
     }
 
     #[test]

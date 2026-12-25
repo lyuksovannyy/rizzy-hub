@@ -338,7 +338,7 @@ async fn trouble_that_comes_and_goes_is_told_once_more_and_then_left_alone(_app:
     for _ in 0..4 {
         looks(&["exited", "exited", "running"]).await?;
     }
-    assert_eq!(told().await?, [down.clone()]);
+    assert_eq!(told().await?, std::slice::from_ref(&down));
 
     for _ in 0..6 {
         looks(&["running", "running", "exited", "exited"]).await?;
@@ -885,6 +885,110 @@ async fn what_did_not_arrive_is_sent_again_later(app: Application) -> laravel::R
     delivery.refresh().await?;
     assert!(delivery.sent_at.is_some() && delivery.error.is_none());
     assert_eq!(delivery.attempts, 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_recovery_never_overtakes_its_alert_and_a_late_message_says_when_it_is_from(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = client::fake().with(
+        "https://ntfy.home.test*",
+        client::sequence()
+            .push(client::failed_connection())
+            .push(client::failed_connection())
+            .push(client::failed_connection())
+            .push(200)
+            .push(200)
+            .push(200),
+    );
+    let session = unlocked(&app).await?;
+    channel(&app, &session, ntfy()).await?;
+    let recovery = || Message {
+        status: "connected",
+        title: "nas answers again".into(),
+        body: None,
+        ..trouble()
+    };
+    let titles = || -> Vec<String> {
+        http.sent()
+            .iter()
+            .map(|request| request.data()["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    notifications::send(trouble()).await?;
+    app.travel(3.minutes());
+    notifications::retry().await?;
+    app.travel(1.hour());
+    // Something new is a reason to try at once, but the alert goes first and fails again.
+    notifications::send(recovery()).await?;
+    assert_eq!(titles(), ["nas is unreachable"; 3]);
+    notifications::retry().await?;
+    http.assert_sent_count(3);
+
+    app.travel(10.minutes());
+    notifications::retry().await?;
+    assert_eq!(titles()[3..], ["nas is unreachable", "nas answers again"]);
+    http.assert_sent(|request| {
+        let text = request.data()["message"].as_str().unwrap_or_default().to_owned();
+        text.starts_with("Connection timed out\nThis is from ")
+    });
+
+    notifications::send(trouble()).await?;
+    http.assert_sent_count(6);
+    assert_eq!(
+        NotificationDelivery::query()
+            .filter(NotificationDelivery::sent_at.is_null())
+            .count()
+            .await?,
+        0
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_channel_that_comes_back_after_days_does_not_send_what_is_long_over(app: Application) -> laravel::Result<()> {
+    let http = client::fake().with(
+        "https://ntfy.home.test*",
+        client::sequence().push(client::failed_connection()).push(200),
+    );
+    let session = unlocked(&app).await?;
+    let mut phone = channel(&app, &session, ntfy()).await?;
+    notifications::send(trouble()).await?;
+    update!(phone { enabled: false }).await?;
+
+    app.travel(3.days());
+    update!(phone { enabled: true }).await?;
+    notifications::retry().await?;
+    http.assert_sent_count(1);
+    // Nor does it hold up what is new.
+    notifications::send(trouble()).await?;
+    http.assert_sent_count(2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_channel_that_is_off_can_be_edited_and_stays_off(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut phone = channel(&app, &session, ntfy()).await?;
+    update!(phone { enabled: false }).await?;
+
+    // What the form sends: untouched secrets are empty.
+    app.put(format!("/settings/notification-channels/{}", phone.uuid))
+        .with_cookies_from(&session)
+        .json(json!({
+            "name": "Tablet", "kind": "ntfy", "events": ["servers"],
+            "url": "https://ntfy.home.test", "topic": "", "token": "", "enabled": false,
+        }))
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    phone.refresh().await?;
+    assert_eq!((phone.name.as_str(), phone.enabled), ("Tablet", false));
 
     Ok(())
 }
