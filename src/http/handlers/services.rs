@@ -16,7 +16,7 @@ use crate::support::deploys::{self, Action};
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
-use crate::support::{authentik, authentik_setup, backups, databases, proxy_logs};
+use crate::support::{agents, authentik, authentik_setup, backups, databases, proxy_logs};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -354,6 +354,8 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
         proxies::detach(&hub, &service).await?;
         let removed = service.clone();
         service.delete().await?;
+        // Another T3 Code takes over when that was the main one...
+        agents::main_or_oldest().await?;
         authentik::forget_removed_later(&hub, &removed)?;
         proxy_logs::grafana_changed(&hub, &removed).await?;
         return Ok(redirect!(super::projects::show, &project));

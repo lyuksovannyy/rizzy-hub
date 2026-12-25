@@ -379,3 +379,25 @@ async fn the_main_role_moves_once_the_main_instance_is_removed(app: Application)
 
     Ok(())
 }
+
+#[laravel::test]
+async fn forgetting_the_main_instance_on_its_own_page_hands_the_role_over(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    install(&app, &session, &vps).await;
+    install(&app, &session, &home).await;
+    idle().await?;
+    let main = AgentInstance::for_server(&vps).await?.expect("installed");
+    let service = Service::find_or_fail(main.service_id).await?;
+
+    app.delete(format!("/services/{}", service.uuid))
+        .with_cookies_from(&session)
+        .form([("forget", "1")])
+        .await
+        .assert_redirect();
+
+    assert!(AgentInstance::for_server(&home).await?.expect("left").main);
+
+    Ok(())
+}
