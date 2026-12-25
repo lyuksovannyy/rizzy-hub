@@ -2,7 +2,7 @@
 //! sessions are plain rows in the database.
 
 use app::SECRET_FIELDS;
-use app::models::User;
+use app::models::{Project, User};
 use laravel::db;
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -30,7 +30,9 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
         .with_cookies_from(&login)
         .form([("password", "correct-horse")])
         .await;
-    let forms: [(&str, &[(&str, &str)]); 4] = [
+    let project = create!(Project { name: "Lab" }).await?;
+    let new_service = format!("/projects/{}/services", project.uuid);
+    let forms: [(&str, &[(&str, &str)]); 6] = [
         ("/domains/providers", &[("name", ""), ("token", "TOP-SECRET")]),
         ("/git", &[("name", "typed-name"), ("kind", ""), ("token", "TOP-SECRET")]),
         (
@@ -38,6 +40,16 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
             &[("name", ""), ("access_key", "TOP-SECRET"), ("secret_key", "TOP-SECRET")],
         ),
         ("/sso", &[("username", ""), ("password", "TOP-SECRET")]),
+        (
+            &new_service,
+            &[
+                ("name", ""),
+                ("server", "local"),
+                ("env", "DB_PASSWORD=TOP-SECRET"),
+                ("compose", "services: {db: {environment: {PASSWORD: TOP-SECRET}}}"),
+            ],
+        ),
+        ("/unlock", &[("to", "/"), ("code", "TOP-SECRET")]),
     ];
 
     for (path, fields) in forms {
@@ -60,6 +72,14 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
     }
 
     Ok(())
+}
+
+/// Fields whose names give nothing away, so the search below can't miss them.
+#[test]
+fn fields_that_only_hold_secrets_inside_are_kept_out_of_old_input() {
+    for name in ["code", "compose", "env", "webhook_url"] {
+        assert!(SECRET_FIELDS.contains(&name), "{name}");
+    }
 }
 
 /// Reads the handlers' source, because a form added later would otherwise leak until someone
