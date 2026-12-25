@@ -12,6 +12,24 @@ use crate::support::guards;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
+/// What a refused form must never leave in the sessions table as old input. The pages keep what
+/// was typed themselves and don't read it back. Names of new fields that take a secret go here.
+pub const SECRET_FIELDS: &[&str] = &[
+    "access_key",
+    "api_key",
+    "client_secret",
+    "code",
+    "compose",
+    "credential",
+    "env",
+    "recovery_key",
+    "secret",
+    "secret_key",
+    "token",
+    "webhook_secret",
+    "webhook_url",
+];
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
@@ -25,6 +43,9 @@ pub fn configure() -> ApplicationBuilder {
                 .api(routes::api::routes)
                 .channels(routes::channels::routes)
                 .health("/up");
+        })
+        .with_errors(|errors, _| {
+            errors.dont_flash(SECRET_FIELDS.iter().copied());
         })
         .with_middleware(|middleware, config| {
             trust_proxies(middleware, config.section::<Hub>());
