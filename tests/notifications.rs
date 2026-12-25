@@ -288,6 +288,35 @@ async fn a_service_without_any_container_is_told(_app: Application) -> laravel::
 }
 
 #[laravel::test]
+async fn containers_the_engine_told_nothing_about_are_not_missing(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    let wiki = service(&nas, "Wiki").await?;
+    let untold = |state| ContainerSample {
+        uninspected: true,
+        ..ContainerSample {
+            name: "wiki-ab12cd-web".into(),
+            state: String::from(state),
+            ..ContainerSample::default()
+        }
+    };
+
+    for _ in 0..3 {
+        look(&nas, sample(40, &[untold("running"), container("plex", "running")])).await?;
+    }
+    assert_eq!(told().await?, []);
+    assert_eq!(LiveStatuses::load().await?.of(&wiki).seen, None);
+
+    // What was known to be broken still is.
+    look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    look(&nas, sample(40, &[untold("exited")])).await?;
+    assert_eq!(HealthProblem::query().count().await?, 1);
+    look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    assert_eq!(told().await?, [one("failed", "wiki-ab12cd-web is down on nas")]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_engine_that_does_not_answer_is_not_a_dead_machine(_app: Application) -> laravel::Result<()> {
     let mut nas = server("nas").await?;
     update!(nas { runtime: "docker" }).await?;

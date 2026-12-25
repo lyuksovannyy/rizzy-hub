@@ -263,6 +263,8 @@ impl Machine {
             let exists = containers.iter().any(|container| subject.owns(container));
             let look = match exists {
                 true => Look::Good,
+                // One of those the engine told nothing about may be its own.
+                false if containers.iter().any(|container| container.uninspected) => Look::Unclear,
                 false => subject.excuse(self.looked_at).await?.unwrap_or(Look::Bad),
             };
             seen.insert(key.clone());
@@ -463,9 +465,14 @@ impl Trouble {
 
 /// How a container looks by itself, whoever it belongs to.
 fn judge(container: &ContainerSample, earlier: Option<&ContainerSample>) -> (Look, Trouble) {
-    let restarts = earlier.map_or(0, |earlier| container.restarts - earlier.restarts);
+    let restarts = earlier
+        .filter(|earlier| !earlier.uninspected)
+        .map_or(0, |earlier| container.restarts - earlier.restarts);
     let down = |detail: String| (Look::Bad, Trouble::new("failed", "is down", detail));
 
+    if container.uninspected {
+        return (Look::Unclear, Trouble::new("unknown", "is unknown", ""));
+    }
     if !container.should_run() && !container.unhealthy {
         let look = if container.is_running() { Look::Good } else { Look::Moot };
         return (look, Trouble::new("failed", "is down", ""));
@@ -743,5 +750,11 @@ mod tests {
         assert_eq!(judge(&with(9), Some(&with(2))).0, Look::Bad);
         // Replaced by a new one, which counts from zero.
         assert_eq!(judge(&with(0), Some(&with(9))).0, Look::Good);
+        // Its restarts weren't told the last time, so they aren't all new.
+        let untold = ContainerSample {
+            uninspected: true,
+            ..with(0)
+        };
+        assert_eq!(judge(&with(9), Some(&untold)).0, Look::Good);
     }
 }

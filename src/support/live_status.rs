@@ -111,15 +111,21 @@ impl LiveStatuses {
             return stored(None);
         }
 
+        let is_own = |container: &ContainerSample| {
+            [&container.stack, &container.database]
+                .iter()
+                .any(|of| of.as_deref() == Some(name))
+        };
+        // One of those the engine told nothing about may be its own.
+        if !machine.containers.iter().any(is_own) && machine.containers.iter().any(|c| c.uninspected) {
+            return stored(None);
+        }
+
         let has_trouble = |name: &str| self.troubled.contains(&(server_id, name.to_owned()));
         let own: Vec<_> = machine
             .containers
             .iter()
-            .filter(|container| {
-                [&container.stack, &container.database]
-                    .iter()
-                    .any(|of| of.as_deref() == Some(name))
-            })
+            .filter(|container| is_own(container))
             .filter(|container| container.is_running() || container.should_run())
             .collect();
         let bad: Vec<_> = own.iter().filter(|container| has_trouble(&container.name)).collect();

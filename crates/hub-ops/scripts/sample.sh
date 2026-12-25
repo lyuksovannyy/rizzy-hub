@@ -34,7 +34,8 @@ if listed=$(engine ps --all --no-trunc --format "ps${TAB}{{.Names}}${TAB}{{.Stat
     echo "engine${TAB}ok"
     [ -z "$listed" ] || printf '%s\n' "$listed"
     ids=$(engine ps --all --quiet 2>/dev/null)
-    # Word splitting is wanted: container IDs are hex. One that is gone by now only leaves its line out.
+    # Word splitting is wanted: container IDs are hex. One that is gone by now only leaves its line
+    # out, and so does one the engine was too slow to tell about: the reader tells them from the rest.
     # shellcheck disable=SC2086
     [ -z "$ids" ] || engine inspect --type container --format "inspect${TAB}{{.Name}}${TAB}{{.State.ExitCode}}${TAB}{{.HostConfig.RestartPolicy.Name}}${TAB}{{.RestartCount}}${TAB}{{index .Config.Labels \"rizzy.stack\"}}${TAB}{{index .Config.Labels \"rizzy.database\"}}" $ids 2>/dev/null
 else

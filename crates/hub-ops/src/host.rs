@@ -57,6 +57,9 @@ pub struct ContainerSample {
     pub stack: Option<String>,
     /// The managed database it is, by container name.
     pub database: Option<String>,
+    /// The engine listed it but told no more, so whose it is and whether it should run is unknown.
+    #[serde(default)]
+    pub uninspected: bool,
 }
 
 impl ContainerSample {
@@ -116,7 +119,7 @@ fn parse_sample(report: &str) -> Sample {
     let mut memory = None;
     let mut disk: Option<Usage> = None;
     let mut engine = Err("it gave no answer".to_owned());
-    let mut containers = Vec::new();
+    let mut containers: Vec<ContainerSample> = Vec::new();
     let mut inspected = BTreeMap::new();
 
     for line in report.lines() {
@@ -166,14 +169,21 @@ fn parse_sample(report: &str) -> Sample {
         }
     }
 
+    // Without a word about any of them the list is worth nothing: every service would seem to have
+    // lost its containers.
+    if engine.is_ok() && inspected.is_empty() && !containers.is_empty() {
+        engine = Err("it listed the containers, but did not say more about them in time".to_owned());
+    }
     for container in &mut containers {
-        if let Some((exit_code, policy, restarts, stack, database)) = inspected.remove(&container.name) {
-            container.exit_code = exit_code;
-            container.restart_policy = policy;
-            container.restarts = restarts;
-            container.stack = stack;
-            container.database = database;
-        }
+        let Some((exit_code, policy, restarts, stack, database)) = inspected.remove(&container.name) else {
+            container.uninspected = true;
+            continue;
+        };
+        container.exit_code = exit_code;
+        container.restart_policy = policy;
+        container.restarts = restarts;
+        container.stack = stack;
+        container.database = database;
     }
 
     Sample {
@@ -333,7 +343,16 @@ mod tests {
         );
         assert!(!job.should_run());
         // Removed between the two commands: known only by its state.
-        assert!(gone.is_running() && !gone.should_run());
+        assert!(gone.is_running() && gone.uninspected);
+        assert!(!web.uninspected && !job.uninspected);
+    }
+
+    #[test]
+    fn a_list_the_engine_said_nothing_more_about_is_no_list() {
+        let sample = parse_sample("engine\tok\nps\tweb\trunning\tUp 2 days\n");
+        assert!(sample.containers.unwrap_err().contains("did not say more"));
+
+        assert_eq!(parse_sample("engine\tok\n").containers, Ok(vec![]));
     }
 
     /// Taken from Docker 29.10.
