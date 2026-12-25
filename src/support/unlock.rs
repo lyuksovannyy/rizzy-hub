@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use laravel::cookie::Cookie;
 use laravel::prelude::*;
@@ -42,13 +43,25 @@ impl Live {
     }
 }
 
+/// How often a lease looks whether its unlock has run out.
+const EXPIRY_CHECK: Duration = Duration::from_secs(5);
+
+/// Why a lease is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// Lock now, or the session was signed out.
+    Locked,
+    /// The idle limit or the hard cap.
+    Expired,
+}
+
 /// A long-lived connection's hold on the unlock it was opened under.
 pub struct Lease {
     nonce: String,
     started: i64,
     idle_secs: i64,
     max_secs: i64,
-    pub locked: watch::Receiver<bool>,
+    locked: watch::Receiver<bool>,
 }
 
 impl Lease {
@@ -64,6 +77,22 @@ impl Lease {
         let active_at = live().get(&self.nonce).map_or(0, |live| live.active_at);
 
         now >= active_at + self.idle_secs || now >= self.started + self.max_secs
+    }
+
+    /// Waits until full access ends. Race everything the connection does against this, writes to
+    /// the browser too: they wait for as long as it doesn't read.
+    pub async fn ended(&self) -> Ended {
+        let mut locked = self.locked.clone();
+        let mut expiry = tokio::time::interval(EXPIRY_CHECK);
+
+        loop {
+            tokio::select! {
+                _ = locked.changed() => return Ended::Locked,
+                _ = expiry.tick() => if self.is_expired() {
+                    return Ended::Expired;
+                },
+            }
+        }
     }
 }
 

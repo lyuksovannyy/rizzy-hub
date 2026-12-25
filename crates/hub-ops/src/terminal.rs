@@ -1,7 +1,8 @@
 //! Commands on a terminal: the shell on a server, which lives in a tmux session and outlives the
 //! browser tab, the shell in a container, which doesn't, and a container's log while it grows.
 
-use pty_process::{Pty, Size};
+pub use pty_process::Pty;
+use pty_process::Size;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 

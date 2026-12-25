@@ -12,8 +12,8 @@ use crate::http::handlers::container_logs::LogFilters;
 use crate::support::machines::Machine;
 use crate::support::unlock;
 
-/// How often the unlock is checked for having run out.
-const EXPIRY_CHECK: Duration = Duration::from_secs(5);
+/// How long a browser gets to take the event that says the hub was locked.
+const GOODBYE: Duration = Duration::from_secs(2);
 
 /// A container's log as it grows: `lines` events with a list of lines each, then one `closed`
 /// event that says why it ended. Reading is not using the hub, so an open log lets the
@@ -25,7 +25,7 @@ pub async fn show(
     Query(filters): Query<LogFilters>,
 ) -> laravel::Result<EventStream> {
     let machine = Machine::find(&server, &hub).await?;
-    let mut lease = unlock::lease(&session, &hub).ok_or_else(|| laravel::abort(403))?;
+    let lease = unlock::lease(&session, &hub).ok_or_else(|| laravel::abort(403))?;
     let log = terminal::follow_log(&machine.engine, &name, filters.tail, filters.since);
 
     Ok(EventStream::channel(async move |sender| {
@@ -37,29 +37,21 @@ pub async fn show(
                 return Ok(());
             }
         };
-        let mut expiry = tokio::time::interval(EXPIRY_CHECK);
-
-        loop {
-            task::select! {
-                read = log.read() => match read {
-                    Some(read) => sender.send(lines(&read)).await?,
-                    None => {
-                        sender.send(closed(outcome(&mut log).await)).await?;
-                        break;
-                    }
-                },
-                _ = lease.locked.changed() => {
-                    sender.send(closed("locked")).await?;
-                    break;
-                }
-                _ = expiry.tick() => {
-                    if lease.is_expired() {
-                        sender.send(closed("locked")).await?;
-                        break;
-                    }
-                }
+        let follow = async {
+            while let Some(read) = log.read().await {
+                sender.send(lines(&read)).await?;
             }
+            sender.send(closed(outcome(&mut log).await)).await?;
+            laravel::Result::Ok(())
+        };
+
+        task::select! {
+            followed = follow => return followed,
+            _ = lease.ended() => {}
         }
+        drop(log);
+        // A browser that stopped reading doesn't take this either...
+        let _ = task::timeout(GOODBYE, sender.send(closed("locked"))).await;
 
         Ok(())
     }))

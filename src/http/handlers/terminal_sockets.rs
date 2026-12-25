@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::http::header::{HOST, ORIGIN};
-use hub_ops::terminal::{self, Terminal};
+use hub_ops::terminal::{self, Pty, Terminal};
 use laravel::config::Section;
 use laravel::prelude::*;
 use serde::Deserialize;
@@ -12,7 +12,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::config::hub::Hub;
 use crate::models::Server;
 use crate::support::machines::Machine;
-use crate::support::unlock::{self, Lease};
+use crate::support::unlock::{self, Ended, Lease};
+
+/// How long a browser gets to take the last words of a terminal that ended.
+const GOODBYE: Duration = Duration::from_secs(2);
 
 #[laravel::query]
 pub struct TerminalSize {
@@ -109,9 +112,9 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
         .is_some_and(|(_, origin_host)| origin_host.trim_end_matches('/') == host)
 }
 
-/// Pumps bytes until either side ends or full access ends: Lock now, the idle timeout or the
-/// hard cap.
-async fn relay(mut socket: WebSocket, terminal: hub_ops::Result<Terminal>, mut lease: Lease) {
+/// Carries the terminal until either side ends or full access ends: Lock now, the idle timeout
+/// or the hard cap.
+async fn relay(mut socket: WebSocket, terminal: hub_ops::Result<Terminal>, lease: Lease) {
     let Terminal { pty, mut child } = match terminal {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -119,9 +122,30 @@ async fn relay(mut socket: WebSocket, terminal: hub_ops::Result<Terminal>, mut l
             return;
         }
     };
+
+    let last_words = tokio::select! {
+        () = pump(&mut socket, pty, &lease) => None,
+        ended = lease.ended() => Some(match ended {
+            Ended::Locked => "\r\nLocked. Unlock again to reconnect.\r\n",
+            Ended::Expired => "\r\nFull access ended. Unlock again to reconnect.\r\n",
+        }),
+    };
+
+    // Before anything is sent: a browser that stopped reading would hold that up...
+    let _ = child.kill().await;
+    let _ = tokio::time::timeout(GOODBYE, async {
+        if let Some(text) = last_words {
+            socket.send(Message::Text(text.into())).await?;
+        }
+        socket.send(Message::Close(None)).await
+    })
+    .await;
+}
+
+/// Passes bytes both ways until either side ends.
+async fn pump(socket: &mut WebSocket, pty: Pty, lease: &Lease) {
     let (mut output, mut input) = pty.into_split();
     let mut buffer = vec![0u8; 16 * 1024];
-    let mut expiry = tokio::time::interval(Duration::from_secs(15));
 
     loop {
         tokio::select! {
@@ -148,26 +172,8 @@ async fn relay(mut socket: WebSocket, terminal: hub_ops::Result<Terminal>, mut l
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
-            _ = lease.locked.changed() => {
-                let _ = socket
-                    .send(Message::Text("\r\nLocked. Unlock again to reconnect.\r\n".into()))
-                    .await;
-                break;
-            }
-            _ = expiry.tick() => {
-                if !lease.is_expired() {
-                    continue;
-                }
-                let _ = socket
-                    .send(Message::Text("\r\nFull access ended. Unlock again to reconnect.\r\n".into()))
-                    .await;
-                break;
-            }
         }
     }
-
-    let _ = child.kill().await;
-    let _ = socket.send(Message::Close(None)).await;
 }
 
 #[cfg(test)]
