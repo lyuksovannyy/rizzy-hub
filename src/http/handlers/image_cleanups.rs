@@ -46,6 +46,7 @@ pub async fn store(
         }
     };
 
+    let mut stopped = false;
     let mut deleted = 0;
     let mut freed = 0;
     let mut kept = Vec::new();
@@ -58,6 +59,11 @@ pub async fn store(
         if let Some(reason) = image.kept_because(&containers, machine.is_hub()) {
             kept.push(format!("{name}: {reason}"));
             continue;
+        }
+        // A deploy that started since may have just built this one...
+        if machine.is_busy().await? {
+            stopped = true;
+            break;
         }
 
         match machine.engine.remove_image(id).await {
@@ -74,12 +80,12 @@ pub async fn store(
         }
     }
 
-    report(&machine, deleted, freed, &kept)?;
+    report(&machine, deleted, freed, &kept, stopped)?;
 
     Ok(Redirect::back())
 }
 
-fn report(machine: &Machine, deleted: usize, freed: u64, kept: &[String]) -> laravel::Result<()> {
+fn report(machine: &Machine, deleted: usize, freed: u64, kept: &[String], stopped: bool) -> laravel::Result<()> {
     let images = |count: usize| {
         if count == 1 {
             "1 image".to_owned()
@@ -87,7 +93,7 @@ fn report(machine: &Machine, deleted: usize, freed: u64, kept: &[String]) -> lar
             format!("{count} images")
         }
     };
-    let done = match deleted {
+    let mut done = match deleted {
         0 => format!("Nothing deleted on {}.", machine.name),
         // Layers that other images share stay on the disk.
         _ => format!(
@@ -98,8 +104,16 @@ fn report(machine: &Machine, deleted: usize, freed: u64, kept: &[String]) -> lar
         ),
     };
 
-    if kept.is_empty() {
+    if stopped {
+        done.push_str(
+            " Stopped there, because a deploy, restore or removal started. Clean up the rest once it is done.",
+        );
+    }
+
+    if kept.is_empty() && !stopped {
         inertia::flash("toast", done)?;
+    } else if kept.is_empty() {
+        inertia::flash("error", done)?;
     } else {
         inertia::flash(
             "error",
