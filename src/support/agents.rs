@@ -19,7 +19,9 @@ use serde::Deserialize;
 use crate::config::hub::Hub;
 use tokio::sync::Mutex;
 
-use crate::models::{AgentInstance, AppInstall, InstallRole, Project, Proxy, Server, Service, ServiceDomain};
+use crate::models::{
+    AgentInstance, AppInstall, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain,
+};
 use crate::support::catalog::{self, T3_CODE as APP};
 use crate::support::deploys::{self, Action};
 use crate::support::{certificates, harnesses, proxies};
@@ -29,6 +31,8 @@ pub const PROJECT: &str = "AI";
 const COMPOSE_SERVICE: &str = "t3";
 const READY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const READY_POLL: Duration = Duration::from_secs(10);
+const REMOVAL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const REMOVAL_POLL: Duration = Duration::from_secs(2);
 
 /// Every finished deploy pairs, so setting up several servers at once would otherwise link
 /// the same instance twice.
@@ -160,10 +164,11 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     Ok(Ok(instance))
 }
 
-/// Takes T3 Code off a server. When it was the main instance, the oldest one left takes over at
-/// once, so there is always one to open. `Err` says why it can't be done now.
+/// Takes T3 Code off a server. When it was the main instance, the oldest one left takes over once
+/// it is gone; a removal that fails leaves the main one, with everybody's sessions, in place.
+/// `Err` says why it can't be done now.
 pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel::Result<Result<(), String>> {
-    let Some(mut instance) = AgentInstance::for_server(server).await? else {
+    let Some(instance) = AgentInstance::for_server(server).await? else {
         return Ok(Err(format!("{} has no T3 Code.", server.name)));
     };
     let service = Service::find_or_fail(instance.service_id).await?;
@@ -174,32 +179,26 @@ pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel:
         )));
     }
 
-    let successor = AgentInstance::query()
-        .filter(AgentInstance::id.ne(instance.id))
-        .order_by(AgentInstance::id.asc())
-        .first()
-        .await?;
-    if let (true, Some(mut successor)) = (instance.main, successor) {
-        db::transaction(async |_| {
-            update!(instance { main: false }).await?;
-            update!(successor { main: true }).await
-        })
-        .await?;
-    }
-
     let address = link_address(&service).await?;
-    match removal {
+    let removing = match removal {
         Removal::Forget => {
             proxies::detach(hub, &service).await?;
             service.delete().await?;
+            main_or_oldest().await?;
+            None
         }
         Removal::Containers { volumes } => {
-            deploys::start(&service, Action::Remove { volumes }, hub.clone()).await?;
+            Some(deploys::start(&service, Action::Remove { volumes }, hub.clone()).await?)
         }
-    }
+    };
 
     let hub = hub.clone();
     task::background(async move {
+        if let Some(removing) = removing
+            && !succeeds(&removing).await?
+        {
+            return Ok(());
+        }
         if let Some(address) = address {
             unlink(&hub, &address).await?;
         }
@@ -207,6 +206,20 @@ pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel:
     })?;
 
     Ok(Ok(()))
+}
+
+/// Waits for a removal to end. Its own row goes with the service it removed.
+async fn succeeds(removal: &Deployment) -> laravel::Result<bool> {
+    let deadline = tokio::time::Instant::now() + REMOVAL_TIMEOUT;
+    while tokio::time::Instant::now() < deadline {
+        match Deployment::find(removal.id).await? {
+            None => return Ok(true),
+            Some(removal) if removal.status == "failed" => return Ok(false),
+            Some(_) => tokio::time::sleep(REMOVAL_POLL).await,
+        }
+    }
+
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,7 +629,7 @@ async fn link(
 }
 
 /// The main instance; when it was removed, the oldest remaining one takes over.
-async fn main_or_oldest() -> laravel::Result<Option<AgentInstance>> {
+pub async fn main_or_oldest() -> laravel::Result<Option<AgentInstance>> {
     if let Some(main) = AgentInstance::main_one().await? {
         return Ok(Some(main));
     }

@@ -539,6 +539,8 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
     if succeeded && matches!(action, Action::Remove { .. }) {
         let removed = service.clone();
         service.delete().await?;
+        // Another T3 Code takes over when that was the main one...
+        agents::main_or_oldest().await?;
         authentik::forget_removed_later(&hub, &removed)?;
         proxy_logs::grafana_changed(&hub, &removed).await?;
         return Ok(());

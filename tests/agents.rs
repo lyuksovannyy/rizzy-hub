@@ -337,14 +337,45 @@ async fn uninstalling_the_main_instance_leaves_another_one_to_open(app: Applicat
     uninstall(&[]).await;
     app.assert_database_has("deployments", json!({ "action": "remove" }))
         .await;
-    assert!(!AgentInstance::for_server(&vps).await?.expect("still going").main);
-    assert!(AgentInstance::for_server(&home).await?.expect("left").main);
-
     idle().await?;
+    // The server didn't answer, so T3 Code still runs there with everybody's sessions.
+    assert!(AgentInstance::for_server(&vps).await?.expect("not removed").main);
+    assert!(!AgentInstance::for_server(&home).await?.expect("left").main);
+
     uninstall(&[("forget", "1")]).await;
     assert!(AgentInstance::for_server(&vps).await?.is_none());
+    assert!(AgentInstance::for_server(&home).await?.expect("left").main);
     app.assert_database_count("services", 1).await;
     app.assert_database_count("app_installs", 1).await;
+
+    Ok(())
+}
+
+/// On the hub's own machine, whose stand-in for Podman says yes to everything.
+#[laravel::test(app = app::testing::with_fake_podman)]
+async fn the_main_role_moves_once_the_main_instance_is_removed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut hub = server("hub", Some("10.213.7.1")).await?;
+    update!(hub { local: true }).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    install(&app, &session, &hub).await;
+    install(&app, &session, &home).await;
+    idle().await?;
+
+    app.delete(format!("/ai/servers/{}/instance", hub.uuid))
+        .with_cookies_from(&session)
+        .from("/ai")
+        .await
+        .assert_redirect_to("/ai");
+    for _ in 0..100 {
+        if AgentInstance::for_server(&home).await?.expect("left").main {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    assert!(AgentInstance::for_server(&hub).await?.is_none());
+    assert!(AgentInstance::for_server(&home).await?.expect("left").main);
 
     Ok(())
 }

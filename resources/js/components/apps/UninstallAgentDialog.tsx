@@ -42,7 +42,7 @@ export default function UninstallAgentDialog({
                                 their volumes unless you tick the first box.
                                 {target.main &&
                                     target.others > 0 &&
-                                    ' This is the main instance; the oldest one left takes over.'}
+                                    ' This is the main instance; the oldest one left takes over once it is gone.'}
                             </p>
                             <div className="space-y-2">
                                 <label className="flex items-start gap-2 text-sm">
