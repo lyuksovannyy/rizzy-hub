@@ -112,6 +112,7 @@ const columns: Column<ServerRow>[] = [
             ),
         filter: { kind: 'date' },
         sortable: true,
+        mobile: 'secondary',
     },
     {
         id: 'ssh',
