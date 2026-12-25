@@ -232,17 +232,30 @@ async fn pages_address_a_server_by_its_uuid_and_never_show_its_id(app: Applicati
 }
 
 #[laravel::test(app = app)]
-async fn every_server_has_a_terminal_page(app: Application) -> laravel::Result<()> {
+async fn the_terminal_page_knows_of_tmux_only_what_a_check_found(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+    let tmux = async || {
+        app.get(format!("/servers/{}/terminal", nas.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .component("Servers/Terminal")
+            .has("server.uuid")
+            .prop("tmux")
+            .and_then(|found| found.as_bool())
+    };
 
-    app.get(format!("/servers/{}/terminal", nas.uuid))
-        .with_cookies_from(&session)
-        .await
-        .assert_inertia()
-        .component("Servers/Terminal")
-        .has("server.uuid")
-        .has("tmuxMissing");
+    assert_eq!(tmux().await, None);
+    for (status, found) in [("ok", true), ("warn", false)] {
+        let report = serde_json::json!({ "checks": [{ "key": "tmux", "status": status, "detail": "", "hint": null }] });
+        let mut checked = Server::find_or_fail(nas.id).await?;
+        update!(checked {
+            preflight: report.to_string()
+        })
+        .await?;
+        assert_eq!(tmux().await, Some(found));
+    }
 
     Ok(())
 }

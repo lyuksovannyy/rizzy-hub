@@ -12,7 +12,7 @@ import type { Server } from '@/types';
 
 type Status = 'connecting' | 'open' | 'closed';
 
-export default function ServerTerminal({ server, tmuxMissing }: { server: Server; tmuxMissing: boolean }) {
+export default function ServerTerminal({ server, tmux }: { server: Server; tmux: boolean | null }) {
     const element = useRef<HTMLDivElement>(null);
     const [status, setStatus] = useState<Status>('connecting');
     const [attempt, setAttempt] = useState(0);
@@ -78,9 +78,9 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
                         <span role="status">
                             {status !== 'open'
                                 ? statusLabel(status)
-                                : tmuxMissing
-                                  ? 'Connected'
-                                  : 'Connected, tmux session "rizzy"'}
+                                : tmux
+                                  ? 'Connected, tmux session "rizzy"'
+                                  : 'Connected'}
                         </span>
                     </>
                 }
@@ -92,7 +92,7 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
                     )
                 }
             />
-            {tmuxMissing && (
+            {tmux === false && (
                 <p className="max-w-prose text-sm text-warning">
                     tmux isn&apos;t installed on this server, so the shell ends when you close this tab. Check server on
                     the server page shows the command that installs it.

@@ -3,12 +3,14 @@ use laravel::inertia::{self, Page, props};
 use crate::models::Server;
 
 pub async fn show(server: Server) -> Page {
-    let tmux_missing = server.preflight_report().is_some_and(|preflight| {
+    // None until a check looked for it...
+    let tmux = server.preflight_report().and_then(|preflight| {
         preflight
             .checks
             .iter()
-            .any(|c| c.key == "tmux" && c.status != hub_ops::CheckStatus::Ok)
+            .find(|check| check.key == "tmux")
+            .map(|check| check.status == hub_ops::CheckStatus::Ok)
     });
 
-    inertia::render("Servers/Terminal", props! { server, tmuxMissing => tmux_missing })
+    inertia::render("Servers/Terminal", props! { server, tmux })
 }
