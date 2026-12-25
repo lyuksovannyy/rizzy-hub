@@ -33,6 +33,7 @@ const states: Record<string, State> = {
     removing: now('Removing'),
     checking: now('Checking'),
     installing: now('Installing'),
+    setting_up: now('Being set up'),
     restarting: now('Restarting'),
     restoring: now('Restoring'),
     backing_up: now('Backing up'),

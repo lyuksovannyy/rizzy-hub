@@ -39,6 +39,13 @@ pub struct ServiceDomain {
     /// before this was stored, whose name follows from the hostname alone.
     #[serde(skip)]
     pub guard_slug: Option<String>,
+    /// The service whose outpost was last seen asking this domain's visitors to sign in: the
+    /// Authentik itself. Only `support::guards` and whoever changes the guard write this.
+    #[serde(skip)]
+    pub guarded_by_id: Option<u64>,
+    /// A domain that was open until now stays so while its first guard is set up, but not longer.
+    #[serde(skip)]
+    pub open_until: Option<Timestamp>,
     /// The `.internal` name the hub attached itself; removed only with its service.
     #[default]
     pub managed: bool,

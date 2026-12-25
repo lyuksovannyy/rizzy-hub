@@ -17,9 +17,8 @@ pub struct Guard {
     pub authentik: Option<String>,
 }
 
-/// Puts Authentik's sign-in in front of an HTTPS domain, or takes it away: the proxy asks the
-/// install's embedded outpost about every request, and Authentik learns the domain in the
-/// background.
+/// Puts Authentik's sign-in in front of an HTTPS domain, or takes it away. Authentik learns the
+/// domain in the background, and its proxy starts to ask once the outpost guards it.
 pub async fn update(
     hub: Section<Hub>,
     mut service_domain: ServiceDomain,
@@ -58,35 +57,48 @@ pub async fn update(
         authentik_id: next,
         guarded: next.is_some(),
         guard_slug: next.map(|_| authentik::guard_slug(&service_domain.hostname)),
+        // What guarded it goes on until the new one does.
+        guarded_by_id: service_domain.guarded_by_id.filter(|_| next.is_some()),
+        open_until: next.and_then(|_| guards::open_until(&service_domain)),
     })
     .await?;
-    let synced = proxies::sync_affected(&hub, service_domain.proxy_id).await?;
+    let taken_away = match next {
+        None => Some(proxies::sync_affected(&hub, service_domain.proxy_id).await?),
+        Some(_) => None,
+    };
 
     let (hub, domain) = (Hub::clone(&hub), service_domain.clone());
     task::background(async move {
-        if let Some(old) = previous.filter(|id| Some(*id) != next)
+        let guarded = match &authentik {
+            Some(authentik) => guards::set_up(&hub, &domain, authentik).await?,
+            None => true,
+        };
+        if guarded
+            && let Some(old) = previous.filter(|id| Some(*id) != next)
             && let Some(old) = Service::find(old).await?
             && let Err(error) = authentik::forget_guard(&hub, &old_slug, &old).await
         {
             tracing::warn!(%error, domain = %domain.hostname, "couldn't remove the domain from Authentik");
         }
-        if let Some(authentik) = authentik
-            && let Err(error) = authentik::sync_guard(&hub, &domain, &authentik).await
-        {
-            tracing::warn!(%error, domain = %domain.hostname, "couldn't add the domain to Authentik");
-        }
         Ok(())
     })?;
 
-    let message = match (&synced, next) {
-        (Err(error), _) => format!("Saved, but the proxy didn't take it: {error}"),
-        (Ok(_), Some(_)) => format!(
-            "{} now asks for an Authentik sign-in. Authentik learns it in the background; redeploy Authentik if it was down.",
-            service_domain.hostname
+    let hostname = &service_domain.hostname;
+    let message = match &taken_away {
+        Some(Err(error)) => format!("Saved, but the proxy didn't take it: {error}"),
+        Some(Ok(_)) => format!("{hostname} no longer asks for a sign-in."),
+        None => format!(
+            "Setting up the sign-in of {hostname}. Visitors are asked for it as soon as Authentik knows the domain, usually within 20 seconds."
         ),
-        (Ok(_), None) => format!("{} no longer asks for a sign-in.", service_domain.hostname),
     };
-    inertia::flash(if synced.is_ok() { "toast" } else { "error" }, message)?;
+    inertia::flash(
+        if matches!(taken_away, Some(Err(_))) {
+            "error"
+        } else {
+            "toast"
+        },
+        message,
+    )?;
 
     Ok(Redirect::back())
 }

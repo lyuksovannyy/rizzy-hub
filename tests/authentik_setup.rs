@@ -138,7 +138,8 @@ async fn connect_by_hand(lab: &mut Lab) -> laravel::Result<()> {
     })
     .await?;
     update!(domain {
-        authentik_id: Some(lab.authentik.id)
+        authentik_id: Some(lab.authentik.id),
+        guarded_by_id: Some(lab.authentik.id),
     })
     .await
 }

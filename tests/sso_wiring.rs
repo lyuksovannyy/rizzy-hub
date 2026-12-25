@@ -11,7 +11,7 @@ use app::models::{
 };
 use app::support::authentik_setup::{self, ReadyAuthentik};
 use app::support::sso_wiring::{self, Connection, State};
-use app::support::{authentik, catalog, oidc};
+use app::support::{authentik, catalog, oidc, proxies};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -479,6 +479,30 @@ async fn a_guard_is_wired_once_its_proxy_took_it(app: Application) -> laravel::R
 
     lab.machine.comes_back();
     lab.wire(&app, Some(&lab.guard())).await;
+    settled().await;
+    assert_eq!(line(&lab.guard()).await?.state, State::Wired);
+    assert!(lab.machine.routes().contains("outpost.goauthentik.io"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guard_is_wired_once_the_outpost_knows_the_domain(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "unheard").await?;
+    lab.ready().await?;
+    *lab.itself.unheard.lock().unwrap() = vec![lab.code.hostname.clone()];
+
+    lab.wire(&app, Some(&lab.guard())).await;
+    while !ServiceDomain::find_or_fail(lab.code.id).await?.is_guarded() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    proxies::sync(&lab.hub, &mut lab.proxy.clone()).await?.unwrap();
+    assert_eq!(line(&lab.guard()).await?.state, State::Wiring);
+    let routes = lab.machine.routes();
+    assert!(!routes.contains("outpost.goauthentik.io"), "visitors would meet a 404");
+    assert!(!routes.contains("servers: []"), "it was open, and stays so meanwhile");
+
+    lab.itself.unheard.lock().unwrap().clear();
     settled().await;
     assert_eq!(line(&lab.guard()).await?.state, State::Wired);
     assert!(lab.machine.routes().contains("outpost.goauthentik.io"));

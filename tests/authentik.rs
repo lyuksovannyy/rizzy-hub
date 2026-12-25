@@ -488,6 +488,7 @@ async fn a_domain_whose_authentik_is_gone_stays_closed(app: Application) -> lara
         port: 8080,
         public_port: 443,
         authentik_id: Some(authentik.id),
+        guarded_by_id: Some(authentik.id),
         guarded: true,
     })
     .await?;
@@ -542,6 +543,7 @@ async fn an_app_that_replaced_authentik_does_not_open_what_it_guarded(app: Appli
         port: 8080,
         public_port: 443,
         authentik_id: Some(authentik.id),
+        guarded_by_id: Some(authentik.id),
         guarded: true,
     })
     .await?;

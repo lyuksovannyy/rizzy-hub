@@ -1092,6 +1092,7 @@ async fn wire_guard(hub: &Hub, authentik: &ReadyAuthentik, domain: &ServiceDomai
         authentik_id: Some(authentik.id),
         guarded: true,
         guard_slug: Some(slug.clone()),
+        open_until: guards::open_until(&domain),
     })
     .await
     .map_err(said)?;
@@ -1111,6 +1112,7 @@ async fn wire_guard(hub: &Hub, authentik: &ReadyAuthentik, domain: &ServiceDomai
                 authentik_id: None,
                 guarded: was_guarded,
                 guard_slug: None,
+                open_until: None::<Timestamp>,
             })
             .await
             .map_err(said)?;
@@ -1125,17 +1127,14 @@ async fn wire_guard(hub: &Hub, authentik: &ReadyAuthentik, domain: &ServiceDomai
     serve_guard(hub, authentik, domain, group).await
 }
 
-/// Has the proxy ask Authentik. Only then is the domain wired.
+/// Has the proxy ask Authentik once that answers for the domain. Only then is the domain wired.
 async fn serve_guard(
     hub: &Hub,
     authentik: &ReadyAuthentik,
     domain: ServiceDomain,
     group: AccessGroup,
 ) -> Result<Wired, String> {
-    proxies::sync_affected(hub, domain.proxy_id)
-        .await
-        .map_err(said)?
-        .map_err(|error| format!("Authentik knows it, but its proxy didn't take the guard yet: {error}"))?;
+    guards::serve(hub, &domain, authentik).await.map_err(said)??;
     record(&Subject::Guard(Box::new(domain)), authentik, &Ok(group)).await;
 
     Ok(Wired::Recorded)

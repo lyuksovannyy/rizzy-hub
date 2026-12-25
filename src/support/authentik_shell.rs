@@ -110,6 +110,9 @@ pub trait AuthentikShell: Send + Sync {
     /// Authentik's id of the group that may sign in to what was put in.
     fn apply<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, Option<String>>;
 
+    /// Which of `hostnames` its outpost asks for a sign-in already. Asks once, without waiting.
+    fn guarded<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, hostnames: &'a [String]) -> Answer<'a, Vec<String>>;
+
     /// Runs one of the hub's own Python scripts, made with `script`.
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()>;
 }
@@ -301,6 +304,16 @@ impl AuthentikShell for AkShell {
 
     fn apply<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, Option<String>> {
         Box::pin(async move { retry(|| self.ask(hub, authentik, script)).await })
+    }
+
+    fn guarded<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, hostnames: &'a [String]) -> Answer<'a, Vec<String>> {
+        Box::pin(async move {
+            let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
+
+            outpost::guarded(&containers, &web_container(authentik), hostnames)
+                .await
+                .map_err(|e| e.to_string())
+        })
     }
 
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()> {

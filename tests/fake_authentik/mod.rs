@@ -29,6 +29,8 @@ pub struct FakeAuthentik {
     /// Waits here twice, for a test to change things in between.
     pub pauses_at: Mutex<Option<(&'static str, Arc<tokio::sync::Barrier>)>>,
     pub outpost: Mutex<Result<Option<SocketAddrV4>, String>>,
+    /// Hostnames its outposts have not heard of yet; they guard every other one.
+    pub unheard: Mutex<Vec<String>>,
     pub refuses_import: Mutex<Option<String>>,
     /// Who may sign in to each application, by its slug.
     pub groups: Mutex<BTreeMap<String, Vec<String>>>,
@@ -63,6 +65,7 @@ impl Default for FakeAuthentik {
             completed: Mutex::default(),
             pauses_at: Mutex::default(),
             outpost: Mutex::new(Ok(Some(OUTPOST))),
+            unheard: Mutex::default(),
             refuses_import: Mutex::default(),
             groups: Mutex::default(),
         }
@@ -182,6 +185,13 @@ impl AuthentikShell for FakeAuthentik {
             pause.await;
             Ok(group)
         })
+    }
+
+    fn guarded<'a>(&'a self, _: &'a Hub, _: &'a Service, hostnames: &'a [String]) -> Answer<'a, Vec<String>> {
+        let unheard = self.unheard.lock().unwrap().clone();
+        let mut heard = hostnames.to_vec();
+        heard.retain(|hostname| !unheard.contains(hostname));
+        answer(Ok(heard))
     }
 
     fn run<'a>(&'a self, _: &'a Hub, _: &'a Service, script: &'a str) -> Answer<'a, ()> {

@@ -12,6 +12,7 @@ use app::support::proxies;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use serde_json::json;
 
 mod fake_authentik;
@@ -59,6 +60,7 @@ async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
         name: "Authentik",
         app_name: "authentik-abc123",
         compose: AUTHENTIK,
+        env: Some("ROOT_URL=https://auth.example.com/\n"),
         status: "running",
     })
     .await?;
@@ -564,6 +566,120 @@ async fn authentik_returns_to_its_place_whatever_an_older_hub_told(app: Applicat
     let (_, log) = lab.run(&moved, Action::Deploy).await?;
     assert!(!log.contains("couldn't be told"), "{log}");
     assert!(lab.home.1.commands().contains("'10.213.7.2:9000:9000'"), "{log}");
+
+    Ok(())
+}
+
+/// Guards the domain with `authentik` the way the page does.
+async fn guard(app: &Application, session: &TestResponse, domain: &ServiceDomain, authentik: &Service) {
+    app.put(format!("/service-domains/{}/guard", domain.uuid))
+        .with_cookies_from(session)
+        .from("/hosts")
+        .form([("authentik", authentik.uuid.to_string())])
+        .await
+        .assert_redirect_to("/hosts");
+}
+
+/// What the hosts page says about the domain's sign-in.
+async fn shown(app: &Application, session: &TestResponse, domain: &ServiceDomain) -> String {
+    let page = app.get("/hosts").with_cookies_from(session).await;
+    let hosts = page.assert_inertia().page().props["hosts"].clone();
+    let hosts = hosts.as_array().expect("hosts");
+    let host = hosts
+        .iter()
+        .find(|host| host["uuid"] == json!(domain.uuid))
+        .expect("the domain");
+
+    host["guard"].as_str().expect("a word").to_owned()
+}
+
+async fn until_shown(app: &Application, session: &TestResponse, domain: &ServiceDomain, wanted: &str) {
+    for _ in 0..100 {
+        if shown(app, session, domain).await == wanted {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("{} never became {wanted}", domain.hostname);
+}
+
+async fn open_domain(proxy: &Proxy, hostname: &str) -> laravel::Result<ServiceDomain> {
+    create!(ServiceDomain {
+        proxy: proxy,
+        hostname,
+        protocol: "http",
+        scope: "public",
+        port: 8081,
+        public_port: 443,
+        target_host: Some("127.0.0.1"),
+    })
+    .await
+}
+
+/// How the server's proxy treats one of its domains, by the services and middlewares it was told.
+fn told(server: &FakeServer, domain: &ServiceDomain) -> &'static str {
+    let routes = server.routes();
+    let name = format!("domain-{}", domain.id);
+    if !routes.contains(&domain.hostname) {
+        "nothing"
+    } else if routes.contains(&format!("{name}-sign-in")) {
+        "asks"
+    } else if routes.contains("http://127.0.0.1:8081") {
+        "open"
+    } else {
+        "closed"
+    }
+}
+
+#[laravel::test]
+async fn a_new_guard_waits_for_its_outpost_to_know_the_domain(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "new").await?;
+    let session = unlocked(&app).await?;
+    let (gateway, server) = &lab.gateway;
+    let domain = open_domain(gateway, "new.example.com").await?;
+    lab.push(gateway).await?.unwrap();
+    assert_eq!(told(server, &domain), "open");
+
+    *lab.itself.unheard.lock().unwrap() = vec![domain.hostname.clone()];
+    guard(&app, &session, &domain, &lab.authentik).await;
+    assert_eq!(shown(&app, &session, &domain).await, "setup");
+    lab.push(gateway).await?.unwrap();
+    app.tick("reopen-guards").await?;
+    assert_eq!(told(server, &domain), "open", "visitors would meet a 404");
+    assert!(asks(server), "the other domain is guarded all the while");
+
+    lab.itself.unheard.lock().unwrap().clear();
+    until_shown(&app, &session, &domain, "guarded").await;
+    assert_eq!(told(server, &domain), "asks");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guard_that_never_comes_up_closes_the_domain(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "never").await?;
+    let session = unlocked(&app).await?;
+    let (gateway, server) = &lab.gateway;
+    let domain = open_domain(gateway, "never.example.com").await?;
+    *lab.itself.unheard.lock().unwrap() = vec![domain.hostname.clone()];
+    guard(&app, &session, &domain, &lab.authentik).await;
+    lab.push(gateway).await?.unwrap();
+    assert_eq!(told(server, &domain), "open");
+
+    app.travel(4.minutes());
+    app.tick("reopen-guards").await?;
+    assert_eq!(told(server, &domain), "closed");
+    assert_eq!(shown(&app, &session, &domain).await, "closed");
+
+    // Asked for once more, it stays closed until the guard is there.
+    let mut domain = ServiceDomain::find_or_fail(domain.id).await?;
+    update!(domain { authentik_id: None }).await?;
+    guard(&app, &session, &domain, &lab.authentik).await;
+    lab.push(gateway).await?.unwrap();
+    assert_eq!(told(server, &domain), "closed", "it never opens again by itself");
+    lab.itself.unheard.lock().unwrap().clear();
+    app.tick("reopen-guards").await?;
+    assert_eq!(told(server, &domain), "asks");
 
     Ok(())
 }

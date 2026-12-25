@@ -5,7 +5,8 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::{authentik, authentik_setup, dns, guards};
+use crate::support::guards::{self, Wanted};
+use crate::support::{authentik, authentik_setup, dns};
 
 /// Every hostname of every proxy in one flat list. The DNS zones they are sorted under are read
 /// live, so they follow once the page is there.
@@ -81,10 +82,12 @@ fn by_id<T>(rows: Vec<T>, id: impl Fn(&T) -> u64) -> HashMap<u64, T> {
 
 /// Whether a visitor meets a sign-in first, and `closed` when nothing can answer it, which the
 /// proxy turns into a 503. What counts is what the proxy took, not what it should do: until it
-/// did, that is `pending`.
+/// did, that is `pending`. `setup` is a new guard its Authentik doesn't know yet: still open.
 pub(super) async fn guard(domain: &ServiceDomain, proxy: &Proxy) -> laravel::Result<&'static str> {
-    let Some(wanted) = guards::wanted(domain).await? else {
-        return Ok("open");
+    let wanted = match guards::wanted(domain).await? {
+        Wanted::Open => return Ok("open"),
+        Wanted::SettingUp => return Ok("setup"),
+        Wanted::Guard(wanted) => wanted,
     };
     let guard = match &proxy.guards {
         // Nobody wrote it down yet: a hub that was just updated does within a minute...

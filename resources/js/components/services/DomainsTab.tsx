@@ -15,6 +15,7 @@ import DataList from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
 import { reachFor, reachLabel } from '@/lib/reach';
+import { useFollow } from '@/lib/useFollow';
 import type { ProjectService } from '@/types';
 
 export interface DomainRow {
@@ -161,6 +162,10 @@ function Domains({
     const [adding, setAdding] = useState(false);
     const { list, dialog } = useHostActions(installs, true);
     const hosts = domains.map((row) => hostOf(row, service));
+    useFollow(
+        domains.some((row) => row.guard === 'setup'),
+        ['domains'],
+    );
     const add = (
         <Button type="button" icon="add" onClick={() => setAdding(true)}>
             Add domain

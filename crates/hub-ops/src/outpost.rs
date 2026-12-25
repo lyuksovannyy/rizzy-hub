@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use serde_json::Value;
 
-use crate::{Stack, StackService};
+use crate::{Containers, Result, Stack, StackService};
 
 /// The Compose service that is Authentik's web server, and the container the hub talks to it in.
 pub const WEB_SERVICE: &str = "server";
@@ -17,6 +17,38 @@ const WEB_PORT: u16 = 9000;
 
 /// The commands of Authentik's image that run the web server.
 const WEB_COMMANDS: [&str; 2] = ["server", "allinone"];
+
+/// Asks an outpost, from inside its container, about each hostname on stdin the way a proxy would.
+/// Its image has no `curl`, but it has Bash.
+const ASK: &str = r#"while read -r host; do
+    { exec 3<>/dev/tcp/127.0.0.1/9000; } 2>/dev/null || exit 0
+    echo listening
+    printf 'GET /outpost.goauthentik.io/auth/traefik HTTP/1.1\r\nHost: %s\r\nX-Forwarded-Host: %s\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Method: GET\r\nX-Forwarded-Uri: /\r\nConnection: close\r\n\r\n' "$host" "$host" >&3
+    status=
+    IFS=' ' read -r -t 5 _ status _ <&3
+    exec 3>&-
+    echo "$status $host"
+done"#;
+
+/// The hostnames whose visitors the outpost in `container` sends to the sign-in. It learns of a
+/// new one seconds after Authentik does, and refuses it until then.
+pub async fn guarded(containers: &Containers, container: &str, hostnames: &[String]) -> Result<Vec<String>> {
+    let asked: String = hostnames.iter().map(|hostname| format!("{hostname}\n")).collect();
+    let answers = containers
+        .exec_with_input(container, None, &["bash", "-c", ASK], &asked)
+        .await?;
+
+    Ok(redirected(&answers))
+}
+
+/// Nobody is signed in when the hub asks, so only a redirect means that the outpost guards it.
+fn redirected(answers: &str) -> Vec<String> {
+    answers
+        .lines()
+        .filter_map(|line| line.strip_prefix("302 "))
+        .map(str::to_owned)
+        .collect()
+}
 
 /// Whether deploying `stack` leaves Authentik's web server, and nothing else, answering at
 /// `address`. The ports are the ones the deploy publishes, `Stack::bind_ports_to` included.
@@ -185,6 +217,13 @@ mod tests {
 
     fn server(rest: &str) -> String {
         format!("  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n{rest}")
+    }
+
+    #[test]
+    fn only_a_redirect_to_the_sign_in_counts_as_guarded() {
+        let answers = "listening\n302 a.example.com\nlistening\n404 b.example.com\nlistening\n200 c.example.com\nlistening\n d.example.com\n";
+
+        assert_eq!(redirected(answers), ["a.example.com"]);
     }
 
     #[test]

@@ -10,6 +10,7 @@ import { useDeferred } from '@/components/network/useDeferred';
 import { usePending } from '@/components/network/usePending';
 import DataList from '@/components/ui/list/DataList';
 import type { DataListProps, RowActions } from '@/components/ui/list/DataList';
+import { useFollow } from '@/lib/useFollow';
 
 export interface DnsZones {
     names: string[];
@@ -83,6 +84,10 @@ export default function HostList({
         [hosts, known, failed],
     );
     const { list, dialog } = useHostActions(installs);
+    useFollow(
+        hosts.some((host) => host.guard === 'setup'),
+        ['hosts'],
+    );
     // A link to one domain's hosts would say "No hosts match" until the zones are in.
     const waiting = !known && !failed && new URLSearchParams(window.location.search).has('hosts.f.domain');
 

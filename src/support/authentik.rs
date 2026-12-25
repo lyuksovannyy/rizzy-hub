@@ -333,8 +333,9 @@ pub async fn dependents(authentik: &Service) -> laravel::Result<Vec<String>> {
         .order_by(Service::name.asc())
         .get()
         .await?;
+    // One that was given to another Authentik asks this one until that is ready...
     let guarded = ServiceDomain::query()
-        .filter(ServiceDomain::authentik_id.eq(authentik.id))
+        .filter(ServiceDomain::authentik_id.eq(authentik.id) | ServiceDomain::guarded_by_id.eq(authentik.id))
         .order_by(ServiceDomain::hostname.asc())
         .get()
         .await?;

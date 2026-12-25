@@ -359,7 +359,7 @@ async fn config_with_guards(
             },
         };
         let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
-        let guard = guards::wanted(&domain).await?;
+        let guard = guards::wanted(&domain).await?.guard();
         let sign_in = guard.as_ref().map(|guard| match &guard.asks {
             Some(outpost) => SignIn::Outpost(outpost.address),
             None => SignIn::Unavailable,
