@@ -467,6 +467,45 @@ pub fn scope_for(hostname: &str) -> Scope {
     }
 }
 
+/// Refuses a name `proxy` can't serve. `attach` asks it, and so does whoever has to know before
+/// making what the name will point at.
+pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope: Scope) -> laravel::Result<()> {
+    if scope == Scope::Internal && protocol == Protocol::Udp {
+        invalid!(protocol => "WireGuard-only names can't carry UDP: the proxy can't filter UDP by sender, so the LAN could reach it too. Use TCP or HTTP.");
+    }
+    if !proxy::is_valid_hostname(hostname) {
+        invalid!(hostname => "Use a full hostname such as web.example.com.");
+    }
+    match scope {
+        Scope::Public if certificates::is_local_name(hostname) => {
+            invalid!(hostname => "Use .lan or .home for names on the home network, or a real domain for the internet.");
+        }
+        Scope::Lan
+            if !LAN_SUFFIXES
+                .iter()
+                .any(|suffix| hostname.ends_with(&format!(".{suffix}"))) =>
+        {
+            invalid!(hostname => "LAN names end in .lan or .home, such as mail.lan.");
+        }
+        Scope::Lan if proxy.lan_ip().is_none() => {
+            invalid!(proxy => "Give this proxy its LAN address on the Proxies page first.");
+        }
+        _ => {}
+    }
+    if protocol == Protocol::Http
+        && ServiceDomain::query()
+            .filter(ServiceDomain::proxy_id.eq(proxy.id))
+            .filter(ServiceDomain::protocol.eq("http"))
+            .filter(ServiceDomain::hostname.eq(hostname))
+            .exists()
+            .await?
+    {
+        invalid!(hostname => "This proxy already serves that hostname.");
+    }
+
+    Ok(())
+}
+
 /// Records the domain, creates its DNS records where a connected zone holds it and pushes the
 /// proxy's routes. Returns what happened, one line each, and whether any of it failed.
 pub async fn attach(
@@ -497,28 +536,7 @@ pub async fn attach(
             hostname
         }
     };
-    if scope == Scope::Internal && route.protocol == Protocol::Udp {
-        invalid!(protocol => "WireGuard-only names can't carry UDP: the proxy can't filter UDP by sender, so the LAN could reach it too. Use TCP or HTTP.");
-    }
-    if !proxy::is_valid_hostname(&hostname) {
-        invalid!(hostname => "Use a full hostname such as web.example.com.");
-    }
-    match scope {
-        Scope::Public if certificates::is_local_name(&hostname) => {
-            invalid!(hostname => "Use .lan or .home for names on the home network, or a real domain for the internet.");
-        }
-        Scope::Lan
-            if !LAN_SUFFIXES
-                .iter()
-                .any(|suffix| hostname.ends_with(&format!(".{suffix}"))) =>
-        {
-            invalid!(hostname => "LAN names end in .lan or .home, such as mail.lan.");
-        }
-        Scope::Lan if proxy.lan_ip().is_none() => {
-            invalid!(proxy => "Give this proxy its LAN address on the Proxies page first.");
-        }
-        _ => {}
-    }
+    check_name(&proxy, &hostname, route.protocol, scope).await?;
     let protocol = route.protocol;
     let public_port = match protocol {
         Protocol::Http => 443,
@@ -526,16 +544,7 @@ pub async fn attach(
     };
 
     let taken = ServiceDomain::query().filter(ServiceDomain::proxy_id.eq(proxy.id));
-    if protocol == Protocol::Http {
-        if taken
-            .filter(ServiceDomain::protocol.eq("http"))
-            .filter(ServiceDomain::hostname.eq(hostname.as_str()))
-            .exists()
-            .await?
-        {
-            invalid!(hostname => "This proxy already serves that hostname.");
-        }
-    } else {
+    if protocol != Protocol::Http {
         if proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
             invalid!(public_port => "Pick a port other than 22, 53, 80, 443 and 51820.");
         }
