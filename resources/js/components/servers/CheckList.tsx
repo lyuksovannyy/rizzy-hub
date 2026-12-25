@@ -2,11 +2,14 @@ import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import type { Preflight } from '@/types';
 
-const severity = ['fail', 'warn', 'ok'];
+const severity = ['fail', 'warn'];
 
-/** What the read-only check found, problems first, each with the command that fixes it. */
+/** What the read-only check found: the problems, each with the command that fixes it, then what passed. */
 export default function CheckList({ preflight, checkedAt }: { preflight: Preflight; checkedAt: string | null }) {
-    const checks = [...preflight.checks].sort((a, b) => severity.indexOf(a.status) - severity.indexOf(b.status));
+    const problems = preflight.checks
+        .filter(({ status }) => status !== 'ok')
+        .sort((a, b) => severity.indexOf(a.status) - severity.indexOf(b.status));
+    const passed = preflight.checks.filter(({ status }) => status === 'ok');
 
     return (
         <div className="space-y-3">
@@ -16,21 +19,45 @@ export default function CheckList({ preflight, checkedAt }: { preflight: Preflig
                     .join(', ')}
                 , checked <Time value={checkedAt} />
             </p>
-            <ul className="divide-y divide-line">
-                {checks.map((check) => (
-                    <li
-                        key={check.key}
-                        className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 py-2 text-sm first:pt-0 last:pb-0 sm:grid-cols-[6rem_7rem_minmax(0,1fr)]"
-                    >
-                        <Status value={check.status} kind="check" />
-                        <span className="font-medium">{check.key}</span>
-                        <span className="col-span-2 min-w-0 space-y-1 wrap-anywhere text-fg-muted sm:col-span-1">
-                            <span className="block">{check.detail}</span>
-                            {check.hint && <code className="block text-xs text-fg">{check.hint}</code>}
-                        </span>
-                    </li>
-                ))}
-            </ul>
+            {problems.length > 0 && <Checks checks={problems} />}
+            {passed.length > 0 && (
+                <details className="text-sm">
+                    <summary className="flex cursor-pointer items-center">
+                        <Status
+                            value="ok"
+                            kind="check"
+                            detail={
+                                problems.length > 0
+                                    ? `${passed.length} of ${preflight.checks.length} checks`
+                                    : `all ${passed.length} checks`
+                            }
+                        />
+                    </summary>
+                    <div className="mt-3">
+                        <Checks checks={passed} />
+                    </div>
+                </details>
+            )}
         </div>
+    );
+}
+
+function Checks({ checks }: { checks: Preflight['checks'] }) {
+    return (
+        <ul className="divide-y divide-line">
+            {checks.map((check) => (
+                <li
+                    key={check.key}
+                    className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 py-2 text-sm first:pt-0 last:pb-0 sm:grid-cols-[6rem_7rem_minmax(0,1fr)]"
+                >
+                    <Status value={check.status} kind="check" />
+                    <span className="font-medium">{check.key}</span>
+                    <span className="col-span-2 min-w-0 space-y-1 wrap-anywhere text-fg-muted sm:col-span-1">
+                        <span className="block">{check.detail}</span>
+                        {check.hint && <code className="block text-xs text-fg">{check.hint}</code>}
+                    </span>
+                </li>
+            ))}
+        </ul>
     );
 }
