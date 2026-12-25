@@ -11,11 +11,22 @@ use crate::models::{S3Destination, Server, endpoint_host};
 pub struct DestinationForm {
     #[validate(required, max_length(100))]
     pub name: String,
-    #[validate(required, url, max_length(255))]
+    #[validate(
+        required,
+        url.message("Enter the whole address, like https://s3.example.com."),
+        max_length(255)
+    )]
     pub endpoint: String,
-    #[validate(max_length(64), regex("^[a-z0-9-]*$"))]
+    #[validate(
+        max_length(64),
+        regex("^[a-z0-9-]*$").message("Use lowercase letters, digits and dashes, like eu-central-1.")
+    )]
     pub region: Option<String>,
-    #[validate(required, regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"))]
+    #[validate(
+        required,
+        regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+            .message("Use 3 to 63 lowercase letters, digits, dots and dashes, like my-backups.")
+    )]
     pub bucket: String,
     #[validate(required, max_length(255))]
     pub access_key: String,

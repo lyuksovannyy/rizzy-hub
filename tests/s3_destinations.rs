@@ -331,6 +331,26 @@ async fn a_destination_moved_off_a_server_is_no_longer_said_to_run_there(app: Ap
 }
 
 #[laravel::test]
+async fn a_refused_bucket_or_endpoint_says_what_to_type(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut form = new_destination("b2");
+    form[1].1 = "s3.example.com".into();
+    form[2].1 = "My Bucket".into();
+
+    app.post("/s3")
+        .with_cookies_from(&session)
+        .from("/s3")
+        .form(form)
+        .await
+        .assert_invalid_messages(&[
+            ("endpoint", "Enter the whole address, like https://s3.example.com"),
+            ("bucket", "lowercase letters, digits, dots and dashes, like my-backups"),
+        ]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_install_refuses_names_that_could_escape_the_script(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let server = create!(Server {

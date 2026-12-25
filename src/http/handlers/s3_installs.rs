@@ -11,11 +11,20 @@ use crate::models::{S3Destination, Server};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewInstall {
-    #[validate(required, max_length(32), regex("^[a-z0-9][a-z0-9-]*$"))]
+    #[validate(
+        required,
+        max_length(32),
+        regex("^[a-z0-9][a-z0-9-]*$").message("Use lowercase letters, digits and dashes, like s3.")
+    )]
     pub name: String,
     #[validate(required, min_value(1024), max_value(65535))]
     pub port: i64,
-    #[validate(required, min_length(3), max_length(63), regex("^[a-z0-9][a-z0-9-]*[a-z0-9]$"))]
+    #[validate(
+        required,
+        min_length(3),
+        max_length(63),
+        regex("^[a-z0-9][a-z0-9-]*[a-z0-9]$").message("Use lowercase letters, digits and dashes, like my-backups.")
+    )]
     pub bucket: String,
 }
 

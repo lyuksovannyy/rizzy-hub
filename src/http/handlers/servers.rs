@@ -24,11 +24,23 @@ use crate::support::{network, removals};
 pub struct ServerForm {
     #[validate(required, max_length(100))]
     pub name: String,
-    #[validate(required, max_length(255), regex("^[A-Za-z0-9][A-Za-z0-9._:-]*$"))]
+    #[validate(
+        required,
+        max_length(255),
+        regex("^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+            .message("Enter an IP address or a hostname, like 192.168.1.20 or nas.example.com."),
+        label = "real address"
+    )]
     pub host: String,
-    #[validate(min_value(1), max_value(65535))]
+    #[validate(min_value(1), max_value(65535), label = "SSH port")]
     pub port: Option<i64>,
-    #[validate(required, max_length(32), regex("^[a-z_][a-z0-9_-]*$"))]
+    #[validate(
+        required,
+        max_length(32),
+        regex("^[a-z_][a-z0-9_-]*$")
+            .message("Enter the Linux account name, like rizzy: small letters, digits, dashes and underscores."),
+        label = "SSH user"
+    )]
     pub username: String,
     /// `podman` when left out.
     #[validate(one_of("podman", "docker"))]

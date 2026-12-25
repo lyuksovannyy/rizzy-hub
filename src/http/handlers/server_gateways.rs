@@ -7,7 +7,11 @@ use crate::models::Server;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct GatewayForm {
-    #[validate(max_length(255), regex(r"^[A-Za-z0-9\[][A-Za-z0-9.:\[\]-]*$"))]
+    #[validate(
+        max_length(255),
+        regex(r"^[A-Za-z0-9\[][A-Za-z0-9.:\[\]-]*$")
+            .message("Enter an address or a DDNS name with an optional port, like home.example.net:51820.")
+    )]
     pub endpoint: Option<String>,
 }
 

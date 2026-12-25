@@ -12,7 +12,13 @@ use crate::support::network;
 pub struct LocalServerForm {
     /// The account on the hub's machine that runs Podman; inside a container the hub can't
     /// tell which one that is.
-    #[validate(required, max_length(32), regex("^[a-z_][a-z0-9_-]*$"))]
+    #[validate(
+        required,
+        max_length(32),
+        regex("^[a-z_][a-z0-9_-]*$")
+            .message("Enter the Linux account name, like rizzy: small letters, digits, dashes and underscores."),
+        label = "user"
+    )]
     pub username: String,
 }
 

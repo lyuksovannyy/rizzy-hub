@@ -520,3 +520,20 @@ async fn a_failed_garage_install_is_an_error_of_its_form(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_refused_address_or_user_says_what_to_type(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+
+    app.post("/servers")
+        .with_cookies_from(&session)
+        .from("/servers")
+        .form([("name", "nas"), ("host", "bad host!"), ("username", "Root User")])
+        .await
+        .assert_invalid_messages(&[
+            ("host", "Enter an IP address or a hostname, like 192.168.1.20"),
+            ("username", "Enter the Linux account name, like rizzy"),
+        ]);
+
+    Ok(())
+}
