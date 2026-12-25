@@ -372,7 +372,8 @@ async fn a_destination_that_took_nothing_is_on_record(_app: Application) -> lara
     let dump = std::env::temp_dir().join(format!("rizzy-dump-{}.sql", laravel::str::random(6)));
     tokio::fs::write(&dump, "select 1;").await?;
 
-    let stored = backups::store(&[("main.sql".to_owned(), dump.clone())], &mut String::new()).await;
+    let files = [("main.sql".to_owned(), dump.clone())];
+    let stored = backups::store(&files, &mut String::new(), &S3Destination::query()).await;
     tokio::fs::remove_file(&dump).await?;
 
     let stored = stored.map_err(laravel::Error::msg)?;

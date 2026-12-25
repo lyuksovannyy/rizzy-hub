@@ -181,8 +181,9 @@ impl Stored {
 }
 
 /// Uploads every file to every destination in priority order. No destination taking all of them
-/// is an error.
-pub async fn store(files: &[(String, PathBuf)], log: &mut String) -> Result<Stored, String> {
+/// is an error. Stops before the next file once `owned`, the query for the backup's row, no longer
+/// finds it: an upload can take hours, and the backup may have been given up meanwhile.
+pub async fn store<M>(files: &[(String, PathBuf)], log: &mut String, owned: &Builder<M>) -> Result<Stored, String> {
     let destinations = S3Destination::by_priority().await.map_err(|e| e.to_string())?;
     if destinations.is_empty() {
         return Err("No S3 destination is configured.".into());
@@ -193,10 +194,12 @@ pub async fn store(files: &[(String, PathBuf)], log: &mut String) -> Result<Stor
         refused: Vec::new(),
     };
     for destination in destinations {
+        operations::still_owned(owned).await?;
         log.push_str(&format!("▸ Upload to {}\n", destination.name));
         let result = async {
             let bucket = destination.client().map_err(|e| e.to_string())?;
             for (key, path) in files {
+                operations::still_owned(owned).await?;
                 bucket.upload(key, path).await.map_err(|e| e.to_string())?;
             }
             Ok::<_, String>(())
@@ -211,6 +214,7 @@ pub async fn store(files: &[(String, PathBuf)], log: &mut String) -> Result<Stor
         }
     }
 
+    operations::still_owned(owned).await?;
     if stored.on.is_empty() {
         return Err("No destination accepted the backup.".into());
     }

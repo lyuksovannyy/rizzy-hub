@@ -177,11 +177,6 @@ async fn beat(row: &Builder<HubBackup>) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Asked before every step that stores something, so a backup that was given up stops.
-async fn keep(backup: &HubBackup) -> Result<(), String> {
-    operations::still_owned(&owned(backup)).await
-}
-
 async fn back_up(mut backup: HubBackup, hub: Hub) -> laravel::Result<()> {
     let id = backup.id;
     let queued = owned(&backup).filter(HubBackup::status.eq("queued"));
@@ -283,11 +278,11 @@ pub async fn seal_and_store(
     };
     log.push_str(&format!("  {}\n", human_size(size)));
 
-    // `latest` must not end up naming a backup that failed...
-    keep(backup).await?;
     let pointer = workdir.join("latest");
     write(&pointer, backup.key.as_bytes()).await?;
-    let stored = backups::store(&[(backup.key.clone(), sealed), (LATEST.to_owned(), pointer)], log).await?;
+    let files = [(backup.key.clone(), sealed), (LATEST.to_owned(), pointer)];
+    // `store` asks for the row again before `latest`, which must not end up naming a backup that failed...
+    let stored = backups::store(&files, log, &owned(backup)).await?;
 
     update!(owned(backup) {
         size_bytes: size as i64,

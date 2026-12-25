@@ -163,11 +163,6 @@ async fn beat(row: &Builder<DatabaseBackup>) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Asked before every step that stores something, so a backup that was given up stops.
-async fn keep(backup: &DatabaseBackup) -> Result<(), String> {
-    operations::still_owned(&owned(backup)).await
-}
-
 async fn back_up(mut backup: DatabaseBackup, hub: Hub) -> laravel::Result<()> {
     let id = backup.id;
     let database = Database::find_or_fail(backup.database_id).await?;
@@ -185,8 +180,8 @@ async fn back_up(mut backup: DatabaseBackup, hub: Hub) -> laravel::Result<()> {
         tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
         let size = database.dump(&hub, &dump).await.map_err(|e| e.to_string())?;
         log.push_str(&format!("  {}\n", human_size(size)));
-        keep(&backup).await?;
-        let stored = backups::store(&[(backup.key.clone(), dump.clone())], &mut log).await?;
+        let files = [(backup.key.clone(), dump.clone())];
+        let stored = backups::store(&files, &mut log, &owned(&backup)).await?;
         update!(owned(&backup) {
             size_bytes: size as i64,
             stored_on: Some(stored.on.join("\n")),
