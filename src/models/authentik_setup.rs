@@ -47,6 +47,10 @@ pub struct AuthentikSetup {
     #[default]
     #[serde(skip)]
     pub outpost_revision: i64,
+    /// Its web server is about to be stopped or removed by hand: until then it doesn't count,
+    /// even if it is seen.
+    #[serde(skip)]
+    pub outpost_leaves_until: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

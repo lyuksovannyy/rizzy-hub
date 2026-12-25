@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 
-use hub_ops::proxy::SignIn;
 use laravel::inertia::{self, Page, props};
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::{authentik, authentik_setup, dns, proxies};
+use crate::support::{authentik, authentik_setup, dns, guards};
 
 /// Every hostname of every proxy in one flat list. The DNS zones they are sorted under are read
 /// live, so they follow once the page is there.
@@ -51,7 +50,7 @@ pub async fn index() -> laravel::Result<Page> {
             "proxied": domain.proxied,
             "managed": domain.managed,
             "created_at": domain.created_at,
-            "guard": guard(&domain).await?,
+            "guard": guard(&domain, proxy).await?,
             "authentik": domain.authentik_id.and_then(|id| services.get(&id)).map(|s| s.uuid),
             "certificate": certificate(&domain, &certificates),
             "records": records.get(&domain.dns_owner()).cloned().unwrap_or_default(),
@@ -81,15 +80,24 @@ fn by_id<T>(rows: Vec<T>, id: impl Fn(&T) -> u64) -> HashMap<u64, T> {
 }
 
 /// Whether a visitor meets a sign-in first, and `closed` when nothing can answer it, which the
-/// proxy turns into a 503.
-pub(super) async fn guard(domain: &ServiceDomain) -> laravel::Result<&'static str> {
-    if domain.protocol != "http" || !domain.is_guarded() {
+/// proxy turns into a 503. What counts is what the proxy took, not what it should do: until it
+/// did, that is `pending`.
+pub(super) async fn guard(domain: &ServiceDomain, proxy: &Proxy) -> laravel::Result<&'static str> {
+    let Some(wanted) = guards::wanted(domain).await? else {
         return Ok("open");
-    }
+    };
+    let guard = match &proxy.guards {
+        // Nobody wrote it down yet: a hub that was just updated does within a minute...
+        None => Some(&wanted),
+        Some(told) => told
+            .settled()
+            .and_then(|taken| taken.iter().find(|guard| guard.domain == domain.uuid)),
+    };
 
-    Ok(match proxies::sign_in(domain).await? {
-        SignIn::Outpost(_) => "guarded",
-        SignIn::Unavailable => "closed",
+    Ok(match guard.map(|guard| &guard.asks) {
+        Some(Some(_)) => "guarded",
+        Some(None) => "closed",
+        None => "pending",
     })
 }
 

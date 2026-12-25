@@ -10,8 +10,11 @@ import { cn } from '@/lib/utils';
 
 export type Protocol = 'http' | 'tcp' | 'udp';
 
-/** `closed`: it should ask for a sign-in, but its Authentik can't answer, so it answers 503. */
-export type Guard = 'open' | 'guarded' | 'closed';
+/**
+ * `closed`: it should ask for a sign-in, but its Authentik can't answer, so it answers 503.
+ * `pending`: its proxy hasn't confirmed the latest change, so the hub can't tell what visitors meet.
+ */
+export type Guard = 'open' | 'guarded' | 'closed' | 'pending';
 
 interface Named {
     uuid: string;
@@ -52,12 +55,13 @@ const guardLabel: Record<Guard, string> = {
     open: 'No sign-in',
     guarded: 'Authentik',
     closed: 'Closed, no Authentik',
+    pending: 'Not confirmed by the proxy',
 };
 
 const OUTSIDE = 'outside';
 const reaches: Reach[] = ['public', 'lan', 'internal'];
 const protocols: Protocol[] = ['http', 'tcp', 'udp'];
-const guards: Guard[] = ['closed', 'guarded', 'open'];
+const guards: Guard[] = ['pending', 'closed', 'guarded', 'open'];
 const certificateStates = ['expired', 'expiring', 'waiting', 'valid', 'proxy'];
 const certificateLabel = (state: string) => (state === 'proxy' ? 'Kept by the proxy' : statusLabel(state));
 
@@ -136,6 +140,8 @@ const columns = {
         cell: ({ guard }) =>
             guard === 'closed' ? (
                 <Status value="failed" detail="no Authentik, answers 503" />
+            ) : guard === 'pending' ? (
+                <Status value="pending" detail="not confirmed by the proxy" />
             ) : (
                 <span className={guard === 'open' ? 'text-fg-muted' : undefined}>{guardLabel[guard]}</span>
             ),

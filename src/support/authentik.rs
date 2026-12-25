@@ -26,7 +26,7 @@ use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain, SsoProvider, parse_env};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{ADMINS, retry, script, shell};
-use crate::support::{deploys, proxies};
+use crate::support::{databases, deploys, proxies};
 
 /// The name of Forgejo's login source; it is part of the callback URL.
 const FORGEJO_SOURCE: &str = "authentik";
@@ -71,10 +71,7 @@ pub fn is_authentik(service: &Service) -> bool {
 }
 
 fn images(service: &Service) -> Vec<String> {
-    service
-        .stack()
-        .map(|stack| stack.services.into_iter().map(|s| s.image).collect())
-        .unwrap_or_default()
+    hub_ops::compose::images(&service.compose, &service.variables())
 }
 
 /// Every Authentik install, oldest first.
@@ -730,7 +727,8 @@ async fn import(
 /// admins become Forgejo admins.
 async fn forgejo_source(hub: &Hub, forgejo: &Service, credentials: Option<(&str, &str, &str)>) -> Result<(), String> {
     let containers = deploys::containers(forgejo, hub).await.map_err(|e| e.to_string())?;
-    let stack = forgejo.stack().map_err(|e| e.to_string())?;
+    let links = databases::links(forgejo).await.map_err(|e| e.to_string())?;
+    let stack = links.stack(forgejo).map_err(|e| e.to_string())?;
     let container = stack.container_name("forgejo");
     let cli = |args: Vec<String>| {
         let containers: &Containers = &containers;

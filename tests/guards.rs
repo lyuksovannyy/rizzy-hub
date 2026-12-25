@@ -1,0 +1,340 @@
+//! What the proxies were really told about guarded domains, and what may run at the address they
+//! ask. A stand-in for `ssh` plays the servers, another one Authentik.
+
+use std::sync::Arc;
+
+use app::config::hub::Hub;
+use app::models::{
+    AuthentikSetup, Database, Deployment, Project, Proxy, Server, Service, ServiceDomain, SetupState, User,
+};
+use app::support::deploys::{self, Action};
+use app::support::proxies;
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+mod fake_authentik;
+mod fake_ssh;
+
+use fake_authentik::{FakeAuthentik, OUTPOST, fake};
+use fake_ssh::FakeServer;
+
+const AUTHENTIK: &str = "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n    command: server\n    ports: ['9000:9000']\n  worker:\n    image: ghcr.io/goauthentik/server:2026.11.0\n    command: worker\n";
+
+/// An Authentik on `home` that guards a domain on the proxies of `gateway` and `second`.
+struct Lab {
+    hub: Hub,
+    itself: Arc<FakeAuthentik>,
+    project: Project,
+    authentik: Service,
+    home: (Server, FakeServer),
+    gateway: (Proxy, FakeServer),
+    second: (Proxy, FakeServer),
+}
+
+async fn server(name: &str, test: &str, wg_address: &str) -> laravel::Result<(Server, FakeServer)> {
+    let fake = FakeServer::new(&format!("{name}-{test}.test"));
+    let server = create!(Server {
+        name,
+        host: &fake.host,
+        port: 22,
+        username: "podman",
+        public_key: "",
+        wg_address: Some(wg_address),
+    })
+    .await?;
+
+    Ok((server, fake))
+}
+
+/// `test` keeps the servers of tests that run at the same time apart.
+async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
+    let itself = fake(app);
+    let home = server("home", test, "10.213.7.2").await?;
+    let project = create!(Project { name: "Apps" }).await?;
+    let authentik = create!(Service {
+        project: &project,
+        server_id: Some(home.0.id),
+        name: "Authentik",
+        app_name: "authentik-abc123",
+        compose: AUTHENTIK,
+        status: "running",
+    })
+    .await?;
+    let mut setup = AuthentikSetup::of(&authentik).await?;
+    update!(setup {
+        state: SetupState::Ready,
+        admin_uuid: Some("0c9d6f3e-admin"),
+        failure: None,
+    })
+    .await?;
+
+    let guarded_on = async |name: &str, wg_address: &str| -> laravel::Result<(Proxy, FakeServer)> {
+        let (server, fake) = server(name, test, wg_address).await?;
+        let proxy = create!(Proxy { server: &server }).await?;
+        create!(ServiceDomain {
+            proxy: &proxy,
+            hostname: format!("{name}.example.com"),
+            protocol: "http",
+            scope: "public",
+            port: 8080,
+            public_port: 443,
+            target_host: Some("127.0.0.1"),
+            guarded: true,
+            authentik_id: Some(authentik.id),
+        })
+        .await?;
+        Ok((proxy, fake))
+    };
+    let gateway = guarded_on("gateway", "10.213.7.1").await?;
+    let second = guarded_on("second", "10.213.7.3").await?;
+    app.tick("reopen-guards").await?;
+    assert!(asks(&gateway.1) && asks(&second.1), "both proxies are told at once");
+
+    Ok(Lab {
+        hub: app.config().section::<Hub>().clone(),
+        itself,
+        project,
+        authentik,
+        home,
+        gateway,
+        second,
+    })
+}
+
+impl Lab {
+    /// What the hub finds when it looks for Authentik's web server.
+    fn authentik_is(&self, there: bool) {
+        *self.itself.outpost.lock().unwrap() = Ok(there.then_some(OUTPOST));
+    }
+
+    async fn other(&self, compose: &str) -> laravel::Result<Service> {
+        create!(Service {
+            project: &self.project,
+            server_id: Some(self.home.0.id),
+            name: "Other",
+            app_name: "other-abc123",
+            compose,
+        })
+        .await
+    }
+
+    /// Runs one operation to its end and answers with its status and log.
+    async fn run(&self, service: &Service, action: Action) -> laravel::Result<(String, String)> {
+        let mut deployment = create!(Deployment {
+            service: service,
+            action: if action == Action::Stop { "stop" } else { "deploy" },
+            status: "queued",
+        })
+        .await?;
+        deploys::running(deployment.id, action, self.hub.clone()).await?;
+        deployment.refresh().await?;
+
+        Ok((deployment.status, deployment.log.unwrap_or_default()))
+    }
+
+    async fn push(&self, proxy: &Proxy) -> laravel::Result<Result<String, String>> {
+        proxies::sync(&self.hub, &mut proxy.clone()).await
+    }
+}
+
+/// Whether the proxy on this server asks Authentik; closed otherwise.
+fn asks(server: &FakeServer) -> bool {
+    let routes = server.routes();
+    let asks = routes.contains(&format!("http://{OUTPOST}/outpost.goauthentik.io/auth/traefik"));
+    assert_ne!(asks, routes.contains("servers: []"), "{}: {routes}", server.host);
+    asks
+}
+
+fn nginx(port: &str) -> String {
+    format!("services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['{port}']\n")
+}
+
+#[laravel::test]
+async fn a_database_variable_does_not_hide_what_a_deploy_puts_there(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "variable").await?;
+    let (gateway, home) = (&lab.gateway.1, &lab.home.1);
+    create!(Database {
+        project: &lab.project,
+        server_id: Some(lab.home.0.id),
+        service_id: None,
+        name: "main",
+        engine: "mariadb",
+        version: Some("11.8".to_owned()),
+        container: "main-db-abc123",
+        port: 9000,
+        database_name: Some("main".to_owned()),
+        username: Some("main".to_owned()),
+        password: Some("0123456789abcdef0123".to_owned()),
+        root_password: Some("fedcba98765432100123".to_owned()),
+        log: None,
+        runner: None,
+    })
+    .await?;
+    let needs_it = "    environment: {DB: '${DB_MAIN_PASSWORD:?no database}'}\n";
+
+    let other = lab.other(&(nginx("9000:80") + needs_it)).await?;
+    let (status, log) = lab.run(&other, Action::Deploy).await?;
+    assert_eq!(status, "failed", "{log}");
+    assert!(log.contains("where the proxies ask Authentik"), "{log}");
+    assert!(!home.commands().contains("nginx"), "{}", home.commands());
+
+    let web_server = "    image: ghcr.io/goauthentik/server:2026.11.0\n    command: server\n    ports: ['9000:9000']\n";
+    let replaced = AUTHENTIK.replacen(
+        web_server,
+        &format!("    image: docker.io/library/nginx:1.27\n    ports: ['9000:80']\n{needs_it}"),
+        1,
+    );
+    let mut authentik = lab.authentik.clone();
+    update!(authentik { compose: replaced }).await?;
+    lab.authentik_is(false);
+    gateway.goes_down();
+    let (status, log) = lab.run(&authentik, Action::Deploy).await?;
+    assert_eq!(status, "failed", "{log}");
+    assert!(log.contains("couldn't be told to close them first"), "{log}");
+    assert!(!home.commands().contains("nginx"), "{}", home.commands());
+
+    gateway.comes_back();
+    let (status, log) = lab.run(&authentik, Action::Deploy).await?;
+    assert_eq!(status, "succeeded", "{log}");
+    assert!(home.commands().contains("'10.213.7.2:9000:80'"), "{}", home.commands());
+    assert!(!asks(gateway) && !asks(&lab.second.1));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_proxy_gets_its_domains_back(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "back").await?;
+    let (gateway, second) = (&lab.gateway, &lab.second);
+    lab.authentik_is(false);
+    app.tick("reopen-guards").await?;
+    assert!(
+        !asks(&gateway.1) && !asks(&second.1),
+        "a proxy may not ask whoever is there now"
+    );
+
+    // Seen again right when one proxy can't be told, and by a push of the other one.
+    lab.authentik_is(true);
+    gateway.1.goes_down();
+    lab.push(&second.0).await?.unwrap();
+    app.tick("reopen-guards").await?;
+    assert!(asks(&second.1) && !asks(&gateway.1));
+
+    gateway.1.comes_back();
+    app.tick("reopen-guards").await?;
+    assert!(asks(&gateway.1), "nobody has to do anything for it");
+
+    // A minute without an answer closes nothing.
+    *lab.itself.outpost.lock().unwrap() = Err("no route to host".into());
+    app.tick("reopen-guards").await?;
+    assert!(asks(&gateway.1) && asks(&second.1));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_address_stays_authentiks_until_every_proxy_let_go(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "kept").await?;
+    let (gateway, second) = (&lab.gateway, &lab.second);
+    let other = lab.other(&nginx("9000:80")).await?;
+    lab.authentik_is(false);
+    gateway.1.goes_down();
+    lab.push(&gateway.0).await?.unwrap_err();
+    app.tick("reopen-guards").await?;
+    assert!(!asks(&second.1));
+    assert!(asks(&gateway.1), "it wasn't told yet");
+
+    let (status, log) = lab.run(&other, Action::Deploy).await?;
+    assert_eq!(status, "failed", "{log}");
+    assert!(
+        log.contains("The proxy on gateway may still ask Authentik on port 9000"),
+        "{log}"
+    );
+    assert!(!lab.home.1.commands().contains("nginx"));
+
+    gateway.1.comes_back();
+    app.tick("reopen-guards").await?;
+    assert!(!asks(&gateway.1), "it is told as soon as it answers");
+    let (status, log) = lab.run(&other, Action::Deploy).await?;
+    assert_eq!(status, "succeeded", "{log}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_proxy_that_is_closed_already_does_not_keep_authentik_down(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "return").await?;
+    let gateway = &lab.gateway;
+    lab.authentik_is(false);
+    app.tick("reopen-guards").await?;
+    assert!(!asks(&gateway.1));
+    gateway.1.goes_down();
+
+    let (status, log) = lab.run(&lab.authentik, Action::Deploy).await?;
+    assert_eq!(status, "succeeded", "{log}");
+
+    // It may still ask, but the web server returns to exactly there.
+    gateway.1.comes_back();
+    lab.authentik_is(true);
+    app.tick("reopen-guards").await?;
+    gateway.1.goes_down();
+    lab.authentik_is(false);
+    app.tick("reopen-guards").await?;
+    assert!(asks(&gateway.1));
+    let (status, log) = lab.run(&lab.authentik, Action::Deploy).await?;
+    assert_eq!(status, "succeeded", "{log}");
+    let (status, log) = lab.run(&lab.authentik, Action::Stop).await?;
+    assert_eq!(status, "failed", "{log}");
+
+    Ok(())
+}
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+#[laravel::test]
+async fn the_hosts_page_shows_what_the_proxy_took(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "shown").await?;
+    let session = unlocked(&app).await?;
+    let shown = async |first: &str, second: &str| {
+        app.get("/hosts")
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .equals("hosts.0.hostname", "gateway.example.com")
+            .equals("hosts.0.guard", first)
+            .equals("hosts.1.guard", second);
+    };
+    shown("guarded", "guarded").await;
+
+    lab.authentik_is(false);
+    lab.gateway.1.goes_down();
+    app.tick("reopen-guards").await?;
+    shown("pending", "closed").await;
+
+    // Authentik is seen by a push of the second proxy only.
+    lab.gateway.1.comes_back();
+    app.tick("reopen-guards").await?;
+    lab.authentik_is(true);
+    lab.push(&lab.second.0).await?.unwrap();
+    shown("closed", "guarded").await;
+
+    Ok(())
+}

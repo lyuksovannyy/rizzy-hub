@@ -121,6 +121,11 @@ pub fn script(source: &str, arguments: &Value) -> String {
     )
 }
 
+/// The container of Authentik's web server.
+pub fn web_container(authentik: &Service) -> String {
+    format!("{}-{}", authentik.app_name, outpost::WEB_SERVICE)
+}
+
 /// The shell of the running application.
 pub async fn shell() -> Result<Inject<dyn AuthentikShell>, String> {
     laravel::resolve::<dyn AuthentikShell>()
@@ -156,13 +161,9 @@ impl AkShell {
     /// Runs a script once and returns what it printed.
     async fn python(&self, hub: &Hub, authentik: &Service, script: &str) -> Result<String, String> {
         let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
-        let container = authentik
-            .stack()
-            .map_err(|e| e.to_string())?
-            .container_name(outpost::WEB_SERVICE);
 
         containers
-            .exec_with_input(&container, None, &["ak", "shell", "-c", LOADER], script)
+            .exec_with_input(&web_container(authentik), None, &["ak", "shell", "-c", LOADER], script)
             .await
             .map_err(|error| reason(&error.to_string()))
     }
@@ -285,8 +286,10 @@ impl AuthentikShell for AkShell {
                 return Ok(None);
             };
             let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
-            let container = format!("{}-{}", authentik.app_name, outpost::WEB_SERVICE);
-            let inspected = containers.inspect(&container).await.map_err(|e| e.to_string())?;
+            let inspected = containers
+                .inspect(&web_container(authentik))
+                .await
+                .map_err(|e| e.to_string())?;
 
             Ok(inspected.and_then(|inspected| outpost::address(&inspected, machine)))
         })

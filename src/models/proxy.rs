@@ -1,6 +1,10 @@
+use std::net::SocketAddrV4;
+
+use laravel::db;
 use laravel::model::{BelongsTo, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::models::Server;
 
@@ -30,11 +34,81 @@ pub struct Proxy {
     pub pusher: Option<String>,
     #[serde(skip)]
     pub pusher_seen_at: Option<Timestamp>,
+    /// What its server was told about guarded domains. Only `support::proxies` writes this, and
+    /// only `support::guards` decides by it.
+    #[serde(skip)]
+    pub guards: Option<ToldGuards>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
     #[belongs_to]
     pub server: BelongsTo<Server>,
+}
+
+/// One guarded domain as a proxy is told about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldGuard {
+    pub domain: Uuid,
+    /// Where it asks for the sign-in; without one the domain answers 503.
+    pub asks: Option<Outpost>,
+}
+
+/// An Authentik, by its service's id, and where its web server answers proxies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outpost {
+    pub authentik: u64,
+    pub address: SocketAddrV4,
+}
+
+/// The database says what a proxy should do; this says what its server does. A push that failed
+/// may have arrived all the same, so both answers count until one gets through.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, db::Json)]
+pub struct ToldGuards {
+    /// The guards of the last configuration the server took; `None` when nobody knows of one.
+    pub taken: Option<Vec<ToldGuard>>,
+    /// Those of every different one sent since, none of which was confirmed.
+    pub tried: Option<Vec<ToldGuard>>,
+}
+
+impl ToldGuards {
+    /// The guards the server has for certain.
+    pub fn settled(&self) -> Option<&[ToldGuard]> {
+        match &self.tried {
+            None => self.taken.as_deref(),
+            Some(_) => None,
+        }
+    }
+
+    /// Everywhere the server may be asking right now.
+    pub fn outposts(&self) -> impl Iterator<Item = &Outpost> {
+        [&self.taken, &self.tried]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|guard| guard.asks.as_ref())
+    }
+
+    /// Before `guards` are sent.
+    pub fn trying(mut self, guards: &[ToldGuard]) -> Self {
+        if self.settled() != Some(guards) {
+            let tried = self.tried.get_or_insert_default();
+            for guard in guards {
+                if !tried.contains(guard) {
+                    tried.push(guard.clone());
+                }
+            }
+        }
+
+        self
+    }
+
+    /// Once the server took `guards`.
+    pub fn took(guards: Vec<ToldGuard>) -> Self {
+        Self {
+            taken: Some(guards),
+            tried: None,
+        }
+    }
 }
 
 impl Proxy {

@@ -397,7 +397,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
         };
         rows.push(json!({
             "domain": domain,
-            "guard": hosts::guard(&domain).await?,
+            "guard": hosts::guard(&domain, &proxy).await?,
             "server": server.name,
             "proxy_status": proxy.status,
             "records": records,

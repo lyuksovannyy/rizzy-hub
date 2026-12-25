@@ -15,10 +15,10 @@ use laravel::validation::invalid;
 use tokio::sync::Notify;
 
 use crate::config::hub::Hub;
-use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain};
+use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
 use crate::support::dns::{self, RecordInput, Srv, Zone};
 use crate::support::operations::{self, BEAT};
-use crate::support::{authentik, certificates, guards, proxy_logs};
+use crate::support::{authentik, certificates, databases, guards, proxy_logs};
 
 /// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
 /// take turns, and each reads the routes once it has its turn: an older push that took long can
@@ -76,7 +76,7 @@ async fn push_in_turn(hub: &Hub, id: u64) -> laravel::Result<Result<String, Stri
     };
     let work = async {
         task::select! {
-            outcome = push(hub, id) => outcome,
+            outcome = push(hub, id, &pusher) => outcome,
             () = lost.notified() => Ok(Err("Another update of this proxy took over.".to_owned())),
         }
     };
@@ -123,12 +123,15 @@ async fn take_turn(id: u64) -> laravel::Result<Option<String>> {
     Ok(None)
 }
 
-async fn push(hub: &Hub, id: u64) -> laravel::Result<Result<String, String>> {
+async fn push(hub: &Hub, id: u64, pusher: &str) -> laravel::Result<Result<String, String>> {
     let mut proxy = Proxy::find_or_fail(id).await?;
     let server = Server::find_or_fail(proxy.server_id).await?;
     guards::verify_on(hub, proxy.id).await?;
-    let outcome = match config(&proxy, &server).await? {
-        Ok(config) => {
+    let outcome = match config_with_guards(&proxy, &server).await? {
+        Ok((config, guards)) => {
+            // Written before the server hears of it: a push that fails may have arrived...
+            let told = proxy.guards.clone().unwrap_or_default().trying(&guards);
+            record_guards(id, pusher, told).await?;
             let mut notes: String = config
                 .routes
                 .iter()
@@ -143,9 +146,11 @@ async fn push(hub: &Hub, id: u64) -> laravel::Result<Result<String, String>> {
             if let Some(logs) = &config.access_logs {
                 notes.push_str(&format!("access logs → Grafana's Loki at {}\n", logs.endpoint));
             }
-            config
-                .apply(&server.ssh(hub))
-                .await
+            let applied = config.apply(&server.ssh(hub)).await;
+            if applied.is_ok() {
+                record_guards(id, pusher, ToldGuards::took(guards)).await?;
+            }
+            applied
                 .map(|output| format!("{notes}{output}"))
                 .map_err(|error| error.to_string())
         }
@@ -164,6 +169,18 @@ async fn push(hub: &Hub, id: u64) -> laravel::Result<Result<String, String>> {
     .await?;
 
     Ok(outcome)
+}
+
+/// For as long as the turn is this pusher's: whoever took over writes down its own.
+async fn record_guards(id: u64, pusher: &str, told: ToldGuards) -> laravel::Result<()> {
+    let turn = Proxy::query().filter(Proxy::id.eq(id)).filter(Proxy::pusher.eq(pusher));
+
+    update!(turn { guards: Some(told) }).await.map(drop)
+}
+
+/// Whether somebody is pushing to the proxy right now.
+pub fn is_being_pushed(proxy: &Proxy) -> bool {
+    proxy.pusher.is_some() && !operations::is_cut_off(proxy.pusher.as_deref(), proxy.pusher_seen_at, proxy.updated_at)
 }
 
 /// Installs Traefik on a server. Binding 80 and 443 as the rootless user needs one root
@@ -260,6 +277,13 @@ pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
 
 /// Everything the proxy on `server` is told. `Err` says in words why it can't be told anything.
 pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy::Proxy, String>> {
+    Ok(config_with_guards(proxy, server).await?.map(|(config, _)| config))
+}
+
+async fn config_with_guards(
+    proxy: &Proxy,
+    server: &Server,
+) -> laravel::Result<Result<(proxy::Proxy, Vec<ToldGuard>), String>> {
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy.id))
         .order_by(ServiceDomain::id.asc())
@@ -269,6 +293,7 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
     let mut routes = Vec::new();
     let mut local_names = Vec::new();
     let mut certificates = Vec::new();
+    let mut guards = Vec::new();
     for domain in domains {
         let (upstream, upstream_https) = match domain.service_id {
             Some(id) => {
@@ -287,10 +312,12 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
             },
         };
         let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
-        let sign_in = match protocol {
-            Protocol::Http if domain.is_guarded() => Some(sign_in(&domain).await?),
-            _ => None,
-        };
+        let guard = guards::wanted(&domain).await?;
+        let sign_in = guard.as_ref().map(|guard| match &guard.asks {
+            Some(outpost) => SignIn::Outpost(outpost.address),
+            None => SignIn::Unavailable,
+        });
+        guards.extend(guard);
         let scope = domain.scope_kind();
         let mut hub_certificate = false;
         if protocol == Protocol::Http {
@@ -332,7 +359,7 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
         None
     };
 
-    Ok(Ok(proxy::Proxy {
+    let config = proxy::Proxy {
         acme_email: proxy.acme_email.clone(),
         routes,
         certificates,
@@ -340,23 +367,9 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
         lan_address: proxy.lan_ip(),
         dns,
         access_logs: proxy_logs::for_proxy(server).await?,
-    }))
-}
-
-/// Who is asked about a guarded domain's requests. Without an Authentik seen where the proxy
-/// asks, the domain stays closed: a guard that got lost must never publish what it guarded, and
-/// any other app at that address might answer every question with 200, which lets everyone in.
-pub async fn sign_in(domain: &ServiceDomain) -> laravel::Result<SignIn> {
-    let authentik = match domain.authentik_id {
-        Some(id) => Service::find(id).await?,
-        None => None,
-    };
-    let outpost = match &authentik {
-        Some(service) => guards::outpost_address(service).await?,
-        None => None,
     };
 
-    Ok(outpost.map_or(SignIn::Unavailable, SignIn::Outpost))
+    Ok(Ok((config, guards)))
 }
 
 /// Every local name on every proxy, with the address its proxy serves it on.
@@ -804,7 +817,8 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     {
         return Ok(None);
     }
-    let Some(port) = service.stack().ok().and_then(|stack| first_published_port(&stack)) else {
+    let stack = databases::links(service).await?.stack(service);
+    let Some(port) = stack.ok().and_then(|stack| first_published_port(&stack)) else {
         return Ok(None);
     };
     let Some(proxy) = nearest_proxy(service).await? else {

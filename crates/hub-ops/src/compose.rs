@@ -1086,6 +1086,22 @@ fn interpolate_tree(value: &mut Value, env: &BTreeMap<String, String>, warnings:
     Ok(())
 }
 
+/// The images a Compose file names. Unlike `Stack::parse` this answers for a file whose variables
+/// aren't all known: what keeps one from being deployed doesn't change what it is.
+pub fn images(yaml: &str, env: &BTreeMap<String, String>) -> Vec<String> {
+    let Ok(root) = serde_norway::from_str::<Value>(yaml) else {
+        return Vec::new();
+    };
+
+    root.get("services")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, service)| service.get("image").and_then(scalar))
+        .map(|image| interpolate(&image, env, &mut Vec::new()).unwrap_or(image))
+        .collect()
+}
+
 /// Compose's `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?error}` and `$$`.
 pub fn interpolate(text: &str, env: &BTreeMap<String, String>, warnings: &mut Vec<String>) -> Result<String> {
     let mut out = String::with_capacity(text.len());
@@ -1643,6 +1659,16 @@ services:
         for yaml in refused {
             assert!(Stack::parse("s", yaml, &BTreeMap::new()).is_err(), "{yaml}");
         }
+    }
+
+    #[test]
+    fn images_are_told_without_every_variable() {
+        let file = "services:\n  a:\n    image: x/a:${TAG}\n    environment: {P: '${P:?none}'}\n  b:\n    image: x/b:${B:?none}\n  c:\n    build: .\n";
+        assert!(Stack::parse("web", file, &env()).is_err());
+
+        let tag = BTreeMap::from([("TAG".to_owned(), "2".to_owned())]);
+        assert_eq!(images(file, &tag), ["x/a:2", "x/b:${B:?none}"]);
+        assert!(images("services: [", &tag).is_empty());
     }
 
     #[test]

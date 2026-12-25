@@ -55,10 +55,17 @@ fn is_web_server(service: &StackService) -> bool {
 }
 
 /// Where the container described by `inspect` serves Authentik's outpost to `machine`'s
-/// address, if it is Authentik's web server and running: one that is stopped has its ports in
-/// its description, but anything may be listening on them. Podman and Docker describe it the
-/// same way.
+/// address, if it is Authentik's web server and running. Podman and Docker describe it the same
+/// way.
 pub fn address(inspected: &Value, machine: Ipv4Addr) -> Option<SocketAddrV4> {
+    // One that is stopped has its ports in its description, but anything may be listening on them.
+    let running = inspected["State"]["Running"].as_bool() == Some(true);
+
+    address_once_started(inspected, machine).filter(|_| running)
+}
+
+/// `address`, whether it runs or not.
+pub fn address_once_started(inspected: &Value, machine: Ipv4Addr) -> Option<SocketAddrV4> {
     let config = &inspected["Config"];
     let words = |value: &Value| -> Vec<String> {
         match value {
@@ -68,12 +75,7 @@ pub fn address(inspected: &Value, machine: Ipv4Addr) -> Option<SocketAddrV4> {
         }
     };
     let starts_authentik = words(&config["Entrypoint"]).last().is_some_and(|word| word == "ak");
-    let running = inspected["State"]["Running"].as_bool() == Some(true);
-    if !running
-        || !is_authentik_image(config["Image"].as_str()?)
-        || !starts_authentik
-        || !is_web_command(&words(&config["Cmd"]))
-    {
+    if !is_authentik_image(config["Image"].as_str()?) || !starts_authentik || !is_web_command(&words(&config["Cmd"])) {
         return None;
     }
 
@@ -84,6 +86,21 @@ pub fn address(inspected: &Value, machine: Ipv4Addr) -> Option<SocketAddrV4> {
         .find_map(|binding| binding["HostPort"].as_str()?.parse().ok())
         .filter(|port| *port != 0)
         .map(|port| SocketAddrV4::new(machine, port))
+}
+
+/// Whether the container described by `inspect` listens at `address` while it runs.
+pub fn is_taken_by_container(inspected: &Value, address: SocketAddrV4) -> bool {
+    inspected["HostConfig"]["PortBindings"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(port, _)| port.ends_with("/tcp"))
+        .filter_map(|(_, bindings)| bindings.as_array())
+        .flatten()
+        .any(|binding| {
+            binding["HostPort"].as_str() == Some(address.port().to_string().as_str())
+                && listens_on(binding["HostIp"].as_str().unwrap_or_default(), *address.ip())
+        })
 }
 
 fn is_web_command(command: &[String]) -> bool {
@@ -235,6 +252,11 @@ mod tests {
         let mut stopped = inspected(image, "server", "");
         stopped["State"]["Running"] = json!(false);
         assert_eq!(address(&stopped, MACHINE), None);
+        assert_eq!(address_once_started(&stopped, MACHINE), outpost);
+        assert!(is_taken_by_container(&stopped, SocketAddrV4::new(MACHINE, 9100)));
+        assert!(!is_taken_by_container(&stopped, OUTPOST));
+        let loopback = inspected("nginx:1.27", "nginx", "127.0.0.1");
+        assert!(!is_taken_by_container(&loopback, SocketAddrV4::new(MACHINE, 9100)));
         assert_eq!(address(&json!({}), MACHINE), None);
     }
 }

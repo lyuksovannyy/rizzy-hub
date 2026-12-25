@@ -46,7 +46,7 @@ pub use notification_channel::{ChannelKind, ChannelSettings, NotificationChannel
 pub use panel::Panel;
 pub use passkey::Passkey;
 pub use project::Project;
-pub use proxy::Proxy;
+pub use proxy::{Outpost, Proxy, ToldGuard, ToldGuards};
 pub use s3_destination::{S3Destination, endpoint_host};
 pub use server::Server;
 pub use server_sample::ServerSample;

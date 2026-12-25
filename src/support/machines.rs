@@ -2,6 +2,7 @@
 //! database or other stack a container, image or volume belongs to.
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use hub_ops::compose::STACK_LABEL;
@@ -82,6 +83,17 @@ impl Machine {
 
     pub fn is_hub(&self) -> bool {
         self.id == "local"
+    }
+
+    /// Its address in the WireGuard network, where the proxies reach what runs on it.
+    pub async fn wireguard_ip(&self) -> laravel::Result<Option<Ipv4Addr>> {
+        let server = if self.is_hub() {
+            Server::this_machine().await?
+        } else {
+            Server::by_uuid(&self.id).await?
+        };
+
+        Ok(server.and_then(|server| server.wireguard_ip()))
     }
 
     /// Whether a deploy, restore, stop or removal of a service or database is under way here. It

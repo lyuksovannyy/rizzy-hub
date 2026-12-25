@@ -589,9 +589,13 @@ async fn attempt(
     }
     pull(service, action, deployment, log).await?;
     keep(deployment).await?;
-    guards::close_before(hub, service, action).await?;
+    let stack = match action {
+        Action::Deploy => Some(stack_to_deploy(service).await?),
+        _ => None,
+    };
+    guards::close_before(hub, service, action, stack.as_ref()).await?;
 
-    execute(service, action, hub, deployment, log).await?;
+    execute(service, action, stack, hub, deployment, log).await?;
     if matches!(action, Action::Remove { .. }) {
         // Last, so a removal that fails leaves a service that still has its domains...
         proxies::detach(hub, service).await.map_err(|e| e.to_string())?;
@@ -724,9 +728,22 @@ fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
+/// What a deploy starts, ports bound to the machine's own address. Everything that decides about
+/// a deploy has to look at this one: it knows the variables of the project's databases.
+async fn stack_to_deploy(service: &Service) -> Result<Stack, String> {
+    let links = databases::links(service).await.map_err(|e| e.to_string())?;
+    let mut stack = links.stack(service).map_err(|e| e.to_string())?;
+    if let Some(address) = proxies::upstream(service).await.map_err(|e| e.to_string())? {
+        stack.bind_ports_to(address);
+    }
+
+    Ok(stack)
+}
+
 async fn execute(
     service: &Service,
     action: Action,
+    stack: Option<Stack>,
     hub: &Hub,
     deployment: &Deployment,
     log: &mut String,
@@ -740,8 +757,7 @@ async fn execute(
 
     let steps = match action {
         Action::Deploy => {
-            let links = databases::links(service).await.map_err(|e| e.to_string())?;
-            let mut stack = links.stack(service).map_err(|e| e.to_string())?;
+            let mut stack = stack.ok_or("There is nothing to deploy.")?;
             stack.runtime = containers.runtime();
             stack.extra_hosts = proxies::internal_hosts()
                 .await
@@ -749,12 +765,11 @@ async fn execute(
                 .into_iter()
                 .map(|(address, name)| (name, address.to_string()))
                 .collect();
-            match proxies::upstream(service).await.map_err(|e| e.to_string())? {
-                Some(address) => stack.bind_ports_to(address),
-                None if stack.services.iter().any(|s| !s.ports.is_empty()) => log.push_str(
+            let on_the_network = proxies::upstream(service).await.map_err(|e| e.to_string())?.is_some();
+            if !on_the_network && stack.services.iter().any(|s| !s.ports.is_empty()) {
+                log.push_str(
                     "! This machine isn't in the WireGuard network, so its ports listen on every interface.\n",
-                ),
-                None => {}
+                );
             }
             for warning in &stack.warnings {
                 log.push_str(&format!("! {warning}\n"));
