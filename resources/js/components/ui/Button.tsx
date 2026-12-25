@@ -22,6 +22,10 @@ type Props = Omit<React.ComponentProps<typeof BaseButton>, 'className' | 'childr
     children?: ReactNode;
 };
 
+/** What a link takes over from a button: its name, its tooltip, its click. Not `type` or `disabled`. */
+const linkProps = (props: object) =>
+    Object.fromEntries(Object.entries(props).filter(([name]) => /^(aria-.+|data-.+|id|title|onClick)$/.test(name)));
+
 export default function Button({
     variant = 'primary',
     size,
@@ -42,7 +46,7 @@ export default function Button({
 
     if (href !== undefined) {
         return (
-            <Link href={href} className={classes}>
+            <Link {...linkProps(button)} href={href} className={classes}>
                 {content}
             </Link>
         );

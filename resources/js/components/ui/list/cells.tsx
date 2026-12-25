@@ -25,7 +25,7 @@ export interface RowParts<T> {
     pending?: (row: T) => string | null;
     expand?: (row: T) => ReactNode;
     isOpen: (row: T) => boolean;
-    /** Whether the reader opened it just now, so only then it fades in. */
+    /** Whether the reader opened it a moment ago, so only then it fades in. */
     wasToggled: (id: string) => boolean;
     onToggle: (row: T) => void;
     order?: { label?: string; total: number; onMove?: (row: T, to: number) => void; blocked: boolean };
@@ -124,10 +124,11 @@ async function run(action: RowAction) {
     action.onSelect?.();
 }
 
-function Item({ action }: { action: RowAction }) {
+function Item({ action, indent }: { action: RowAction; indent: boolean }) {
     return (
         <MenuItem
             icon={action.icon}
+            indent={indent}
             danger={action.danger}
             hint={action.reason ?? action.hint}
             disabled={!!action.reason}
@@ -150,6 +151,7 @@ export function ActionCell<T>({ parts, row, folded = false }: { parts: RowParts<
     const primary = given.primary && wait(given.primary);
     const rest = (given.menu ?? []).filter((action) => !!action).map(wait);
     const items = folded && primary ? [primary, ...rest] : rest;
+    const indent = items.some((action) => action.icon);
     const safe = items.filter((action) => !action.danger);
     const dangerous = items.filter((action) => action.danger);
 
@@ -161,11 +163,11 @@ export function ActionCell<T>({ parts, row, folded = false }: { parts: RowParts<
                     {() => (
                         <>
                             {safe.map((action) => (
-                                <Item key={action.label} action={action} />
+                                <Item key={action.label} action={action} indent={indent} />
                             ))}
                             {safe.length > 0 && dangerous.length > 0 && <MenuSeparator />}
                             {dangerous.map((action) => (
-                                <Item key={action.label} action={action} />
+                                <Item key={action.label} action={action} indent={indent} />
                             ))}
                         </>
                     )}

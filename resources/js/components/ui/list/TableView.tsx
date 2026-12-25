@@ -215,6 +215,8 @@ function HeaderCell<T>({
         <th
             scope="col"
             data-column={column.id}
+            // Read out with every cell of the column, so without the names of the buttons in it.
+            aria-label={column.label}
             // ARIA allows one sorted column at a time; the others say it with their number.
             aria-sort={current && place === 0 ? (current.desc ? 'descending' : 'ascending') : undefined}
             className={cn('whitespace-nowrap', (onSort || filtering) && 'py-1!', end && 'text-right')}

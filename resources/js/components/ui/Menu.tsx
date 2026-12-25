@@ -68,6 +68,7 @@ export default function Menu({
 
 export function MenuItem({
     icon,
+    indent = false,
     danger,
     hint,
     href,
@@ -77,6 +78,8 @@ export function MenuItem({
     children,
 }: {
     icon?: IconName;
+    /** Without an icon: keeps its place, so the label lines up with those of items that have one. */
+    indent?: boolean;
     danger?: boolean;
     /** A second, quieter line under the label. */
     hint?: string;
@@ -96,6 +99,7 @@ export function MenuItem({
             disabled={disabled}
             render={href && !disabled ? link : undefined}
         >
+            {!icon && indent && <span aria-hidden className="w-4 shrink-0" />}
             {icon && (
                 <Icon
                     name={icon}
