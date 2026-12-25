@@ -59,6 +59,7 @@ async fn destinations_are_added_last_with_the_secret_encrypted(app: Application)
     for name in ["first", "second"] {
         app.post("/s3")
             .with_cookies_from(&session)
+            .from("/s3")
             .form(new_destination(name))
             .await
             .assert_redirect_to("/s3");
@@ -101,9 +102,11 @@ async fn editing_without_a_secret_keeps_the_stored_one(app: Application) -> lara
 
     app.put(format!("/s3/{}", stored.uuid))
         .with_cookies_from(&session)
+        // Servers list the storage they run too, so the answer is the page it was edited on...
+        .from("/servers/nas?tab=s3")
         .form(form)
         .await
-        .assert_redirect_to("/s3");
+        .assert_redirect_to("/servers/nas?tab=s3");
 
     let updated = S3Destination::find_or_fail(stored.id).await?;
     assert_eq!(updated.name, "b2-renamed");

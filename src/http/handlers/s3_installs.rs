@@ -5,7 +5,7 @@ use laravel::model::create;
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::http::handlers::{s3_destination_checks, s3_destinations};
+use crate::http::handlers::s3_destination_checks;
 use crate::models::{S3Destination, Server};
 
 #[laravel::input]
@@ -56,7 +56,7 @@ pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInst
 
     s3_destination_checks::check(destination).await?;
 
-    Ok(redirect!(s3_destinations::index))
+    Ok(Redirect::back())
 }
 
 fn endpoint_host(server: &Server, bind: Option<std::net::Ipv4Addr>) -> String {

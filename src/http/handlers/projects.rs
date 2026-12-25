@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::models::{Database, GitProvider, Project, Server, Service, ServiceDomain};
-use crate::support::deploys;
+use crate::support::{deploys, removals};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -242,7 +242,7 @@ pub async fn update(mut project: Project, Valid(form): Valid<ProjectForm>) -> la
     Ok(Redirect::back())
 }
 
-pub async fn destroy(project: Project) -> laravel::Result<Redirect> {
+pub async fn destroy(project: Project, request: Request) -> laravel::Result<Redirect> {
     let has_services = Service::query()
         .filter(Service::project_id.eq(project.id))
         .exists()
@@ -256,7 +256,8 @@ pub async fn destroy(project: Project) -> laravel::Result<Redirect> {
         return Ok(Redirect::back());
     }
 
+    let uuid = project.uuid;
     project.delete().await?;
 
-    Ok(redirect!(index))
+    Ok(removals::return_to(&request, uuid, redirect!(index)))
 }

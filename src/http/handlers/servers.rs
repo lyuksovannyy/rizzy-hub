@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::config::hub::Hub;
 use crate::http::handlers::s3_destinations;
 use crate::models::{Backup, Database, DatabaseBackup, Proxy, S3Destination, Server, Service, ServiceDomain};
-use crate::support::network;
+use crate::support::{network, removals};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -242,7 +242,7 @@ pub async fn update(
     Ok(Redirect::back())
 }
 
-pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redirect> {
+pub async fn destroy(hub: Section<Hub>, server: Server, request: Request) -> laravel::Result<Redirect> {
     if let Some(reason) = why_kept(&server).await? {
         inertia::flash("error", reason)?;
         return Ok(Redirect::back());
@@ -256,6 +256,7 @@ pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redir
     let _ = tokio::fs::remove_file(Server::wireguard_key_path(&hub, server.id)).await;
 
     let was_gateway = server.wg_gateway;
+    let uuid = server.uuid;
     server.delete().await?;
 
     if let Some(gateway) = network::gateway().await?
@@ -264,7 +265,7 @@ pub async fn destroy(hub: Section<Hub>, server: Server) -> laravel::Result<Redir
         let _ = network::apply(&hub, &gateway, &gateway).await;
     }
 
-    Ok(redirect!(index))
+    Ok(removals::return_to(&request, uuid, redirect!(index)))
 }
 
 /// What stands in the way of removing this server, if anything does.

@@ -116,6 +116,7 @@ async fn a_forgejo_account_is_saved_only_once_its_token_answers(app: Application
 
     app.post("/git")
         .with_cookies_from(&session)
+        .from("/git")
         .form([
             ("name", "Home"),
             ("kind", "forgejo"),
@@ -159,6 +160,7 @@ async fn a_github_repository_is_read_at_the_branch_head(app: Application) -> lar
 
     app.post("/git")
         .with_cookies_from(&session)
+        .from("/git")
         .form([("name", "GitHub"), ("kind", "github"), ("token", "github_pat_x")])
         .await
         .assert_redirect_to("/git");

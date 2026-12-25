@@ -400,13 +400,13 @@ async fn a_server_says_what_runs_on_it_and_stays_while_something_does(app: Appli
     let remove = || {
         app.delete(format!("/servers/{}", nas.uuid))
             .with_cookies_from(&session)
-            .from("/servers")
+            .from("/servers?servers.group=runtime")
     };
-    remove().await.assert_redirect_to("/servers");
+    remove().await.assert_redirect_to("/servers?servers.group=runtime");
     assert!(Server::query().filter(Server::id.eq(nas.id)).exists().await?);
 
     service.delete().await?;
-    remove().await.assert_redirect_to("/servers");
+    remove().await.assert_redirect_to("/servers?servers.group=runtime");
     assert!(!Server::query().filter(Server::id.eq(nas.id)).exists().await?);
 
     Ok(())

@@ -305,3 +305,26 @@ async fn project_lists_say_what_runs_where_without_the_compose_files(app: Applic
 
     Ok(())
 }
+
+#[laravel::test]
+async fn deleting_a_project_leads_back_to_the_list_as_it_was(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let listed = create!(Project { name: "Listed" }).await?;
+    let opened = create!(Project { name: "Opened" }).await?;
+
+    app.delete(format!("/projects/{}", listed.uuid))
+        .with_cookies_from(&session)
+        .from("/projects?projects.f.tags=web")
+        .await
+        .assert_redirect_to("/projects?projects.f.tags=web");
+    // Its own page is gone with it...
+    app.delete(format!("/projects/{}", opened.uuid))
+        .with_cookies_from(&session)
+        .from(format!("/projects/{}", opened.uuid))
+        .await
+        .assert_redirect_to("/projects");
+
+    assert!(!Project::query().exists().await?);
+
+    Ok(())
+}

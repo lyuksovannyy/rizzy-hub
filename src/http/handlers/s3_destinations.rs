@@ -96,7 +96,7 @@ pub async fn store(Valid(form): Valid<DestinationForm>) -> laravel::Result<Redir
     })
     .await?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::back())
 }
 
 pub async fn update(mut destination: S3Destination, Valid(form): Valid<DestinationForm>) -> laravel::Result<Redirect> {
@@ -119,14 +119,14 @@ pub async fn update(mut destination: S3Destination, Valid(form): Valid<Destinati
         update!(destination { secret_key }).await?;
     }
 
-    Ok(redirect!(index))
+    Ok(Redirect::back())
 }
 
 /// Only the hub's record goes; the bucket and anything in it stay where they are.
 pub async fn destroy(destination: S3Destination) -> laravel::Result<Redirect> {
     destination.delete().await?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::back())
 }
 
 fn region(form: &DestinationForm) -> &str {

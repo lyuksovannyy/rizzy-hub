@@ -72,7 +72,7 @@ pub async fn store(Valid(form): Valid<NewProvider>) -> laravel::Result<Redirect>
     .await?;
     inertia::flash("toast", format!("{} connected as {account}.", form.name))?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::back())
 }
 
 /// Forgets the token. Services built from it must be detached first.
@@ -88,5 +88,5 @@ pub async fn destroy(git_provider: GitProvider) -> laravel::Result<Redirect> {
 
     git_provider.delete().await?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::back())
 }
