@@ -109,7 +109,11 @@ const BACKUPS: Area = Area {
 };
 
 const CONTAINERS: Area = Area {
-    gets: &["/containers", "/containers/{server}/{name}/logs"],
+    gets: &[
+        "/containers",
+        "/containers/{server}/{name}/logs",
+        "/containers/{server}/{name}/logs/stream",
+    ],
     posts: &["/containers/{server}/{name}/actions"],
     puts: &[],
     deletes: &[],
