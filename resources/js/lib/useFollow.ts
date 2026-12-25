@@ -9,7 +9,12 @@ import { reloadUnattended } from '@/lib/unlock';
  * one may be on another page or filtered out.
  */
 export function useFollow(active: boolean, only: string[]) {
-    const { start, stop } = usePoll(1500, { only }, { autoStart: false });
+    const { start, stop } = usePoll(
+        1500,
+        // One failed answer must not cover the page with an error: the next one is 1.5 s away.
+        { only, onHttpException: ({ status }) => (status >= 500 ? false : undefined) },
+        { autoStart: false },
+    );
     const wasActive = useRef(active);
 
     useEffect(() => {
