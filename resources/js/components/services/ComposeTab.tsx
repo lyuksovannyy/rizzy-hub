@@ -111,6 +111,7 @@ export default function ComposeTab({
                             <CodeEditor
                                 key={`${service.commit ?? 'manual'}-${compose.opened.revision}-${draft?.revision ?? 0}`}
                                 name={git ? undefined : 'compose'}
+                                label="Compose file"
                                 language="yaml"
                                 rows={18}
                                 defaultValue={draft?.compose ?? compose.opened.text}
@@ -129,17 +130,18 @@ export default function ComposeTab({
                                     ))}
                                 </p>
                             )}
-                            <label className="block">
+                            <div>
                                 <span className="label">Environment (KEY=value per line, stored encrypted)</span>
                                 <CodeEditor
                                     key={`env-${environment.opened.revision}-${draft?.revision ?? 0}`}
                                     name="env"
+                                    label="Environment"
                                     language="ini"
                                     rows={6}
                                     defaultValue={draft?.env ?? environment.opened.text}
                                 />
                                 {errors.env && <p className="error">{errors.env}</p>}
-                            </label>
+                            </div>
                             <div className="flex justify-end">
                                 <Button disabled={processing}>Save</Button>
                             </div>

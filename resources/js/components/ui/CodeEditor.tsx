@@ -5,6 +5,11 @@ export type CodeLanguage = 'yaml' | 'ini' | 'shell' | 'plaintext';
 export interface CodeEditorProps {
     /** Form field name; the editor keeps a hidden input of that name in sync. */
     name?: string;
+    /**
+     * What screen readers call it. Never wrap an editor in a <label>: a click in it would then focus
+     * a read-only text area inside Monaco, and typing would do nothing.
+     */
+    label: string;
     defaultValue?: string;
     language?: CodeLanguage;
     /** Visible lines, like a textarea's rows. */
@@ -27,10 +32,11 @@ export default function CodeEditor(props: CodeEditorProps) {
     );
 }
 
-export function PlainEditor({ name, defaultValue, rows = 8, readOnly, placeholder }: CodeEditorProps) {
+export function PlainEditor({ name, label, defaultValue, rows = 8, readOnly, placeholder }: CodeEditorProps) {
     return (
         <textarea
             name={name}
+            aria-label={label}
             rows={rows}
             defaultValue={defaultValue}
             readOnly={readOnly}

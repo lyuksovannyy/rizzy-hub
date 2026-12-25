@@ -60,10 +60,11 @@ export default function CreateServiceDialog({
                             {shown === 'git' ? (
                                 <GitSourceFields providers={gitProviders} errors={errors} />
                             ) : (
-                                <label className="block">
+                                <div>
                                     <span className="label">Compose file</span>
                                     <CodeEditor
                                         name="compose"
+                                        label="Compose file"
                                         language="yaml"
                                         rows={14}
                                         placeholder={
@@ -75,7 +76,7 @@ export default function CreateServiceDialog({
                                             {errors.compose}
                                         </p>
                                     )}
-                                </label>
+                                </div>
                             )}
                             <div className="flex justify-end gap-2 pt-1">
                                 <Button type="button" variant="ghost" onClick={onClose}>

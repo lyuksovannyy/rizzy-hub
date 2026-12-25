@@ -65,6 +65,7 @@ function defineTheme(): string {
 
 export default function MonacoEditor({
     name,
+    label,
     defaultValue = '',
     language = 'plaintext',
     rows = 8,
@@ -77,6 +78,7 @@ export default function MonacoEditor({
     useEffect(() => {
         const editor = monaco.editor.create(host.current!, {
             value: defaultValue,
+            ariaLabel: label,
             language,
             readOnly,
             placeholder,
@@ -103,7 +105,7 @@ export default function MonacoEditor({
             editor.getModel()?.dispose();
             editor.dispose();
         };
-    }, [defaultValue, language, readOnly, placeholder]);
+    }, [label, defaultValue, language, readOnly, placeholder]);
 
     return (
         <div className="animate-fade overflow-hidden rounded-lg border border-line-strong focus-within:border-accent-ink">
