@@ -79,8 +79,10 @@ export default function OverviewTab({
             <HostedList hosted={hosted} />
             {preflight && (
                 <section className="card space-y-3">
-                    <h2 className="text-base font-medium">Last check</h2>
-                    <CheckList preflight={preflight} checkedAt={server.checked_at} />
+                    <h2 className="text-base font-medium">
+                        {server.status === 'unreachable' ? 'Last check that reached it' : 'Last check'}
+                    </h2>
+                    <CheckList preflight={preflight} server={server} />
                 </section>
             )}
             {wireguard}

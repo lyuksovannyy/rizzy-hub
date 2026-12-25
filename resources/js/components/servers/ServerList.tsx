@@ -102,7 +102,7 @@ const columns: Column<ServerRow>[] = [
                         <Time value={checked_at} />
                     </span>
                     {status_detail && (
-                        <span className="block max-w-prose text-xs text-danger">
+                        <span className="line-clamp-2 max-w-prose text-xs text-danger" title={status_detail}>
                             <Breakable>{status_detail}</Breakable>
                         </span>
                     )}

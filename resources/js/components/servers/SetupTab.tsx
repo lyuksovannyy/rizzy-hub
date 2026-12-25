@@ -90,7 +90,7 @@ export default function SetupTab({
                         : 'The check only reads. Set up turns on the Podman socket, restart on boot, lingering and the Quadlet folder for this user. It never installs packages, touches sshd or firewalls, or uses sudo.'}{' '}
                     Anything that needs root shows the command for you to run.
                 </p>
-                {preflight && <CheckList preflight={preflight} checkedAt={server.checked_at} />}
+                {preflight && <CheckList preflight={preflight} server={server} />}
             </section>
 
             {wireguard}

@@ -1,11 +1,13 @@
 import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
-import type { Preflight } from '@/types';
+import type { Preflight, Server } from '@/types';
 
 const severity = ['fail', 'warn'];
 
 /** What the read-only check found: the problems, each with the command that fixes it, then what passed. */
-export default function CheckList({ preflight, checkedAt }: { preflight: Preflight; checkedAt: string | null }) {
+export default function CheckList({ preflight, server }: { preflight: Preflight; server: Server }) {
+    // A check that got no answer leaves the report of the one before it, which has no date of its own.
+    const old = server.status === 'unreachable';
     const problems = preflight.checks
         .filter(({ status }) => status !== 'ok')
         .sort((a, b) => severity.indexOf(a.status) - severity.indexOf(b.status));
@@ -17,7 +19,13 @@ export default function CheckList({ preflight, checkedAt }: { preflight: Preflig
                 {[preflight.hostname, preflight.os_id, preflight.user && `${preflight.user} (uid ${preflight.uid})`]
                     .filter(Boolean)
                     .join(', ')}
-                , checked <Time value={checkedAt} />
+                {old ? (
+                    ', from before it stopped answering'
+                ) : (
+                    <>
+                        , checked <Time value={server.checked_at} />
+                    </>
+                )}
             </p>
             {problems.length > 0 && <Checks checks={problems} />}
             {passed.length > 0 && (
