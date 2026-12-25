@@ -221,9 +221,11 @@ pub async fn installed() -> laravel::Result<Vec<Installed>> {
         .into_iter()
         .filter_map(|service| {
             let record = records.remove(&service.id);
+            // The record alone tells an app without a marker, and one whose Compose file can't be
+            // read right now.
             let by_record = || {
                 let app = find(&record.as_ref()?.app_key)?;
-                app.image.is_none().then_some(app)
+                (app.image.is_none() || service.stack().is_err()).then_some(app)
             };
             let app = of(&service).or_else(by_record)?;
             let record = record.filter(|record| record.app_key == app.key);

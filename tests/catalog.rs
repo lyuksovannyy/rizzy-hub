@@ -403,6 +403,11 @@ async fn a_service_that_became_something_else_gives_its_place_up(app: Applicatio
 
     update!(service { compose: "services: [" }).await?;
     install().await.assert_redirect_back_with_errors(&["server"]);
+    app.get("/apps/forgejo")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("app.installs", 1);
     update!(service {
         compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n"
     })
@@ -459,6 +464,7 @@ async fn the_migration_records_the_oldest_copy_of_each_app(app: Application) -> 
             name,
             app_name: Service::app_name_for(name),
             compose: app::support::catalog::find(key).expect("in the catalog").compose,
+            env: Some("BIND_IP=10.213.7.2\nPORT=3000\nLOKI_PORT=3100\n".to_owned()),
         })
         .await
     };
