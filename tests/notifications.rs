@@ -154,6 +154,10 @@ async fn an_unreachable_server_is_told_once_and_once_when_it_is_back(_app: Appli
     let back = Server::find_or_fail(nas.id).await?;
     assert_eq!((back.sample_error, back.cpu_percent), (None, Some(12)));
     assert_ne!(back.status, "unreachable");
+
+    for _ in 0..12 {
+        look(&nas, sample(41, &[])).await?;
+    }
     assert_eq!(HealthProblem::query().count().await?, 0);
 
     Ok(())
@@ -181,6 +185,7 @@ async fn a_disk_around_the_limit_is_told_once(_app: Application) -> laravel::Res
     assert_eq!(told().await?, [one("warn", "Disk 92% full on nas")]);
 
     look(&nas, sample(70, &[])).await?;
+    look(&nas, sample(70, &[])).await?;
     assert_eq!(told().await?.last(), Some(&one("ok", "Disk has room again on nas")));
 
     Ok(())
@@ -202,6 +207,7 @@ async fn a_dead_container_of_a_running_service_is_told_and_links_to_it(_app: App
 
     // While the machine is silent nobody knows, so nothing is claimed.
     look(&nas, silence()).await?;
+    look(&nas, sample(40, &[of_wiki("running")])).await?;
     look(&nas, sample(40, &[of_wiki("running")])).await?;
     assert_eq!(
         told().await?.last(),
@@ -275,6 +281,7 @@ async fn a_service_without_any_container_is_told(_app: Application) -> laravel::
     look(&nas, sample(40, &[])).await?;
     look(&nas, sample(40, &[])).await?;
     look(&nas, sample(40, &[of_wiki("running")])).await?;
+    look(&nas, sample(40, &[of_wiki("running")])).await?;
 
     assert_eq!(
         told().await?,
@@ -311,6 +318,130 @@ async fn containers_the_engine_told_nothing_about_are_not_missing(_app: Applicat
     look(&nas, sample(40, &[untold("exited")])).await?;
     assert_eq!(HealthProblem::query().count().await?, 1);
     look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    assert_eq!(told().await?, [one("failed", "wiki-ab12cd-web is down on nas")]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn trouble_that_comes_and_goes_is_told_once_more_and_then_left_alone(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    service(&nas, "Wiki").await?;
+    let down = one("failed", "wiki-ab12cd-web is down on nas");
+    let looks = async |states: &[&str]| -> laravel::Result<()> {
+        for state in states {
+            look(&nas, sample(40, &[of_wiki(state)])).await?;
+        }
+        Ok(())
+    };
+
+    for _ in 0..4 {
+        looks(&["exited", "exited", "running"]).await?;
+    }
+    assert_eq!(told().await?, [down.clone()]);
+
+    for _ in 0..6 {
+        looks(&["running", "running", "exited", "exited"]).await?;
+    }
+    let up = one("running", "wiki-ab12cd-web runs again on nas");
+    let again = one("failed", "wiki-ab12cd-web is down on nas again");
+    assert_eq!(told().await?, [down.clone(), up.clone(), again.clone()]);
+
+    looks(&["running"; 11]).await?;
+    assert_eq!(told().await?.len(), 3);
+    looks(&["running"]).await?;
+    assert_eq!(told().await?, [down.clone(), up.clone(), again, up]);
+    // After that it is a new problem.
+    looks(&["exited", "exited"]).await?;
+    assert_eq!(told().await?.last(), Some(&down));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_answered_once_in_between_is_still_shown_as_unreachable(
+    _app: Application,
+) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    look(&nas, silence()).await?;
+    look(&nas, silence()).await?;
+    look(&nas, sample(40, &[])).await?;
+    assert_ne!(Server::find_or_fail(nas.id).await?.status, "unreachable");
+
+    look(&nas, silence()).await?;
+    assert_eq!(Server::find_or_fail(nas.id).await?.status, "unreachable");
+    assert_eq!(told().await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_service_whose_only_container_ended_for_good_is_down(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    let wiki = service(&nas, "Wiki").await?;
+    let ended = |policy: &str, exit_code| ContainerSample {
+        restart_policy: policy.into(),
+        exit_code,
+        ..of_wiki("exited")
+    };
+    let job = ContainerSample {
+        name: "wiki-ab12cd-migrate".into(),
+        ..ended("no", 0)
+    };
+
+    // A finished job beside a running container is as it should be.
+    for _ in 0..3 {
+        look(&nas, sample(40, &[of_wiki("running"), job.clone()])).await?;
+    }
+    assert_eq!(told().await?, []);
+    assert_eq!(LiveStatuses::load().await?.of(&wiki).status, "running");
+
+    look(&nas, sample(40, &[ended("no", 1), job.clone()])).await?;
+    look(&nas, sample(40, &[ended("on-failure", 0), job.clone()])).await?;
+    look(&nas, sample(40, &[ended("no", 1), job])).await?;
+    assert_eq!(told().await?, [one("failed", "Wiki is down on nas")]);
+    let shown = LiveStatuses::load().await?.of(&wiki);
+    assert_eq!(shown.status, "down");
+    assert_eq!(shown.seen.unwrap().detail.as_deref(), Some("web, migrate"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_a_failed_deploy_left_running_is_still_watched(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    let mut wiki = service(&nas, "Wiki").await?;
+    update!(wiki {
+        status: "failed",
+        updated_at: laravel::now().timestamp() - 1.hour()
+    })
+    .await?;
+
+    // Broken by that deploy, which was told already.
+    for _ in 0..3 {
+        look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    }
+    assert_eq!(told().await?, []);
+
+    look(&nas, sample(40, &[of_wiki("running")])).await?;
+    // The next deploy fails too, and takes it down.
+    update!(wiki {
+        updated_at: laravel::now().timestamp() + 1.minute()
+    })
+    .await?;
+    for _ in 0..3 {
+        look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    }
+    assert_eq!(told().await?, []);
+
+    update!(wiki {
+        updated_at: laravel::now().timestamp() - 1.hour()
+    })
+    .await?;
+    look(&nas, sample(40, &[of_wiki("running")])).await?;
+    for _ in 0..3 {
+        look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    }
     assert_eq!(told().await?, [one("failed", "wiki-ab12cd-web is down on nas")]);
 
     Ok(())
@@ -361,8 +492,12 @@ async fn samples_make_a_history_and_only_the_last_keeps_its_containers(_app: App
         ]
     );
     assert_eq!(history.iter().filter(|s| s.containers.is_some()).count(), 1);
-    assert_eq!(ServerSample::last_containers(Some(nas.id)).await?[0].name, "b");
-    assert_eq!(ServerSample::last_containers(None).await?[0].name, "here");
+    let last = async |id| -> laravel::Result<String> {
+        let sample = ServerSample::last_with_containers(id).await?.unwrap();
+        Ok(sample.containers.unwrap().0[0].name.clone())
+    };
+    assert_eq!(last(Some(nas.id)).await?, "b");
+    assert_eq!(last(None).await?, "here");
 
     nas.delete().await?;
     assert_eq!(ServerSample::query().count().await?, 1);
@@ -404,6 +539,7 @@ async fn a_certificate_that_was_not_renewed_is_told_before_it_ends(_app: Applica
         expires_at: in_days(89)
     })
     .await?;
+    health_watch::check_certificates().await?;
     health_watch::check_certificates().await?;
     assert_eq!(
         told().await?.last(),

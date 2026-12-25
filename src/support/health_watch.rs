@@ -1,6 +1,7 @@
 //! Looks at every machine a few times an hour and tells the hub's people when something stops
 //! working, and when it works again. Each problem is told once: after two bad looks in a row,
-//! so a reboot or a slow minute is no news.
+//! so a reboot or a slow minute is no news. It is over after two good ones, and what comes back
+//! within an hour is told once more and then left alone until it holds.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,6 +18,9 @@ use crate::support::{backups, database_backups};
 
 const AT_ONCE: usize = 4;
 const BAD_LOOKS: i64 = 2;
+const GOOD_LOOKS: i64 = 2;
+/// Good looks in a row, an hour of them, after which a problem that came and went is over.
+const STEADY_LOOKS: i64 = 12;
 /// A disk is too full from the first and has room again below the second, so one that hovers
 /// around a limit isn't reported every hour.
 const DISK_FULL_PERCENT: i64 = 90;
@@ -67,7 +71,7 @@ pub async fn record(
     looked_at: Timestamp,
 ) -> laravel::Result<()> {
     let id = server.as_ref().map(|server| server.id);
-    let before = ServerSample::last_containers(id).await?;
+    let before = Before::of(id).await?;
     ServerSample::keep(id, sample.as_ref().ok(), looked_at).await?;
 
     let row = match server {
@@ -88,6 +92,26 @@ pub async fn record(
     match sample {
         Ok(sample) => machine.answered(&sample, &before).await,
         Err(why) => machine.kept_silent(&why).await,
+    }
+}
+
+/// The last look that saw a machine's containers.
+#[derive(Default)]
+struct Before {
+    at: Option<Timestamp>,
+    containers: Vec<ContainerSample>,
+}
+
+impl Before {
+    async fn of(server_id: Option<u64>) -> laravel::Result<Self> {
+        let Some(sample) = ServerSample::last_with_containers(server_id).await? else {
+            return Ok(Self::default());
+        };
+
+        Ok(Self {
+            at: Some(sample.created_at),
+            containers: sample.containers.map(|containers| containers.0).unwrap_or_default(),
+        })
     }
 }
 
@@ -113,27 +137,26 @@ impl Machine {
 
         // What runs there and how full it is can't be known now, so those problems stay as they are.
         let news = self.problems.look(Kind::Servers, "reachable", Look::Bad).await?;
-        if matches!(news, Some(News::Broke)) {
-            if let Some(row) = &mut self.row {
-                update!(row {
-                    status: "unreachable",
-                    status_detail: Some(why.to_owned()),
-                })
-                .await?;
-            }
-            self.tell(
-                Kind::Servers,
-                "unreachable",
-                format!("{} is unreachable", self.name),
-                Some(why.to_owned()),
-            )
+        // One good look in between has set the row back without ending the problem.
+        if self.problems.is_told(Kind::Servers, "reachable")
+            && let Some(row) = &mut self.row
+            && row.status != "unreachable"
+        {
+            update!(row {
+                status: "unreachable",
+                status_detail: Some(why.to_owned()),
+            })
             .await?;
+        }
+        if let Some(News::Broke { again }) = news {
+            let (title, body) = broke(again, format!("{} is unreachable", self.name), Some(why.to_owned()));
+            self.tell(Kind::Servers, "unreachable", title, body).await?;
         }
 
         Ok(())
     }
 
-    async fn answered(&mut self, sample: &Sample, before: &[ContainerSample]) -> laravel::Result<()> {
+    async fn answered(&mut self, sample: &Sample, before: &Before) -> laravel::Result<()> {
         if let Some(row) = &mut self.row {
             let (memory, disk) = (sample.memory, sample.disk);
             update!(row {
@@ -157,12 +180,12 @@ impl Machine {
             }
         }
 
-        if let Some(News::Over(since)) = self.problems.look(Kind::Servers, "reachable", Look::Good).await? {
+        if let Some(News::Over { lasted }) = self.problems.look(Kind::Servers, "reachable", Look::Good).await? {
             self.tell(
                 Kind::Servers,
                 "connected",
                 format!("{} answers again", self.name),
-                Some(format!("It was unreachable for {}.", ago(since))),
+                Some(over("It was unreachable for", lasted)),
             )
             .await?;
         }
@@ -188,13 +211,16 @@ impl Machine {
             backups::human_size((disk.total_bytes - disk.used_bytes).max(0) as u64),
             backups::human_size(disk.total_bytes.max(0) as u64)
         );
-        let (status, title) = match self.problems.look(Kind::Disks, "disk", look).await? {
-            Some(News::Broke) => ("warn", format!("Disk {}% full on {}", disk.percent(), self.name)),
-            Some(News::Over(_)) => ("ok", format!("Disk has room again on {}", self.name)),
+        let (status, (title, body)) = match self.problems.look(Kind::Disks, "disk", look).await? {
+            Some(News::Broke { again }) => {
+                let title = format!("Disk {}% full on {}", disk.percent(), self.name);
+                ("warn", broke(again, title, Some(left)))
+            }
+            Some(News::Over { .. }) => ("ok", (format!("Disk has room again on {}", self.name), Some(left))),
             None => return Ok(()),
         };
 
-        self.tell(Kind::Disks, status, title, Some(left)).await
+        self.tell(Kind::Disks, status, title, body).await
     }
 
     async fn judge_engine(&mut self, error: Option<&String>) -> laravel::Result<()> {
@@ -204,87 +230,64 @@ impl Machine {
         };
         let look = if error.is_some() { Look::Bad } else { Look::Good };
         match self.problems.look(Kind::Servers, "engine", look).await? {
-            Some(News::Broke) => {
+            Some(News::Broke { again }) => {
                 let title = format!("{engine} doesn't answer on {}", self.name);
-                self.tell(Kind::Servers, "failed", title, error.cloned()).await
+                let (title, body) = broke(again, title, error.cloned());
+                self.tell(Kind::Servers, "failed", title, body).await
             }
-            Some(News::Over(since)) => {
+            Some(News::Over { lasted }) => {
                 let title = format!("{engine} answers again on {}", self.name);
-                let body = format!("It didn't for {}.", ago(since));
+                let body = over("It didn't for", lasted);
                 self.tell(Kind::Servers, "connected", title, Some(body)).await
             }
             None => Ok(()),
         }
     }
 
-    async fn judge_containers(
-        &mut self,
-        containers: &[ContainerSample],
-        before: &[ContainerSample],
-    ) -> laravel::Result<()> {
+    async fn judge_containers(&mut self, containers: &[ContainerSample], before: &Before) -> laravel::Result<()> {
         let subjects = Subjects::on(self.id).await?;
         let mut seen = HashSet::new();
 
         for container in containers {
-            let earlier = before.iter().find(|earlier| earlier.name == container.name);
+            let earlier = before.containers.iter().find(|earlier| earlier.name == container.name);
             let owner = subjects.owner(container);
             let known = self.problems.has(Kind::Containers, &container.name);
+            let ran = earlier.is_some_and(ContainerSample::is_running);
             let (mut look, trouble) = judge(container, earlier);
             if look == Look::Bad {
                 look = match owner {
-                    Some(owner) => owner.excuse(self.looked_at).await?.unwrap_or(look),
+                    Some(owner) => {
+                        let broke_since = self.broke_since(owner, &container.name, ran, before);
+                        owner.excuse(self.looked_at, broke_since).await?.unwrap_or(look)
+                    }
                     // Nobody asked the hub to look after this one, so what lay dead when it first
                     // looked is no news. What was running is.
-                    None if known || earlier.is_some_and(ContainerSample::is_running) => look,
+                    None if known || ran => look,
                     None => Look::Moot,
                 };
             }
             seen.insert(container.name.clone());
 
             let path = owner.map_or("/containers".into(), Subject::path);
-            let (status, title, body) = match self.problems.look(Kind::Containers, &container.name, look).await? {
-                Some(News::Broke) => (
-                    trouble.status,
-                    format!("{} {} on {}", container.name, trouble.says, self.name),
-                    trouble.detail,
-                ),
-                Some(News::Over(since)) => (
+            let (status, (title, body)) = match self.problems.look(Kind::Containers, &container.name, look).await? {
+                Some(News::Broke { again }) => {
+                    let title = format!("{} {} on {}", container.name, trouble.says, self.name);
+                    (trouble.status, broke(again, title, Some(trouble.detail)))
+                }
+                Some(News::Over { lasted }) => (
                     "running",
-                    format!("{} runs again on {}", container.name, self.name),
-                    format!("The trouble lasted {}.", ago(since)),
+                    (
+                        format!("{} runs again on {}", container.name, self.name),
+                        Some(over("The trouble lasted", lasted)),
+                    ),
                 ),
                 None => continue,
             };
-            self.tell_at(Kind::Containers, status, title, Some(body), path).await?;
+            self.tell_at(Kind::Containers, status, title, body, path).await?;
         }
 
         for subject in subjects.all() {
-            let key = missing(subject.container_name());
-            let exists = containers.iter().any(|container| subject.owns(container));
-            let look = match exists {
-                true => Look::Good,
-                // One of those the engine told nothing about may be its own.
-                false if containers.iter().any(|container| container.uninspected) => Look::Unclear,
-                false => subject.excuse(self.looked_at).await?.unwrap_or(Look::Bad),
-            };
-            seen.insert(key.clone());
-
-            let name = subject.name();
-            let (status, title, body) = match self.problems.look(Kind::Containers, &key, look).await? {
-                Some(News::Broke) => (
-                    "failed",
-                    format!("{name} has no containers on {}", self.name),
-                    "The hub deployed it, but none of its containers exist any more. Deploy it again.".to_owned(),
-                ),
-                Some(News::Over(since)) => (
-                    "running",
-                    format!("{name} has its containers back on {}", self.name),
-                    format!("They were gone for {}.", ago(since)),
-                ),
-                None => continue,
-            };
-            self.tell_at(Kind::Containers, status, title, Some(body), subject.path())
-                .await?;
+            self.judge_subject(subject, containers, before, &mut seen).await?;
         }
 
         // A container that was removed is neither broken nor mended, unless its service is just
@@ -301,6 +304,111 @@ impl Machine {
         }
 
         Ok(())
+    }
+
+    /// A service or database as a whole: whether it has containers, and whether any of them runs.
+    async fn judge_subject(
+        &mut self,
+        subject: &Subject,
+        containers: &[ContainerSample],
+        before: &Before,
+        seen: &mut HashSet<String>,
+    ) -> laravel::Result<()> {
+        let own: Vec<_> = containers.iter().filter(|container| subject.owns(container)).collect();
+        let ran = before
+            .containers
+            .iter()
+            .any(|container| container.is_running() && subject.owns(container));
+        let name = subject.name();
+
+        let key = missing(subject.container_name());
+        let look = match own.is_empty() {
+            false => Look::Good,
+            // One of those the engine told nothing about may be its own.
+            true if containers.iter().any(|container| container.uninspected) => Look::Unclear,
+            true => {
+                let broke_since = self.broke_since(subject, &key, ran, before);
+                subject.excuse(self.looked_at, broke_since).await?.unwrap_or(Look::Bad)
+            }
+        };
+        let news = self.problems.look(Kind::Containers, &key, look).await?;
+        seen.insert(key);
+        let told = match news {
+            Some(News::Broke { again }) => Some((
+                "failed",
+                broke(
+                    again,
+                    format!("{name} has no containers on {}", self.name),
+                    Some("The hub deployed it, but none of its containers exist any more. Deploy it again.".into()),
+                ),
+            )),
+            Some(News::Over { lasted }) => Some((
+                "running",
+                (
+                    format!("{name} has its containers back on {}", self.name),
+                    Some(over("They were gone for", lasted)),
+                ),
+            )),
+            None => None,
+        };
+        if let Some((status, (title, body))) = told {
+            self.tell_at(Kind::Containers, status, title, body, subject.path())
+                .await?;
+        }
+
+        // One finished job beside a running container is as it should be. Nothing but finished
+        // ones is not, though each of them did what its restart policy says.
+        let key = idle(subject.container_name());
+        let look = if own.iter().any(|container| container.is_running()) {
+            Look::Good
+        } else if !own.is_empty() && own.iter().all(|container| judge(container, None).0 == Look::Moot) {
+            let broke_since = self.broke_since(subject, &key, ran, before);
+            subject.excuse(self.looked_at, broke_since).await?.unwrap_or(Look::Bad)
+        } else {
+            // It has none, or one that should run and is told of by itself.
+            Look::Unclear
+        };
+        let news = self.problems.look(Kind::Containers, &key, look).await?;
+        seen.insert(key);
+        let (status, (title, body)) = match news {
+            Some(News::Broke { again }) => {
+                let ends: Vec<_> = own
+                    .iter()
+                    .map(|container| format!("{} {}", container.name, container.exit_code))
+                    .collect();
+                let body = format!(
+                    "None of its containers runs, and their restart policy does not start them again. Exit codes: {}.",
+                    ends.join(", ")
+                );
+                (
+                    "failed",
+                    broke(again, format!("{name} is down on {}", self.name), Some(body)),
+                )
+            }
+            Some(News::Over { lasted }) => (
+                "running",
+                (
+                    format!("{name} runs again on {}", self.name),
+                    Some(over("It was down for", lasted)),
+                ),
+            ),
+            None => return Ok(()),
+        };
+
+        self.tell_at(Kind::Containers, status, title, body, subject.path())
+            .await
+    }
+
+    /// Whether this is something that worked after the last change to its service, rather than
+    /// what a failed deploy left broken.
+    fn broke_since(&self, subject: &Subject, problem: &str, ran: bool, before: &Before) -> bool {
+        let changed_at = subject.changed_at();
+
+        (ran && before.at.is_some_and(|at| at >= changed_at))
+            || self
+                .problems
+                .last_bad_look(Kind::Containers, problem)
+                .is_some_and(|at| at >= changed_at)
     }
 
     async fn tell(&self, kind: Kind, status: &'static str, title: String, body: Option<String>) -> laravel::Result<()> {
@@ -421,10 +529,12 @@ impl Subject {
     }
 
     /// What to make of a container of it that isn't up, when that is no surprise: it was stopped,
-    /// the hub is working on it, or a deploy failed, which was told already.
-    async fn excuse(&self, looked_at: Timestamp) -> laravel::Result<Option<Look>> {
+    /// the hub is working on it, or a deploy failed, which was told already. A failed deploy often
+    /// leaves the old containers running; one of those that `broke_since` has no excuse.
+    async fn excuse(&self, looked_at: Timestamp, broke_since: bool) -> laravel::Result<Option<Look>> {
         match self.status() {
             "running" => {}
+            "failed" if broke_since => {}
             "stopped" | "new" => return Ok(Some(Look::Moot)),
             _ => return Ok(Some(Look::Unclear)),
         }
@@ -444,6 +554,11 @@ impl Subject {
 /// What a service or database without any container is filed under. A container's name can't have a `*`.
 pub(crate) fn missing(app_name: &str) -> String {
     format!("{app_name}*")
+}
+
+/// What one whose containers have all ended, as their restart policy allows, is filed under.
+pub(crate) fn idle(app_name: &str) -> String {
+    format!("{app_name}*idle")
 }
 
 struct Trouble {
@@ -520,12 +635,12 @@ pub async fn check_certificates() -> laravel::Result<()> {
             domains => domains,
         };
         let (status, title, body) = match problems.look(Kind::Certificates, &certificate.name, look).await? {
-            Some(News::Broke) if days < 0 => (
+            Some(News::Broke { .. }) if days < 0 => (
                 "expired",
                 format!("The certificate for {of} expired"),
                 certificate.error,
             ),
-            Some(News::Broke) => (
+            Some(News::Broke { .. }) => (
                 "expiring",
                 match days {
                     0 => format!("The certificate for {of} expires today"),
@@ -534,7 +649,7 @@ pub async fn check_certificates() -> laravel::Result<()> {
                 },
                 certificate.error,
             ),
-            Some(News::Over(_)) => (
+            Some(News::Over { .. }) => (
                 "valid",
                 format!("The certificate for {of} was renewed"),
                 Some(format!("It is valid for another {days} days.")),
@@ -570,31 +685,88 @@ enum Look {
 
 #[derive(Debug, PartialEq, Eq)]
 enum News {
-    Broke,
-    /// Over, after it began then.
-    Over(Timestamp),
+    Broke {
+        /// It was over less than an hour ago.
+        again: bool,
+    },
+    Over {
+        /// How long it took. A problem that came and went has no such length.
+        lasted: Option<String>,
+    },
 }
 
-/// What a look changes about a problem that has had this many bad looks, and was told or not.
+/// The title and text for something that broke.
+fn broke(again: bool, title: String, body: Option<String>) -> (String, Option<String>) {
+    const SILENCE: &str = "This comes and goes. The hub says no more about it until it has been fine for an hour.";
+    if !again {
+        return (title, body);
+    }
+
+    let body = body.map_or(SILENCE.to_owned(), |body| format!("{body} {SILENCE}"));
+    (format!("{title} again"), Some(body))
+}
+
+/// The text for something that is over. `took` is the start of a sentence that ends in a time.
+fn over(took: &str, lasted: Option<String>) -> String {
+    match lasted {
+        Some(lasted) => format!("{took} {lasted}."),
+        None => "It came and went before, and has been fine for an hour now.".into(),
+    }
+}
+
+/// What a look changes about a problem.
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Nothing,
     Begin,
-    Count,
+    CountBad,
     Alert,
-    Forget,
+    CountGood,
     Recover,
+    Forget,
 }
 
-fn next(known: Option<(i64, bool)>, look: Look) -> Step {
-    match (look, known) {
-        (Look::Bad, None) => Step::Begin,
-        (Look::Bad, Some((_, true))) => Step::Nothing,
-        (Look::Bad, Some((looks, false))) if looks + 1 >= BAD_LOOKS => Step::Alert,
-        (Look::Bad, Some(_)) => Step::Count,
-        (Look::Good, Some((_, true))) => Step::Recover,
-        (Look::Good | Look::Moot, Some(_)) => Step::Forget,
-        _ => Step::Nothing,
+/// Where a problem stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Standing {
+    /// Bad looks that were not told yet.
+    bad: i64,
+    good: i64,
+    told: bool,
+    over: bool,
+    relapsed: bool,
+}
+
+impl From<&HealthProblem> for Standing {
+    fn from(problem: &HealthProblem) -> Self {
+        Self {
+            bad: problem.bad_samples,
+            good: problem.good_samples,
+            told: problem.alerted_at.is_some(),
+            over: problem.ended_at.is_some(),
+            relapsed: problem.relapsed,
+        }
+    }
+}
+
+fn next(known: Option<Standing>, look: Look) -> Step {
+    let Some(known) = known else {
+        return if look == Look::Bad { Step::Begin } else { Step::Nothing };
+    };
+    let enough = |looks| known.good + 1 >= looks;
+
+    match look {
+        Look::Unclear => Step::Nothing,
+        Look::Moot => Step::Forget,
+        Look::Bad if known.told && known.good == 0 => Step::Nothing,
+        Look::Bad if !known.told && known.bad + 1 >= BAD_LOOKS => Step::Alert,
+        Look::Bad => Step::CountBad,
+        Look::Good if known.over && enough(STEADY_LOOKS) => Step::Forget,
+        Look::Good if known.over => Step::CountGood,
+        // Never told, so nobody waits to hear that it is over...
+        Look::Good if !known.told => Step::Forget,
+        Look::Good if enough(if known.relapsed { STEADY_LOOKS } else { GOOD_LOOKS }) => Step::Recover,
+        Look::Good => Step::CountGood,
     }
 }
 
@@ -632,54 +804,102 @@ impl Problems {
             .collect()
     }
 
+    fn is_told(&self, kind: Kind, subject: &str) -> bool {
+        self.open
+            .get(&(kind, subject.to_owned()))
+            .is_some_and(|problem| problem.alerted_at.is_some())
+    }
+
+    /// When the last bad look was counted, if none after it was good.
+    fn last_bad_look(&self, kind: Kind, subject: &str) -> Option<Timestamp> {
+        self.open
+            .get(&(kind, subject.to_owned()))
+            .filter(|problem| problem.good_samples == 0)
+            .map(|problem| problem.updated_at)
+    }
+
     /// Notes one look and answers what there is to tell about it, if anything. It is noted
     /// before it is told, so a hub that stops halfway stays silent rather than repeating itself.
     async fn look(&mut self, kind: Kind, subject: &str, look: Look) -> laravel::Result<Option<News>> {
         let key = (kind, subject.to_owned());
-        let known = self.open.get(&key).map(|p| (p.bad_samples, p.alerted_at.is_some()));
+        let step = next(self.open.get(&key).map(Standing::from), look);
+        if step == Step::Begin {
+            let problem = create!(HealthProblem {
+                kind,
+                subject,
+                server_id: self.server_id,
+                bad_samples: 1,
+            })
+            .await?;
+            self.open.insert(key, problem);
+            return Ok(None);
+        }
+        if step == Step::Forget {
+            if let Some(problem) = self.open.remove(&key) {
+                problem.delete().await?;
+            }
+            return Ok(None);
+        }
+        let Some(problem) = self.open.get_mut(&key) else {
+            return Ok(None);
+        };
+        let now = laravel::now().timestamp();
 
-        match next(known, look) {
-            Step::Nothing => {}
-            Step::Begin => {
-                let problem = create!(HealthProblem {
-                    kind,
-                    subject,
-                    server_id: self.server_id,
-                    bad_samples: 1,
+        match step {
+            Step::Nothing | Step::Begin | Step::Forget => Ok(None),
+            Step::CountBad => {
+                update!(problem {
+                    bad_samples += 1,
+                    good_samples: 0,
                 })
                 .await?;
-                self.open.insert(key, problem);
+                Ok(None)
             }
-            step @ (Step::Count | Step::Alert) => {
-                if let Some(problem) = self.open.get_mut(&key) {
-                    update!(problem { bad_samples += 1 }).await?;
-                    if step == Step::Alert {
-                        update!(problem {
-                            alerted_at: Some(laravel::now().timestamp())
-                        })
-                        .await?;
-                        return Ok(Some(News::Broke));
-                    }
-                }
+            Step::CountGood => {
+                update!(problem {
+                    bad_samples: 0,
+                    good_samples += 1,
+                })
+                .await?;
+                Ok(None)
             }
-            step @ (Step::Forget | Step::Recover) => {
+            Step::Alert => {
+                let again = problem.ended_at.is_some();
+                update!(problem {
+                    bad_samples += 1,
+                    good_samples: 0,
+                    alerted_at: Some(now),
+                    ended_at: None::<Timestamp>,
+                    relapsed: again,
+                })
+                .await?;
+                Ok(Some(News::Broke { again }))
+            }
+            Step::Recover if problem.relapsed => {
                 if let Some(problem) = self.open.remove(&key) {
-                    let since = problem.created_at;
                     problem.delete().await?;
-                    if step == Step::Recover {
-                        return Ok(Some(News::Over(since)));
-                    }
                 }
+                Ok(Some(News::Over { lasted: None }))
+            }
+            Step::Recover => {
+                // It was over at the first good look, which was the last change.
+                let lasted = Some(between(problem.created_at, problem.updated_at));
+                update!(problem {
+                    bad_samples: 0,
+                    good_samples += 1,
+                    alerted_at: None::<Timestamp>,
+                    ended_at: Some(now),
+                })
+                .await?;
+                Ok(Some(News::Over { lasted }))
             }
         }
-
-        Ok(None)
     }
 }
 
-/// How long ago, in the one unit that matters.
-fn ago(since: Timestamp) -> String {
-    let minutes = (laravel::now().timestamp().as_second() - since.as_second()) / 60;
+/// How much time passed, in the one unit that matters.
+fn between(start: Timestamp, end: Timestamp) -> String {
+    let minutes = (end.as_second() - start.as_second()) / 60;
     let (count, unit) = match minutes {
         ..=0 => return "less than a minute".into(),
         1..=119 => (minutes, "minute"),
@@ -711,14 +931,48 @@ mod tests {
 
     #[test]
     fn a_problem_is_told_after_the_second_bad_look_and_once_when_it_ends() {
+        let once = Standing {
+            bad: 1,
+            ..Standing::default()
+        };
+        let told = Standing {
+            bad: 2,
+            told: true,
+            ..Standing::default()
+        };
+
         assert_eq!(next(None, Look::Good), Step::Nothing);
         assert_eq!(next(None, Look::Bad), Step::Begin);
-        assert_eq!(next(Some((1, false)), Look::Good), Step::Forget);
-        assert_eq!(next(Some((1, false)), Look::Bad), Step::Alert);
-        assert_eq!(next(Some((2, true)), Look::Bad), Step::Nothing);
-        assert_eq!(next(Some((2, true)), Look::Unclear), Step::Nothing);
-        assert_eq!(next(Some((2, true)), Look::Moot), Step::Forget);
-        assert_eq!(next(Some((2, true)), Look::Good), Step::Recover);
+        assert_eq!(next(Some(once), Look::Good), Step::Forget);
+        assert_eq!(next(Some(once), Look::Bad), Step::Alert);
+        assert_eq!(next(Some(told), Look::Bad), Step::Nothing);
+        assert_eq!(next(Some(told), Look::Unclear), Step::Nothing);
+        assert_eq!(next(Some(told), Look::Moot), Step::Forget);
+        assert_eq!(next(Some(told), Look::Good), Step::CountGood);
+        assert_eq!(next(Some(Standing { good: 1, ..told }), Look::Good), Step::Recover);
+        assert_eq!(next(Some(Standing { good: 1, ..told }), Look::Bad), Step::CountBad);
+    }
+
+    #[test]
+    fn what_came_back_is_over_after_an_hour_of_good_looks() {
+        let over = Standing {
+            good: 2,
+            over: true,
+            ..Standing::default()
+        };
+        assert_eq!(next(Some(over), Look::Good), Step::CountGood);
+        assert_eq!(next(Some(Standing { good: 11, ..over }), Look::Good), Step::Forget);
+        assert_eq!(next(Some(over), Look::Bad), Step::CountBad);
+        assert_eq!(next(Some(Standing { bad: 1, ..over }), Look::Bad), Step::Alert);
+
+        let relapsed = Standing {
+            good: 2,
+            told: true,
+            relapsed: true,
+            ..Standing::default()
+        };
+        assert_eq!(next(Some(relapsed), Look::Good), Step::CountGood);
+        assert_eq!(next(Some(Standing { good: 11, ..relapsed }), Look::Good), Step::Recover);
     }
 
     #[test]

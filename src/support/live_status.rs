@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::models::{Database, HealthProblem, ServerSample, Service};
-use crate::support::health_watch::missing;
+use crate::support::health_watch::{idle, missing};
 use crate::support::notifications::Kind;
 
 /// Three missed looks: the machine is silent or the scheduler doesn't run.
@@ -68,6 +68,8 @@ impl LiveStatuses {
             .collect();
         let troubled = HealthProblem::query()
             .filter(HealthProblem::kind.eq(Kind::Containers))
+            // One that looked fine since is kept to see whether that lasts.
+            .filter(HealthProblem::good_samples.eq(0))
             .get()
             .await?
             .into_iter()
@@ -139,6 +141,14 @@ impl LiveStatuses {
 
         let (status, detail) = if has_trouble(&missing(name)) {
             ("missing", Some("none of its containers exist any more".to_owned()))
+        } else if has_trouble(&idle(name)) {
+            let ended: Vec<_> = machine
+                .containers
+                .iter()
+                .filter(|container| is_own(container))
+                .map(|container| part(name, &container.name))
+                .collect();
+            ("down", Some(ended.join(", ")).filter(|names| names != name))
         } else if bad.is_empty() {
             ("running", None)
         } else if bad

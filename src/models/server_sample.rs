@@ -37,18 +37,13 @@ impl ServerSample {
             .await
     }
 
-    /// The containers a machine had when it last told.
-    pub async fn last_containers(server_id: Option<u64>) -> laravel::Result<Vec<ContainerSample>> {
-        let last = Self::of(server_id)
+    /// The last sample in which a machine told what containers it has.
+    pub async fn last_with_containers(server_id: Option<u64>) -> laravel::Result<Option<Self>> {
+        Self::of(server_id)
             .filter(!Self::containers.is_null())
             .order_by(Self::id.desc())
             .first()
-            .await?;
-
-        Ok(last
-            .and_then(|sample| sample.containers)
-            .map(|containers| containers.0)
-            .unwrap_or_default())
+            .await
     }
 
     /// Every machine's latest look at its containers: `keep` leaves them on one row each.
