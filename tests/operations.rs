@@ -9,8 +9,8 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{
-    Backup, BackupCopy, Database, DatabaseBackup, Deployment, HubBackup, Project, RecoveryKey, S3Destination, Service,
-    User,
+    Backup, BackupCopy, Database, DatabaseBackup, Deployment, HubBackup, Project, Proxy, RecoveryKey, S3Destination,
+    Server, Service, ServiceDomain, User,
 };
 use app::support::{backups, database_backups, databases, deploys, hub_backups, operations};
 use laravel::event::{self, Event};
@@ -514,6 +514,53 @@ async fn an_operation_given_up_cannot_end_the_one_after_it(app: Application) -> 
     laravel::task::sleep(Duration::from_millis(500)).await;
 
     assert_eq!(Database::find_or_fail(database.id).await?.status, "deploying");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_removal_takes_the_domains_along_only_once_it_worked(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let session = unlocked(&app).await?;
+    let server = create!(Server {
+        name: "gone",
+        host: "127.0.0.1",
+        port: 1,
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &server }).await?;
+    let domain = create!(ServiceDomain {
+        service_id: Some(machine.service.id),
+        proxy: &proxy,
+        hostname: "wiki.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 80,
+        public_port: 443,
+    })
+    .await?;
+    let page = format!("/services/{}", machine.service.uuid);
+    let remove = async || -> laravel::Result<Deployment> {
+        app.delete(&page).with_cookies_from(&session).await.assert_redirect();
+        Ok(Deployment::query()
+            .order_by(Deployment::id.desc())
+            .first()
+            .await?
+            .expect("a removal"))
+    };
+    let web = machine.container("web");
+    std::fs::write(machine.dir.join("fail"), format!("rm --force {web}\n"))?;
+
+    let failed = remove().await?;
+    until(async || Ok(Deployment::find_or_fail(failed.id).await?.finished_at.is_some())).await?;
+    app.assert_model_exists(&domain).await;
+
+    std::fs::write(machine.dir.join("fail"), "")?;
+    remove().await?;
+    until(async || Ok(Service::find(machine.service.id).await?.is_none())).await?;
+    app.assert_model_missing(&domain).await;
 
     Ok(())
 }

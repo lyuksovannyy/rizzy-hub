@@ -351,9 +351,9 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
         inertia::flash("error", "Wait for the running operation to finish.")?;
         return Ok(Redirect::back());
     }
-    proxies::detach(&hub, &service).await?;
 
     if form.forget {
+        proxies::detach(&hub, &service).await?;
         let removed = service.clone();
         service.delete().await?;
         authentik::forget_removed_later(&hub, &removed)?;

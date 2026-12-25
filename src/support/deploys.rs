@@ -342,7 +342,7 @@ async fn finish(
     unfinished: Builder<Deployment>,
     deployment: &mut Deployment,
     outcome: Result<(), String>,
-    mut log: String,
+    log: String,
 ) -> laravel::Result<bool> {
     let waited = deployment.status == "waiting";
     let service_status = match (&outcome, deployment.action.as_str()) {
@@ -354,6 +354,24 @@ async fn finish(
         (Ok(()), "restore") => None,
         (Ok(()), _) => Some("stopped"),
     };
+
+    record_end(unfinished, deployment, outcome, log, service_status).await
+}
+
+/// Ends an operation that never touched the service, which goes on as it was.
+async fn refuse(deployment: &mut Deployment, reason: String) -> laravel::Result<()> {
+    record_end(owned(deployment), deployment, Err(reason), String::new(), None).await?;
+
+    Ok(())
+}
+
+async fn record_end(
+    unfinished: Builder<Deployment>,
+    deployment: &mut Deployment,
+    outcome: Result<(), String>,
+    mut log: String,
+    service_status: Option<&str>,
+) -> laravel::Result<bool> {
     if let Err(error) = &outcome {
         log.push_str(&format!("\n✗ {error}\n"));
     }
@@ -387,6 +405,11 @@ async fn finish(
 
 async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::Result<()> {
     let mut service = Service::find_or_fail(deployment.service_id).await?;
+    if matches!(action, Action::Remove { .. })
+        && let Err(reason) = refuse_if_needed(&service).await
+    {
+        return refuse(&mut deployment, reason).await;
+    }
     if !begin(&deployment).await? {
         return Ok(());
     }
@@ -451,16 +474,20 @@ async fn attempt(
     deployment: &Deployment,
     log: &mut String,
 ) -> Result<(), String> {
-    match action {
-        Action::Deploy => bring_up_to_date(service, hub, log).await.map_err(|e| e.to_string())?,
-        Action::Remove { .. } => refuse_if_needed(service).await?,
-        Action::Stop => {}
+    if action == Action::Deploy {
+        bring_up_to_date(service, hub, log).await.map_err(|e| e.to_string())?;
     }
     pull(service, action, log).await?;
     keep(deployment).await?;
     guards::close_before(hub, service, action).await?;
 
-    execute(service, action, hub, deployment, log).await
+    execute(service, action, hub, deployment, log).await?;
+    if matches!(action, Action::Remove { .. }) {
+        // Last, so a removal that fails leaves a service that still has its domains...
+        proxies::detach(hub, service).await.map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
 }
 
 /// Something may have been connected between the click on Remove and now.

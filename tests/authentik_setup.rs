@@ -732,13 +732,27 @@ async fn nothing_is_connected_to_an_authentik_that_is_being_removed(app: Applica
 
     // One that got connected at the last moment stops the removal...
     connect_by_hand(&mut lab).await?;
+    let own_domain = create!(ServiceDomain {
+        service_id: Some(lab.authentik.id),
+        proxy_id: lab.domain.proxy_id,
+        hostname: "auth.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 9000,
+        public_port: 443,
+    })
+    .await?;
+    let authentik = &mut lab.authentik;
+    update!(authentik { status: "running" }).await?;
     update!(removal { status: "queued" }).await?;
     deploys::running(removal.id, Action::Remove { volumes: true }, hub(&app)).await?;
     removal.refresh().await?;
     assert_eq!(removal.status, "failed");
     let log = removal.log.unwrap_or_default();
     assert!(log.contains("still the sign-in for Grafana"), "{log}");
-    app.assert_model_exists(&lab.authentik).await;
+    lab.authentik.refresh().await?;
+    assert_eq!(lab.authentik.status, "running", "nothing happened to it");
+    app.assert_model_exists(&own_domain).await;
 
     Ok(())
 }
