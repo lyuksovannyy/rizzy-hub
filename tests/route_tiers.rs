@@ -155,6 +155,7 @@ const NETWORK: Area = Area {
     ],
     deletes: &[
         "/proxies/{proxy}",
+        "/lost-proxies/{proxy}",
         "/domains/providers/{dns_provider}",
         "/domains/{dns_provider}/zones/{zone}/records/{record}",
     ],

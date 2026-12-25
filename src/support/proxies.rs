@@ -232,6 +232,36 @@ pub async fn install(hub: &Hub, server: &Server, acme_email: Option<&str>) -> la
         .map_err(|error| format!("Traefik didn't start on {}: {error}", server.name)))
 }
 
+/// Whether it serves names a person added. Those the hub gave out itself don't hold it back.
+pub async fn is_in_use(proxy: &Proxy) -> laravel::Result<bool> {
+    ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::managed.eq(false))
+        .exists()
+        .await
+}
+
+/// Drops a proxy that no longer runs, with everything the hub kept for it. The services' own
+/// .internal names move to another proxy on their next deploy.
+pub async fn forget(hub: &Hub, proxy: Proxy) -> laravel::Result<()> {
+    let proxy_id = proxy.id;
+    let domains = ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy_id))
+        .get()
+        .await?;
+    let removed = domains.clone();
+    for domain in domains {
+        domain.delete().await?;
+    }
+    authentik::forget_guards_later(hub, removed)?;
+    proxy.delete().await?;
+    // It serves no names any more, so this drops what was signed for them.
+    certificates::local(proxy_id, &[]).await?;
+    let _ = sync_affected(hub, proxy_id).await?;
+
+    Ok(())
+}
+
 /// Syncs the proxy that serves a changed domain, then every proxy running a DNS server, since
 /// each of those answers for every local name.
 pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<String, String>> {

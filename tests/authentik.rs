@@ -580,7 +580,7 @@ async fn an_app_that_replaced_authentik_does_not_open_what_it_guarded(app: Appli
         deployment.refresh().await?;
         assert_eq!(deployment.status, "failed");
         let log = deployment.log.unwrap_or_default();
-        assert!(log.contains("couldn't be told to close them first"), "{log}");
+        assert!(log.contains("couldn't be told to stop that first"), "{log}");
 
         let closed = config().await?;
         assert!(!closed.contains("outpost.goauthentik.io"), "{closed}");

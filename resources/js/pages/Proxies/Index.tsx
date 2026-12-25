@@ -189,6 +189,24 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
                             reason: proxy.in_use ? 'Hosts still use it. Remove them first.' : null,
                             onSelect: () => router.delete(`/proxies/${proxy.uuid}`, during(proxy.uuid, 'removing')),
                         },
+                        // Only for one that didn't take the last push: any other can be stopped.
+                        ...(proxy.status === 'failed'
+                            ? [
+                                  {
+                                      label: 'Forget',
+                                      icon: 'delete' as const,
+                                      danger: true,
+                                      hint: 'Its server is gone for good',
+                                      confirm: `Forget the proxy on ${proxy.server.name}? Do this only if that server is off for good. Nothing is stopped there: if it comes back, its proxy may let people into domains that need a sign-in.`,
+                                      reason: proxy.in_use ? 'Hosts still use it. Remove them first.' : null,
+                                      onSelect: () =>
+                                          router.delete(
+                                              `/lost-proxies/${proxy.uuid}`,
+                                              during(proxy.uuid, 'forgetting'),
+                                          ),
+                                  },
+                              ]
+                            : []),
                     ],
                 })}
                 expand={({ status, status_detail }) => (

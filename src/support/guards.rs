@@ -268,8 +268,9 @@ async fn close(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> b
         let pushed = proxies::sync(hub, &mut proxy).await.map_err(|e| e.to_string())?;
         if may_ask_elsewhere(&proxy) {
             return Err(format!(
-                "Domains ask {} for their sign-in, and a proxy couldn't be told to close them first: {}\n\
-                 Nothing was changed. Try again when the proxy answers.",
+                "{} may ask {} who is signed in, and couldn't be told to stop that first: {}\n\
+                 Nothing was changed. Try again when that proxy answers. {WAY_OUT}",
+                name_of(&proxy).await,
                 authentik.name,
                 pushed.err().unwrap_or_else(|| "it was changed again meanwhile".into())
             ));
@@ -277,6 +278,16 @@ async fn close(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> b
     }
 
     Ok(())
+}
+
+/// What the owner can do about a proxy that will never answer again.
+const WAY_OUT: &str = "If its server is gone for good, choose Forget for it on the Proxies page.";
+
+async fn name_of(proxy: &Proxy) -> String {
+    match Server::find(proxy.server_id).await {
+        Ok(Some(server)) => format!("The proxy on {}", server.name),
+        _ => "A proxy".into(),
+    }
 }
 
 /// Starts, stops, restarts or removes one container by hand, under the rules of `close_before`.
@@ -358,13 +369,10 @@ impl Kept {
                 "Port {port} on this machine is where the proxies ask {authentik} who is signed in. Pick another port, or stop {authentik} first."
             );
         };
-        let server = match Server::find(proxy.server_id).await {
-            Ok(Some(server)) => format!("The proxy on {}", server.name),
-            _ => "A proxy".into(),
-        };
 
         format!(
-            "{server} may still ask {authentik} on port {port} of this machine who is signed in: it hasn't answered since that changed. Pick another port, or try again once that proxy answers."
+            "{} may still ask {authentik} on port {port} of this machine who is signed in: it hasn't answered since that changed. Pick another port, or try again once that proxy answers. {WAY_OUT}",
+            name_of(proxy).await
         )
     }
 }

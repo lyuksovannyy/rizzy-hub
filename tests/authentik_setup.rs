@@ -971,7 +971,7 @@ async fn nothing_else_gets_the_address_proxies_ask_authentik_at(app: Application
     assert!(is_asked(&lab).await?);
     let (status, log) = operation(&app, &lab.authentik, Action::Stop).await?;
     assert_eq!(status, "failed", "the proxy can't be told");
-    assert!(log.contains("couldn't be told to close them first"), "{log}");
+    assert!(log.contains("couldn't be told to stop that first"), "{log}");
     assert!(!is_asked(&lab).await?);
 
     Ok(())

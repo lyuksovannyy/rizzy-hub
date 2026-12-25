@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server, ServiceDomain};
-use crate::support::{authentik, certificates, proxies};
+use crate::support::proxies;
 
 /// Every proxy with how many hosts it serves, and the machines that could run one.
 pub async fn index() -> laravel::Result<Page> {
@@ -128,37 +128,28 @@ pub async fn update(
 }
 
 /// Stops Traefik and forgets it. Its certificates stay on the server.
-pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirect> {
-    if ServiceDomain::query()
-        .filter(ServiceDomain::proxy_id.eq(proxy.id))
-        .filter(ServiceDomain::managed.eq(false))
-        .exists()
-        .await?
-    {
+pub async fn destroy(hub: Section<Hub>, mut proxy: Proxy) -> laravel::Result<Redirect> {
+    if proxies::is_in_use(&proxy).await? {
         inertia::flash("error", "Domains still use this proxy. Remove them first.")?;
         return Ok(Redirect::back());
     }
 
     let server = Server::find_or_fail(proxy.server_id).await?;
     if let Err(error) = hub_ops::proxy::Proxy::remove(&server.ssh(&hub)).await {
-        inertia::flash("error", format!("Couldn't stop Traefik: {error}"))?;
+        let error = format!("Couldn't stop Traefik: {error}");
+        // The list offers to forget a proxy only once something about it failed.
+        update!(proxy {
+            status: "failed",
+            status_detail: Some(error.clone()),
+        })
+        .await?;
+        inertia::flash(
+            "error",
+            format!("{error}\nIf that server is gone for good, choose Forget in the proxy's menu."),
+        )?;
         return Ok(Redirect::back());
     }
-    // The services' own .internal names move to another proxy on their next deploy.
-    let proxy_id = proxy.id;
-    let domains = ServiceDomain::query()
-        .filter(ServiceDomain::proxy_id.eq(proxy_id))
-        .get()
-        .await?;
-    let removed = domains.clone();
-    for domain in domains {
-        domain.delete().await?;
-    }
-    authentik::forget_guards_later(&hub, removed)?;
-    proxy.delete().await?;
-    // It serves no names any more, so this drops what was signed for them.
-    certificates::local(proxy_id, &[]).await?;
-    let _ = proxies::sync_affected(&hub, proxy_id).await?;
+    proxies::forget(&hub, proxy).await?;
     inertia::flash("toast", "Proxy removed.")?;
 
     Ok(Redirect::back())

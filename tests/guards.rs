@@ -192,7 +192,7 @@ async fn a_database_variable_does_not_hide_what_a_deploy_puts_there(app: Applica
     gateway.goes_down();
     let (status, log) = lab.run(&authentik, Action::Deploy).await?;
     assert_eq!(status, "failed", "{log}");
-    assert!(log.contains("couldn't be told to close them first"), "{log}");
+    assert!(log.contains("couldn't be told to stop that first"), "{log}");
     assert!(!home.commands().contains("nginx"), "{}", home.commands());
 
     gateway.comes_back();
@@ -488,6 +488,48 @@ async fn a_raw_route_does_not_get_the_address_either(app: Application) -> larave
     app.tick("reopen-guards").await?;
     lab.push(&proxy).await?.unwrap();
     assert!(lab.home.1.routes().contains("127.0.0.1:8082"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_proxy_that_is_gone_for_good_can_be_forgotten(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "gone").await?;
+    let session = unlocked(&app).await?;
+    let (proxy, server) = &lab.gateway;
+    let delete = async |path: &str| {
+        app.delete(format!("/{path}/{}", proxy.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .await
+            .assert_redirect_to("/proxies");
+        Proxy::find(proxy.id).await
+    };
+
+    server.goes_down();
+    assert!(delete("lost-proxies").await?.is_some(), "it still has a domain");
+    let domain = ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .first_or_fail()
+        .await?;
+    app.delete(format!("/service-domains/{}", domain.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    let (status, log) = lab.run(&lab.authentik, Action::Stop).await?;
+    assert_eq!(status, "failed", "{log}");
+    assert!(log.contains("The proxy on gateway may ask Authentik"), "{log}");
+    assert!(log.contains("choose Forget"), "{log}");
+
+    let kept = delete("proxies").await?.expect("Traefik there can't be stopped");
+    assert_eq!(kept.status, "failed");
+    server.comes_back();
+    assert!(delete("lost-proxies").await?.is_some(), "it answers");
+    server.goes_down();
+    assert!(delete("lost-proxies").await?.is_none());
+
+    let (status, log) = lab.run(&lab.authentik, Action::Stop).await?;
+    assert_eq!(status, "succeeded", "{log}");
 
     Ok(())
 }
