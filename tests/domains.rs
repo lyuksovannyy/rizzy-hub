@@ -325,6 +325,35 @@ async fn srv_records_send_their_parts(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn an_edit_leaves_the_comment_at_cloudflare_alone(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let http = fake_cloudflare();
+
+    app.put(format!("/domains/{}/zones/{ZONE}/records/{RECORD}", provider.uuid))
+        .with_cookies_from(&unlock)
+        .form([
+            ("type", "A"),
+            ("name", "www.example.com.example.com"),
+            ("content", "203.0.113.7"),
+        ])
+        .await
+        .assert_redirect();
+
+    // PUT replaces the whole record, and a comment that is sent as null is erased.
+    http.assert_not_sent(|request| *request.method() == Method::PUT);
+    http.assert_sent(|request| {
+        let body = request.data();
+        *request.method() == Method::PATCH
+            && request.url().ends_with(RECORD)
+            && body["name"] == "www.example.com.example.com"
+            && body.get("comment").is_none()
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn hub_owned_records_cannot_be_edited_by_hand(app: Application) -> laravel::Result<()> {
     let unlock = unlocked(&app).await?;
     let provider = cloudflare().await?;

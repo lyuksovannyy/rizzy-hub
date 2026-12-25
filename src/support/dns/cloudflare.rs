@@ -88,10 +88,11 @@ impl<'a> Api<'a> {
         result(response)
     }
 
+    /// Changes only what is sent, so a comment or tags kept at Cloudflare stay.
     pub async fn update(&self, zone_id: &str, record_id: &str, input: &RecordInput) -> Result<Record, DnsError> {
         let response = self
             .client()
-            .put("/zones/{zone}/dns_records/{record}")
+            .patch("/zones/{zone}/dns_records/{record}")
             .url_parameters([("zone", zone_id), ("record", record_id)])
             .json(body(input))
             .await?;
@@ -141,9 +142,11 @@ fn body(input: &RecordInput) -> Value {
         "type": input.record_type,
         "name": input.name,
         "ttl": input.ttl,
-        "comment": input.comment,
     });
 
+    if let Some(comment) = &input.comment {
+        body["comment"] = json!(comment);
+    }
     if input.is_proxiable() {
         body["proxied"] = json!(input.proxied);
     }
