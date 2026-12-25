@@ -12,6 +12,7 @@ import DataList from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
 import Status from '@/components/ui/Status';
+import { useLast } from '@/lib/last';
 import { formatTime } from '@/lib/time';
 import type { ProjectService, Server } from '@/types';
 import type { BackupRow, Paged } from '@/types/history';
@@ -43,6 +44,7 @@ export default function BackupsTab({
     busy: string | null;
 }) {
     const [restoring, setRestoring] = useState<BackupRow | null>(null);
+    const chosen = useLast(restoring);
     const none = destinations.length === 0;
     const blocked = none ? 'Add an S3 destination first.' : !hasVolumes ? 'No named volumes to back up.' : null;
 
@@ -119,11 +121,11 @@ export default function BackupsTab({
                 open={restoring !== null}
                 onClose={() => setRestoring(null)}
                 title="Restore a backup"
-                description={restoring && `${service.name}, made ${formatTime(restoring.created_at)}`}
+                description={chosen && `${service.name}, made ${formatTime(chosen.created_at)}`}
             >
-                {restoring && (
+                {chosen && (
                     <Form
-                        action={`/backups/${restoring.uuid}/restores`}
+                        action={`/backups/${chosen.uuid}/restores`}
                         method="post"
                         className="space-y-4"
                         options={{ preserveScroll: true }}
