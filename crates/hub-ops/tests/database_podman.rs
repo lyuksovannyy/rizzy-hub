@@ -24,6 +24,8 @@ fn shell(container: &str, script: &str) -> Step {
         args: ["exec", container, "sh", "-c", script].map(String::from).to_vec(),
         timeout: Duration::from_secs(30),
         may_fail: false,
+        replaces: false,
+        finishes: false,
         wait: None,
         env: Vec::new(),
     }
@@ -265,6 +267,8 @@ async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
         .to_vec(),
         timeout: Duration::from_secs(300),
         may_fail: false,
+        replaces: false,
+        finishes: false,
         wait: None,
         env: Vec::new(),
     };
@@ -290,6 +294,8 @@ async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
             args: ["rm", "--force", "--volumes", name].map(String::from).to_vec(),
             timeout: Duration::from_secs(60),
             may_fail: false,
+            replaces: false,
+            finishes: false,
             wait: None,
             env: Vec::new(),
         })
@@ -312,6 +318,8 @@ async fn the_hubs_mariadb_survives_a_dump_and_a_load_into_a_new_server() {
             args: ["rm", "--force", "--volumes", name].map(String::from).to_vec(),
             timeout: Duration::from_secs(60),
             may_fail: true,
+            replaces: false,
+            finishes: false,
             wait: None,
             env: Vec::new(),
         })

@@ -124,6 +124,8 @@ services:
             env: Vec::new(),
             timeout: std::time::Duration::from_secs(30),
             may_fail: false,
+            replaces: false,
+            finishes: false,
             wait: None,
         })
         .await

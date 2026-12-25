@@ -71,6 +71,8 @@ pub struct Build {
 pub struct StackService {
     pub name: String,
     pub image: String,
+    /// The image is one the machine already has, named by its ID: never pulled and never built.
+    pub pinned: bool,
     pub build: Option<Build>,
     pub command: Vec<String>,
     pub entrypoint: Option<Vec<String>>,
@@ -144,6 +146,12 @@ pub struct Step {
     /// Cleanup that may fail without failing the whole run, such as removing a network
     /// that is already gone.
     pub may_fail: bool,
+    /// Whether the step takes away or starts one of the stack's containers. Until the first of
+    /// these, what ran before the deploy still runs.
+    pub replaces: bool,
+    /// The step only makes sense right after the one before it: the container that one removed
+    /// is down until this one starts its successor.
+    pub finishes: bool,
     /// Set on a step that polls a container instead of running `args`.
     pub wait: Option<Wait>,
 }
@@ -156,6 +164,8 @@ impl Step {
             env: Vec::new(),
             timeout: STEP_TIMEOUT,
             may_fail: false,
+            replaces: false,
+            finishes: false,
             wait: None,
         }
     }
@@ -167,6 +177,8 @@ impl Step {
             env: Vec::new(),
             timeout: wait.limit,
             may_fail: false,
+            replaces: false,
+            finishes: false,
             wait: Some(wait),
         }
     }
@@ -178,6 +190,11 @@ impl Step {
 
     pub(crate) fn tolerant(mut self) -> Self {
         self.may_fail = true;
+        self
+    }
+
+    fn replacing(mut self) -> Self {
+        self.replaces = true;
         self
     }
 }
@@ -372,6 +389,7 @@ impl Stack {
         Ok(StackService {
             name: name.to_owned(),
             image,
+            pinned: false,
             build,
             command: command(body.get("command"))?,
             entrypoint: body.get("entrypoint").map(|e| command(Some(e))).transpose()?,
@@ -456,6 +474,22 @@ impl Stack {
         }
 
         Ok(build)
+    }
+
+    /// Makes every service run exactly the image with the ID that `images` has under its name,
+    /// for a rollback. Set `runtime` first: the engines spell an ID differently.
+    pub fn pin_images(&mut self, images: &BTreeMap<String, String>) -> Result<()> {
+        for service in &mut self.services {
+            let id = images
+                .get(&service.name)
+                .filter(|id| is_image_id(id))
+                .ok_or_else(|| invalid("image ID", &format!("{} has none on record", service.name)))?;
+            service.image = self.runtime.image_reference(id);
+            service.pinned = true;
+            service.build = None;
+        }
+
+        Ok(())
     }
 
     /// Whether deploying needs the repository on the target machine.
@@ -637,6 +671,7 @@ impl Stack {
         let images: BTreeSet<&str> = self
             .services
             .iter()
+            .filter(|s| !s.pinned)
             .map(|s| s.image.as_str())
             .filter(|image| !built.contains(image))
             .collect();
@@ -683,12 +718,15 @@ impl Stack {
 
             let name = self.container_name(&service.name);
             // `run --replace` would leave the old container's anonymous volumes behind.
-            if existing.contains(&name) {
-                steps.push(Step::new(format!("Replace {}", service.name), remove_args(&name)));
+            let replaced = existing.contains(&name);
+            if replaced {
+                steps.push(Step::new(format!("Replace {}", service.name), remove_args(&name)).replacing());
             }
-            steps.push(
-                Step::new(format!("Start {}", service.name), self.run_args(service)).with_env(service.env.clone()),
-            );
+            let mut start = Step::new(format!("Start {}", service.name), self.run_args(service))
+                .with_env(service.env.clone())
+                .replacing();
+            start.finishes = replaced;
+            steps.push(start);
             started.push(service.name.clone());
         }
 
@@ -702,10 +740,13 @@ impl Stack {
 
         let wanted: BTreeSet<String> = self.services.iter().map(|s| self.container_name(&s.name)).collect();
         for name in existing.iter().filter(|name| !wanted.contains(*name)) {
-            steps.push(Step::new(
-                format!("Remove {name}"),
-                vec!["rm".into(), "--force".into(), name.clone()],
-            ));
+            steps.push(
+                Step::new(
+                    format!("Remove {name}"),
+                    vec!["rm".into(), "--force".into(), name.clone()],
+                )
+                .replacing(),
+            );
         }
 
         steps
@@ -792,6 +833,9 @@ impl Stack {
             run.extend(flag);
             command_prefix = rest;
         }
+        if service.pinned {
+            run.extend(args(["--pull", "never"]));
+        }
         run.push(service.image.clone());
         run.extend(command_prefix);
         run.extend(service.command.iter().cloned());
@@ -838,6 +882,11 @@ pub fn remove_steps(stack: &str, containers: &[String], volumes: &[String]) -> V
 /// `--volumes` takes the container's anonymous volumes with it; named volumes stay.
 fn remove_args(name: &str) -> Vec<String> {
     args(["rm", "--force", "--volumes", name])
+}
+
+/// An image's full ID as `Container::image_id` has it.
+pub fn is_image_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// A path as a Compose file may write it for a build: relative, plain characters. `..` is
@@ -1225,6 +1274,56 @@ volumes:
 
     fn stack() -> Stack {
         Stack::parse("blog-x1y2z3", APP, &env()).unwrap()
+    }
+
+    #[test]
+    fn a_pinned_stack_runs_the_images_it_is_given_and_fetches_nothing() {
+        let compose = "services:\n  web:\n    build: .\n  db:\n    image: mariadb:11\n";
+        let mut stack = Stack::parse("blog", compose, &BTreeMap::new()).unwrap();
+        stack.runtime = Runtime::Docker;
+        let (web, db) = ("a".repeat(64), "b".repeat(64));
+
+        let only_web = BTreeMap::from([("web".to_owned(), web.clone())]);
+        assert!(stack.clone().pin_images(&only_web).is_err());
+        let a_name = BTreeMap::from([
+            ("web".to_owned(), web.clone()),
+            ("db".to_owned(), "mariadb:11".to_owned()),
+        ]);
+        assert!(stack.clone().pin_images(&a_name).is_err());
+
+        let images = BTreeMap::from([("web".to_owned(), web.clone()), ("db".to_owned(), db)]);
+        stack.pin_images(&images).unwrap();
+        let steps = stack.deploy_steps(&["blog-web".to_owned()]);
+
+        assert!(!stack.builds());
+        assert!(
+            steps
+                .iter()
+                .all(|step| !matches!(step.args[0].as_str(), "pull" | "build"))
+        );
+        let start = steps.iter().find(|step| step.title == "Start web").unwrap();
+        let end = ["--pull".to_owned(), "never".to_owned(), format!("sha256:{web}")];
+        assert!(start.args.ends_with(&end), "{:?}", start.args);
+    }
+
+    #[test]
+    fn only_steps_on_containers_replace_and_a_start_finishes_its_removal() {
+        let compose = "services:\n  web:\n    image: nginx\n  new:\n    image: nginx\n";
+        let stack = Stack::parse("blog", compose, &BTreeMap::new()).unwrap();
+        let steps = stack.deploy_steps(&["blog-web".to_owned(), "blog-old".to_owned()]);
+
+        let titles = |chosen: fn(&Step) -> bool| -> Vec<&str> {
+            steps
+                .iter()
+                .filter(|step| chosen(step))
+                .map(|step| step.title.as_str())
+                .collect()
+        };
+        assert_eq!(
+            titles(|step| step.replaces),
+            ["Replace web", "Start web", "Start new", "Remove blog-old"]
+        );
+        assert_eq!(titles(|step| step.finishes), ["Start web"]);
     }
 
     #[test]

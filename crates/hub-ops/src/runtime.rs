@@ -208,7 +208,15 @@ impl Runtime {
         }
     }
 
-    /// Whether a failed `rmi` failed only because the image is gone already.
+    /// How `run` is told to use the image with this ID. A bare one could also be a name on Docker.
+    pub(crate) fn image_reference(self, id: &str) -> String {
+        match self {
+            Self::Podman => id.to_owned(),
+            Self::Docker => format!("sha256:{id}"),
+        }
+    }
+
+    /// Whether a failed `rmi` or `image inspect` failed only because the image is gone already.
     pub(crate) fn no_such_image(self, stderr: &str) -> bool {
         let stderr = stderr.to_ascii_lowercase();
         match self {

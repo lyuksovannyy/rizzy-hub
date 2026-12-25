@@ -73,6 +73,8 @@ async fn a_service_is_built_from_its_repository_and_started() {
         args: vec!["volume".into(), "ls".into(), "--quiet".into()],
         timeout: std::time::Duration::from_secs(30),
         may_fail: false,
+        replaces: false,
+        finishes: false,
         wait: None,
         env: Vec::new(),
     };

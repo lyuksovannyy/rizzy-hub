@@ -339,6 +339,21 @@ impl Containers {
         }
     }
 
+    /// Which of these image IDs the machine no longer has.
+    pub async fn missing_images(&self, ids: &[String]) -> Result<Vec<String>> {
+        let mut missing = Vec::new();
+        for id in ids {
+            check_name(id)?;
+            match self.run(&["image", "inspect", "--format", "{{.Id}}", id]).await {
+                Ok(_) => {}
+                Err(OpsError::Failed { stderr, .. }) if self.runtime.no_such_image(&stderr) => missing.push(id.clone()),
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok(missing)
+    }
+
     /// Runs one step of a deploy, stop or removal and returns what it printed.
     pub async fn step(&self, step: &Step) -> Result<String> {
         if let Some(wait) = &step.wait {
