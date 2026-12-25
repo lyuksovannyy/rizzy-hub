@@ -1,0 +1,14 @@
+[
+    {
+        "Availability": "N/A",
+        "Driver": "local",
+        "Group": "N/A",
+        "Labels": "rizzy.stack=rizzy-probe-w9-containers",
+        "Links": "1",
+        "Mountpoint": "/var/lib/docker/volumes/rizzy-probe-w9-containers-data/_data",
+        "Name": "rizzy-probe-w9-containers-data",
+        "Scope": "local",
+        "Size": "0B",
+        "Status": "N/A"
+    }
+]

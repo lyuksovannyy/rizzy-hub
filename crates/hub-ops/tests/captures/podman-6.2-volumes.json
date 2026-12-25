@@ -1,0 +1,45 @@
+[
+    {
+        "Name": "rizzy-probe-w9-containers-data",
+        "Driver": "local",
+        "Mountpoint": "/home/podman/.local/share/containers/storage/volumes/rizzy-probe-w9-containers-data/_data",
+        "CreatedAt": "2026-12-24T22:08:35.704939036+01:00",
+        "Labels": {
+            "rizzy.stack": "rizzy-probe-w9-containers"
+        },
+        "Scope": "local",
+        "Options": {},
+        "MountCount": 0,
+        "NeedsCopyUp": true,
+        "NeedsChown": true,
+        "LockNumber": 0
+    },
+    {
+        "Name": "bf663ad41ded1c63e9c080db70b658f1323bfcf7dfedf7c5fc004ad3480882fc",
+        "Driver": "local",
+        "Mountpoint": "/home/podman/.local/share/containers/storage/volumes/bf663ad41ded1c63e9c080db70b658f1323bfcf7dfedf7c5fc004ad3480882fc/_data",
+        "CreatedAt": "2026-11-22T20:16:57.017704651+01:00",
+        "Labels": {},
+        "Scope": "local",
+        "Options": {},
+        "UID": 10001,
+        "GID": 999,
+        "Anonymous": true,
+        "MountCount": 0,
+        "LockNumber": 2
+    },
+    {
+        "Name": "cfcd4d5cb3fd92c137a14ac881eb4f24d2ec913a5a7f58ada4a42f68e7f74812",
+        "Driver": "local",
+        "Mountpoint": "/home/podman/.local/share/containers/storage/volumes/cfcd4d5cb3fd92c137a14ac881eb4f24d2ec913a5a7f58ada4a42f68e7f74812/_data",
+        "CreatedAt": "2026-12-24T16:45:28.133547045+01:00",
+        "Labels": {},
+        "Scope": "local",
+        "Options": {},
+        "Anonymous": true,
+        "MountCount": 0,
+        "NeedsCopyUp": true,
+        "NeedsChown": true,
+        "LockNumber": 3
+    }
+]

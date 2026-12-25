@@ -535,7 +535,7 @@ impl Containers {
         Ok(text)
     }
 
-    async fn exec(&self, args: &[&str]) -> Result<std::process::Output> {
+    pub(crate) async fn exec(&self, args: &[&str]) -> Result<std::process::Output> {
         self.exec_for(args, TIMEOUT).await
     }
 
@@ -767,16 +767,40 @@ struct DockerState {
 struct DockerNetwork {
     /// `80/tcp` to where it is published; `null` for a port that is only exposed.
     #[serde(default)]
-    ports: Option<BTreeMap<String, Option<Vec<DockerBinding>>>>,
+    ports: Option<PortMap>,
 }
+
+pub(crate) type PortMap = BTreeMap<String, Option<Vec<PortBinding>>>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct DockerBinding {
+pub(crate) struct PortBinding {
     #[serde(default)]
     host_ip: String,
     #[serde(default)]
     host_port: String,
+}
+
+/// `0.0.0.0:8080->80/tcp` for every published port of an `inspect`.
+pub(crate) fn published(ports: PortMap) -> Vec<String> {
+    ports
+        .into_iter()
+        .flat_map(|(port, bindings)| {
+            bindings
+                .unwrap_or_default()
+                .into_iter()
+                // Docker publishes on IPv6 as well; the IPv4 line says the same.
+                .filter(|binding| !binding.host_ip.contains(':'))
+                .map(move |binding| {
+                    let ip = match binding.host_ip.as_str() {
+                        "" => "0.0.0.0",
+                        ip => ip,
+                    };
+                    let (inside, protocol) = port.split_once('/').unwrap_or((&port, "tcp"));
+                    format!("{ip}:{}->{inside}/{protocol}", binding.host_port)
+                })
+        })
+        .collect()
 }
 
 fn parse_docker_containers(json: &str, statuses: &BTreeMap<&str, &str>) -> Result<Vec<Container>> {
@@ -788,27 +812,7 @@ fn parse_docker_containers(json: &str, statuses: &BTreeMap<&str, &str>) -> Resul
     Ok(raw
         .into_iter()
         .map(|c| {
-            let ports = c
-                .network_settings
-                .ports
-                .unwrap_or_default()
-                .into_iter()
-                .flat_map(|(port, bindings)| {
-                    bindings
-                        .unwrap_or_default()
-                        .into_iter()
-                        // Docker publishes on IPv6 as well; the IPv4 line says the same.
-                        .filter(|binding| !binding.host_ip.contains(':'))
-                        .map(move |binding| {
-                            let ip = match binding.host_ip.as_str() {
-                                "" => "0.0.0.0",
-                                ip => ip,
-                            };
-                            let (inside, protocol) = port.split_once('/').unwrap_or((&port, "tcp"));
-                            format!("{ip}:{}->{inside}/{protocol}", binding.host_port)
-                        })
-                })
-                .collect();
+            let ports = published(c.network_settings.ports.unwrap_or_default());
 
             Container {
                 name: c.name.trim_start_matches('/').to_owned(),
@@ -824,7 +828,7 @@ fn parse_docker_containers(json: &str, statuses: &BTreeMap<&str, &str>) -> Resul
         .collect())
 }
 
-fn bare_id(id: &str) -> String {
+pub(crate) fn bare_id(id: &str) -> String {
     id.trim_start_matches("sha256:").to_owned()
 }
 

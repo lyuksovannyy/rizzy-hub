@@ -14,6 +14,7 @@ mod error;
 pub mod garage;
 pub mod health;
 pub mod host;
+pub mod inventory;
 pub mod outpost;
 pub mod proxy;
 mod run_env;
@@ -30,6 +31,7 @@ pub use containers::{Action, Container, Containers, ImageRemoval, RunSpec, Servi
 pub use database::{Engine, ManagedDatabase};
 pub use error::{OpsError, Result};
 pub use health::{Health, HealthTest, Healthcheck, Until, Wait};
+pub use inventory::{ContainerDetails, Image};
 pub use runtime::Runtime;
 pub use setup::{Check, CheckStatus, Preflight};
 pub use ssh::SshTarget;

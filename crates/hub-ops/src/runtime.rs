@@ -1,10 +1,13 @@
 //! The two container engines a server may run. Their command lines agree on most things; the
 //! places where they don't are spelled out here, so everything else can build one set of steps.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::compose::Step;
 use crate::health::HealthTest;
+use crate::inventory::parse_size;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -158,6 +161,44 @@ impl Runtime {
         }
     }
 
+    /// The lists that together name every image a person can see. Docker 29 leaves untagged
+    /// images out of the plain one, and `--all` would add the layers of old builds.
+    pub(crate) fn image_lists(self) -> &'static [&'static [&'static str]] {
+        const PLAIN: &[&str] = &["images", "--quiet", "--no-trunc"];
+        match self {
+            Self::Podman => &[PLAIN],
+            Self::Docker => &[PLAIN, &["images", "--quiet", "--no-trunc", "--filter", "dangling=true"]],
+        }
+    }
+
+    /// Podman refuses a format together with `--verbose`, so there it is a table.
+    pub(crate) fn volume_sizes(self) -> &'static [&'static str] {
+        match self {
+            Self::Podman => &["system", "df", "--verbose"],
+            Self::Docker => &["system", "df", "--verbose", "--format", "{{json .Volumes}}"],
+        }
+    }
+
+    pub(crate) fn parse_volume_sizes(self, output: &str) -> BTreeMap<String, u64> {
+        match self {
+            Self::Podman => output
+                .lines()
+                .skip_while(|line| !line.starts_with("VOLUME NAME"))
+                .skip(1)
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace();
+                    let (name, size) = (words.next()?, words.nth(1)?);
+                    Some((name.to_owned(), parse_size(size)?))
+                })
+                .collect(),
+            Self::Docker => serde_json::from_str::<Vec<DockerVolumeSize>>(output)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|volume| Some((volume.name, parse_size(&volume.size)?)))
+                .collect(),
+        }
+    }
+
     /// Whether a failed `rmi` failed only because the image is gone already.
     pub(crate) fn no_such_image(self, stderr: &str) -> bool {
         let stderr = stderr.to_ascii_lowercase();
@@ -171,6 +212,14 @@ impl Runtime {
     pub(crate) fn no_such_container(self, stderr: &str) -> bool {
         stderr.to_ascii_lowercase().contains("no such container")
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DockerVolumeSize {
+    name: String,
+    #[serde(default)]
+    size: String,
 }
 
 #[cfg(test)]

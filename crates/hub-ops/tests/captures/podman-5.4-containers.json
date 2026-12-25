@@ -1,0 +1,269 @@
+[
+    {
+        "Id": "7750fb5a273c7947c1eba71e9a8663393e62fe8f90baaab77197b92e4b40c0a7",
+        "Created": "2026-12-24T21:12:22.428953671Z",
+        "Path": "sh",
+        "Args": ["-c", "while :; do sleep 1; done"],
+        "State": {
+            "OciVersion": "1.2.0",
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 99,
+            "ConmonPid": 97,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-12-24T21:12:22.527517289Z",
+            "FinishedAt": "0001-01-01T00:00:00Z",
+            "Health": {
+                "Status": "healthy",
+                "FailingStreak": 0,
+                "Log": [
+                    {
+                        "Start": "2026-12-24T21:12:22.562377238Z",
+                        "End": "2026-12-24T21:12:22.625277272Z",
+                        "ExitCode": 0,
+                        "Output": ""
+                    }
+                ]
+            },
+            "CheckpointedAt": "0001-01-01T00:00:00Z",
+            "RestoredAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49",
+        "ImageName": "mirror.gcr.io/library/alpine:3",
+        "Name": "rizzy-probe-w9-containers-web",
+        "RestartCount": 0,
+        "Mounts": [
+            {
+                "Type": "volume",
+                "Name": "rizzy-probe-w9-containers-data",
+                "Source": "/var/lib/containers/storage/volumes/rizzy-probe-w9-containers-data/_data",
+                "Destination": "/data",
+                "Driver": "local",
+                "Mode": "",
+                "Options": ["nosuid", "nodev", "rbind"],
+                "RW": true,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/tmp",
+                "Destination": "/host",
+                "Driver": "",
+                "Mode": "",
+                "Options": ["nodev", "rbind"],
+                "RW": false,
+                "Propagation": "rprivate"
+            }
+        ],
+        "NetworkSettings": {
+            "EndpointID": "",
+            "Gateway": "",
+            "IPAddress": "",
+            "IPPrefixLen": 0,
+            "IPv6Gateway": "",
+            "GlobalIPv6Address": "",
+            "GlobalIPv6PrefixLen": 0,
+            "MacAddress": "",
+            "Bridge": "",
+            "SandboxID": "",
+            "HairpinMode": false,
+            "LinkLocalIPv6Address": "",
+            "LinkLocalIPv6PrefixLen": 0,
+            "Ports": {
+                "53/udp": [
+                    {
+                        "HostIp": "0.0.0.0",
+                        "HostPort": "18932"
+                    }
+                ],
+                "80/tcp": [
+                    {
+                        "HostIp": "127.0.0.1",
+                        "HostPort": "18931"
+                    }
+                ]
+            },
+            "SandboxKey": "/run/user/0/netns/netns-4830775c-6f5b-f794-8cea-5d66a88d8b10",
+            "Networks": {
+                "rizzy-probe-w9-containers-net": {
+                    "EndpointID": "",
+                    "Gateway": "10.89.0.1",
+                    "IPAddress": "10.89.0.2",
+                    "IPPrefixLen": 24,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "MacAddress": "0a:2e:04:c2:8f:94",
+                    "NetworkID": "df893766ac733b5020324189ace2366fba9ed5f9a7bf696f82406d9d4da496e1",
+                    "DriverOpts": null,
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": ["7750fb5a273c"]
+                }
+            }
+        },
+        "Config": {
+            "Hostname": "f0babc4641e7",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "container=podman",
+                "SECRET_TOKEN=hunter2",
+                "HOME=/root",
+                "HOSTNAME=f0babc4641e7"
+            ],
+            "Cmd": ["while :; do sleep 1; done"],
+            "Image": "mirror.gcr.io/library/alpine:3",
+            "Volumes": null,
+            "WorkingDir": "/",
+            "Entrypoint": ["sh", "-c"],
+            "OnBuild": null,
+            "Labels": {
+                "note": "a,b=c",
+                "rizzy.service": "web",
+                "rizzy.stack": "rizzy-probe-w9-containers"
+            },
+            "StopSignal": "SIGTERM",
+            "Healthcheck": {
+                "Test": ["CMD-SHELL", "true"],
+                "Interval": 2000000000,
+                "Timeout": 30000000000,
+                "Retries": 3
+            },
+            "HealthcheckOnFailureAction": "none",
+            "HealthLogDestination": "local",
+            "HealthcheckMaxLogCount": 5,
+            "HealthcheckMaxLogSize": 500,
+            "Umask": "0022",
+            "Timeout": 0,
+            "StopTimeout": 10,
+            "Passwd": true,
+            "sdNotifyMode": "container",
+            "ExposedPorts": {
+                "53/udp": {},
+                "80/tcp": {}
+            }
+        },
+        "HostConfig": {
+            "RestartPolicy": {
+                "Name": "unless-stopped",
+                "MaximumRetryCount": 0
+            }
+        }
+    },
+    {
+        "Id": "7a3bec4d08cd3caf2520717be5f8a414aa4c7018acaf5f6d186948531ce97280",
+        "Created": "2026-12-24T21:12:22.643267659Z",
+        "Path": "sh",
+        "Args": ["-c", "exit 3"],
+        "State": {
+            "OciVersion": "1.2.0",
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 3,
+            "Error": "",
+            "StartedAt": "2026-12-24T21:12:22.684431249Z",
+            "FinishedAt": "2026-12-24T21:12:22.685429057Z",
+            "CheckpointedAt": "0001-01-01T00:00:00Z",
+            "RestoredAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49",
+        "ImageName": "mirror.gcr.io/library/alpine:3",
+        "Name": "rizzy-probe-w9-containers-done",
+        "RestartCount": 0,
+        "Mounts": [],
+        "NetworkSettings": {
+            "EndpointID": "",
+            "Gateway": "",
+            "IPAddress": "",
+            "IPPrefixLen": 0,
+            "IPv6Gateway": "",
+            "GlobalIPv6Address": "",
+            "GlobalIPv6PrefixLen": 0,
+            "MacAddress": "",
+            "Bridge": "",
+            "SandboxID": "",
+            "HairpinMode": false,
+            "LinkLocalIPv6Address": "",
+            "LinkLocalIPv6PrefixLen": 0,
+            "Ports": {},
+            "SandboxKey": "",
+            "Networks": {
+                "host": {
+                    "EndpointID": "",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "MacAddress": "",
+                    "NetworkID": "host",
+                    "DriverOpts": null,
+                    "IPAMConfig": null,
+                    "Links": null
+                }
+            }
+        },
+        "Config": {
+            "Hostname": "f0babc4641e7",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "container=podman",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "HOME=/root",
+                "HOSTNAME=f0babc4641e7"
+            ],
+            "Cmd": ["sh", "-c", "exit 3"],
+            "Image": "mirror.gcr.io/library/alpine:3",
+            "Volumes": null,
+            "WorkingDir": "/",
+            "Entrypoint": null,
+            "OnBuild": null,
+            "Labels": {
+                "com.docker.compose.project": "rizzy-probe-w9-containers-compose",
+                "com.docker.compose.service": "job"
+            },
+            "StopSignal": "SIGTERM",
+            "HealthcheckOnFailureAction": "none",
+            "HealthLogDestination": "local",
+            "HealthcheckMaxLogCount": 5,
+            "HealthcheckMaxLogSize": 500,
+            "Umask": "0022",
+            "Timeout": 0,
+            "StopTimeout": 10,
+            "Passwd": true,
+            "sdNotifyMode": "container"
+        },
+        "HostConfig": {
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            }
+        }
+    }
+]

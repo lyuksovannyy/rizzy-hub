@@ -1,0 +1,288 @@
+[
+    {
+        "Id": "8c6fcd67af84845f5148a279c166bdbfdd0f4b3d669c6f4b700288abf1f53dfb",
+        "Created": "2026-12-24T21:10:50.476015874Z",
+        "Path": "sh",
+        "Args": ["-c", "i=0; while :; do echo \"line $i\"; echo \"err $i\" >&2; i=$((i+1)); sleep 1; done"],
+        "State": {
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 3779996,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-12-24T21:10:50.505519486Z",
+            "FinishedAt": "0001-01-01T00:00:00Z",
+            "Health": {
+                "Status": "healthy",
+                "FailingStreak": 0,
+                "Log": [
+                    {
+                        "Start": "2026-12-24T22:10:52.610499914+01:00",
+                        "End": "2026-12-24T22:10:52.637507538+01:00",
+                        "ExitCode": 0,
+                        "Output": ""
+                    },
+                    {
+                        "Start": "2026-12-24T22:10:54.638275565+01:00",
+                        "End": "2026-12-24T22:10:54.663389708+01:00",
+                        "ExitCode": 0,
+                        "Output": ""
+                    }
+                ]
+            }
+        },
+        "Image": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "Name": "/rizzy-probe-w9-containers-web",
+        "RestartCount": 0,
+        "Mounts": [
+            {
+                "Type": "volume",
+                "Name": "rizzy-probe-w9-containers-data",
+                "Source": "/var/lib/docker/volumes/rizzy-probe-w9-containers-data/_data",
+                "Destination": "/data",
+                "Driver": "local",
+                "Mode": "z",
+                "RW": true,
+                "Propagation": ""
+            },
+            {
+                "Type": "bind",
+                "Source": "/tmp",
+                "Destination": "/host",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            }
+        ],
+        "Config": {
+            "Hostname": "8c6fcd67af84",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "ExposedPorts": {
+                "53/udp": {},
+                "80/tcp": {}
+            },
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "JSON={\"a\":\"b=c\"}",
+                "SECRET_TOKEN=hunter2",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": ["sh", "-c", "i=0; while :; do echo \"line $i\"; echo \"err $i\" >&2; i=$((i+1)); sleep 1; done"],
+            "Healthcheck": {
+                "Test": ["CMD-SHELL", "true"],
+                "Interval": 2000000000
+            },
+            "Image": "mirror.gcr.io/library/alpine:3",
+            "Volumes": null,
+            "WorkingDir": "/",
+            "Entrypoint": null,
+            "Labels": {
+                "note": "a,b=c",
+                "rizzy.service": "web",
+                "rizzy.stack": "rizzy-probe-w9-containers"
+            }
+        },
+        "NetworkSettings": {
+            "SandboxID": "ea00f790459955e438f4d869e8ec8ffcb29aa7d3c84349132e4a79610b632b4a",
+            "SandboxKey": "/var/run/docker/netns/ea00f7904599",
+            "Ports": {
+                "53/udp": [
+                    {
+                        "HostIp": "0.0.0.0",
+                        "HostPort": "18942"
+                    },
+                    {
+                        "HostIp": "::",
+                        "HostPort": "18942"
+                    }
+                ],
+                "80/tcp": [
+                    {
+                        "HostIp": "127.0.0.1",
+                        "HostPort": "18941"
+                    }
+                ]
+            },
+            "Networks": {
+                "rizzy-probe-w9-containers-net": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "4708e4eeffa8acdbcd6b77219268fb927bbc7a8fbd61a3a59eaccb2613566277",
+                    "EndpointID": "a08bb686e67fc01de2cb3c38443fded6bd75ec466c23b08c2ec682962f258f31",
+                    "Gateway": "172.18.0.1",
+                    "IPAddress": "172.18.0.2",
+                    "MacAddress": "fe:9f:f7:8b:af:ff",
+                    "IPPrefixLen": 16,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": ["rizzy-probe-w9-containers-web", "8c6fcd67af84"]
+                }
+            }
+        },
+        "HostConfig": {
+            "RestartPolicy": {
+                "Name": "unless-stopped",
+                "MaximumRetryCount": 0
+            }
+        }
+    },
+    {
+        "Id": "d4ac19a904334b7f61ba188b699303c5e7fcca623af520d2d27efe1f3b979d63",
+        "Created": "2026-12-24T21:08:36.450996742Z",
+        "Path": "sleep",
+        "Args": ["5"],
+        "State": {
+            "Status": "created",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "0001-01-01T00:00:00Z",
+            "FinishedAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "Name": "/rizzy-probe-w9-containers-new",
+        "RestartCount": 0,
+        "Mounts": [],
+        "Config": {
+            "Hostname": "d4ac19a90433",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+            "Cmd": ["sleep", "5"],
+            "Image": "mirror.gcr.io/library/alpine:3",
+            "Volumes": null,
+            "WorkingDir": "/",
+            "Entrypoint": null,
+            "Labels": {}
+        },
+        "NetworkSettings": {
+            "SandboxID": "",
+            "SandboxKey": "",
+            "Ports": {},
+            "Networks": {
+                "bridge": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "",
+                    "EndpointID": "",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "MacAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": null
+                }
+            }
+        },
+        "HostConfig": {
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            }
+        }
+    },
+    {
+        "Id": "53e9d046696acf5bf0fb5b22300d2cdc18c13b3e64c44e4c7bb313a36a054b7b",
+        "Created": "2026-12-24T21:08:36.29051179Z",
+        "Path": "sh",
+        "Args": ["-c", "exit 3"],
+        "State": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 3,
+            "Error": "",
+            "StartedAt": "2026-12-24T21:08:36.315286097Z",
+            "FinishedAt": "2026-12-24T21:08:36.378756178Z"
+        },
+        "Image": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "Name": "/rizzy-probe-w9-containers-done",
+        "RestartCount": 0,
+        "Mounts": [],
+        "Config": {
+            "Hostname": "53e9d046696a",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+            "Cmd": ["sh", "-c", "exit 3"],
+            "Image": "mirror.gcr.io/library/alpine:3",
+            "Volumes": null,
+            "WorkingDir": "/",
+            "Entrypoint": null,
+            "Labels": {
+                "com.docker.compose.project": "rizzy-probe-w9-containers-compose",
+                "com.docker.compose.service": "job"
+            }
+        },
+        "NetworkSettings": {
+            "SandboxID": "",
+            "SandboxKey": "",
+            "Ports": {},
+            "Networks": {
+                "bridge": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "747c8f819997c732d58d48136be41d4a237910e01e905518496fb7ad6b794987",
+                    "EndpointID": "",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "MacAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": null
+                }
+            }
+        },
+        "HostConfig": {
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            }
+        }
+    }
+]

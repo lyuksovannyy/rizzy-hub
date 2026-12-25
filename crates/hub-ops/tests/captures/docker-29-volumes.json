@@ -1,0 +1,13 @@
+[
+    {
+        "CreatedAt": "2026-12-24T22:08:36+01:00",
+        "Driver": "local",
+        "Labels": {
+            "rizzy.stack": "rizzy-probe-w9-containers"
+        },
+        "Mountpoint": "/var/lib/docker/volumes/rizzy-probe-w9-containers-data/_data",
+        "Name": "rizzy-probe-w9-containers-data",
+        "Options": null,
+        "Scope": "local"
+    }
+]

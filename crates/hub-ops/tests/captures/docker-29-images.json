@@ -1,0 +1,68 @@
+[
+    {
+        "Id": "sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
+        "RepoTags": ["mariadb:11", "mariadb:11.8"],
+        "RepoDigests": ["mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8"],
+        "Comment": "buildkit.dockerfile.v0",
+        "Created": "2026-12-16T02:45:26.565017883Z",
+        "Config": {
+            "Entrypoint": ["docker-entrypoint.sh"],
+            "Cmd": ["mariadbd"],
+            "Labels": {
+                "org.opencontainers.image.authors": "MariaDB Community",
+                "org.opencontainers.image.base.name": "docker.io/library/ubuntu:noble",
+                "org.opencontainers.image.description": "MariaDB Database for relational SQL",
+                "org.opencontainers.image.documentation": "https://hub.docker.com/_/mariadb/",
+                "org.opencontainers.image.licenses": "GPL-2.0",
+                "org.opencontainers.image.source": "https://github.com/MariaDB/mariadb-docker",
+                "org.opencontainers.image.title": "MariaDB Database",
+                "org.opencontainers.image.url": "https://github.com/MariaDB/mariadb-docker",
+                "org.opencontainers.image.vendor": "MariaDB Community",
+                "org.opencontainers.image.version": "11.8.10"
+            }
+        },
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Size": 454933178,
+        "Metadata": {
+            "LastTagTime": "2026-12-20T18:11:48.983387884Z"
+        },
+        "Descriptor": {
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "digest": "sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
+            "size": 5133
+        },
+        "Identity": {
+            "Pull": [
+                {
+                    "Repository": "docker.io/library/mariadb"
+                }
+            ]
+        }
+    },
+    {
+        "Architecture": "amd64",
+        "Config": {
+            "Cmd": ["sh", "-c", "exit 3"],
+            "Labels": {
+                "com.docker.compose.project": "rizzy-probe-w9-containers-compose",
+                "com.docker.compose.service": "job"
+            }
+        },
+        "Created": "2026-12-24T22:17:22.16770558+01:00",
+        "Descriptor": {
+            "digest": "sha256:036729998ea86c850abaa6b6566a34b5efdb0efbd6d3334f0ee92708d31cbd2c",
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "size": 530
+        },
+        "Id": "sha256:036729998ea86c850abaa6b6566a34b5efdb0efbd6d3334f0ee92708d31cbd2c",
+        "Metadata": {
+            "LastTagTime": "2026-12-24T21:17:22.188951192Z"
+        },
+        "Os": "linux",
+        "Parent": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "RepoDigests": [],
+        "RepoTags": [],
+        "Size": 12996970
+    }
+]

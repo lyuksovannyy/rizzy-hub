@@ -1,0 +1,27 @@
+[
+    {
+        "Id": "d002dadb5ece93e05ca3fa7a7e011190257954ac2958e425af9646b85fc9fc04",
+        "Digest": "sha256:fb3137213edfbd7158f128226fa658467894806b3e8f0c9db603dff0c6bcf169",
+        "RepoTags": [],
+        "RepoDigests": [],
+        "Created": "2026-12-24T21:12:22.837600234Z",
+        "Size": 8756046,
+        "VirtualSize": 8756046,
+        "Labels": null
+    },
+    {
+        "Id": "846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49",
+        "Digest": "sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "RepoTags": ["localhost/two:1", "mirror.gcr.io/library/alpine:3"],
+        "RepoDigests": [
+            "localhost/two@sha256:4982316723c1242097cdb63f1362899011d8f95168da8a619a774453b7d9e1c1",
+            "localhost/two@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+            "mirror.gcr.io/library/alpine@sha256:4982316723c1242097cdb63f1362899011d8f95168da8a619a774453b7d9e1c1",
+            "mirror.gcr.io/library/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+        ],
+        "Created": "2026-12-16T01:13:48.182679512Z",
+        "Size": 8761441,
+        "VirtualSize": 8761441,
+        "Labels": null
+    }
+]
