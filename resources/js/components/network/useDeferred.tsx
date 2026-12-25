@@ -43,7 +43,12 @@ export function useDeferred<T extends object>(prop: string, value: T | undefined
                 type="button"
                 className="btn-ghost"
                 aria-disabled={asking}
-                onClick={() => !asking && router.reload({ only: [prop] })}
+                onClick={({ currentTarget }) => {
+                    if (asking) return;
+                    // This button goes once there is an answer; the list around it stays.
+                    currentTarget.closest<HTMLElement>('[tabindex="-1"]')?.focus();
+                    router.reload({ only: [prop] });
+                }}
             >
                 {asking ? 'Reading…' : 'Try again'}
             </button>
