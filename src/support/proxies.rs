@@ -134,7 +134,10 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
     let server = Server::find_or_fail(proxy.server_id).await?;
     guards::look_on(hub, proxy.id, no_answer).await?;
     let outcome = match config_with_guards(&proxy, &server).await? {
-        Ok((config, guards)) => {
+        Ok((mut config, guards)) => {
+            // A route may be older than the Authentik that has its address now. The others still go
+            // out: they may close domains, and taking this one away closes the hole it is.
+            let refused = guards::refused_routes(&config).await?;
             // Written before the server hears of it: a push that fails may have arrived...
             let told = proxy.guards.clone().unwrap_or_default().trying(&guards);
             record_guards(id, pusher, told).await?;
@@ -149,6 +152,14 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
                     )
                 })
                 .collect();
+            for (id, reason) in refused {
+                config.routes.retain(|route| {
+                    if route.id == id {
+                        notes.push_str(&format!("! {} isn't served. {reason}\n", route.hostname));
+                    }
+                    route.id != id
+                });
+            }
             if let Some(logs) = &config.access_logs {
                 notes.push_str(&format!("access logs → Grafana's Loki at {}\n", logs.endpoint));
             }
@@ -631,8 +642,9 @@ pub async fn attach(
 }
 
 /// Refuses a raw port another program on the proxy's server already holds, such as a mail
-/// server's own 25, and makes sure the root helper lets the proxy bind ports below 80. When
-/// the server can't be asked, the check is left to the next push, which refuses it too.
+/// server's own 25, or where proxies ask an Authentik that may be down right now. Makes sure the
+/// root helper lets the proxy bind ports below 80. When the server can't be asked, what listens
+/// there is left to the next push, which refuses it too.
 async fn ensure_port_free(
     hub: &Hub,
     proxy: &Proxy,
@@ -641,10 +653,6 @@ async fn ensure_port_free(
     scope: Scope,
     port: u16,
 ) -> laravel::Result<()> {
-    let ssh = server.ssh(hub);
-    let Ok(listeners) = proxy::listening(&ssh).await else {
-        return Ok(());
-    };
     let probe = proxy::Proxy {
         routes: vec![Route {
             id: 0,
@@ -661,6 +669,14 @@ async fn ensure_port_free(
         wg_address: server.wireguard_ip(),
         lan_address: proxy.lan_ip(),
         ..proxy::Proxy::default()
+    };
+    if let Some((_, refusal)) = guards::refused_routes(&probe).await?.pop() {
+        invalid!(public_port => refusal);
+    }
+
+    let ssh = server.ssh(hub);
+    let Ok(listeners) = proxy::listening(&ssh).await else {
+        return Ok(());
     };
     if let Some(held) = probe.conflicts(&listeners).into_iter().find(|c| c.port == port) {
         invalid!(public_port => format!("{} already uses {held}. Route a domain to it instead, or pick another port.", server.name));

@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use hub_ops::compose::STACK_LABEL;
-use hub_ops::proxy::Protocol;
+use hub_ops::proxy::{self, Protocol};
 use hub_ops::{ContainerDetails, Stack, outpost};
 use laravel::model::update;
 use laravel::task;
@@ -410,6 +410,28 @@ async fn refuse_taking(service: &Service, stack: &Stack) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// The same for the raw routes of the proxy on that machine: each passes whatever is asked on its
+/// port on to its own target. Names the routes that may not be served by their id, with the reason.
+pub async fn refused_routes(config: &proxy::Proxy) -> laravel::Result<Vec<(u64, String)>> {
+    let Some(machine) = config.wg_address else {
+        return Ok(Vec::new());
+    };
+    let kept = kept_on(machine).await?;
+
+    let mut refused = Vec::new();
+    for route in config.routes.iter().filter(|route| route.protocol == Protocol::Tcp) {
+        let listens_there = config.bind_address(route).is_none_or(|address| address == machine);
+        let taken = kept
+            .iter()
+            .find(|kept| listens_there && kept.outpost.address.port() == route.public_port);
+        if let Some(kept) = taken {
+            refused.push((route.id, kept.refusal().await));
+        }
+    }
+
+    Ok(refused)
 }
 
 /// The same for a container that exists already, which may be from before Authentik was there.

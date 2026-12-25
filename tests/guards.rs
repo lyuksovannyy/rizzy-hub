@@ -424,3 +424,70 @@ async fn the_hosts_page_shows_what_the_proxy_took(app: Application) -> laravel::
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_raw_route_does_not_get_the_address_either(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "raw").await?;
+    let session = unlocked(&app).await?;
+    let proxy = create!(Proxy {
+        server: &lab.home.0,
+        lan_address: Some("192.168.1.5"),
+    })
+    .await?;
+    let route = async |hostname: &str, public_port: &str| {
+        app.post(format!("/proxies/{}/routes", proxy.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .form([
+                ("hostname", hostname),
+                ("protocol", "tcp"),
+                ("target", "127.0.0.1:8081"),
+                ("public_port", public_port),
+            ])
+            .await
+    };
+
+    // Seen there, and later only kept for a proxy that wasn't told.
+    route("raw.example.com", "9000")
+        .await
+        .assert_redirect_back_with_errors(&["public_port"]);
+    lab.authentik_is(false);
+    lab.gateway.1.goes_down();
+    app.tick("reopen-guards").await?;
+    assert!(asks(&lab.gateway.1));
+    for hostname in ["raw.example.com", "raw.internal"] {
+        route(hostname, "9000")
+            .await
+            .assert_redirect_back_with_errors(&["public_port"]);
+    }
+    route("raw.lan", "9000").await.assert_redirect_to("/proxies");
+    route("raw.example.com", "9001").await.assert_redirect_to("/proxies");
+    app.assert_database_count("service_domains", 4).await;
+
+    // One from before Authentik was there isn't served either, and doesn't hold up the others.
+    create!(ServiceDomain {
+        proxy: &proxy,
+        hostname: "old.example.com",
+        protocol: "tcp",
+        scope: "public",
+        port: 8082,
+        public_port: 9000,
+        target_host: Some("127.0.0.1"),
+    })
+    .await?;
+    let notes = lab.push(&proxy).await?.unwrap();
+    assert!(notes.contains("! old.example.com isn't served"), "{notes}");
+    assert!(notes.contains("may still ask Authentik on port 9000"), "{notes}");
+    let served = lab.home.1.routes();
+    assert!(
+        served.contains("tcp-9001") && !served.contains("127.0.0.1:8082"),
+        "{served}"
+    );
+
+    lab.gateway.1.comes_back();
+    app.tick("reopen-guards").await?;
+    lab.push(&proxy).await?.unwrap();
+    assert!(lab.home.1.routes().contains("127.0.0.1:8082"));
+
+    Ok(())
+}

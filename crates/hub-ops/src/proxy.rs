@@ -547,7 +547,7 @@ impl Proxy {
         Some((corefile, hosts))
     }
 
-    fn bind_address(&self, route: &Route) -> Option<Ipv4Addr> {
+    pub fn bind_address(&self, route: &Route) -> Option<Ipv4Addr> {
         match route.scope {
             Scope::Public => None,
             Scope::Lan => self.lan_address,
