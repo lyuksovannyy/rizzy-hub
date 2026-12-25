@@ -42,6 +42,8 @@ pub mod home_notes;
 pub mod home_widgets;
 pub mod hosts;
 pub mod hub_backups;
+pub mod image_cleanups;
+pub mod images;
 pub mod local_dns;
 pub mod local_servers;
 pub mod network_syncs;
