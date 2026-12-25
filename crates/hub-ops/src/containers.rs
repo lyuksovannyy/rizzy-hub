@@ -608,8 +608,10 @@ impl Containers {
         matches!(self.target, Target::Local)
     }
 
+    /// Its stdin is empty unless the caller gives it one. Inherited, a hub started from a
+    /// terminal would have every `ssh` waiting for what is typed there.
     pub(crate) fn command(&self, args: &[&str]) -> Result<Command> {
-        Ok(match &self.target {
+        let mut command = match &self.target {
             Target::Local => {
                 let mut command = match &self.program {
                     Some(program) => Command::new(program),
@@ -623,7 +625,10 @@ impl Containers {
                 remote.extend_from_slice(args);
                 ssh.command(&remote)?
             }
-        })
+        };
+        command.stdin(Stdio::null());
+
+        Ok(command)
     }
 
     /// Like `command`, for a terminal the caller owns.
@@ -909,6 +914,15 @@ mod tests {
                 {"host_ip":"10.213.7.1","container_port":25565,"host_port":25565,"range":3,"protocol":"udp"}]},
       {"Id":"def456","Names":["db"],"Image":"postgres","State":"exited","Status":"Exited (0)","Labels":null,"Ports":null}
     ]"#;
+
+    /// Proves nothing where the tests themselves run without a stdin, as in CI.
+    #[tokio::test]
+    async fn a_command_does_not_wait_on_the_hubs_own_stdin() {
+        let containers = Containers::local_through("readlink");
+        let output = containers.exec(&["/proc/self/fd/0"]).await.unwrap();
+
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "/dev/null");
+    }
 
     #[test]
     fn parses_podman_ps_json() {
