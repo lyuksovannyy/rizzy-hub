@@ -100,10 +100,12 @@ export default function NotificationBell() {
 
     const unread = known?.unread ?? 0;
     const latest = known?.latest ?? [];
+    const unlisted = unread - latest.filter((notification) => notification.unread).length;
     const toggle = (next: boolean) => {
         setOpen(next);
-        // Closing it marks them, so what is new still looks new while it is open.
-        if (!next && unread > 0 && latest[0]) {
+        // Closing it marks them, so what is new still looks new while it is open. A mark covers all
+        // older ones too, so with more new ones than fit here only the page that lists them sets it.
+        if (!next && unread > 0 && unlisted <= 0 && latest[0]) {
             void markRead(latest[0].uuid);
         }
     };
@@ -154,7 +156,7 @@ export default function NotificationBell() {
                     onClick={() => toggle(false)}
                     className="block border-t border-line px-4 py-3 text-center font-medium hover:bg-hover"
                 >
-                    Show all
+                    {unlisted > 0 ? `Show all, ${unlisted} more new` : 'Show all'}
                 </Link>
             </PopoverContent>
         </Popover>
