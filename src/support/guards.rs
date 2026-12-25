@@ -20,7 +20,7 @@ use laravel::time::ToSpan;
 use crate::config::hub::Hub;
 use crate::models::{AuthentikSetup, Outpost, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
 use crate::support::authentik_shell::{shell, web_container};
-use crate::support::deploys::Action;
+use crate::support::deploys::{self, Action};
 use crate::support::machines::Machine;
 use crate::support::proxies;
 
@@ -249,17 +249,18 @@ async fn close(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> b
         .await
         .map_err(|e| e.to_string())?;
     let guards_on = |proxy: &Proxy| guarded.iter().any(|domain| domain.proxy_id == proxy.id);
+    let is_unknown = |proxy: &Proxy| told(proxy).taken.is_none() && guards_on(proxy);
+    let proxies = Proxy::query().get().await.map_err(|e| e.to_string())?;
+    let returns =
+        keeps_its_place || (proxies.iter().any(is_unknown) && returns_to_its_place(hub, authentik, &stays).await);
     let may_ask_elsewhere = |proxy: &Proxy| {
-        let told = told(proxy);
-        let unknown = told.taken.is_none() && guards_on(proxy);
-
-        (unknown && !keeps_its_place)
-            || told
+        (is_unknown(proxy) && !returns)
+            || told(proxy)
                 .outposts()
                 .any(|outpost| outpost.authentik == authentik.id && !stays(outpost.address))
     };
 
-    for mut proxy in Proxy::query().get().await.map_err(|e| e.to_string())? {
+    for mut proxy in proxies {
         // A push under way may have read the address before it was dropped, and not say so yet.
         let may_be_told = !keeps_its_place && proxy.pusher.is_some() && guards_on(&proxy);
         if !may_be_told && !may_ask_elsewhere(&proxy) {
@@ -278,6 +279,31 @@ async fn close(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> b
     }
 
     Ok(())
+}
+
+/// Whether Authentik's web server, down as it may be, was last put exactly where it `stays`. That
+/// is where a proxy asks whose answers were never written down.
+async fn returns_to_its_place(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> bool) -> bool {
+    let look = async {
+        let Some(machine) = proxies::upstream(authentik).await? else {
+            return Ok(None);
+        };
+        let inspected = deploys::containers(authentik, hub)
+            .await?
+            .inspect(&web_container(authentik))
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+        Ok::<_, laravel::Error>(inspected.and_then(|inspected| outpost::address_once_started(&inspected, machine)))
+    };
+
+    match look.await {
+        Ok(address) => address.is_some_and(stays),
+        Err(error) => {
+            tracing::warn!(%error, service = %authentik.name, "Couldn't look where Authentik's web server was");
+            false
+        }
+    }
 }
 
 /// What the owner can do about a proxy that will never answer again.

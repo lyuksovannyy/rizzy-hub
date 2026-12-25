@@ -533,3 +533,37 @@ async fn a_proxy_that_is_gone_for_good_can_be_forgotten(app: Application) -> lar
 
     Ok(())
 }
+
+#[laravel::test]
+async fn authentik_returns_to_its_place_whatever_an_older_hub_told(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "older").await?;
+    let mut gateway = Proxy::find_or_fail(lab.gateway.0.id).await?;
+    update!(gateway { guards: None }).await?;
+    lab.gateway.1.goes_down();
+    lab.authentik_is(false);
+    app.tick("reopen-guards").await?;
+
+    let (status, log) = lab.run(&lab.authentik, Action::Deploy).await?;
+    assert_eq!(status, "failed", "nobody knows where it was: {log}");
+    lab.home.1.has_container(&container(
+        "authentik-abc123-server",
+        "authentik-abc123",
+        "ghcr.io/goauthentik/server:2026.11.0",
+        "server",
+        "9000/tcp",
+    ));
+    let mut moved = lab.authentik.clone();
+    update!(moved {
+        compose: AUTHENTIK.replace("9000:9000", "9001:9000")
+    })
+    .await?;
+    let (status, log) = lab.run(&moved, Action::Deploy).await?;
+    assert_eq!(status, "failed", "{log}");
+    assert!(log.contains("couldn't be told to stop that first"), "{log}");
+    update!(moved { compose: AUTHENTIK }).await?;
+    let (_, log) = lab.run(&moved, Action::Deploy).await?;
+    assert!(!log.contains("couldn't be told"), "{log}");
+    assert!(lab.home.1.commands().contains("'10.213.7.2:9000:9000'"), "{log}");
+
+    Ok(())
+}
