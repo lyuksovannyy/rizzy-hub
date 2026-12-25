@@ -3,14 +3,15 @@
 //! process, and every app in it is told where the stand-in is.
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::models::{
-    Backup, BackupCopy, Database, DatabaseBackup, Deployment, HubBackup, Project, Proxy, RecoveryKey, S3Destination,
-    Server, Service, ServiceDomain, User,
+    Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy, RecoveryKey,
+    S3Destination, Server, Service, ServiceDomain, User,
 };
 use app::support::{backups, database_backups, databases, deploys, hub_backups, operations};
 use laravel::db;
@@ -20,6 +21,7 @@ use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql']\n  web:\n    image: docker.io/library/nginx:1.27\nvolumes:\n  data:\n";
 
@@ -28,7 +30,8 @@ const EMPTY_ARCHIVE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x60\
 
 /// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
 /// its containers, `calls` collects every command about it, a line in `fail` makes that command
-/// fail, and while `hold` exists its volume commands and archives don't return.
+/// fail, and while `hold` exists its volume commands and archives don't return. `hold-exec` does
+/// the same for what runs inside a container.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 for dir in "$here"/*/; do
@@ -45,6 +48,7 @@ for dir in "$here"/*/; do
             for name; do :; done
             echo "[{\"Id\":\"$name\",\"Name\":\"$name\",\"State\":{\"Status\":\"exited\"},\"Config\":{\"Labels\":{\"rizzy.stack\":\"$app\"}}}]" ;;
         volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
+        exec\ *) while [ -e "$dir/hold-exec" ]; do sleep 0.02; done ;;
         *\ --extract\ *) cat > /dev/null ;;
         *\ --create\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; echo archive ;;
     esac
@@ -118,6 +122,83 @@ impl Machine {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+}
+
+/// A real server on this machine, for what a faked request can't do: take its time. Holds back the
+/// answer to every request whose address contains `held` until `release`.
+struct SlowServer {
+    url: String,
+    asked: Arc<Mutex<Vec<String>>>,
+    holding: Arc<AtomicBool>,
+}
+
+impl SlowServer {
+    async fn new(held: &'static str, answer: fn(&str) -> Vec<u8>) -> laravel::Result<Self> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let server = Self {
+            url: format!("http://{}", listener.local_addr()?),
+            asked: Arc::default(),
+            holding: Arc::new(AtomicBool::new(true)),
+        };
+
+        let (asked, holding) = (server.asked.clone(), server.holding.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (asked, holding) = (asked.clone(), holding.clone());
+                tokio::spawn(async move {
+                    let request = read_request(&mut stream).await?;
+                    asked.lock().unwrap().push(request.clone());
+                    while request.contains(held) && holding.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    let body = answer(&request);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(head.as_bytes()).await?;
+                    stream.write_all(&body).await?;
+                    stream.shutdown().await
+                });
+            }
+        });
+
+        Ok(server)
+    }
+
+    /// The method and address of every request so far.
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    async fn until_asked_for(&self, part: &str) -> laravel::Result<()> {
+        until(async || Ok(self.asked().iter().any(|request| request.contains(part)))).await
+    }
+
+    fn release(&self) {
+        self.holding.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Reads a whole request and answers its first line.
+async fn read_request(stream: &mut tokio::net::TcpStream) -> std::io::Result<String> {
+    let mut read = Vec::new();
+    loop {
+        if let Some(end) = read.windows(4).position(|part| part == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&read[..end]).into_owned();
+            let length: usize = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, length)| length.trim().parse().unwrap());
+            if read.len() >= end + 4 + length {
+                return Ok(head.lines().next().unwrap_or_default().to_owned());
+            }
+        }
+        if stream.read_buf(&mut read).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
     }
 }
 
@@ -436,6 +517,14 @@ async fn meanwhile(ours: &str, theirs: &str) -> laravel::Result<()> {
             "CREATE TRIGGER meanwhile AFTER INSERT ON backups WHEN NEW.status = 'queued'
              BEGIN UPDATE backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
         ),
+        ("database backup", "database backup") => db::query!(
+            "CREATE TRIGGER meanwhile AFTER INSERT ON database_backups WHEN NEW.status = 'queued'
+             BEGIN UPDATE database_backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
+        ),
+        ("hub backup", "hub backup") => db::query!(
+            "CREATE TRIGGER meanwhile AFTER INSERT ON hub_backups WHEN NEW.status = 'queued'
+             BEGIN UPDATE hub_backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
+        ),
         _ => unreachable!("no test arranges that"),
     };
     triggers.unprepared().await?;
@@ -499,6 +588,46 @@ async fn a_backup_steps_back_when_another_process_was_first(app: Application) ->
 
     assert!(second.is_none());
     app.assert_database_count("backups", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_dump_steps_back_when_another_process_was_first(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let database = managed_database(&machine).await?;
+    let mut theirs = database_backups::create(&database, "schedule").await?;
+    update!(theirs {
+        status: "succeeded",
+        runner: Some("cli-the-scheduler".to_owned()),
+    })
+    .await?;
+    meanwhile("database backup", "database backup").await?;
+
+    let second = database_backups::start(&database, "manual", machine.hub(&app)).await?;
+
+    assert!(second.is_none());
+    app.assert_database_count("database_backups", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_hub_backup_steps_back_when_another_process_was_first(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    create!(RecoveryKey { recipient: "age1test" }).await?;
+    let mut theirs = hub_backups::create("schedule").await?;
+    update!(theirs {
+        status: "succeeded",
+        runner: Some("cli-the-scheduler".to_owned()),
+    })
+    .await?;
+    meanwhile("hub backup", "hub backup").await?;
+
+    let second = hub_backups::start("manual", machine.hub(&app)).await?;
+
+    assert!(second.is_none());
+    app.assert_database_count("hub_backups", 1).await;
 
     Ok(())
 }
@@ -1177,6 +1306,292 @@ async fn a_deploy_that_was_given_up_stops_and_leaves_its_successor_alone(app: Ap
         "{:?}",
         machine.calls()
     );
+
+    Ok(())
+}
+
+/// Holds the backup in the middle of archiving, gives its row up, and lets `successor` act before
+/// the archive is done.
+async fn backup_given_up_while(
+    app: &Application,
+    machine: &Machine,
+    successor: impl AsyncFnOnce() -> laravel::Result<()>,
+) -> laravel::Result<()> {
+    destination().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let backup = backups::create(&machine.service, "schedule").await?;
+    let running = backups::run(backup.id, machine.hub(app));
+    let meanwhile = async {
+        until(async || Ok(machine.calls().iter().any(|call| call.contains(" --create ")))).await?;
+        assert!(backups::give_up(Backup::find_or_fail(backup.id).await?).await?);
+        successor().await?;
+        std::fs::remove_file(machine.dir.join("hold"))?;
+        Ok(())
+    };
+
+    tokio::try_join!(running, meanwhile)?;
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_that_was_given_up_leaves_a_service_that_was_stopped_since_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake();
+    let machine = Machine::new().await?;
+
+    backup_given_up_while(&app, &machine, async || {
+        let stop = deploys::start(&machine.service, deploys::Action::Stop, machine.hub(&app)).await?;
+        until(async || Ok(Deployment::find_or_fail(stop.id).await?.finished_at.is_some())).await
+    })
+    .await?;
+
+    assert_eq!(Service::find_or_fail(machine.service.id).await?.status, "stopped");
+    let calls = machine.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("start ")), "{calls:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_that_was_given_up_starts_nothing_while_another_one_archives(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let machine = Machine::new().await?;
+
+    backup_given_up_while(&app, &machine, async || {
+        let mut second = backups::create(&machine.service, "manual").await?;
+        update!(second { status: "running" }).await
+    })
+    .await?;
+
+    let calls = machine.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("start ")), "{calls:?}");
+
+    Ok(())
+}
+
+const FIRST_COMMIT: &str = "1111111111111111111111111111111111111111";
+const SECOND_COMMIT: &str = "2222222222222222222222222222222222222222";
+
+/// A Forgejo whose branch moved to `SECOND_COMMIT`, with a Compose file that builds its image.
+fn git_answer(request: &str) -> Vec<u8> {
+    if request.contains("/commits") {
+        json!([{ "sha": SECOND_COMMIT }]).to_string().into_bytes()
+    } else if request.contains("/raw/") {
+        b"services:\n  web:\n    build: .\n".to_vec()
+    } else {
+        EMPTY_ARCHIVE.to_vec()
+    }
+}
+
+async fn deploys_from(git: &SlowServer, service: &Service) -> laravel::Result<()> {
+    let provider = create!(GitProvider {
+        name: "Home",
+        kind: "forgejo",
+        base_url: &git.url,
+        account: "egor",
+        token: "fj-token",
+    })
+    .await?;
+    let mut service = Service::find_or_fail(service.id).await?;
+    update!(service {
+        git_provider_id: Some(provider.id),
+        repository: Some("egor/blog".to_owned()),
+        branch: Some("main".to_owned()),
+        compose_path: Some("compose.yaml".to_owned()),
+        commit: Some(FIRST_COMMIT.to_owned()),
+    })
+    .await
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_given_up_while_it_fetches_leaves_the_service_as_it_is(app: Application) -> laravel::Result<()> {
+    let git = SlowServer::new("/raw/", git_answer).await?;
+    let machine = Machine::new().await?;
+    deploys_from(&git, &machine.service).await?;
+    let deployment = create!(Deployment {
+        service: &machine.service,
+        status: "queued",
+        runner: deploys::runner(),
+    })
+    .await?;
+
+    let running = deploys::running(deployment.id, deploys::Action::Deploy, machine.hub(&app));
+    tokio::try_join!(running, async {
+        git.until_asked_for("/raw/").await?;
+        assert!(deploys::give_up(Deployment::find_or_fail(deployment.id).await?).await?);
+        git.release();
+        Ok(())
+    })?;
+
+    let service = Service::find_or_fail(machine.service.id).await?;
+    assert_eq!(service.commit.as_deref(), Some(FIRST_COMMIT));
+    assert_eq!(service.compose, COMPOSE);
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_given_up_while_it_downloads_leaves_its_successors_source_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let git = SlowServer::new("/archive/", git_answer).await?;
+    let machine = Machine::new().await?;
+    deploys_from(&git, &machine.service).await?;
+    let deployment = create!(Deployment {
+        service: &machine.service,
+        status: "queued",
+        runner: deploys::runner(),
+    })
+    .await?;
+    let theirs = PathBuf::from(machine.hub(&app).data_dir)
+        .join("builds")
+        .join(&machine.service.app_name)
+        .join("source.tar.gz");
+
+    let running = deploys::running(deployment.id, deploys::Action::Deploy, machine.hub(&app));
+    tokio::try_join!(running, async {
+        git.until_asked_for("/archive/").await?;
+        assert!(deploys::give_up(Deployment::find_or_fail(deployment.id).await?).await?);
+        std::fs::create_dir_all(theirs.parent().unwrap())?;
+        std::fs::write(&theirs, "the successor's")?;
+        git.release();
+        Ok(())
+    })?;
+
+    assert_eq!(std::fs::read_to_string(&theirs)?, "the successor's");
+    let calls = machine.calls();
+    assert!(calls.iter().all(|call| call.starts_with("ps ")), "{calls:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_hub_backup_given_up_while_it_uploads_does_not_become_the_latest(app: Application) -> laravel::Result<()> {
+    let s3 = SlowServer::new(".tar.gz.age", |_| Vec::new()).await?;
+    let machine = Machine::new().await?;
+    destination_at("near", &s3.url).await?;
+    destination_at("far", &format!("{}/far", s3.url)).await?;
+    create!(RecoveryKey {
+        recipient: &hub_ops::bundle::generate_recovery_key().recipient
+    })
+    .await?;
+    let workdir = machine.dir.join("work");
+    std::fs::create_dir_all(workdir.join("stage"))?;
+    std::fs::create_dir_all(machine.dir.join("data"))?;
+    std::fs::write(workdir.join("stage/database.sqlite"), "sqlite bytes")?;
+    let (backup, hub, mut log) = (hub_backups::create("schedule").await?, machine.hub(&app), String::new());
+
+    let (stored, meanwhile) = tokio::join!(
+        hub_backups::seal_and_store(&backup, &hub, &workdir, "database.sqlite", &mut log),
+        async {
+            s3.until_asked_for(".tar.gz.age").await?;
+            assert!(hub_backups::give_up(HubBackup::find_or_fail(backup.id).await?).await?);
+            s3.release();
+            Ok::<_, laravel::Error>(())
+        }
+    );
+    meanwhile?;
+
+    assert_eq!(stored, Err(operations::LOST.to_owned()));
+    let asked = s3.asked();
+    assert_eq!(asked.len(), 1, "only the upload it was in the middle of: {asked:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_restore_given_up_while_it_downloads_removes_nothing(app: Application) -> laravel::Result<()> {
+    let s3 = SlowServer::new(".tar.gz", |_| EMPTY_ARCHIVE.to_vec()).await?;
+    let machine = Machine::new().await?;
+    destination_at("garage", &s3.url).await?;
+    let backup = stored_backup(&machine.service).await?;
+
+    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    s3.until_asked_for(".tar.gz").await?;
+    assert!(deploys::give_up(Deployment::find_or_fail(restore.id).await?).await?);
+    s3.release();
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("ps ")))).await?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    let calls = machine.calls();
+    assert!(calls.iter().all(|call| call.starts_with("ps ")), "{calls:?}");
+    app.assert_database_count("deployments", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_restore_given_up_between_two_volumes_leaves_the_second_alone(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let mut machine = Machine::new().await?;
+    let two = COMPOSE.replace("mysql']", "mysql', 'more:/more']") + "  more:\n";
+    let service = &mut machine.service;
+    update!(service { compose: two }).await?;
+    destination().await?;
+    let backup = stored_backup(&machine.service).await?;
+    assert_eq!(backup.volume_names().len(), 2);
+    std::fs::write(machine.dir.join("hold"), "")?;
+
+    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume rm")))).await?;
+    assert!(deploys::give_up(Deployment::find_or_fail(restore.id).await?).await?);
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || Ok(machine.calls().iter().any(|call| call.contains(" --extract ")))).await?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    let calls = machine.calls();
+    let emptied = calls.iter().filter(|call| call.starts_with("volume rm")).count();
+    assert_eq!(emptied, 1, "{calls:?}");
+    app.assert_database_count("deployments", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_database_restore_that_was_given_up_does_not_load_the_dump(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body("select 1;"));
+    let machine = Machine::new().await?;
+    destination().await?;
+    let mut database = managed_database(&machine).await?;
+    let backup = database_backups::create(&database, "manual").await?;
+    std::fs::write(machine.dir.join("hold-exec"), "")?;
+
+    assert!(database_backups::restore(&mut database, &backup, machine.hub(&app)).await?);
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("exec ")))).await?;
+    update!(database { status: "failed" }).await?;
+    std::fs::remove_file(machine.dir.join("hold-exec"))?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    let calls = machine.calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("exec --interactive ")),
+        "{calls:?}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_database_backup_given_up_during_the_dump_uploads_nothing(app: Application) -> laravel::Result<()> {
+    let http = client::fake();
+    let machine = Machine::new().await?;
+    destination().await?;
+    let database = managed_database(&machine).await?;
+    let backup = database_backups::create(&database, "schedule").await?;
+    std::fs::write(machine.dir.join("hold-exec"), "")?;
+
+    let running = database_backups::run(backup.id, machine.hub(&app));
+    tokio::try_join!(running, async {
+        until(async || Ok(machine.calls().iter().any(|call| call.starts_with("exec ")))).await?;
+        assert!(database_backups::give_up(DatabaseBackup::find_or_fail(backup.id).await?).await?);
+        std::fs::remove_file(machine.dir.join("hold-exec"))?;
+        Ok(())
+    })?;
+
+    assert!(http.sent().is_empty());
+    assert_eq!(DatabaseBackup::find_or_fail(backup.id).await?.status, "failed");
 
     Ok(())
 }
