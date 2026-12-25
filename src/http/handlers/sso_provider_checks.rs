@@ -9,8 +9,8 @@ use crate::support::oidc;
 pub async fn store(mut provider: SsoProvider) -> laravel::Result<Redirect> {
     let answer = match provider.client_secret.reveal() {
         Some(_) => {
-            let local = provider.reaches_local_networks().await?;
-            oidc::probe(&provider.issuer, local).await
+            let access = provider.access().await?;
+            oidc::probe(&provider.issuer, access).await
         }
         None => Err(oidc::Error::Secret),
     };

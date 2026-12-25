@@ -12,7 +12,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::db;
 use laravel::http::client::reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use laravel::http::client::{self, PendingRequest, reqwest::redirect::Policy};
+use laravel::http::client::{
+    self, PendingRequest,
+    reqwest::{Certificate, redirect::Policy},
+};
 use laravel::stream::TryStreamExt;
 use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use serde::de::DeserializeOwned;
@@ -81,8 +84,38 @@ pub struct Discovery {
 pub struct Registration<'a> {
     pub client_id: &'a str,
     pub client_secret: &'a str,
+    pub access: Access,
+}
+
+/// What the hub may connect to for a provider besides the public internet. `false` and `true` stand
+/// for a provider that isn't, or is, on a local network.
+#[derive(Clone, Debug, Default)]
+pub struct Access {
     /// See [`is_on_local_network`].
-    pub on_local_network: bool,
+    pub local_networks: bool,
+    /// Set for the hub's own Authentik alone.
+    pub own: Option<OwnHost>,
+}
+
+/// The name the hub's own Authentik has on one of the hub's proxies. The hub knows by itself where
+/// that is, so it needs no DNS to be told, and nothing but this one name leads there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnHost {
+    pub name: String,
+    /// Where the proxy that serves the name listens on the hub's own networks.
+    pub addresses: Vec<IpAddr>,
+    /// The hub's certificate authority, as PEM, for a name that only the hub gives certificates
+    /// and that no public DNS knows.
+    pub authority: Option<String>,
+}
+
+impl From<bool> for Access {
+    fn from(local_networks: bool) -> Self {
+        Self {
+            local_networks,
+            own: None,
+        }
+    }
 }
 
 /// One trip to the provider and back. It waits in the session, never in the URL.
@@ -113,14 +146,14 @@ pub fn redirect_uri() -> String {
 /// when an account saves the provider and keep the answer: whoever runs the issuer's DNS could
 /// otherwise open the hub's networks to it later.
 pub async fn is_on_local_network(issuer: &str) -> Option<bool> {
-    Reach::of(Url::parse(issuer.trim()).ok()?, false)
+    Reach::of(Url::parse(issuer.trim()).ok()?, Access::default())
         .issuer_is_local()
         .await
 }
 
 /// Reads the provider's discovery document. `issuer` may miss or have a trailing slash too many;
 /// the answer holds the provider's own spelling.
-pub async fn discover(issuer: &str, on_local_network: bool) -> Result<Discovery, Error> {
+pub async fn discover(issuer: &str, access: impl Into<Access>) -> Result<Discovery, Error> {
     let issuer = issuer.trim();
     let base = issuer.strip_suffix(WELL_KNOWN).unwrap_or(issuer).trim_end_matches('/');
     let address = Url::parse(base).ok().filter(|url| {
@@ -134,7 +167,7 @@ pub async fn discover(issuer: &str, on_local_network: bool) -> Result<Discovery,
         return Err(Error::Address);
     };
 
-    let reach = Reach::of(address.clone(), on_local_network);
+    let reach = Reach::of(address.clone(), access.into());
     let discovery: Discovery = fetch(&format!("{base}{WELL_KNOWN}"), &reach).await?;
     if discovery.issuer.trim_end_matches('/') != base {
         return Err(Error::IssuerChanged(discovery.issuer));
@@ -156,8 +189,9 @@ pub async fn discover(issuer: &str, on_local_network: bool) -> Result<Discovery,
 
 /// Asks again for both documents a sign-in needs, and answers how many of the provider's keys the
 /// hub could check a token with. The client ID and secret only come into play when someone signs in.
-pub async fn probe(issuer: &str, on_local_network: bool) -> Result<usize, Error> {
-    let discovery = discover(issuer, on_local_network).await?;
+pub async fn probe(issuer: &str, access: impl Into<Access>) -> Result<usize, Error> {
+    let access = access.into();
+    let discovery = discover(issuer, access.clone()).await?;
     if discovery.issuer != issuer {
         return Err(Error::IssuerChanged(discovery.issuer));
     }
@@ -166,8 +200,8 @@ pub async fn probe(issuer: &str, on_local_network: bool) -> Result<usize, Error>
         return Err(Error::Algorithm(signs_with.join(", ")));
     }
 
-    discovery.check_endpoints(on_local_network).await?;
-    let keys: KeySet = fetch(&discovery.jwks_uri, &discovery.reach(on_local_network)?).await?;
+    discovery.check_endpoints(access.clone()).await?;
+    let keys: KeySet = fetch(&discovery.jwks_uri, &discovery.reach(access)?).await?;
     let usable = keys
         .keys
         .iter()
@@ -184,8 +218,8 @@ pub async fn probe(issuer: &str, on_local_network: bool) -> Result<usize, Error>
 impl Discovery {
     /// Refuses endpoints the hub would never connect to. Without this a provider could be saved,
     /// and pass its test, while every sign-in fails.
-    pub async fn check_endpoints(&self, on_local_network: bool) -> Result<(), Error> {
-        let reach = self.reach(on_local_network)?;
+    pub async fn check_endpoints(&self, access: impl Into<Access>) -> Result<(), Error> {
+        let reach = self.reach(access.into())?;
         for endpoint in [&self.token_endpoint, &self.jwks_uri] {
             reach.look_up_and_check(endpoint).await.map_err(Error::OffLimits)?;
         }
@@ -193,10 +227,10 @@ impl Discovery {
         Ok(())
     }
 
-    fn reach(&self, on_local_network: bool) -> Result<Reach, Error> {
+    fn reach(&self, access: Access) -> Result<Reach, Error> {
         let issuer = Url::parse(&self.issuer).map_err(|_| Error::Address)?;
 
-        Ok(Reach::of(issuer, on_local_network))
+        Ok(Reach::of(issuer, access))
     }
 }
 
@@ -238,7 +272,7 @@ impl Flow {
         code: &str,
     ) -> Result<Person, Error> {
         let token = self.exchange(discovery, registration, code).await?;
-        let reach = discovery.reach(registration.on_local_network)?;
+        let reach = discovery.reach(registration.access.clone())?;
         let keys: KeySet = fetch(&discovery.jwks_uri, &reach).await?;
 
         let claims = verified_claims(&token, &keys)?;
@@ -281,7 +315,7 @@ impl Flow {
             request.basic_auth(encoded(registration.client_id), encoded(registration.client_secret))
         };
 
-        let reach = discovery.reach(registration.on_local_network)?;
+        let reach = discovery.reach(registration.access.clone())?;
         let (status, body) = send(request.form(form), &discovery.token_endpoint, &reach).await?;
         if !(200..300).contains(&status) {
             let reason = serde_json::from_slice::<Value>(&body)
@@ -366,11 +400,12 @@ type Lookup = fn(String) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>>
 /// - a local network only when the issuer was on one when it was saved, which keeps a provider at
 ///   home working;
 /// - link-local addresses as little as the hub's own machine, because clouds keep secrets there;
-/// - the public internet always.
+/// - the public internet always;
+/// - and for the hub's own Authentik, by its one name, the hub's own proxy that serves it.
 #[derive(Clone)]
 struct Reach {
     issuer: Url,
-    on_local_network: bool,
+    access: Access,
     lookup: Lookup,
 }
 
@@ -383,10 +418,10 @@ pub enum OffLimits {
 }
 
 impl Reach {
-    fn of(issuer: Url, on_local_network: bool) -> Self {
+    fn of(issuer: Url, access: Access) -> Self {
         Self {
             issuer,
-            on_local_network,
+            access,
             lookup: |host| {
                 Box::pin(async move {
                     let search = tokio::task::spawn_blocking(move || {
@@ -401,6 +436,30 @@ impl Reach {
         }
     }
 
+    /// The hub's own Authentik, if that is what a request to `host` goes to.
+    fn own(&self, host: &str) -> Option<&OwnHost> {
+        self.access
+            .own
+            .as_ref()
+            .filter(|own| own.name.eq_ignore_ascii_case(host.trim_end_matches('.')))
+    }
+
+    /// The addresses `host` has: from the hub's own records for a name only the hub knows, else
+    /// from DNS.
+    async fn find(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        match self.own(host) {
+            Some(own) if own.authority.is_some() => Ok(own.addresses.clone()),
+            _ => (self.lookup)(host.to_owned()).await,
+        }
+    }
+
+    /// The certificate authority to trust besides the public ones, for this one request.
+    fn authority_for(&self, url: &str) -> Option<&str> {
+        let url = Url::parse(url).ok()?;
+
+        self.own(url.host_str()?)?.authority.as_deref()
+    }
+
     /// The addresses among `found` that a request to `host` may connect to.
     fn admit(&self, host: &str, mut found: Vec<IpAddr>) -> Result<Vec<IpAddr>, OffLimits> {
         let mut moved = false;
@@ -410,9 +469,10 @@ impl Reach {
         }
         if !is_loopback(&self.issuer) {
             found.retain(|ip| !is_this_machine(*ip) && !is_link_local(*ip));
-            if !self.on_local_network {
+            if !self.access.local_networks {
                 moved = !found.is_empty() && self.issuer.host_str() == Some(host);
-                found.retain(|ip| !is_local_network(*ip));
+                let own = self.own(host).map(|own| own.addresses.as_slice()).unwrap_or_default();
+                found.retain(|ip| !is_local_network(*ip) || own.contains(&ip.to_canonical()));
             }
         }
         if found.is_empty() {
@@ -426,7 +486,7 @@ impl Reach {
     async fn issuer_is_local(&self) -> Option<bool> {
         let found = match written_ip(&self.issuer) {
             Some(ip) => vec![ip],
-            None => (self.lookup)(self.issuer.host_str()?.to_owned()).await.ok()?,
+            None => self.find(self.issuer.host_str()?).await.ok()?,
         };
 
         Some(
@@ -453,7 +513,7 @@ impl Reach {
             return Ok(());
         };
 
-        match (self.lookup)(name.to_owned()).await {
+        match self.find(name).await {
             Ok(found) => self.admit(name, found).map(drop),
             Err(_) => Ok(()),
         }
@@ -465,7 +525,7 @@ impl Resolve for Reach {
         let reach = self.clone();
 
         Box::pin(async move {
-            let found = (reach.lookup)(name.as_str().to_owned()).await?;
+            let found = reach.find(name.as_str()).await?;
             let admitted = reach.admit(name.as_str(), found)?;
 
             Ok(Box::new(admitted.into_iter().map(|ip| SocketAddr::new(ip, 0))) as Addrs)
@@ -502,6 +562,7 @@ async fn send(request: PendingRequest, url: &str, reach: &Reach) -> Result<(u16,
 async fn receive(request: PendingRequest, url: &str, reach: &Reach) -> Result<(u16, Vec<u8>), Error> {
     reach.check(url).map_err(Error::OffLimits)?;
     let resolver = Arc::new(reach.clone());
+    let authority = reach.authority_for(url).map(str::to_owned);
     let unreachable = |source| Error::Unreachable {
         url: url.to_owned(),
         source,
@@ -511,10 +572,18 @@ async fn receive(request: PendingRequest, url: &str, reach: &Reach) -> Result<(u
         .accept_json()
         .timeout(TIMEOUT)
         .configure_transport(move |transport| {
-            transport
+            let transport = transport
                 .redirect(Policy::none())
                 .no_proxy()
-                .dns_resolver(Arc::clone(&resolver))
+                .dns_resolver(Arc::clone(&resolver));
+            // One that can't be read is left out, and then the certificate isn't trusted.
+            match authority
+                .as_ref()
+                .and_then(|pem| Certificate::from_pem(pem.as_bytes()).ok())
+            {
+                Some(authority) => transport.tls_certs_merge([authority]),
+                None => transport,
+            }
         })
         .stream()
         .await
@@ -750,17 +819,20 @@ impl Algorithm {
 
 #[cfg(test)]
 mod tests {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
     use std::time::Duration;
 
     use tokio::net::TcpListener;
 
-    use super::{IpAddr, Reach, Url, fetch};
+    use super::{Access, IpAddr, OwnHost, Reach, Url, fetch};
+    use crate::support::certificates;
 
     /// Stands in for DNS: anyone can point a public name anywhere.
     fn reach(issuer: &str, on_local_network: bool) -> Reach {
         Reach {
             issuer: Url::parse(issuer).unwrap(),
-            on_local_network,
+            access: on_local_network.into(),
             lookup: |host| {
                 let found: &[&str] = match host.as_str() {
                     "public.test" => &["203.0.113.7", "2a00:1450::7"],
@@ -876,5 +948,119 @@ mod tests {
             call = listener.accept() => drop(call.unwrap()),
             answer = fetch::<serde_json::Value>(&url, &reach) => panic!("{answer:?}"),
         }
+    }
+
+    /// The hub's own Authentik at `issuer`, which a proxy of the hub serves at 10.88.0.2.
+    fn own(issuer: &str, authority: Option<&str>) -> Reach {
+        let mut reach = reach(issuer, false);
+        reach.access.own = Some(OwnHost {
+            name: reach.issuer.host_str().unwrap().to_owned(),
+            addresses: vec!["10.88.0.2".parse().unwrap()],
+            authority: authority.map(str::to_owned),
+        });
+        reach
+    }
+
+    async fn reached(reach: &Reach, host: &str) -> Vec<String> {
+        let found = reach.find(host).await.unwrap_or_default();
+        let admitted = reach.admit(host, found).unwrap_or_default();
+
+        admitted.iter().map(IpAddr::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn the_hubs_own_authentik_is_reached_at_its_proxy_and_opens_nothing_else() {
+        let internal = own("https://auth.internal", Some("a certificate"));
+        assert_eq!(reached(&internal, "auth.internal").await, ["10.88.0.2"]);
+        assert!(internal.authority_for("https://auth.internal/keys").is_some());
+        for host in [
+            "vpn.test",
+            "lan.test",
+            "loopback.test",
+            "metadata.test",
+            "other.internal",
+        ] {
+            assert!(reached(&internal, host).await.is_empty(), "{host}");
+            assert!(
+                internal.authority_for(&format!("https://{host}/keys")).is_none(),
+                "{host}"
+            );
+        }
+        assert!(internal.check("https://10.88.0.2/keys").is_err(), "only by its name");
+
+        // A public name keeps to DNS. At home that may lead straight to the proxy, but to nothing
+        // else on the hub's networks.
+        assert_eq!(reached(&own("https://vpn.test", None), "vpn.test").await, ["10.88.0.2"]);
+        assert!(reached(&own("https://lan.test", None), "lan.test").await.is_empty());
+        assert!(
+            reached(&own("https://loopback.test", None), "loopback.test")
+                .await
+                .is_empty()
+        );
+        assert!(
+            own("https://vpn.test", None)
+                .authority_for("https://vpn.test/")
+                .is_none()
+        );
+    }
+
+    /// Over a real TLS connection, which `openssl` answers with a certificate from the hub.
+    #[laravel::test(app = crate::testing::create)]
+    async fn the_hubs_own_authority_is_trusted_for_its_own_authentik_only() {
+        let authority = certificates::authority().await.unwrap();
+        let names = ["auth.internal".to_owned(), "other.internal".to_owned()];
+        let (certificate, key, _) = certificates::sign_local(&authority, &names).unwrap();
+        let dir = std::env::temp_dir().join(format!("rizzy-own-authentik-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("both.pem"), certificate + &key).unwrap();
+        std::fs::write(dir.join("keys"), r#"{"keys":[]}"#).unwrap();
+        let mut server = Command::new("openssl")
+            .args([
+                "s_server",
+                "-WWW",
+                "-accept",
+                "127.0.0.1:0",
+                "-cert",
+                "both.pem",
+                "-key",
+                "both.pem",
+            ])
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("openssl runs");
+        let port = std::io::BufReader::new(server.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.strip_prefix("ACCEPT ")?.rsplit(':').next()?.parse::<u16>().ok())
+            .expect("a port");
+
+        // A loopback issuer, because the server listens there.
+        let loopback = |authority: Option<String>| Reach {
+            access: Access {
+                local_networks: false,
+                own: Some(OwnHost {
+                    name: "auth.internal".into(),
+                    addresses: vec!["127.0.0.1".parse().unwrap()],
+                    authority,
+                }),
+            },
+            lookup: |_| Box::pin(async { Ok(vec!["127.0.0.1".parse().unwrap()]) }),
+            ..reach("https://localhost", false)
+        };
+        let get = async |host: &str, authority: Option<String>| {
+            fetch::<serde_json::Value>(&format!("https://{host}:{port}/keys"), &loopback(authority)).await
+        };
+        let trusted = get("auth.internal", Some(authority.cert_pem.clone())).await;
+        let without = get("auth.internal", None).await;
+        let elsewhere = get("other.internal", Some(authority.cert_pem.clone())).await;
+        let _ = server.kill();
+        let _ = server.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(trusted.unwrap()["keys"], serde_json::json!([]));
+        assert!(without.is_err());
+        assert!(elsewhere.is_err());
     }
 }

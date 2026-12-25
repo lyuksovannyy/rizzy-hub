@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::{Timestamp, ToSpan};
 use ring::hmac;
 
-use crate::support::oidc::{self, Discovery};
+use crate::support::oidc::{self, Access, Discovery};
 
 /// An OpenID Connect provider that hub accounts can sign in with. It opens the startpage only:
 /// full access still needs an unlock.
@@ -153,6 +153,11 @@ impl SsoProvider {
         Ok(self.on_local_network.unwrap_or(false))
     }
 
+    /// What the hub may connect to for this provider besides the public internet.
+    pub async fn access(&mut self) -> laravel::Result<Access> {
+        Ok(self.reaches_local_networks().await?.into())
+    }
+
     /// Where the provider's endpoints are, asked again once the kept answer is an hour old, so
     /// guests opening the sign-in link can't make the hub call the provider every time. One that
     /// fails is asked six times a minute at most.
@@ -170,8 +175,8 @@ impl SsoProvider {
         if rate_limit::check(&failures, limit).await?.is_err() {
             return Ok(Err(oidc::Error::Resting));
         }
-        let local = self.reaches_local_networks().await?;
-        let answer = match oidc::discover(&self.issuer, local).await {
+        let access = self.access().await?;
+        let answer = match oidc::discover(&self.issuer, access).await {
             Ok(discovery) if discovery.issuer != self.issuer => Err(oidc::Error::IssuerChanged(discovery.issuer)),
             answer => answer,
         };
