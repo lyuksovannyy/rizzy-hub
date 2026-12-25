@@ -14,6 +14,7 @@ use laravel::model::update;
 use crate::config::hub::Hub;
 use crate::models::{Service, User};
 use crate::support::authentik_shell::{REFUSED, retry};
+use crate::support::catalog::App;
 use crate::support::{catalog, deploys};
 
 const USERNAME: &str = "ADMIN_USERNAME";
@@ -58,12 +59,12 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
     else {
         return Ok(None);
     };
-    if catalog::of(service).is_none_or(|app| app.key != "forgejo") {
+    let Some(forgejo) = catalog::find("forgejo").filter(|app| catalog::runs(service, app)) else {
         return Ok(None);
-    }
+    };
 
     let containers = deploys::containers(service, hub).await?;
-    let password = match create_admin(&containers, service, username, email).await {
+    let password = match create_admin(&containers, service, forgejo, username, email).await {
         Ok(password) => password,
         Err(error) => return Ok(Some(format!("! Forgejo admin: {error}"))),
     };
@@ -84,6 +85,7 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
 async fn create_admin(
     containers: &Containers,
     service: &Service,
+    forgejo: &App,
     username: &str,
     email: &str,
 ) -> Result<String, String> {
@@ -91,7 +93,7 @@ async fn create_admin(
     let container = stack
         .services
         .iter()
-        .find(|compose| compose.image.contains("forgejo/forgejo"))
+        .find(|compose| forgejo.is_image(&compose.image))
         .map(|compose| stack.container_name(&compose.name))
         .ok_or("its Compose file has no Forgejo.")?;
     let command = [

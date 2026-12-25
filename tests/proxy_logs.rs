@@ -73,13 +73,6 @@ async fn a_grafana_install_takes_the_proxies_access_logs(app: Application) -> la
 #[laravel::test]
 async fn an_older_grafana_install_gets_loki_on_its_next_deploy(app: Application) -> laravel::Result<()> {
     let mut grafana = install_grafana(&app).await?;
-    let before_loki = grafana
-        .compose
-        .split("    loki:")
-        .next()
-        .unwrap()
-        .replace("        depends_on:\n            - loki\n", "")
-        + "volumes:\n    data:\n";
     let env: String = grafana
         .env
         .as_deref()
@@ -89,7 +82,7 @@ async fn an_older_grafana_install_gets_loki_on_its_next_deploy(app: Application)
         .map(|line| format!("{line}\n"))
         .collect();
     update!(grafana {
-        compose: before_loki,
+        compose: include_str!("fixtures/grafana-before-loki.yml"),
         env: Some(env),
     })
     .await?;
@@ -129,6 +122,24 @@ async fn an_older_grafana_with_lokis_compose_but_no_port_gets_one(app: Applicati
     assert_eq!(grafana.variables()["LOKI_PORT"], "3100");
     assert!(grafana.variables().contains_key("ADMIN_PASSWORD"), "keeps its secrets");
     assert!(proxy_logs::sink().await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_grafana_somebody_wrote_keeps_its_compose_file(app: Application) -> laravel::Result<()> {
+    let mut grafana = install_grafana(&app).await?;
+    let mine = "services:\n  grafana:\n    image: docker.io/grafana/grafana:12.0.0\n    ports: ['${BIND_IP}:3000:3000']\n    \
+                volumes: ['mydata:/var/lib/grafana']\nvolumes:\n  mydata:\n";
+    update!(grafana {
+        compose: mine,
+        env: Some("BIND_IP=10.213.7.2\n".to_owned()),
+    })
+    .await?;
+
+    assert_eq!(proxy_logs::upgrade(&mut grafana).await?, None);
+    assert_eq!(grafana.compose, mine);
+    assert!(!grafana.variables().contains_key("LOKI_PORT"));
 
     Ok(())
 }

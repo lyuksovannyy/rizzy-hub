@@ -56,8 +56,8 @@ pub async fn for_proxy(server: &Server) -> laravel::Result<Option<hub_ops::proxy
 
 /// Gives a Grafana installed before proxy logs existed a free port for Loki, and the catalog's
 /// Compose file with Loki unless it has it already (connecting Authentik refreshes it too, but
-/// adds no port). Only catalog installs, recognised by their `BIND_IP` binding, are touched.
-/// Runs before its deploy.
+/// adds no port). Only catalog installs, recognised by their `BIND_IP` binding, are touched, and
+/// only a Compose file nobody edited is replaced. Runs before its deploy.
 pub async fn upgrade(service: &mut Service) -> laravel::Result<Option<String>> {
     if !is_grafana(service) || loki_port(service).is_some() || !service.compose.contains("${BIND_IP}") {
         return Ok(None);
@@ -65,6 +65,10 @@ pub async fn upgrade(service: &mut Service) -> laravel::Result<Option<String>> {
     let Some(app) = catalog::find("grafana") else {
         return Ok(None);
     };
+    let has_loki = service.compose.contains("grafana/loki");
+    if !has_loki && !app.released(&service.compose) {
+        return Ok(None);
+    }
 
     let port = catalog::free_port(service.server_id, catalog::LOKI_PORT.default).await?;
     let mut env = service.env.as_deref().map(String::to_owned).unwrap_or_default();
@@ -73,7 +77,7 @@ pub async fn upgrade(service: &mut Service) -> laravel::Result<Option<String>> {
     }
     env.push_str(&format!("{}={port}\n", catalog::LOKI_PORT.variable));
 
-    if service.compose.contains("grafana/loki") {
+    if has_loki {
         update!(service { env: Some(env) }).await?;
         return Ok(Some(format!("▸ Gave Loki port {port} for the proxies' access logs")));
     }

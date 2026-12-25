@@ -456,6 +456,57 @@ async fn t3_code_installs_from_the_catalog_once_per_server(app: Application) -> 
     Ok(())
 }
 
+/// A service may contain more than one app but has one record, and an image only named like an app
+/// or commented out isn't one.
+#[laravel::test]
+async fn the_migration_gives_a_service_with_two_apps_one_record(app: Application) -> laravel::Result<()> {
+    let home = server("home", Some("10.213.7.2")).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = async |name: &str, images: &str| {
+        create!(Service {
+            project: &project,
+            server_id: Some(home.id),
+            name,
+            app_name: Service::app_name_for(name),
+            compose: format!("services:\n{images}    ports: ['${{BIND_IP}}:3000:3000']\n"),
+        })
+        .await
+    };
+    service(
+        "Renderer",
+        "  app:\n    image: docker.io/grafana/grafana-image-renderer:4.0.0\n",
+    )
+    .await?;
+    service(
+        "Web",
+        "  app:\n    # image: docker.io/grafana/grafana:12.0.0\n    image: docker.io/library/nginx:1.27\n",
+    )
+    .await?;
+    let both = service(
+        "Both",
+        "  grafana:\n    image: docker.io/grafana/grafana:12.0.0\n  git:\n    image: 'codeberg.org/forgejo/forgejo:17.0'\n",
+    )
+    .await?;
+    let forgejo = service("Forgejo", "  git:\n    image: codeberg.org/forgejo/forgejo:17.0\n").await?;
+
+    laravel::db::table("migrations")
+        .filter(laravel::db::col("migration").eq("2026_12_25_300001_create_app_installs_table"))
+        .delete()
+        .await?;
+    app.command("migrate --force").await.assert_successful();
+
+    let recorded: Vec<(String, u64)> = AppInstall::query()
+        .order_by(AppInstall::app_key.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|row| (row.app_key, row.service_id))
+        .collect();
+    assert_eq!(recorded, [("forgejo".into(), forgejo.id), ("grafana".into(), both.id)]);
+
+    Ok(())
+}
+
 /// What the services of a hub from before the catalog kept records turn into.
 #[laravel::test]
 async fn the_migration_records_the_oldest_copy_of_each_app(app: Application) -> laravel::Result<()> {
@@ -604,7 +655,11 @@ async fn forgejo_may_send_webhooks_to_the_hub_and_older_installs_catch_up(app: A
     let older = service
         .compose
         .lines()
-        .filter(|line| !line.contains("ALLOWED_HOST_LIST"))
+        .filter(|line| {
+            !["ALLOWED_HOST_LIST", "# Forgejo sends webhooks", "# LAN or WireGuard"]
+                .iter()
+                .any(|added| line.contains(added))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let env = service
@@ -623,8 +678,194 @@ async fn forgejo_may_send_webhooks_to_the_hub_and_older_installs_catch_up(app: A
         .await?
         .expect("changed");
     assert!(report.contains(&format!("HUB_HOST={hub_host}")), "{report}");
+    assert!(report.contains("Compose file"), "{report}");
     assert!(service.compose.contains("ALLOWED_HOST_LIST"));
     assert_eq!(service.variables()["HUB_HOST"], hub_host);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_install_whose_domain_is_refused_leaves_nothing_behind(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let proxy = create!(Proxy { server: &vps }).await?;
+    create!(ServiceDomain {
+        target_host: Some("192.0.2.1"),
+        proxy: &proxy,
+        hostname: "status.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 80,
+        public_port: 443,
+    })
+    .await?;
+    let post = async |path: &str, hostname: &str| {
+        app.post(path)
+            .with_cookies_from(&session)
+            .from("/apps")
+            .form([
+                ("server", home.uuid.to_string()),
+                ("hostname", hostname.to_owned()),
+                ("proxy", proxy.uuid.to_string()),
+                ("name", "Egor".to_owned()),
+                ("username", "egor".to_owned()),
+                ("email", "egor@example.test".to_owned()),
+                ("password", "long enough one".to_owned()),
+                ("password_confirmation", "long enough one".to_owned()),
+            ])
+            .await
+    };
+
+    for (path, corrected) in [
+        ("/apps/forgejo/installs", "git.example.com"),
+        ("/sso", "auth.example.com"),
+    ] {
+        let before = Service::query().count().await?;
+        for (hostname, field) in [
+            ("Status.example.com.", "hostname"),
+            ("app.lan", "proxy"),
+            ("app.internal", "hostname"),
+        ] {
+            post(path, hostname).await.assert_redirect_back_with_errors(&[field]);
+            assert_eq!(Service::query().count().await?, before, "{path} {hostname}");
+            assert_eq!(AppInstall::query().count().await?, before, "{path} {hostname}");
+        }
+        post(path, corrected).await.assert_redirect().assert_valid(&[]);
+        assert_eq!(Service::query().count().await?, before + 1, "{path}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_leaves_a_compose_file_somebody_wrote_alone(app: Application) -> laravel::Result<()> {
+    let home = server("home", Some("10.213.7.3")).await?;
+    let mut mine = handmade("mygit", "codeberg.org/forgejo/forgejo:17.0", &home).await?;
+    let compose = "services:\n  git:\n    image: codeberg.org/forgejo/forgejo:17.0\n    ports: ['${BIND_IP}:3000:3000']\n    \
+                   volumes: ['mydata:/data']\nvolumes:\n  mydata:\n";
+    update!(mine {
+        compose,
+        env: Some("BIND_IP=0.0.0.0\nPORT=3000\n".to_owned()),
+    })
+    .await?;
+
+    let report = app::support::catalog::keep_current(&mut mine).await?;
+
+    assert_eq!(mine.compose, compose);
+    assert_eq!(report.as_deref(), Some("▸ Updated BIND_IP=10.213.7.3"));
+    assert!(
+        !mine.variables().contains_key("HUB_HOST"),
+        "nothing in the file reads it"
+    );
+    assert_eq!(app::support::catalog::keep_current(&mut mine).await?, None);
+    drop(app);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_added_to_an_install_does_not_hide_the_first(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let install = async |key: &str| {
+        app.post(format!("/apps/{key}/installs"))
+            .with_cookies_from(&session)
+            .from("/apps")
+            .form([("server", home.uuid.to_string())])
+            .await
+    };
+    install("grafana").await.assert_redirect().assert_valid(&[]);
+    let mut service = Service::query().first().await?.expect("installed");
+    let compose = service.compose.replacen(
+        "services:\n",
+        "services:\n    git:\n        image: codeberg.org/forgejo/forgejo:17.0\n",
+        1,
+    );
+    update!(service {
+        compose: compose.clone()
+    })
+    .await?;
+
+    install("grafana").await.assert_redirect_back_with_errors(&["server"]);
+    install("forgejo").await.assert_redirect_back_with_errors(&["server"]);
+    app.assert_database_count("services", 1).await;
+    app.assert_database_count("app_installs", 1).await;
+    app.get("/apps")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("catalog.0.installs", 1)
+        .equals("catalog.0.installs.0.managed", false)
+        .has_count("catalog.3.installs", 1)
+        .equals("catalog.3.installs.0.managed", true);
+
+    app::support::catalog::keep_current(&mut service).await?;
+    assert_eq!(service.compose, compose, "still the file with both");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_image_only_named_like_an_app_is_not_that_app(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    handmade("Renderer", "docker.io/grafana/grafana-image-renderer:4.0.0", &home).await?;
+
+    app.get("/sso")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("clients", 0);
+    app.post("/apps/grafana/installs")
+        .with_cookies_from(&session)
+        .from("/apps")
+        .form([("server", home.uuid.to_string())])
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+    app.assert_database_count("app_installs", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_whose_engine_failed_its_check_is_refused(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut home = server("home", Some("10.213.7.2")).await?;
+    let failing = async |home: &mut Server, key: &str, detail: &str| {
+        update!(home {
+            status: "needs-attention",
+            preflight: Some(
+                serde_json::json!({
+                    "hostname": null, "user": null, "uid": null, "os_id": null,
+                    "checks": [{ "key": key, "status": "fail", "detail": detail, "hint": null }],
+                })
+                .to_string()
+            ),
+        })
+        .await
+    };
+    let uuid = home.uuid.to_string();
+    let install = async || {
+        app.post("/apps/grafana/installs")
+            .with_cookies_from(&session)
+            .from("/apps")
+            .form([("server", uuid.clone())])
+            .await
+    };
+
+    failing(&mut home, "podman", "Podman is not installed").await?;
+    install().await.assert_redirect_back().assert_invalid_messages(&[(
+        "server",
+        "home failed its last check: Podman is not installed. Fix that and check it again on its server page.",
+    )]);
+    app.assert_database_count("services", 0).await;
+
+    // Containers run without what this one is about.
+    failing(&mut home, "os", "no /etc/os-release").await?;
+    install().await.assert_redirect().assert_valid(&[]);
 
     Ok(())
 }

@@ -289,6 +289,38 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
     Ok(())
 }
 
+#[laravel::test]
+async fn connecting_never_replaces_a_grafana_compose_file_somebody_wrote(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let session = unlocked(&app).await?;
+    let home = server("home", "10.213.7.2").await?;
+    let authentik = install_ready_authentik(&app, &session, &home).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let mine = "services:\n  grafana:\n    image: docker.io/grafana/grafana:12.0.0\n    volumes: ['mydata:/var/lib/grafana']\nvolumes:\n  mydata:\n";
+    let grafana = create!(Service {
+        project: &project,
+        server_id: Some(home.id),
+        name: "Dashboards",
+        app_name: "dashboards-abc123",
+        compose: mine,
+        env: Some("ROOT_URL=https://grafana.example.com/\n"),
+    })
+    .await?;
+
+    app.post(format!("/services/{}/sign-in", grafana.uuid))
+        .with_cookies_from(&session)
+        .from("/sso")
+        .form([("authentik", authentik.uuid.to_string())])
+        .await
+        .assert_redirect_back_with_errors(&["authentik"]);
+
+    let grafana = Service::find_or_fail(grafana.id).await?;
+    assert_eq!(grafana.compose, mine);
+    assert_eq!(grafana.authentik_id, None);
+
+    Ok(())
+}
+
 /// Installed before the machine joined WireGuard, then given public domains: Authentik and the
 /// apps signing in through it follow on their next deploys.
 #[laravel::test]

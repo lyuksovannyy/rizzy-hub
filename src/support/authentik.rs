@@ -26,7 +26,7 @@ use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain, SsoProvider, parse_env};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{ADMINS, retry, script, shell};
-use crate::support::{databases, deploys, proxies};
+use crate::support::{catalog, databases, deploys, proxies};
 
 /// The name of Forgejo's login source; it is part of the callback URL.
 const FORGEJO_SOURCE: &str = "authentik";
@@ -40,10 +40,9 @@ pub enum Client {
 
 impl Client {
     pub fn of(service: &Service) -> Option<Self> {
-        let images = images(service);
-        if images.iter().any(|image| image.contains("grafana/grafana")) {
+        if runs(service, "grafana") {
             Some(Self::Grafana)
-        } else if images.iter().any(|image| image.contains("forgejo/forgejo")) {
+        } else if runs(service, "forgejo") {
             Some(Self::Forgejo)
         } else {
             None
@@ -67,11 +66,11 @@ impl Client {
 }
 
 pub fn is_authentik(service: &Service) -> bool {
-    images(service).iter().any(|image| image.contains("goauthentik/server"))
+    runs(service, "authentik")
 }
 
-fn images(service: &Service) -> Vec<String> {
-    hub_ops::compose::images(&service.compose, &service.variables())
+fn runs(service: &Service, app: &str) -> bool {
+    catalog::find(app).is_some_and(|app| catalog::runs(service, app))
 }
 
 /// Every Authentik install, oldest first.
@@ -200,7 +199,17 @@ pub async fn link(hub: &Hub, client: &mut Service, authentik: &ReadyAuthentik) -
     );
     let compose = match kind {
         Client::Grafana if !client.compose.contains("SSO_CLIENT_ID") => {
-            crate::support::catalog::find("grafana").map_or(client.compose.clone(), |app| app.compose.to_owned())
+            match catalog::find("grafana").filter(|app| app.released(&client.compose)) {
+                Some(app) => app.compose.to_owned(),
+                None => {
+                    return Err(format!(
+                        "The Compose file of {} was edited, so the hub leaves it alone, and it has no sign-in \
+                         settings. Give its Grafana the GF_AUTH_GENERIC_OAUTH_* variables, with its client ID \
+                         from ${{SSO_CLIENT_ID}}, then connect it again.",
+                        client.name
+                    ));
+                }
+            }
         }
         _ => client.compose.clone(),
     };

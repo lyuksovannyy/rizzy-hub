@@ -6,9 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use hub_ops::setup::CheckStatus;
 use laravel::model::update;
 use laravel::str::random;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::models::{AppInstall, InstallRole, Server, Service, ServiceDomain};
 
@@ -55,12 +57,17 @@ pub struct App {
     pub sign_on: SignOn,
     /// The page that manages it, for an app with one of its own.
     pub page: Option<&'static str>,
-    /// Part of the image name that marks a service as this app, however it was created. An app
-    /// on somebody else's image has none, and only the hub's own record tells it.
+    /// The image repositories, without their registry, that mark a service as this app, however
+    /// it was created. An app on somebody else's image has none, and only the hub's own record
+    /// tells it.
     #[serde(skip)]
-    pub image: Option<&'static str>,
+    pub images: &'static [&'static str],
     #[serde(skip)]
     pub compose: &'static str,
+    /// The `fingerprint` of every Compose file the catalog ever had for it, newest last, which
+    /// tells an install that may get the current file from one somebody edited.
+    #[serde(skip)]
+    pub releases: &'static [&'static str],
     /// The Compose service whose port the web UI and its domain use.
     #[serde(skip)]
     pub web: Port,
@@ -98,8 +105,9 @@ pub const T3_CODE: App = App {
     topology: Topology::PerServer,
     sign_on: SignOn::Guard,
     page: Some("/ai"),
-    image: None,
+    images: &[],
     compose: include_str!("../../resources/catalog/t3code.yml"),
+    releases: &[],
     web: Port {
         variable: "PORT",
         default: 3773,
@@ -119,8 +127,13 @@ pub const APPS: [App; 4] = [
         topology: Topology::Single,
         sign_on: SignOn::Oidc,
         page: None,
-        image: Some("forgejo/forgejo"),
+        images: &["forgejo/forgejo"],
         compose: include_str!("../../resources/catalog/forgejo.yml"),
+        releases: &[
+            "acd0e843ca584e89ac23bd9b238f5967a7ab58ab78552d300d502723ad314b9d",
+            "2fcaa965e91f6c9ea238a3b548181b836836511ba96148b3dce15db4403f0c40",
+            "c6ad00cf9608c483d570eb6db791f7e39c88e90fc0a20ca6b022ba7d052c86c5",
+        ],
         web: Port {
             variable: "PORT",
             default: 3000,
@@ -142,8 +155,13 @@ pub const APPS: [App; 4] = [
         topology: Topology::CoreWithOutposts,
         sign_on: SignOn::Provider,
         page: Some("/sso"),
-        image: Some("goauthentik/server"),
+        images: &["goauthentik/server"],
         compose: include_str!("../../resources/catalog/authentik.yml"),
+        releases: &[
+            "4ba27925038905ede26021a48737c124e5ec704bae4cde29b1ea8330473e5522",
+            "9a418e3d9f6bd2cfa013faaa0e3140e5beedd07b6ae9f09522b094e419f2bb97",
+            "5d2faa236b4874202b433fdd6e2c89fd79b530bae8c7bf7b786c4478118f2a1c",
+        ],
         web: Port {
             variable: "PORT",
             default: 9000,
@@ -161,8 +179,13 @@ pub const APPS: [App; 4] = [
         topology: Topology::Single,
         sign_on: SignOn::Oidc,
         page: None,
-        image: Some("grafana/grafana"),
+        images: &["grafana/grafana", "grafana/grafana-oss", "grafana/grafana-enterprise"],
         compose: include_str!("../../resources/catalog/grafana.yml"),
+        releases: &[
+            "7f416d4f383beb98ed731bd0be0790387496f697f74e43e3f3887e7541599ff3",
+            "236594feadcc2f35b8ca2e9c5f623cb016f7078e910d80f6c3790976af4ee588",
+            "b07ecb8ebe3072f89344f9b6c0ad652fd720462f4d50644540f59f9655d29256",
+        ],
         web: Port {
             variable: "PORT",
             default: 3000,
@@ -177,13 +200,24 @@ pub fn find(key: &str) -> Option<&'static App> {
     APPS.iter().find(|app| app.key == key)
 }
 
-/// The catalog app a service runs, told by its images so edited or hand-written installs count.
-pub fn of(service: &Service) -> Option<&'static App> {
-    let stack = service.stack().ok()?;
-    APPS.iter().find(|app| {
-        app.image
-            .is_some_and(|marker| stack.services.iter().any(|compose| compose.image.contains(marker)))
-    })
+/// Whether a service runs `app`, told by its images so edited or hand-written installs count. One
+/// service may run several apps.
+pub fn runs(service: &Service, app: &App) -> bool {
+    hub_ops::compose::images(&service.compose, &service.variables())
+        .iter()
+        .any(|image| app.is_image(image))
+}
+
+/// The app whose variables a service's environment holds: the one the hub installed there while
+/// it still runs, else the first its images name.
+async fn main_app(service: &Service) -> laravel::Result<Option<&'static App>> {
+    let record = AppInstall::query()
+        .filter(AppInstall::service_id.eq(service.id))
+        .first()
+        .await?;
+    let recorded = record.and_then(|record| find(&record.app_key));
+
+    Ok(recorded.into_iter().chain(&APPS).find(|app| runs(service, app)))
 }
 
 /// A service running a catalog app, with the hub's record of it unless it was written by hand
@@ -205,7 +239,8 @@ impl Installed {
     }
 }
 
-/// Every catalog app that runs somewhere, the hub's own installs before the ones it only found.
+/// Every catalog app that runs somewhere, the hub's own installs before the ones it only found. A
+/// service is there once for each app it runs.
 pub async fn installed() -> laravel::Result<Vec<Installed>> {
     let mut records: BTreeMap<u64, AppInstall> = AppInstall::query()
         .get()
@@ -219,17 +254,22 @@ pub async fn installed() -> laravel::Result<Vec<Installed>> {
         .get()
         .await?
         .into_iter()
-        .filter_map(|service| {
-            let record = records.remove(&service.id);
-            // The record alone tells an app without a marker, and one whose Compose file can't be
-            // read right now.
-            let by_record = || {
-                let app = find(&record.as_ref()?.app_key)?;
-                (app.image.is_none() || service.stack().is_err()).then_some(app)
-            };
-            let app = of(&service).or_else(by_record)?;
-            let record = record.filter(|record| record.app_key == app.key);
-            Some(Installed { app, service, record })
+        .flat_map(|service| {
+            let mut record = records.remove(&service.id);
+            let unreadable = service.stack().is_err();
+            APPS.iter()
+                .filter_map(|app| {
+                    let record = record.take_if(|record| record.app_key == app.key);
+                    // The record alone tells an app without images of its own, and one whose
+                    // Compose file can't be read right now.
+                    let by_record = record.is_some() && (app.images.is_empty() || unreadable);
+                    (by_record || runs(&service, app)).then(|| Installed {
+                        app,
+                        service: service.clone(),
+                        record,
+                    })
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     found.sort_by_key(|install| install.record.is_none());
@@ -271,7 +311,7 @@ pub async fn release(app: &App) -> laravel::Result<()> {
         return Ok(());
     };
     let service = Service::find(record.service_id).await?;
-    let holds = service.is_some_and(|service| service.stack().is_err() || of(&service) == Some(app));
+    let holds = service.is_some_and(|service| service.stack().is_err() || runs(&service, app));
     if !holds {
         record.delete().await?;
     }
@@ -297,12 +337,36 @@ pub fn unfit(app: &App, server: Option<&Server>) -> Option<String> {
         ));
     }
 
+    if let Some(problem) = engine_problem(server) {
+        return Some(format!(
+            "{} failed its last check: {problem}. Fix that and check it again on its server page.",
+            server.name
+        ));
+    }
+
     server.wireguard_ip().is_none().then(|| {
         format!(
             "{} isn't in the WireGuard network yet. Connect it on its server page first.",
             server.name
         )
     })
+}
+
+/// What the last check found wrong that no container starts without.
+fn engine_problem(server: &Server) -> Option<String> {
+    // The hub itself runs in its own machine's engine...
+    if server.local {
+        return None;
+    }
+
+    server
+        .preflight_report()?
+        .checks
+        .into_iter()
+        .find(|check| {
+            check.status == CheckStatus::Fail && matches!(check.key.as_str(), "podman" | "subids" | "docker" | "access")
+        })
+        .map(|check| check.detail)
 }
 
 /// Where an installed app is reached: the address its ports bind to, the ports it got, and
@@ -318,6 +382,27 @@ pub struct Placement {
 }
 
 impl App {
+    /// Whether an image is this app's, whatever registry and version it names.
+    pub fn is_image(&self, image: &str) -> bool {
+        let image = image.split('@').next().unwrap_or_default();
+        // The first colon after the last slash, as a tag still holding a variable has colons too...
+        let name_at = image.rfind('/').map_or(0, |slash| slash + 1);
+        let end = image[name_at..].find(':').map_or(image.len(), |colon| name_at + colon);
+        let repository = &image[..end];
+
+        self.images.iter().any(|name| {
+            repository
+                .strip_suffix(name)
+                .is_some_and(|registry| registry.is_empty() || registry.ends_with('/'))
+        })
+    }
+
+    /// Whether a Compose file is one the catalog handed out, now or earlier, that nobody edited.
+    /// Only such a file may be replaced with the current one.
+    pub fn released(&self, compose: &str) -> bool {
+        self.releases.contains(&fingerprint(compose).as_str())
+    }
+
     /// The `.env` text of a fresh install. Secrets are new each time.
     pub fn env(&self, placement: &Placement) -> String {
         let mut lines = vec![
@@ -398,10 +483,14 @@ pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<u
 /// Brings a catalog install in line before its deploy: one placed before its machine joined
 /// WireGuard moves onto the WireGuard address, and its `ROOT_URL` follows its first public
 /// domain, or else the address it listens on. A `ROOT_URL` someone set to another HTTPS
-/// address is left alone. Returns a line for the deploy log when something changed.
+/// address is left alone, and so is everything in a Compose file somebody wrote or edited: there
+/// only the variables it reads change. Returns a line for the deploy log when something changed.
 pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<String>> {
     let vars = service.variables();
-    let (Some(app), Some(bind_ip)) = (of(service), vars.get("BIND_IP")) else {
+    let Some(bind_ip) = vars.get("BIND_IP") else {
+        return Ok(None);
+    };
+    let Some(app) = main_app(service).await? else {
         return Ok(None);
     };
     let mut changes = BTreeMap::new();
@@ -440,18 +529,17 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<Strin
         changes.insert("HUB_HOST", host);
     }
 
+    // An install from before the catalog file used a variable gets the file that reads it.
+    let replaced = changes.keys().any(|key| !reads(&service.compose, key)) && app.released(&service.compose);
+    let compose = if replaced {
+        app.compose.to_owned()
+    } else {
+        service.compose.clone()
+    };
+    changes.retain(|key, _| reads(&compose, key));
     if changes.is_empty() {
         return Ok(None);
     }
-    // An install from before the catalog file used a variable gets the file that reads it.
-    let reads_them = changes
-        .keys()
-        .all(|key| service.compose.contains(&format!("${{{key}}}")));
-    let compose = if reads_them {
-        service.compose.clone()
-    } else {
-        app.compose.to_owned()
-    };
     let line = changes
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
@@ -464,7 +552,27 @@ pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<Strin
     })
     .await?;
 
-    Ok(Some(format!("▸ Updated {line}")))
+    Ok(Some(match replaced {
+        true => format!("▸ Updated {line} and the Compose file, which was an earlier version from the catalog"),
+        false => format!("▸ Updated {line}"),
+    }))
+}
+
+/// Whether a Compose file uses the variable, in any of the forms Compose has for it.
+fn reads(compose: &str, variable: &str) -> bool {
+    ["${", "$"].iter().any(|opening| {
+        compose
+            .split(&format!("{opening}{variable}"))
+            .skip(1)
+            .any(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    })
+}
+
+/// A Compose file's hash, the same whatever line endings and final newline a form gave it.
+fn fingerprint(compose: &str) -> String {
+    let lines: Vec<&str> = compose.trim_end().lines().collect();
+
+    hex::encode(Sha256::digest(lines.join("\n")))
 }
 
 /// `env` with each of `variables` set: replaced where it was, appended where it wasn't.
@@ -569,6 +677,51 @@ mod tests {
                 assert_eq!(Engine::detect(&db.image), Some(Engine::Postgres));
             }
         }
+    }
+
+    #[test]
+    fn every_compose_file_is_among_its_releases() {
+        for app in APPS.iter().filter(|app| !app.images.is_empty()) {
+            assert_eq!(
+                app.releases.last().copied(),
+                Some(fingerprint(app.compose).as_str()),
+                "{}.yml changed: add this fingerprint to its releases and keep the earlier ones",
+                app.key
+            );
+            assert!(app.released(&(app.compose.replace('\n', "\r\n") + "\r\n")));
+            assert!(!app.released(&app.compose.replacen("volumes:", "volumes: # mine", 1)));
+        }
+    }
+
+    #[test]
+    fn an_image_is_an_apps_by_its_whole_repository() {
+        let grafana = find("grafana").unwrap();
+        for image in [
+            "grafana/grafana",
+            "docker.io/grafana/grafana:13.3.3",
+            "registry.lan:5000/grafana/grafana",
+            "docker.io/grafana/grafana-oss:12.0.0@sha256:0123",
+            "mirror.lan/docker.io/grafana/grafana-enterprise:12.0.0",
+            "docker.io/grafana/grafana:${TAG:?set a tag}",
+        ] {
+            assert!(grafana.is_image(image), "{image}");
+        }
+        for image in [
+            "docker.io/grafana/grafana-image-renderer:4.0.0",
+            "docker.io/mygrafana/grafana:1",
+            "docker.io/grafana/loki:3.7.11",
+        ] {
+            assert!(!grafana.is_image(image), "{image}");
+        }
+        assert!(!T3_CODE.is_image("docker.io/library/node:22-bookworm"));
+    }
+
+    #[test]
+    fn a_variable_is_read_in_every_form_compose_has() {
+        for compose in ["a: ${PORT}", "a: ${PORT:-80}", "a: $PORT", "a: ${PORT_2} ${PORT?no}"] {
+            assert!(reads(compose, "PORT"), "{compose}");
+        }
+        assert!(!reads("a: ${PORT_2} $PORTS PORT", "PORT"));
     }
 
     #[test]

@@ -88,7 +88,7 @@ async fn lab() -> laravel::Result<Lab> {
         server_id: Some(server.id),
         name: "Grafana",
         app_name: "grafana-abc123",
-        compose: "services:\n  grafana:\n    image: docker.io/grafana/grafana:13.0.0\n",
+        compose: "services:\n  grafana:\n    image: docker.io/grafana/grafana:13.0.0\n    environment:\n      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: ${SSO_CLIENT_ID:-}\n",
         env: Some("ROOT_URL=https://grafana.example.com/\n"),
     })
     .await?;
