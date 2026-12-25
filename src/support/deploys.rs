@@ -851,7 +851,10 @@ async fn prepare_rollback(
         restores_id: Some(last_good.id)
     })
     .await?;
-    log.push_str("▸ Rolling back to the last good deployment\n");
+    log.push_str(
+        "▸ Rolling back to the last good deployment. The Compose file and variables of this one stay with it: \
+         \u{201c}Load its settings\u{201d} in its menu brings them back.\n",
+    );
 
     Ok(Some(rollback))
 }
@@ -872,7 +875,10 @@ async fn roll_back(service: &Service, failed: &Deployment, rollback: Deployment,
             kind: Kind::Deploys,
             status: "needs-attention",
             title: format!("{}: rolled back to the last good deployment", service.name),
-            body: Some(format!("The deploy failed after it had replaced containers: {why}")),
+            body: Some(format!(
+                "The deploy failed after it had replaced containers: {why}\nIts Compose file and variables stay with \
+                 that deployment, where \u{201c}Load its settings\u{201d} brings them back."
+            )),
             path: Some(format!("/services/{}?tab=deployments", service.uuid)),
         })
         .await?;

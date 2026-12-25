@@ -169,13 +169,21 @@ function Returns({ preview }: { preview: RollbackPreview }) {
                     so the older one may not understand its data. Its sign-in through Authentik and the addresses the
                     hub gave it stay too.
                 </p>
+                {!preview.undeployed &&
+                    (preview.variables.length > 0 || (preview.compose_differs && !preview.branch)) && (
+                        <p className="text-sm text-fg-muted">
+                            The {preview.branch ? 'variables' : 'Compose file and variables'} it has now stay with the
+                            deployment that had them. &ldquo;Load its settings&rdquo; in that row&apos;s menu brings
+                            them back.
+                        </p>
+                    )}
             </section>
             {(preview.branch || preview.undeployed) && (
                 <ul className="space-y-2 text-sm">
                     {preview.undeployed && (
                         <Warning>
-                            The Compose file or variables were changed after the last deploy. Those changes are replaced
-                            and kept nowhere.
+                            The Compose file and variables as they are now were never deployed. They are replaced and
+                            kept nowhere.
                         </Warning>
                     )}
                     {preview.branch && (

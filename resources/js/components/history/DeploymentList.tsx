@@ -8,7 +8,7 @@ import RollbackDialog from '@/components/history/RollbackDialog';
 import { byDay, JobStatus, statusOptions, timing } from '@/components/history/cells';
 import Badge from '@/components/ui/Badge';
 import DataList from '@/components/ui/list/DataList';
-import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
+import type { Column, ListGrouping, RowAction, RowActions } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
 import { actionLabels, isActive, operationLabel, optionsOf, triggerLabels } from '@/lib/history';
 import { formatTime } from '@/lib/time';
@@ -85,12 +85,23 @@ function actionsOf(row: DeploymentRow, busy: string | null, onRollBack: (row: De
             },
         };
     }
-    if (!row.rollback) return {};
+    const menu: RowAction[] = row.has_snapshot
+        ? [
+              {
+                  label: 'Load its settings',
+                  hint: 'Its Compose file and variables, for the next deploy',
+                  reason: busy,
+                  confirm: `Load the settings ${row.service.name} was deployed with on ${formatTime(row.created_at)}? They replace its variables, and its Compose file unless that comes from Git. Settings that were never deployed are lost. Nothing changes in the containers until you deploy.`,
+                  onSelect: () => router.post(`/deployments/${row.uuid}/settings`, {}, { preserveScroll: true }),
+              },
+          ]
+        : [];
+    if (!row.rollback) return { menu };
 
     const { reason } = row.rollback;
     const action = { label: 'Roll back to this', reason: reason ?? busy, onSelect: () => onRollBack(row) };
     // Old rows can hardly ever be returned to: they say why in their menu, not with a dead button each.
-    return reason ? { menu: [action] } : { primary: action };
+    return reason ? { menu: [action, ...menu] } : { primary: action, menu };
 }
 
 const byStatus: ListGrouping<DeploymentRow> = {

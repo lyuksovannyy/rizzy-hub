@@ -351,6 +351,33 @@ impl<'a> Rollback<'a> {
     }
 }
 
+/// Saves the Compose file and variables of a deployment as the service's own, without deploying
+/// them. A service that deploys from Git keeps its Compose file, because the next deploy fetches
+/// that again. `Err` says why it can't be done.
+pub async fn load_settings(service: &mut Service, from: &Deployment) -> laravel::Result<Result<(), String>> {
+    let Some(then) = from.compose.clone() else {
+        return Ok(Err("It is from before the hub kept what was deployed.".into()));
+    };
+    if let Some(reason) = sign_in_changed(from, service) {
+        return Ok(Err(reason.into()));
+    }
+    let compose = match service.source() {
+        Some(_) => service.compose.clone(),
+        None => then,
+    };
+    let now = service.env.as_deref().map(String::as_str).unwrap_or_default();
+    let env = variables_for(&compose, env(from), now);
+
+    update!(service {
+        compose,
+        env: Some(env).filter(|env| !env.trim().is_empty()),
+    })
+    .await?;
+    databases::adopt_detected(service).await?;
+
+    Ok(Ok(()))
+}
+
 /// Reads back which image every service of the stack came up on. `None`, with a line in the log,
 /// when one can't be told, and then there is no way back to this deploy.
 pub(crate) fn ran(stack: &[String], after: &[Container], log: &mut String) -> Option<Images> {

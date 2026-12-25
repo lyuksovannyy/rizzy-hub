@@ -62,7 +62,9 @@ function AutoRollback({ service }: { service: { uuid: string; auto_rollback: boo
             </label>
             <p id="auto-rollback-help" className="mt-1 max-w-prose pl-8 text-xs text-fg-muted">
                 If a deploy fails after it replaced containers, the hub returns once to the last good deployment and
-                notifies you. Data the failed version changed stays changed.
+                notifies you. Data the failed version changed stays changed. The service gets the older Compose file and
+                variables back; those of the failed deploy stay with it, and &ldquo;Load its settings&rdquo; in its menu
+                brings them back.
             </p>
         </div>
     );

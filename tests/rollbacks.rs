@@ -690,6 +690,64 @@ async fn cancelling_a_queued_deploy_after_a_restore_says_that_nothing_runs(app: 
 }
 
 #[laravel::test(app = crate::hub)]
+async fn the_settings_of_a_failed_deploy_can_be_loaded_again(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let wiki = Wiki::new(&app).await?;
+    let (good, web) = wiki.release("one").await?;
+    wiki.save("two").await?;
+    wiki.put("fail", "^run .*-web:latest$");
+    let failed = wiki.deploy().await?;
+    assert_eq!(failed.status, "failed");
+    let undeployed = async |expected: bool| {
+        app.get(format!("/deployments/{}/rollback", good.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_json_path("undeployed", expected);
+    };
+    undeployed(false).await;
+    let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
+    let rollback = wiki.ended(started.expect("nothing else is going on").id).await?;
+    assert_eq!(rollback.status, "succeeded", "{:?}", rollback.log);
+    let mut service = wiki.service().await?;
+    assert_eq!(service.variables()["PASSWORD"], "secret-of-one");
+
+    let load = format!("/deployments/{}/settings", failed.uuid);
+    let count = Deployment::query().count().await?;
+    wiki.post(&session, &load).await;
+
+    service.refresh().await?;
+    assert!(service.compose.starts_with("# two"));
+    assert_eq!(service.variables()["PASSWORD"], "secret-of-two");
+    assert_eq!(wiki.runs("web"), Some(web), "nothing is deployed");
+    assert_eq!(Deployment::query().count().await?, count);
+    undeployed(false).await;
+
+    // Not over what a running operation works with, nor over another sign-in.
+    update!(service {
+        env: Some("SSO_SLUG=wiki\n")
+    })
+    .await?;
+    undeployed(true).await;
+    wiki.post(&session, &load).await;
+    assert_eq!(wiki.service().await?.variables().len(), 1);
+    update!(service { env: Some("A=1\n") }).await?;
+    let mut running = create!(Deployment {
+        service: &wiki.service,
+        action: "stop",
+        status: "running",
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    wiki.post(&session, &load).await;
+    assert_eq!(wiki.service().await?.variables().len(), 1);
+    update!(running { status: "succeeded" }).await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_rollback_cancelled_halfway_says_what_runs_the_older_version(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     let (good, _) = wiki.release("one").await?;
