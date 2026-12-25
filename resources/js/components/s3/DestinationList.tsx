@@ -17,6 +17,9 @@ const statuses = ['failed', UNTESTED, 'ok'];
 const statusOf = ({ status }: DestinationRow) => (status === 'new' ? UNTESTED : status);
 const placeOf = ({ server, warning }: DestinationRow) => (server || warning ? machineName(server) : OUTSIDE);
 
+/** What went wrong, without the address the client repeats in front of it: the row already has that. */
+const reasonOf = (detail: string) => detail.replace(/^error sending request for url \([^)]*\): /, '');
+
 /** Kept on one line while it is short: the reason of a failed test would take its room in the table. */
 const Address = ({ children }: { children: string }) =>
     children.length <= 30 ? (
@@ -42,7 +45,7 @@ const columns: Column<DestinationRow>[] = [
                 <Status value={statusOf(row)} kind="check" />
                 {row.status === 'failed' && row.status_detail && (
                     <span className="block max-w-prose text-xs text-danger">
-                        <Breakable>{row.status_detail}</Breakable>
+                        <Breakable>{reasonOf(row.status_detail)}</Breakable>
                     </span>
                 )}
             </span>
@@ -86,7 +89,8 @@ const columns: Column<DestinationRow>[] = [
     {
         id: 'checked',
         label: 'Tested',
-        value: ({ checked_at }) => checked_at,
+        // An edit undoes the test, so its date says nothing about what is stored now.
+        value: (row) => (statusOf(row) === UNTESTED ? null : row.checked_at),
         filter: { kind: 'date' },
         nowrap: true,
     },
