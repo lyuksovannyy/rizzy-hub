@@ -2,12 +2,16 @@
 //! and ID token checks. The framework's social login takes its clients from the environment at
 //! boot, sends no nonce and doesn't check signatures, so providers added at runtime use this.
 
-use std::net::IpAddr;
+use std::io;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::db;
+use laravel::http::client::reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use laravel::http::client::{self, PendingRequest, reqwest::redirect::Policy};
 use laravel::stream::TryStreamExt;
 use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
@@ -29,6 +33,8 @@ pub enum Error {
     Address,
     #[error("The provider's {0} isn't an https:// address, or it points at the hub's own machine.")]
     Endpoint(&'static str),
+    #[error("{0}")]
+    OffLimits(OffLimits),
     #[error("Couldn't reach {url}: {source}")]
     Unreachable { url: String, source: client::Error },
     #[error("{0} took too long to answer.")]
@@ -117,7 +123,8 @@ pub async fn discover(issuer: &str) -> Result<Discovery, Error> {
         return Err(Error::Address);
     };
 
-    let discovery: Discovery = fetch(&format!("{base}{WELL_KNOWN}")).await?;
+    let reach = Reach::of(address.clone());
+    let discovery: Discovery = fetch(&format!("{base}{WELL_KNOWN}"), &reach).await?;
     if discovery.issuer.trim_end_matches('/') != base {
         return Err(Error::IssuerChanged(discovery.issuer));
     }
@@ -148,7 +155,7 @@ pub async fn probe(issuer: &str) -> Result<usize, Error> {
         return Err(Error::Algorithm(signs_with.join(", ")));
     }
 
-    let keys: KeySet = fetch(&discovery.jwks_uri).await?;
+    let keys: KeySet = fetch(&discovery.jwks_uri, &discovery.reach()?).await?;
     let usable = keys
         .keys
         .iter()
@@ -160,6 +167,12 @@ pub async fn probe(issuer: &str) -> Result<usize, Error> {
     }
 
     Ok(usable)
+}
+
+impl Discovery {
+    fn reach(&self) -> Result<Reach, Error> {
+        Url::parse(&self.issuer).map(Reach::of).map_err(|_| Error::Address)
+    }
 }
 
 impl Flow {
@@ -200,7 +213,7 @@ impl Flow {
         code: &str,
     ) -> Result<Person, Error> {
         let token = self.exchange(discovery, registration, code).await?;
-        let keys: KeySet = fetch(&discovery.jwks_uri).await?;
+        let keys: KeySet = fetch(&discovery.jwks_uri, &discovery.reach()?).await?;
 
         let claims = verified_claims(&token, &keys)?;
         claims.check(
@@ -242,7 +255,7 @@ impl Flow {
             request.basic_auth(encoded(registration.client_id), encoded(registration.client_secret))
         };
 
-        let (status, body) = send(request.form(form), &discovery.token_endpoint).await?;
+        let (status, body) = send(request.form(form), &discovery.token_endpoint, &discovery.reach()?).await?;
         if !(200..300).contains(&status) {
             let reason = serde_json::from_slice::<Value>(&body)
                 .ok()
@@ -263,25 +276,152 @@ fn is_safe(url: &Url) -> bool {
 
 fn is_loopback(url: &Url) -> bool {
     let ip = match url.host() {
-        Some(Host::Domain(name)) => {
-            let name = name.trim_end_matches('.');
-            return name == "localhost" || name.ends_with(".localhost");
-        }
+        Some(Host::Domain(name)) => return is_localhost(name),
         Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
         Some(Host::Ipv6(ip)) => IpAddr::V6(ip).to_canonical(),
         None => return false,
     };
 
+    is_this_machine(ip)
+}
+
+fn is_localhost(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+
+    name == "localhost" || name.ends_with(".localhost")
+}
+
+fn is_this_machine(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+
     // Linux connects 0.0.0.0 to this machine too.
     ip.is_loopback() || ip.is_unspecified()
+}
+
+/// Where clouds hand a machine its own credentials.
+fn is_link_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unicast_link_local(),
+    }
+}
+
+/// An address that isn't on the public internet: a LAN, or a VPN such as the hub's WireGuard network.
+fn is_local_network(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            ip.is_private()
+                || matches!(
+                    (a, b, c),
+                    (0 | 240.., ..) | (100, 64..=127, _) | (192, 0, 0) | (198, 18 | 19, _)
+                )
+        }
+        // Everything public is in 2000::/3. 2002::/16 wraps an IPv4 address, which may be a local one.
+        IpAddr::V6(ip) => ip.segments()[0] & 0xe000 != 0x2000 || ip.segments()[0] == 0x2002,
+    }
+}
+
+type Lookup = fn(String) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>>;
+
+/// Where the hub's requests to one provider may end. Its documents name hosts, and DNS decides
+/// where those lead, so this looks at the addresses the hub is about to connect to:
+/// - the hub's own machine only when the issuer is written as a loopback address or `localhost`;
+/// - a local network only when the issuer is on one too, which keeps a provider at home working;
+/// - link-local addresses as little as the hub's own machine, because clouds keep secrets there;
+/// - the public internet always.
+#[derive(Clone)]
+struct Reach {
+    issuer: Url,
+    lookup: Lookup,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0} leads to the hub's own machine or to a local network this issuer isn't on.")]
+pub struct OffLimits(String);
+
+impl Reach {
+    fn of(issuer: Url) -> Self {
+        Self {
+            issuer,
+            lookup: |host| {
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        Ok((host.as_str(), 0)
+                            .to_socket_addrs()?
+                            .map(|address| address.ip())
+                            .collect())
+                    })
+                    .await?
+                })
+            },
+        }
+    }
+
+    /// The addresses among `found` that a request to `host` may connect to.
+    async fn admit(&self, host: &str, mut found: Vec<IpAddr>) -> Result<Vec<IpAddr>, OffLimits> {
+        // Plain http is allowed to these names because it stays on this machine.
+        if is_localhost(host) {
+            found.retain(|ip| is_this_machine(*ip));
+        }
+        if !is_loopback(&self.issuer) {
+            found.retain(|ip| !is_this_machine(*ip) && !is_link_local(*ip));
+            if found.iter().any(|ip| is_local_network(*ip)) && !self.issuer_is_local(host).await {
+                found.retain(|ip| !is_local_network(*ip));
+            }
+        }
+        if found.is_empty() {
+            return Err(OffLimits(host.to_owned()));
+        }
+
+        Ok(found)
+    }
+
+    /// Whether the issuer is on a local network. `local_host` is a host known to be on one.
+    async fn issuer_is_local(&self, local_host: &str) -> bool {
+        match self.issuer.host() {
+            Some(Host::Domain(name)) if name == local_host => true,
+            // An issuer that can't be looked up now has shown nothing, so it counts as elsewhere.
+            Some(Host::Domain(name)) => (self.lookup)(name.to_owned())
+                .await
+                .is_ok_and(|found| found.into_iter().any(is_local_network)),
+            Some(Host::Ipv4(ip)) => is_local_network(ip.into()),
+            Some(Host::Ipv6(ip)) => is_local_network(ip.into()),
+            None => false,
+        }
+    }
+
+    /// Checks an address written into the URL itself, which is never looked up.
+    async fn check(&self, url: &str) -> Result<(), OffLimits> {
+        let ip = match Url::parse(url).ok().as_ref().and_then(Url::host) {
+            Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+            Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
+            _ => return Ok(()),
+        };
+
+        self.admit(&ip.to_string(), vec![ip]).await.map(drop)
+    }
+}
+
+impl Resolve for Reach {
+    fn resolve(&self, name: Name) -> Resolving {
+        let reach = self.clone();
+
+        Box::pin(async move {
+            let found = (reach.lookup)(name.as_str().to_owned()).await?;
+            let admitted = reach.admit(name.as_str(), found).await?;
+
+            Ok(Box::new(admitted.into_iter().map(|ip| SocketAddr::new(ip, 0))) as Addrs)
+        })
+    }
 }
 
 fn encoded(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, Error> {
-    let (status, body) = send(client::get(url), url).await?;
+async fn fetch<T: DeserializeOwned>(url: &str, reach: &Reach) -> Result<T, Error> {
+    let (status, body) = send(client::get(url), url, reach).await?;
     if !(200..300).contains(&status) {
         return Err(Error::Status {
             url: url.to_owned(),
@@ -293,15 +433,18 @@ async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, Error> {
 }
 
 /// The client's own timeout starts over with every chunk, so this one bounds the whole answer.
-async fn send(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), Error> {
-    tokio::time::timeout(TIMEOUT, receive(request, url))
+async fn send(request: PendingRequest, url: &str, reach: &Reach) -> Result<(u16, Vec<u8>), Error> {
+    tokio::time::timeout(TIMEOUT, receive(request, url, reach))
         .await
         .unwrap_or_else(|_| Err(Error::Slow(url.to_owned())))
 }
 
 /// Redirects aren't followed, so the client secret only ever goes to the listed address, and the
-/// answer is read only up to the size limit.
-async fn receive(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), Error> {
+/// answer is read only up to the size limit. No proxy either: it would look names up by itself,
+/// where [`Reach`] has no say.
+async fn receive(request: PendingRequest, url: &str, reach: &Reach) -> Result<(u16, Vec<u8>), Error> {
+    reach.check(url).await.map_err(Error::OffLimits)?;
+    let resolver = Arc::new(reach.clone());
     let unreachable = |source| Error::Unreachable {
         url: url.to_owned(),
         source,
@@ -310,7 +453,12 @@ async fn receive(request: PendingRequest, url: &str) -> Result<(u16, Vec<u8>), E
     let response = request
         .accept_json()
         .timeout(TIMEOUT)
-        .configure_transport(|transport| transport.redirect(Policy::none()))
+        .configure_transport(move |transport| {
+            transport
+                .redirect(Policy::none())
+                .no_proxy()
+                .dns_resolver(Arc::clone(&resolver))
+        })
         .stream()
         .await
         .map_err(unreachable)?;
@@ -539,6 +687,120 @@ impl Algorithm {
                     .is_ok()
             }
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::net::TcpListener;
+
+    use super::{IpAddr, Reach, Url, fetch};
+
+    /// Stands in for DNS: anyone can point a public name anywhere.
+    fn reach(issuer: &str) -> Reach {
+        Reach {
+            issuer: Url::parse(issuer).unwrap(),
+            lookup: |host| {
+                let found: &[&str] = match host.as_str() {
+                    "public.test" => &["203.0.113.7", "2a00:1450::7"],
+                    "loopback.test" => &["127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.0"],
+                    "lan.test" => &["192.168.0.5", "fd00::5"],
+                    "vpn.test" => &["10.88.0.2"],
+                    "metadata.test" => &["169.254.169.254"],
+                    "mixed.test" => &["203.0.113.7", "127.0.0.1", "10.0.0.1"],
+                    "localhost" => &["127.0.0.1"],
+                    "faraway.localhost" => &["203.0.113.7"],
+                    _ => return Box::pin(async { Err(std::io::Error::other("no such name")) }),
+                };
+                let found = found.iter().map(|ip| ip.parse().unwrap()).collect();
+                Box::pin(async move { Ok(found) })
+            },
+        }
+    }
+
+    async fn admitted(issuer: &str, host: &str) -> Vec<String> {
+        let reach = reach(issuer);
+        let found = (reach.lookup)(host.to_owned()).await.unwrap();
+        let admitted = reach.admit(host, found).await.unwrap_or_default();
+
+        admitted.iter().map(IpAddr::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn a_public_issuer_reaches_public_addresses_only() {
+        for host in ["loopback.test", "lan.test", "vpn.test", "metadata.test"] {
+            assert!(admitted("https://public.test", host).await.is_empty(), "{host}");
+        }
+        assert_eq!(admitted("https://public.test", "public.test").await.len(), 2);
+        assert_eq!(admitted("https://public.test", "mixed.test").await, ["203.0.113.7"]);
+
+        for url in [
+            "https://10.0.0.1/t",
+            "https://127.0.0.1/t",
+            "https://[fd00::1]/t",
+            "https://[::ffff:10.0.0.1]/t",
+        ] {
+            assert!(reach("https://public.test").check(url).await.is_err(), "{url}");
+            // One that can't be looked up counts as public.
+            assert!(reach("https://unknown.test").check(url).await.is_err(), "{url}");
+        }
+        assert!(
+            reach("https://public.test")
+                .check("https://203.0.113.7/t")
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_issuer_on_a_local_network_reaches_those_but_not_the_hubs_own_machine() {
+        for issuer in [
+            "https://lan.test",
+            "https://vpn.test",
+            "https://192.168.0.5",
+            "https://[fd00::5]",
+        ] {
+            assert_eq!(admitted(issuer, "lan.test").await.len(), 2, "{issuer}");
+            assert_eq!(admitted(issuer, "vpn.test").await.len(), 1, "{issuer}");
+            assert_eq!(admitted(issuer, "public.test").await.len(), 2, "{issuer}");
+            assert!(admitted(issuer, "loopback.test").await.is_empty(), "{issuer}");
+            assert!(reach(issuer).check("https://10.0.0.1/t").await.is_ok(), "{issuer}");
+        }
+        for host in ["metadata.test", "loopback.test"] {
+            assert!(admitted("https://lan.test", host).await.is_empty(), "{host}");
+            assert!(!admitted("http://localhost", host).await.is_empty(), "{host}");
+        }
+        assert!(
+            admitted("http://faraway.localhost", "faraway.localhost")
+                .await
+                .is_empty()
+        );
+        // A name that leads to this machine doesn't make the issuer one of its own.
+        assert!(admitted("https://loopback.test", "loopback.test").await.is_empty());
+    }
+
+    /// Over real sockets, because only a real request looks names up.
+    #[laravel::test(app = crate::testing::create)]
+    async fn a_name_that_leads_to_the_hubs_own_machine_is_never_connected_to() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let url = format!("https://loopback.test:{port}/keys");
+        let error = fetch::<serde_json::Value>(&url, &reach("https://public.test"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("the hub's own machine"), "{error}");
+        let call = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+        assert!(call.is_err(), "the hub connected");
+
+        let url = format!("http://localhost:{port}/keys");
+        let reach = reach(&url);
+        tokio::select! {
+            call = listener.accept() => drop(call.unwrap()),
+            answer = fetch::<serde_json::Value>(&url, &reach) => panic!("{answer:?}"),
         }
     }
 }
