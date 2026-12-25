@@ -6,7 +6,8 @@ import {
     MachineName,
     ruleLabel,
     SignIn,
-    signInText,
+    signInOf,
+    signInOptions,
     signOnLabel,
     useFollowInstalls,
 } from '@/components/apps/parts';
@@ -74,9 +75,9 @@ const columns: Column<AppInstall>[] = [
     {
         id: 'sign_in',
         label: 'Sign-in',
-        value: (install) => signInText(install.sign_in),
+        value: (install) => signInOf(install.sign_in),
         cell: (install) => <SignIn signIn={install.sign_in} />,
-        filter: { kind: 'multi' },
+        filter: { kind: 'multi', options: signInOptions },
     },
     {
         id: 'address',
@@ -186,6 +187,12 @@ export default function AppShow({
                           }
                         : null,
                     menu: [
+                        app.sign_on !== 'provider' && {
+                            label: 'Open single sign-on',
+                            icon: 'sso',
+                            hint: install.sign_in.problem ?? undefined,
+                            href: '/sso',
+                        },
                         { label: 'Open the service', icon: 'projects', href: `/services/${install.uuid}` },
                         install.main !== null && {
                             label: 'Uninstall',

@@ -897,7 +897,7 @@ async fn an_outpost_is_listed_by_its_record_and_takes_no_place(app: Application)
             .assert_inertia()
             .has_count("catalog.2.installs", 1)
             .equals("catalog.2.installs.0.role", "outpost")
-            .equals("catalog.2.installs.0.sign_in.state", "stranded")
+            .equals("catalog.2.installs.0.sign_in.state", "failed")
             .equals("catalog.2.blocked", serde_json::Value::Null);
     };
     shown().await;
@@ -921,7 +921,7 @@ async fn an_outpost_is_listed_by_its_record_and_takes_no_place(app: Application)
         .assert_ok()
         .assert_inertia()
         .has_count("catalog.2.installs", 2)
-        .equals("catalog.2.installs.0.sign_in.state", "connected")
+        .equals("catalog.2.installs.0.sign_in.state", "wired")
         .equals("catalog.2.installs.0.sign_in.through", "Authentik");
 
     Ok(())

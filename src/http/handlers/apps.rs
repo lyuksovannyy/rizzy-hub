@@ -7,7 +7,8 @@ use crate::models::{
     AgentInstance, AppInstall, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
 };
 use crate::support::catalog::{self, App, Installed, SignOn};
-use crate::support::{authentik, authentik_setup, deploys, forgejo};
+use crate::support::sso_wiring::{self, Connection, State};
+use crate::support::{authentik_setup, deploys, forgejo};
 
 /// An app as its card, its row and its own page show it.
 #[derive(Serialize)]
@@ -61,24 +62,16 @@ struct Host {
     reason: Option<String>,
 }
 
+/// How people get in to one copy, as far as the hub's Authentik goes.
 #[derive(Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum SignIn {
-    /// People sign in to the app itself.
-    Own,
-    Connected {
-        through: String,
-    },
-    /// Authentik asks for a sign-in in front of its domain.
-    Guarded {
-        through: Option<String>,
-    },
-    /// It still points at an Authentik that is gone.
-    Stranded,
-    /// It is the Authentik; how far its setup got.
-    Setup {
-        setup: Value,
-    },
+struct SignIn {
+    /// `wired`, `not_wired` and so on from `sso_wiring::State`, `not_supported`, or how far the
+    /// setup of an Authentik got.
+    state: Value,
+    /// The Authentik it goes through.
+    through: Option<String>,
+    /// Why it isn't wired, or what to look at although it is.
+    problem: Option<String>,
 }
 
 /// Every app the hub can install: where it runs, and where it still could.
@@ -123,6 +116,8 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
     let mut servers = vec![this_machine];
     servers.extend(Server::placeable().await?.into_iter().map(Some));
 
+    let connections = sso_wiring::connections().await?;
+
     let mut entries = Vec::new();
     for app in apps {
         let mut installs = Vec::new();
@@ -132,7 +127,7 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
             .next()
             .map_or(app.first_login, |copy| app.sign_in_to(&copy.service));
         for install in copies {
-            installs.push(install_row(install, &servers).await?);
+            installs.push(install_row(install, &servers, &connections).await?);
         }
         let hosts = servers
             .iter()
@@ -180,7 +175,11 @@ fn machine(server: Option<&Server>) -> Machine {
     }
 }
 
-async fn install_row(install: &Installed, servers: &[Option<Server>]) -> laravel::Result<Install> {
+async fn install_row(
+    install: &Installed,
+    servers: &[Option<Server>],
+    connections: &[Connection],
+) -> laravel::Result<Install> {
     let service = &install.service;
     let project = Project::find_or_fail(service.project_id).await?;
     let host = match service.server_id {
@@ -234,7 +233,7 @@ async fn install_row(install: &Installed, servers: &[Option<Server>]) -> laravel
         project: project.name,
         host: machine(host.and_then(Option::as_ref)),
         url,
-        sign_in: sign_in(install, &domains).await?,
+        sign_in: sign_in(install, connections).await?,
         open_registration: (install.app.key == "forgejo")
             .then(|| forgejo::open_registration(service))
             .flatten(),
@@ -248,7 +247,7 @@ fn failure_in(log: &str) -> Option<String> {
     Some(reason.trim().chars().take(400).collect())
 }
 
-async fn sign_in(install: &Installed, domains: &[ServiceDomain]) -> laravel::Result<SignIn> {
+async fn sign_in(install: &Installed, connections: &[Connection]) -> laravel::Result<SignIn> {
     let service = &install.service;
     if let Some(outpost) = install
         .record
@@ -259,30 +258,42 @@ async fn sign_in(install: &Installed, domains: &[ServiceDomain]) -> laravel::Res
             Some(id) => AppInstall::find(id).await?,
             None => None,
         };
-        return Ok(match named(core.map(|core| core.service_id)).await? {
-            Some(through) => SignIn::Connected { through },
-            None => SignIn::Stranded,
+        let through = named(core.map(|core| core.service_id)).await?;
+        return Ok(SignIn {
+            state: json!(if through.is_some() { State::Wired } else { State::Failed }),
+            problem: through.is_none().then(|| "Its Authentik is gone.".into()),
+            through,
         });
     }
     if install.app.sign_on == SignOn::Provider {
-        let setup = authentik_setup::settle(service).await?;
-        return Ok(SignIn::Setup {
-            setup: json!(setup.state),
-        });
-    }
-    if let Some(through) = named(service.authentik_id).await? {
-        return Ok(SignIn::Connected { through });
-    }
-    if authentik::is_stranded(service) {
-        return Ok(SignIn::Stranded);
-    }
-    if let Some(guarded) = domains.iter().find(|domain| domain.is_guarded()) {
-        return Ok(SignIn::Guarded {
-            through: named(guarded.authentik_id).await?,
+        return Ok(SignIn {
+            state: json!(authentik_setup::settle(service).await?.state),
+            through: None,
+            problem: None,
         });
     }
 
-    Ok(SignIn::Own)
+    // A T3 Code can have several names. The one that says most about it is one with a guard.
+    let lines = || connections.iter().filter(|line| line.service == Some(service.uuid));
+    let Some(line) = lines().find(|line| line.connected).or_else(|| lines().next()) else {
+        return Ok(SignIn {
+            state: json!("not_supported"),
+            through: None,
+            problem: None,
+        });
+    };
+    let through = match line.authentik.filter(|_| line.connected) {
+        Some(uuid) => Service::by_uuid(&uuid.to_string())
+            .await?
+            .map(|authentik| authentik.name),
+        None => None,
+    };
+
+    Ok(SignIn {
+        state: json!(line.state),
+        through,
+        problem: line.problem.clone().or_else(|| line.blocked.clone()),
+    })
 }
 
 async fn named(service_id: Option<u64>) -> laravel::Result<Option<String>> {

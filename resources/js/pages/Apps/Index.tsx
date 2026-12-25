@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import InstallDialog from '@/components/apps/InstallDialog';
 import {
+    appSignIn,
     categoryLabel,
     detailOf,
     homeOf,
@@ -10,7 +11,7 @@ import {
     MachineName,
     registrationTitle,
     ruleLabel,
-    SignIn,
+    signInOptions,
     signOnLabel,
     useFollowInstalls,
 } from '@/components/apps/parts';
@@ -22,7 +23,7 @@ import type { Column, ListGrouping, RowAction } from '@/components/ui/list/DataL
 import PageHeader from '@/components/ui/PageHeader';
 import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import type { AppCategory, AppInstall, CatalogApp, ProxyOption, SignOn, Topology } from '@/types/apps';
+import type { AppCategory, AppInstall, CatalogApp, ProxyOption, Topology } from '@/types/apps';
 
 const optionsOf = <K extends string>(labels: Record<K, string>) =>
     (Object.keys(labels) as K[]).map((value) => ({ value, label: labels[value] }));
@@ -70,10 +71,10 @@ const columns: Column<CatalogApp>[] = [
     },
     {
         id: 'sso',
-        label: 'Single sign-on',
-        value: (app) => app.sign_on,
+        label: 'Sign-in',
+        value: (app) => appSignIn(app)?.value,
         cell: (app) => <SignOnState app={app} />,
-        filter: { kind: 'multi', options: optionsOf<SignOn>(signOnLabel) },
+        filter: { kind: 'multi', options: signInOptions },
         sortable: true,
     },
     {
@@ -276,10 +277,9 @@ function InstallLine({ install }: { install: AppInstall }) {
     );
 }
 
-/** What single sign-on does here now, or could do once installed. */
+/** How its copies are wired to Authentik, or what single sign-on could do for it once installed. */
 function SignOnState({ app }: { app: CatalogApp }) {
-    if (app.installs.length === 0) return <span>{signOnLabel[app.sign_on]}</span>;
-    const inUse = app.installs.find((install) => install.sign_in.state !== 'own');
+    const signIn = appSignIn(app);
 
-    return inUse ? <SignIn signIn={inUse.sign_in} /> : <span>Its own sign-in. {signOnLabel[app.sign_on]}</span>;
+    return signIn ? <Status {...signIn} /> : <span className="text-fg-muted">{signOnLabel[app.sign_on]}</span>;
 }

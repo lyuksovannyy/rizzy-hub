@@ -18,12 +18,15 @@ export type Topology = 'single' | 'per_server' | 'core_with_outposts';
 export type SignOn = 'provider' | 'oidc' | 'guard';
 export type AppCategory = 'development' | 'operations';
 
-export type SignInState =
-    | { state: 'own' }
-    | { state: 'connected'; through: string }
-    | { state: 'guarded'; through: string | null }
-    | { state: 'stranded' }
-    | { state: 'setup'; setup: string };
+/** How people get in to a copy, as far as the hub's Authentik goes. */
+export interface SignInState {
+    /** `WiringState` of `types/sso`, `not_supported`, or for an Authentik how far its setup got. */
+    state: string;
+    /** The Authentik it goes through. */
+    through: string | null;
+    /** Why it isn't wired, or what to look at although it is. */
+    problem: string | null;
+}
 
 export interface OpenRegistration {
     /** Its Compose file says so; otherwise the file leaves it to the app's own settings. */

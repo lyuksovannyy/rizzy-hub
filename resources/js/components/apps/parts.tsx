@@ -1,7 +1,7 @@
 import { usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
-import Status from '@/components/ui/Status';
+import Status, { statusLabel } from '@/components/ui/Status';
 import type {
     AppCategory,
     AppInstall,
@@ -66,33 +66,39 @@ export function MachineName({ machine }: { machine: Machine }) {
     );
 }
 
-/** The same as words, for searching and sorting. */
-export function signInText(signIn: SignInState): string {
-    switch (signIn.state) {
-        case 'own':
-            return 'Its own sign-in';
-        case 'connected':
-            return `Through ${signIn.through}`;
-        case 'guarded':
-            return signIn.through ? `Guarded by ${signIn.through}` : 'Closed: its Authentik is gone';
-        case 'stranded':
-            return 'Its Authentik is gone';
-        case 'setup':
-            return 'Setup';
-    }
+/** What the Sign-in columns can say, worst first. */
+const signInStates = [
+    'failed',
+    'needs-attention',
+    'wiring',
+    'queued',
+    'not_wired',
+    'waiting_for_authentik',
+    'wired',
+    'not_supported',
+];
+
+export const signInOptions = signInStates.map((value) => ({ value, label: statusLabel(value) }));
+
+/** One that works but needs a look isn't shown as fine. */
+export const signInOf = ({ state, problem }: SignInState) => (state === 'wired' && problem ? 'needs-attention' : state);
+
+/** One copy's sign-in. A problem is told in full on the Single sign-on page, and on hover here. */
+export function SignIn({ signIn }: { signIn: SignInState }) {
+    return (
+        <span title={signIn.problem ?? undefined}>
+            <Status value={signInOf(signIn)} />
+        </span>
+    );
 }
 
-export function SignIn({ signIn }: { signIn: SignInState }) {
-    if (signIn.state === 'setup') {
-        return (
-            <span className="inline-flex flex-wrap items-center gap-x-2">
-                Setup <Status value={signIn.setup} />
-            </span>
-        );
-    }
-    if (signIn.state === 'stranded' || (signIn.state === 'guarded' && !signIn.through)) {
-        return <Status value="needs-attention" detail={signInText(signIn)} />;
-    }
+/** The sign-in of all copies as one status: their own when they agree, else how many are wired. */
+export function appSignIn(app: CatalogApp): { value: string; detail?: string } | null {
+    const states = app.installs.map((install) => signInOf(install.sign_in));
+    if (states.length === 0) return null;
+    if (new Set(states).size === 1) return { value: states[0] };
+    const failed = states.find((state) => state === 'failed');
+    const wired = states.filter((state) => state === 'wired').length;
 
-    return <span className={signIn.state === 'own' ? 'text-fg-muted' : undefined}>{signInText(signIn)}</span>;
+    return { value: failed ?? 'partial', detail: `${wired} of ${states.length} wired` };
 }
