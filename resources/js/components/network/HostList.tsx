@@ -6,6 +6,7 @@ import GuardDialog, { guardReason } from '@/components/network/GuardDialog';
 import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { addressOf, hostColumns, hostGroupings, urlOf } from '@/components/network/hosts';
 import type { Host } from '@/components/network/hosts';
+import { useDeferred } from '@/components/network/useDeferred';
 import { usePending } from '@/components/network/usePending';
 import DataList from '@/components/ui/list/DataList';
 import type { DataListProps, RowActions } from '@/components/ui/list/DataList';
@@ -74,15 +75,16 @@ export default function HostList({
     installs: AuthentikInstall[];
     empty: ReactNode;
 }) {
-    // Removing a host answers with a page whose zones are still being read; the old ones do meanwhile.
-    const [known, setKnown] = useState(zones);
-    if (zones && zones !== known) setKnown(zones);
-
+    const { known, error } = useDeferred('zones', zones, 'the DNS zones, so hosts are not sorted by domain');
+    const failed = Boolean(error);
     const columns = useMemo(() => hostColumns(hosts, known?.names), [hosts, known]);
-    const groupings = useMemo(() => hostGroupings(hosts, known?.names, known?.unread ?? []), [hosts, known]);
+    const groupings = useMemo(
+        () => hostGroupings(hosts, known?.names ?? (failed ? [] : undefined), known?.unread ?? []),
+        [hosts, known, failed],
+    );
     const { list, dialog } = useHostActions(installs);
     // A link to one domain's hosts would say "No hosts match" until the zones are in.
-    const waiting = !known && new URLSearchParams(window.location.search).has('hosts.f.domain');
+    const waiting = !known && !failed && new URLSearchParams(window.location.search).has('hosts.f.domain');
 
     return (
         <>
@@ -95,6 +97,7 @@ export default function HostList({
                 initial={{ group: 'reach', sort: [{ id: 'host', desc: false }] }}
                 source={{ kind: 'client', rows: waiting ? [] : hosts }}
                 loading={waiting}
+                error={error}
                 empty={empty}
             />
             {dialog}

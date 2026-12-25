@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import DialogActions from '@/components/network/DialogActions';
 import { hostsWhere } from '@/components/network/domains';
+import { useDeferred } from '@/components/network/useDeferred';
 import { usePending } from '@/components/network/usePending';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
@@ -193,9 +194,8 @@ export default function DomainsIndex({
 }) {
     const [connecting, setConnecting] = useState(false);
     const [pending, during] = usePending();
-    // An action answers with a page whose zones are still being read; the old ones do meanwhile.
-    const [known, setKnown] = useState(zones);
-    if (zones && zones !== known) setKnown(zones);
+    const { known, error: unread } = useDeferred('zones', zones, 'the zones of your DNS accounts');
+    const waiting = !known && !unread;
 
     const answers = new Map(known?.map((answer) => [answer.account, answer]));
     const rows = accounts.flatMap((account) =>
@@ -221,11 +221,11 @@ export default function DomainsIndex({
             label: 'Status',
             value: ({ uuid }) => {
                 const answer = answers.get(uuid);
-                return !answer ? 'checking' : answer.error ? 'failed' : 'connected';
+                return !answer ? (waiting ? 'checking' : 'unknown') : answer.error ? 'failed' : 'connected';
             },
             cell: ({ uuid }) => {
                 const answer = answers.get(uuid);
-                if (!answer) return <Status value="checking" />;
+                if (!answer) return <Status value={waiting ? 'checking' : 'unknown'} />;
                 return answer.error ? (
                     <span className="block max-w-prose">
                         <Status value="failed" />
@@ -306,7 +306,8 @@ export default function DomainsIndex({
                             groupings={zoneGroupings}
                             initial={{ group: 'account', sort: [{ id: 'zone', desc: false }] }}
                             source={{ kind: 'client', rows }}
-                            loading={!known}
+                            loading={waiting}
+                            error={unread}
                             href={(zone) => `/domains/${zone.account.uuid}/zones/${zone.id}`}
                             actions={(zone) => ({
                                 primary: { label: 'Show hosts', href: hostsWhere('domain', zone.name) },
