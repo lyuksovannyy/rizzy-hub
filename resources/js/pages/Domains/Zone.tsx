@@ -4,6 +4,7 @@ import type { FormEvent } from 'react';
 
 import Field from '@/components/Field';
 import DialogActions from '@/components/network/DialogActions';
+import { fullName, relativeName } from '@/components/network/domains';
 import { usePending } from '@/components/network/usePending';
 import Badge from '@/components/ui/Badge';
 import { Checkbox } from '@/components/ui/base/checkbox';
@@ -89,18 +90,13 @@ const contentLabel: Record<string, string> = {
 /** Addresses and names first, which is what people come for; types missing here follow by name. */
 const typeOrder = ['A', 'AAAA', 'CNAME', 'MX', 'SRV', 'TXT', 'CAA', 'NS'];
 
-function relative(name: string, zone: string) {
-    if (name === zone) return '@';
-    return name.endsWith(`.${zone}`) ? name.slice(0, -(zone.length + 1)) : name;
-}
-
 function draftOf(record: DnsRecord, zone: string): Draft {
     const data = record.data ?? {};
     const srv = record.type === 'SRV';
 
     return {
         type: record.type,
-        name: relative(record.name, zone),
+        name: relativeName(record.name, zone),
         content: srv ? String(data.target ?? '') : record.content,
         ttl: record.ttl,
         proxied: record.proxied,
@@ -206,7 +202,7 @@ export default function DomainsZone(props: Props) {
     const kept = new Map(props.managed.map((managed) => [managed.record_id, managed]));
     const rows = records.map((record): Row => ({
         record,
-        name: relative(record.name, zoneName),
+        name: relativeName(record.name, zoneName),
         managed: kept.get(record.id) ?? null,
     }));
     const groupings: ListGrouping<Row>[] = [
@@ -417,9 +413,7 @@ function RecordForm({
                         error={errors.name}
                     />
                     <p className="mt-1.5 text-xs wrap-anywhere text-fg-muted">
-                        {draft.name === '' || draft.name === '@'
-                            ? `@ is ${zone} itself`
-                            : `${relative(draft.name, zone)}.${zone}`}
+                        {fullName(draft.name, zone) === zone ? `@ is ${zone} itself` : fullName(draft.name, zone)}
                     </p>
                 </div>
             </div>
