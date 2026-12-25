@@ -1,8 +1,9 @@
 //! Databases: the ones the hub runs itself, and consistent dumps of any database container,
 //! whether the hub started it or found it in a Compose file.
 //!
-//! A dump runs the engine's own tool inside the container and reads the credentials from the
-//! container's environment, so it works the same for both kinds and no password crosses SSH.
+//! A dump runs the engine's own tool inside the container and reads the credentials the way the
+//! image did when it started, from the container's environment or the files that names, so it
+//! works the same for both kinds and no password crosses SSH.
 
 use std::net::Ipv4Addr;
 
@@ -157,27 +158,64 @@ impl Engine {
     }
 }
 
-macro_rules! mysql_login {
+/// `setting NAME` prints a setting of the official images: `$NAME`, or what the file named by
+/// `$NAME_FILE` holds, which is how Compose secrets reach them.
+macro_rules! settings {
     () => {
         r#"set -e
-u=root
-p="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
-if [ -z "$p" ]; then
-  u="${MARIADB_USER:-$MYSQL_USER}"
-  p="${MARIADB_PASSWORD:-$MYSQL_PASSWORD}"
-fi
-db="${MARIADB_DATABASE:-$MYSQL_DATABASE}"
+setting() {
+  eval "value=\"\${$1:-}\" file=\"\${$1_FILE:-}\""
+  if [ -z "$value" ] && [ -n "$file" ]; then value="$(cat "$file")"; fi
+  printf %s "$value"
+}
 "#
+    };
+}
+
+macro_rules! mysql_login {
+    () => {
+        concat!(
+            settings!(),
+            r#"mysql_setting() {
+  value="$(setting "MARIADB_$1")"
+  [ -n "$value" ] || value="$(setting "MYSQL_$1")"
+  printf %s "$value"
+}
+u=root
+p="$(mysql_setting ROOT_PASSWORD)"
+if [ -z "$p" ]; then
+  u="$(mysql_setting USER)"
+  p="$(mysql_setting PASSWORD)"
+fi
+db="$(mysql_setting DATABASE)"
+"#
+        )
+    };
+}
+
+macro_rules! postgres_login {
+    () => {
+        concat!(
+            settings!(),
+            r#"u="$(setting POSTGRES_USER)"
+u="${u:-postgres}"
+"#
+        )
     };
 }
 
 macro_rules! mongo_login {
     () => {
-        r#"set --
-if [ -n "$MONGO_INITDB_ROOT_USERNAME" ]; then
-  set -- --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin
+        concat!(
+            settings!(),
+            r#"set --
+u="$(setting MONGO_INITDB_ROOT_USERNAME)"
+p="$(setting MONGO_INITDB_ROOT_PASSWORD)"
+if [ -n "$u" ]; then
+  set -- --username "$u" --password "$p" --authenticationDatabase admin
 fi
 "#
+        )
     };
 }
 
@@ -215,12 +253,16 @@ pub const HUB_MARIADB_LOAD: &str = concat!(
 MYSQL_PWD="$p" exec "$tool" -u"$u" "$db""#
 );
 
-const POSTGRES_DUMP: &str = r#"exec pg_dumpall -U "${POSTGRES_USER:-postgres}""#;
+const POSTGRES_DUMP: &str = concat!(postgres_login!(), r#"exec pg_dumpall -U "$u""#);
 
-const POSTGRES_LOAD: &str = r#"exec psql -q -U "${POSTGRES_USER:-postgres}" -d postgres -o /dev/null"#;
+const POSTGRES_LOAD: &str = concat!(postgres_login!(), r#"exec psql -q -U "$u" -d postgres -o /dev/null"#);
 
-const POSTGRES_READY: &str = r#"[ "$(cat /proc/1/comm)" = postgres ] || exit 1
-exec pg_isready -q -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}""#;
+const POSTGRES_READY: &str = concat!(
+    r#"[ "$(cat /proc/1/comm)" = postgres ] || exit 1
+"#,
+    postgres_login!(),
+    r#"exec pg_isready -q -h 127.0.0.1 -U "$u""#
+);
 
 const MONGO_DUMP: &str = concat!(mongo_login!(), r#"exec mongodump --archive --gzip --quiet "$@""#);
 
@@ -471,6 +513,46 @@ mod tests {
             !run.iter().any(|arg| arg.contains(password)),
             "it would show in process lists"
         );
+    }
+
+    /// Runs the login part of a script the way a container would, and prints what it found.
+    fn login(script: &str, found: &str, env: &[(&str, &str)]) -> String {
+        let output = std::process::Command::new("sh")
+            .args(["-c", &format!("{script}\nprintf %s \"{found}\"")])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn credentials_kept_in_files_are_found() {
+        let file = std::env::temp_dir().join(format!("rizzy-secret-{}", hex(6)));
+        std::fs::write(&file, "it's $a \"secret\"\n").unwrap();
+        let path = file.to_str().unwrap();
+
+        let root = [("MYSQL_ROOT_PASSWORD_FILE", path), ("MARIADB_PASSWORD", "other")];
+        assert_eq!(login(mysql_login!(), "$u $p", &root), "root it's $a \"secret\"");
+        let user = [("MARIADB_USER", "app"), ("MARIADB_PASSWORD_FILE", path)];
+        assert_eq!(login(mysql_login!(), "$u $p", &user), "app it's $a \"secret\"");
+        let postgres = [("POSTGRES_USER_FILE", path)];
+        assert_eq!(login(postgres_login!(), "$u", &postgres), "it's $a \"secret\"");
+        assert_eq!(login(postgres_login!(), "$u", &[]), "postgres");
+        let mongo = [
+            ("MONGO_INITDB_ROOT_USERNAME", "app"),
+            ("MONGO_INITDB_ROOT_PASSWORD_FILE", path),
+        ];
+        assert_eq!(
+            login(mongo_login!(), "$*", &mongo),
+            "--username app --password it's $a \"secret\" --authenticationDatabase admin"
+        );
+        assert_eq!(login(mongo_login!(), "$#", &[]), "0");
+
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
