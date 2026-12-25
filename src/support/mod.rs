@@ -20,6 +20,7 @@ pub mod harnesses;
 pub mod health_watch;
 pub mod hub_backups;
 pub mod lists;
+pub mod live_status;
 pub mod network;
 pub mod notifications;
 pub mod oidc;

@@ -14,6 +14,7 @@ use crate::models::{
 };
 use crate::support::deploys::{self, Action};
 use crate::support::lists::ListQuery;
+use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
 use crate::support::{authentik, authentik_setup, backups, databases, proxy_logs};
 
@@ -202,6 +203,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
     let hub = Hub::clone(&hub);
     let [lookup, on_domains, signing_in, deployed, backed_up] = std::array::from_fn(|_| service.clone());
     let (deployments_asked, days) = (asked.clone(), tz.clone());
+    let service = live_status::row(&service, LiveStatuses::load().await?.of(&service));
 
     Ok(inertia::render(
         "Services/Show",

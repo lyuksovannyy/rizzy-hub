@@ -1,4 +1,5 @@
 import { engineLabel, engineOptions } from '@/components/projects/ServiceList';
+import SeenNote from '@/components/services/SeenNote';
 import MachineName, { machineName } from '@/components/servers/MachineName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
@@ -21,12 +22,16 @@ const columns: Column<DatabaseRow>[] = [
         id: 'status',
         label: 'Status',
         value: ({ status }) => status,
-        cell: ({ status }) => <Status value={status} />,
+        cell: ({ status, seen }) => (
+            <>
+                <Status value={status} />
+                <SeenNote seen={seen} />
+            </>
+        ),
         filter: { kind: 'multi', options: workloadStatusOptions },
         sortable: true,
         sortValue: byUrgency,
         mobile: 'secondary',
-        nowrap: true,
     },
     {
         id: 'engine',

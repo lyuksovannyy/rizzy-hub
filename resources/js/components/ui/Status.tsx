@@ -54,6 +54,8 @@ const states: Record<string, State> = {
     failed: { label: 'Failed', tone: 'danger' },
     fail: { label: 'Failed', tone: 'danger' },
     dead: { label: 'Dead', tone: 'danger' },
+    down: { label: 'Down', tone: 'danger' },
+    missing: { label: 'Missing', tone: 'danger' },
     unreachable: { label: 'Unreachable', tone: 'danger' },
     expired: { label: 'Expired', tone: 'danger' },
     suspended: { label: 'Suspended', tone: 'danger' },

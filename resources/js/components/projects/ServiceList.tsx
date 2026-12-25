@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
+import SeenNote from '@/components/services/SeenNote';
 import MachineName, { machineName, THIS_MACHINE } from '@/components/servers/MachineName';
 import Breakable from '@/components/ui/Breakable';
 import DataList from '@/components/ui/list/DataList';
@@ -8,7 +9,7 @@ import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { usePending } from '@/lib/pending';
-import { byUrgency, workloadStatusOptions } from '@/lib/workload';
+import { byUrgency, isUp, workloadStatusOptions } from '@/lib/workload';
 import type { Database } from '@/types';
 import type { ServiceRow } from '@/types/inventories';
 
@@ -40,12 +41,16 @@ const columns: Column<ServiceRow>[] = [
         id: 'status',
         label: 'Status',
         value: ({ status }) => status,
-        cell: ({ status }) => <Status value={status} />,
+        cell: ({ status, seen }) => (
+            <>
+                <Status value={status} />
+                <SeenNote seen={seen} />
+            </>
+        ),
         filter: { kind: 'multi', options: workloadStatusOptions },
         sortable: true,
         sortValue: byUrgency,
         mobile: 'secondary',
-        nowrap: true,
     },
     {
         id: 'server',
@@ -233,7 +238,7 @@ export default function ServiceList({ services, empty }: { services: ServiceRow[
                             label: 'Stop',
                             icon: 'close',
                             confirm: `Stop ${service.name}? Its containers are kept, and it answers nobody until you deploy it again.`,
-                            reason: busy ?? (service.status === 'running' ? null : 'It is not running.'),
+                            reason: busy ?? (isUp(service.status) ? null : 'It is not running.'),
                             onSelect: () => run(service, 'stops'),
                         },
                         { label: 'Domains', icon: 'domains', href: `/services/${service.uuid}?tab=domains` },

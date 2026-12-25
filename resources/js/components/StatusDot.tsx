@@ -12,6 +12,8 @@ const colors: Record<string, string> = {
     stopped: 'bg-fg-subtle',
     new: 'border border-fg-subtle',
     failed: 'bg-danger',
+    down: 'bg-danger',
+    missing: 'bg-danger',
 };
 
 const labels: Record<string, string> = { new: 'Not deployed yet' };

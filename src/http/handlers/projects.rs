@@ -9,6 +9,7 @@ use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::models::{Database, GitProvider, Project, Server, Service, ServiceDomain};
+use crate::support::live_status::{LiveStatuses, Shown};
 use crate::support::{deploys, removals};
 
 #[laravel::input]
@@ -38,6 +39,12 @@ struct ServiceLine {
     backup_schedule: String,
     created_at: Timestamp,
     updated_at: Timestamp,
+}
+
+impl ServiceLine {
+    fn shown(&self, live: &LiveStatuses) -> Shown {
+        live.shown(self.server_id, &self.app_name, &self.status, self.updated_at)
+    }
 }
 
 async fn service_lines(project: Option<&Project>) -> laravel::Result<Vec<ServiceLine>> {
@@ -78,12 +85,13 @@ async fn machines() -> laravel::Result<HashMap<u64, Value>> {
 
 pub async fn index() -> laravel::Result<Page> {
     let machines = machines().await?;
+    let live = LiveStatuses::load().await?;
     let mut services: HashMap<u64, Vec<Value>> = HashMap::new();
     for service in service_lines(None).await? {
         services.entry(service.project_id).or_default().push(json!({
             "uuid": service.uuid,
             "name": service.name,
-            "status": service.status,
+            "status": service.shown(&live).status,
             "server": service.server_id.and_then(|id| machines.get(&id)),
         }));
     }
@@ -127,6 +135,7 @@ pub async fn store(Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect>
 pub async fn show(project: Project) -> laravel::Result<Page> {
     deploys::recover().await?;
     let machines = machines().await?;
+    let live = LiveStatuses::load().await?;
     let lines = service_lines(Some(&project)).await?;
     let ids: Vec<u64> = lines.iter().map(|service| service.id).collect();
     let mut last_deploys = last_deploys(&ids).await?;
@@ -156,11 +165,13 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
                 .filter(|database| database.service_id == Some(service.id))
                 .map(|database| &database.engine)
                 .collect();
+            let shown = service.shown(&live);
             json!({
                 "uuid": service.uuid,
                 "name": service.name,
                 "app_name": service.app_name,
-                "status": service.status,
+                "status": shown.status,
+                "seen": shown.seen,
                 "server": service.server_id.and_then(|id| machines.get(&id)),
                 "repository": service.repository,
                 "branch": service.branch,
@@ -179,12 +190,14 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .iter()
         .filter(|database| database.is_managed())
         .map(|database| {
+            let shown = live.of_database(database);
             json!({
                 "uuid": database.uuid,
                 "name": database.name,
                 "engine": database.engine,
                 "version": database.version,
-                "status": database.status,
+                "status": shown.status,
+                "seen": shown.seen,
                 "server": database.server_id.and_then(|id| machines.get(&id)),
                 "container": database.container,
                 "backup_schedule": database.backup_schedule,

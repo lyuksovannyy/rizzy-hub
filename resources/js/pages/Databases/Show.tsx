@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
+import SeenNote from '@/components/services/SeenNote';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -17,6 +18,7 @@ import type { Database, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
 import { formatTime } from '@/lib/time';
 import { useFollow } from '@/lib/useFollow';
+import type { Seen } from '@/types/health';
 import type { DumpBackupRow, Paged } from '@/types/history';
 
 const dumpTool: Record<string, string> = {
@@ -44,7 +46,7 @@ export default function DatabaseShow({
     destinations,
     timezone,
 }: {
-    database: Database;
+    database: Database & { seen?: Seen | null };
     project: Project;
     server: Server | null;
     service: ProjectService | null;
@@ -97,7 +99,8 @@ export default function DatabaseShow({
                 title={database.name}
                 description={
                     <>
-                        <Status value={database.status} /> · {engine.label} {database.version} ·{' '}
+                        <Status value={database.status} />
+                        <SeenNote seen={database.seen} /> · {engine.label} {database.version} ·{' '}
                         {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
                     </>
                 }

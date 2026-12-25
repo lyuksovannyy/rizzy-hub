@@ -9,6 +9,7 @@ import DeploymentsTab from '@/components/services/DeploymentsTab';
 import DomainsTab from '@/components/services/DomainsTab';
 import type { DomainRow, ProxyChoice, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
+import SeenNote from '@/components/services/SeenNote';
 import { AddDatabaseMenu } from '@/components/services/shared';
 import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared';
 import { Checkbox } from '@/components/ui/base/checkbox';
@@ -23,6 +24,7 @@ import AppLayout from '@/layouts/AppLayout';
 import { postJson } from '@/lib/http';
 import { useFollow } from '@/lib/useFollow';
 import type { Container, GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
+import type { Seen } from '@/types/health';
 import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/history';
 
 export default function ServiceShow({
@@ -48,7 +50,7 @@ export default function ServiceShow({
     git_providers,
     containers,
 }: {
-    service: ProjectService;
+    service: ProjectService & { seen?: Seen | null };
     project: Project;
     server: Server | null;
     target: string;
@@ -132,7 +134,8 @@ export default function ServiceShow({
                 title={service.name}
                 description={
                     <>
-                        <Status value={service.status} /> on {server?.name ?? 'this machine'} ·{' '}
+                        <Status value={service.status} />
+                        <SeenNote seen={service.seen} /> on {server?.name ?? 'this machine'} ·{' '}
                         <span className="font-mono text-xs">{service.app_name}</span>
                     </>
                 }

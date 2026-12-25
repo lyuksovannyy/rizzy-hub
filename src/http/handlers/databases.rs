@@ -11,6 +11,7 @@ use crate::models::{Database, DatabaseBackup, Project, Server, Service};
 use crate::support::database_backups;
 use crate::support::databases::{self, Action};
 use crate::support::lists::ListQuery;
+use crate::support::live_status::{self, LiveStatuses};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -42,6 +43,8 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
     let tz = hub.timezone();
     let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
     let backups = DatabaseBackup::query().filter(DatabaseBackup::database_id.eq(database.id));
+    let live = LiveStatuses::load().await?;
+    let database = live_status::row(&database, live.of_database(&database));
 
     Ok(inertia::render(
         "Databases/Show",
