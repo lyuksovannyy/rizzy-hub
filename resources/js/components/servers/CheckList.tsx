@@ -4,6 +4,12 @@ import type { Preflight, Server } from '@/types';
 
 const severity = ['fail', 'warn'];
 
+/** Something is off that the hub's own setup script turns on. */
+export const needsSetup = (preflight: Preflight | null) =>
+    preflight?.checks.some(
+        ({ status, key }) => status !== 'ok' && ['linger', 'socket', 'restart', 'quadlet'].includes(key),
+    ) ?? false;
+
 /** What the read-only check found: the problems, each with the command that fixes it, then what passed. */
 export default function CheckList({ preflight, server }: { preflight: Preflight; server: Server }) {
     // A check that got no answer leaves the report of the one before it, which has no date of its own.

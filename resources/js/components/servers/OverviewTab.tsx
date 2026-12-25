@@ -1,10 +1,11 @@
 import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
-import CheckList from '@/components/servers/CheckList';
+import CheckList, { needsSetup } from '@/components/servers/CheckList';
 import HealthCard from '@/components/servers/HealthCard';
 import HostedList from '@/components/servers/HostedList';
 import { runtimeLabel } from '@/components/servers/ServerList';
+import type { ServerTask } from '@/components/servers/SetupTab';
 import Button from '@/components/ui/Button';
 import Status from '@/components/ui/Status';
 import type { Preflight, Server } from '@/types';
@@ -23,6 +24,8 @@ export default function OverviewTab({
     proxy,
     hosted,
     looks,
+    running,
+    onRun,
     onEdit,
     wireguard,
 }: {
@@ -32,6 +35,8 @@ export default function OverviewTab({
     proxy: ServerProxy | null;
     hosted: HostedRow[];
     looks: Look[] | undefined;
+    running: ServerTask | null;
+    onRun: (task: ServerTask) => void;
     onEdit: () => void;
     /** Once setup is done and hidden, the network is looked after here. */
     wireguard: ReactNode;
@@ -86,9 +91,23 @@ export default function OverviewTab({
             <HostedList hosted={hosted} />
             {preflight && (
                 <section className="card space-y-3">
-                    <h2 className="text-base font-medium">
-                        {server.status === 'unreachable' ? 'Last check that reached it' : 'Last check'}
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <h2 className="text-base font-medium">
+                            {server.status === 'unreachable' ? 'Last check that reached it' : 'Last check'}
+                        </h2>
+                        {/* A warning doesn't keep a server from being ready, and the steps are hidden by then. */}
+                        {needsSetup(preflight) && (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                className="ml-auto"
+                                disabled={running !== null}
+                                onClick={() => onRun('setups')}
+                            >
+                                {running === 'setups' ? 'Setting up…' : 'Set up'}
+                            </Button>
+                        )}
+                    </div>
                     <CheckList preflight={preflight} server={server} />
                 </section>
             )}

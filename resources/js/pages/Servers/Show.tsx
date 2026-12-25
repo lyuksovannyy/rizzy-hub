@@ -147,6 +147,8 @@ export default function ServerShow({
                         proxy={proxy}
                         hosted={hosted}
                         looks={looks}
+                        running={running}
+                        onRun={run}
                         onEdit={() => setEditing(true)}
                         wireguard={!settingUp && wireguard('WireGuard', false)}
                     />

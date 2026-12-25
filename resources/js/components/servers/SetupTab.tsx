@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import CheckList from '@/components/servers/CheckList';
+import CheckList, { needsSetup } from '@/components/servers/CheckList';
 import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
 import Status from '@/components/ui/Status';
@@ -24,9 +24,7 @@ export default function SetupTab({
     wireguard: ReactNode;
 }) {
     const reached = server.status === 'ready' || server.status === 'needs-attention';
-    const fixable = preflight?.checks.some(
-        ({ status, key }) => status !== 'ok' && ['linger', 'socket', 'restart', 'quadlet'].includes(key),
-    );
+    const fixable = needsSetup(preflight);
     const authorize = `mkdir -p ~/.ssh && echo '${server.public_key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
 
     return (
