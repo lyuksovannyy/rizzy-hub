@@ -7,7 +7,7 @@
 
 use hub_ops::compose::{self, Step};
 use hub_ops::{Containers, Stack, VolumeKind};
-use laravel::db::{Builder, Json};
+use laravel::db::{self, Builder, Json};
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -593,10 +593,22 @@ async fn record_end(
         log.push_str(&format!("\n✗ {reason}\n"));
     }
 
-    let ended = update!(unfinished {
-        status: end.status(),
-        log: Some(tail(&log)),
-        finished_at: laravel::now(),
+    // Together: the next deploy may start the moment this one has ended, and its "deploying" must
+    // not be overwritten with how this one left the service.
+    let ended = db::transaction(async |_| {
+        let ended = update!(unfinished {
+            status: end.status(),
+            log: Some(tail(&log)),
+            finished_at: laravel::now(),
+        })
+        .await?;
+        if ended > 0
+            && let Some(status) = service_status
+        {
+            update!(Service::query().filter(Service::id.eq(deployment.service_id)) { status }).await?;
+        }
+
+        Ok(ended)
     })
     .await?;
     if ended == 0 {
@@ -604,10 +616,7 @@ async fn record_end(
     }
     deployment.refresh().await?;
 
-    if let Some(mut service) = Service::find(deployment.service_id).await? {
-        if let Some(status) = service_status {
-            update!(service { status }).await?;
-        }
+    if let Some(service) = Service::find(deployment.service_id).await? {
         let kind = match deployment.action.as_str() {
             "stop" => OperationKind::Stop,
             "remove" => OperationKind::Remove,
