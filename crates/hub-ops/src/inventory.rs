@@ -454,10 +454,15 @@ fn parse_details(json: &str, program: &'static str) -> Result<Vec<ContainerDetai
                 id: raw.id,
                 image: raw.config.image,
                 image_id: bare_id(&raw.image),
-                state: raw.state.status,
+                state: raw.state.status.clone(),
                 exit_code: raw.state.exit_code,
                 out_of_memory: raw.state.oom_killed,
-                error: raw.state.error,
+                // Podman keeps the last complaint, even "container is running", after a good start.
+                error: if raw.state.status == "running" {
+                    String::new()
+                } else {
+                    raw.state.error
+                },
                 health_output: health
                     .log
                     .last()
@@ -643,6 +648,15 @@ mod tests {
             let sent = serde_json::to_string(&containers).unwrap();
             assert!(!sent.contains("hunter2") && !sent.contains("rizzy.stack"));
         }
+    }
+
+    #[test]
+    fn an_old_error_is_not_shown_on_a_container_that_runs() {
+        let json = PODMAN_6.replace(r#""Error": "","#, r#""Error": "container is running","#);
+        let containers = parse_details(&json, "podman").unwrap();
+
+        assert_eq!(named(&containers, "web").error, "");
+        assert_eq!(named(&containers, "done").error, "container is running");
     }
 
     #[test]
