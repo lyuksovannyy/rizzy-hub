@@ -226,6 +226,7 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     // A hub restored from before the setup ended takes the same admin over again, whatever is
     // typed, and can't make or change one.
     let forget = async |setup: &mut AuthentikSetup| {
+        setup.refresh().await?;
         update!(setup {
             state: SetupState::Incomplete,
             admin_uuid: None,
@@ -279,6 +280,7 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
     // One that was cut off before its end is carried on with the same account, under a new name,
     // and what is left of an earlier attempt can't touch that admin any more.
     run("for brand in Brand.objects.all():\n    brand.attributes.pop(COMPLETED, None)\n    brand.save()").await;
+    forget(&mut setup).await?;
     assert_eq!(
         authentik_setup::next_step(&hub, &authentik).await?,
         authentik_setup::NextStep::Finish
