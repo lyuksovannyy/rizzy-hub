@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { storageKey } from '@/components/ui/Pagination';
 import { askedIn, isNarrowed, isTyped, readPrefs, receive, readQuery, writeQuery } from '@/lib/list';
 import type { Prefs, Query, Spec } from '@/lib/list';
+import { opensPage } from '@/lib/visit';
 import type { SharedProps } from '@/types';
 
 type Known = Parameters<typeof readPrefs>[2];
@@ -170,8 +171,7 @@ export function useListState<T>(
                 syncUrl();
             }),
             router.on('start', ({ detail: { visit } }) => {
-                const partial = visit.only.length > 0 || visit.except.length > 0;
-                if (visit.method === 'get' && !visit.async && !partial) fresh.add(visit.id);
+                if (opensPage(visit)) fresh.add(visit.id);
             }),
             router.on('finish', ({ detail: { visit } }) => {
                 fresh.delete(visit.id);

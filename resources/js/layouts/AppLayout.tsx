@@ -25,6 +25,7 @@ import ThemeToggle, { themeModes, useTheme } from '@/components/ui/ThemeToggle';
 import { desktopQuery, phoneQuery, useMedia } from '@/lib/media';
 import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
+import { opensPage } from '@/lib/visit';
 import type { SharedProps } from '@/types';
 
 const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] = [
@@ -97,6 +98,11 @@ export function PanelShell({ children }: { children: ReactNode }) {
     const glass = appearance.background !== null;
 
     useEffect(() => setNavOpen(false), [path]);
+    // Choosing the page that is already open leaves the path as it was, and Inertia sends no `navigate` for it.
+    useEffect(
+        () => router.on('finish', ({ detail: { visit } }) => visit.completed && opensPage(visit) && setNavOpen(false)),
+        [],
+    );
 
     // The phone drawer is modal: focus moves in, the page behind stops scrolling, and focus returns to the toggle.
     useEffect(() => {
