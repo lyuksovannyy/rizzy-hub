@@ -100,7 +100,11 @@ pub async fn store(Valid(form): Valid<DestinationForm>) -> laravel::Result<Redir
 }
 
 pub async fn update(mut destination: S3Destination, Valid(form): Valid<DestinationForm>) -> laravel::Result<Redirect> {
-    let server_id = server_at(&form.endpoint).await?.or(destination.server_id);
+    // The server may go by another address since, but only an endpoint that stayed is still on it.
+    let stayed = endpoint_host(&form.endpoint) == endpoint_host(&destination.endpoint);
+    let server_id = server_at(&form.endpoint)
+        .await?
+        .or(destination.server_id.filter(|_| stayed));
 
     update!(destination {
         name: &form.name,

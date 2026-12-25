@@ -1,7 +1,7 @@
 use app::models::{S3Destination, Server, User};
 use laravel::http::Method;
 use laravel::http::client;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -274,6 +274,58 @@ async fn a_destination_on_a_managed_server_is_flagged(app: Application) -> larav
         .satisfies("destinations.0.server.name", |name: String| name == "nas")
         .missing("destinations.0.secret_key")
         .missing("destinations.0.server_id");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_destination_moved_off_a_server_is_no_longer_said_to_run_there(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut server = create!(Server {
+        name: "nas",
+        host: "10.0.0.5",
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+    let form = |endpoint: &str| {
+        let mut form = new_destination("nas-s3");
+        form[1].1 = endpoint.to_owned();
+        form
+    };
+    app.post("/s3")
+        .with_cookies_from(&session)
+        .form(form("http://10.0.0.5:3900"))
+        .await;
+    let stored = S3Destination::by_priority().await?.remove(0);
+    let edit = async |endpoint: &str| {
+        app.put(format!("/s3/{}", stored.uuid))
+            .with_cookies_from(&session)
+            .from("/s3")
+            .form(form(endpoint))
+            .await
+            .assert_redirect_to("/s3");
+        S3Destination::find_or_fail(stored.id)
+            .await
+            .map(|edited| edited.server_id)
+    };
+
+    // The server goes by another address now, which says nothing about where the storage is...
+    update!(server {
+        host: "nas.example.test"
+    })
+    .await?;
+    assert_eq!(edit("http://10.0.0.5:3901").await?, Some(server.id));
+    assert_eq!(edit("https://s3.eu-central-003.backblazeb2.com").await?, None);
+
+    app.get("/s3")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .satisfies("destinations.0.server", |server: Option<serde_json::Value>| {
+            server.is_none()
+        })
+        .satisfies("destinations.0.warning", |warning: Option<String>| warning.is_none());
 
     Ok(())
 }
