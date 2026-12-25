@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 use crate::config::hub::Hub;
 use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
 use crate::support::dns::{self, RecordInput, Srv, Zone};
+use crate::support::guards::NoAnswer;
 use crate::support::operations::{self, BEAT};
 use crate::support::{authentik, certificates, databases, guards, proxy_logs};
 
@@ -24,9 +25,14 @@ use crate::support::{authentik, certificates, databases, guards, proxy_logs};
 /// take turns, and each reads the routes once it has its turn: an older push that took long can
 /// never write over a newer one, which would open a domain that was just guarded.
 pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String, String>> {
+    sync_when(hub, proxy, NoAnswer::TakesItAway).await
+}
+
+/// `sync`, saying what it means when an Authentik that guards its domains can't be looked at.
+pub async fn sync_when(hub: &Hub, proxy: &mut Proxy, no_answer: NoAnswer) -> laravel::Result<Result<String, String>> {
     let (hub, id) = (hub.clone(), proxy.id);
     // A task of its own, so someone leaving the page doesn't stop a push halfway...
-    let outcome = task::spawn(async move { push_in_turn(&hub, id).await }).await??;
+    let outcome = task::spawn(async move { push_in_turn(&hub, id, no_answer).await }).await??;
     proxy.refresh().await?;
 
     Ok(outcome)
@@ -40,7 +46,7 @@ const TURN_POLL: Duration = Duration::from_millis(250);
 /// A push that can't say it is alive for this long stops, before another process takes over.
 const TURN_LOST: Duration = Duration::from_secs(90);
 
-async fn push_in_turn(hub: &Hub, id: u64) -> laravel::Result<Result<String, String>> {
+async fn push_in_turn(hub: &Hub, id: u64, no_answer: NoAnswer) -> laravel::Result<Result<String, String>> {
     let Some(pusher) = take_turn(id).await? else {
         return Ok(Err(
             "Earlier updates of this proxy are still running. Sync it again when they are done.".into(),
@@ -76,7 +82,7 @@ async fn push_in_turn(hub: &Hub, id: u64) -> laravel::Result<Result<String, Stri
     };
     let work = async {
         task::select! {
-            outcome = push(hub, id, &pusher) => outcome,
+            outcome = push(hub, id, &pusher, no_answer) => outcome,
             () = lost.notified() => Ok(Err("Another update of this proxy took over.".to_owned())),
         }
     };
@@ -123,10 +129,10 @@ async fn take_turn(id: u64) -> laravel::Result<Option<String>> {
     Ok(None)
 }
 
-async fn push(hub: &Hub, id: u64, pusher: &str) -> laravel::Result<Result<String, String>> {
+async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel::Result<Result<String, String>> {
     let mut proxy = Proxy::find_or_fail(id).await?;
     let server = Server::find_or_fail(proxy.server_id).await?;
-    guards::verify_on(hub, proxy.id).await?;
+    guards::look_on(hub, proxy.id, no_answer).await?;
     let outcome = match config_with_guards(&proxy, &server).await? {
         Ok((config, guards)) => {
             // Written before the server hears of it: a push that fails may have arrived...

@@ -231,6 +231,19 @@ async fn every_proxy_gets_its_domains_back(app: Application) -> laravel::Result<
     app.tick("reopen-guards").await?;
     assert!(asks(&gateway.1) && asks(&second.1));
 
+    // Nor does it while another proxy is behind, whose push looks as well.
+    lab.authentik_is(false);
+    gateway.1.goes_down();
+    app.tick("reopen-guards").await?;
+    lab.authentik_is(true);
+    app.tick("reopen-guards").await?;
+    assert!(asks(&second.1));
+    *lab.itself.outpost.lock().unwrap() = Err("no route to host".into());
+    for _ in 0..2 {
+        app.tick("reopen-guards").await?;
+        assert!(asks(&second.1));
+    }
+
     Ok(())
 }
 

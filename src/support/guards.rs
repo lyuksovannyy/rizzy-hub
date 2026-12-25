@@ -43,7 +43,7 @@ async fn outpost_address(authentik: &Service) -> laravel::Result<Option<SocketAd
 
 /// What a machine that can't be asked means for the address known so far.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NoAnswer {
+pub enum NoAnswer {
     TakesItAway,
     /// For the look every minute: a short network trouble shouldn't close every domain, and
     /// through the hub nothing else gets that address meanwhile.
@@ -124,7 +124,8 @@ pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
     }
     task::map(behind, AT_ONCE, async |mut proxy| {
         // A push goes on by itself; one that hangs or breaks must not keep the others waiting.
-        let error = match task::timeout(PUSH_PATIENCE, proxies::sync(hub, &mut proxy)).await {
+        let push = proxies::sync_when(hub, &mut proxy, NoAnswer::ChangesNothing);
+        let error = match task::timeout(PUSH_PATIENCE, push).await {
             Ok(Ok(Err(error))) => error,
             Ok(Err(error)) => error.to_string(),
             Ok(Ok(Ok(_))) | Err(_) => return Ok(()),
@@ -192,8 +193,8 @@ fn told(proxy: &Proxy) -> ToldGuards {
     proxy.guards.clone().unwrap_or_default()
 }
 
-/// `verify` for every Authentik that guards a domain on this proxy.
-pub async fn verify_on(hub: &Hub, proxy_id: u64) -> laravel::Result<()> {
+/// Looks at every Authentik that guards a domain on this proxy.
+pub async fn look_on(hub: &Hub, proxy_id: u64, no_answer: NoAnswer) -> laravel::Result<()> {
     let mut ids: Vec<u64> = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy_id))
         .get()
@@ -206,7 +207,7 @@ pub async fn verify_on(hub: &Hub, proxy_id: u64) -> laravel::Result<()> {
 
     for id in ids {
         if let Some(authentik) = Service::find(id).await? {
-            verify(hub, &authentik).await?;
+            look(hub, &authentik, no_answer).await?;
         }
     }
 
