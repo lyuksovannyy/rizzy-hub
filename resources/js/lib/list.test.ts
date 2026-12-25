@@ -18,6 +18,7 @@ import {
     receive,
     roomy,
     sortRows,
+    successor,
     writeQuery,
 } from './list';
 import type { Arranged, Field, Fit, Grouping, Query, Spec } from './list';
@@ -536,4 +537,12 @@ test('a column in use stays while the others make room, and leaves once it is no
     expect(tight).toMatchObject({ tucked: ['note', 'kind'], crowded: false });
     expect(fitted(tight, 350, widths, spare).tucked).toEqual(['note', 'kind', 'count']);
     expect(fitted(roomy, 250, widths, spare, ['']).crowded).toBe(false);
+});
+
+test('a removed row hands the focus to the next row that is left, else to the one before', () => {
+    const before = ['a', 'b', 'c', 'd'];
+    expect(successor('b', before, ['a', 'c', 'd'])).toBe('c');
+    expect(successor('b', before, ['a', 'd'])).toBe('d');
+    expect(successor('d', before, ['a', 'b', 'c'])).toBe('c');
+    expect(successor('a', before, [])).toBeUndefined();
 });

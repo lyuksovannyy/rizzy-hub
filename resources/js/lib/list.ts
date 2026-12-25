@@ -791,3 +791,9 @@ export function nextFit(
     if (needs.length === 0 || room < needs[needs.length - 1]) return fit;
     return { tucked: crowded ? tucked : tucked.slice(0, -1), crowded: false, needs: needs.slice(0, -1) };
 }
+
+/** The row that took the place of a removed one: the next that is still there, else the one before. */
+export function successor(removed: string, before: string[], now: string[]): string | undefined {
+    const at = before.indexOf(removed);
+    return [...before.slice(at + 1), ...before.slice(0, Math.max(at, 0)).reverse()].find((id) => now.includes(id));
+}

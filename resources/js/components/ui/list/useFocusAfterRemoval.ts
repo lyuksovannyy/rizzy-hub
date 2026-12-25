@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 
+import { successor } from '@/lib/list';
+
 const rowsIn = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-row]')];
 
 /**
@@ -41,10 +43,7 @@ export function useFocusAfterRemoval(root: RefObject<HTMLElement | null>) {
         if (lost === null || order.current.includes(lost)) return;
         held.current = null;
         if (document.activeElement && document.activeElement !== document.body) return;
-        const at = before.indexOf(lost);
-        const heir = [...before.slice(at + 1), ...before.slice(0, Math.max(at, 0)).reverse()].find((id) =>
-            order.current.includes(id),
-        );
+        const heir = successor(lost, before, order.current);
         const row = rows.find((candidate) => candidate.dataset.row === heir);
         const target = row?.querySelector<HTMLElement>('[data-slot=dropdown-menu-trigger]') ?? row?.querySelector('a');
         (target ?? list).focus();
