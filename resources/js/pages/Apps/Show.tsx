@@ -170,7 +170,16 @@ export default function AppShow({
                 source={{ kind: 'client', rows: app.installs }}
                 href={(install) => `/services/${install.uuid}`}
                 actions={(install) => ({
-                    primary: install.url ? { label: 'Open', href: install.url, external: true } : null,
+                    primary: install.url
+                        ? {
+                              label: 'Open',
+                              href: install.url,
+                              external: true,
+                              reason: ['stopped', 'failed', 'new'].includes(install.status)
+                                  ? "It isn't running."
+                                  : null,
+                          }
+                        : null,
                     menu: [
                         { label: 'Open the service', icon: 'projects', href: `/services/${install.uuid}` },
                         install.main !== null && {
