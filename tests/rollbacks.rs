@@ -543,23 +543,148 @@ async fn a_cancelled_deploy_leaves_no_container_taken_down(app: Application) -> 
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_cancelled_rollback_says_that_the_settings_went_back(app: Application) -> laravel::Result<()> {
+async fn a_rollback_that_touched_no_container_leaves_the_settings(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
     let wiki = Wiki::new(&app).await?;
     let (good, _) = wiki.release("one").await?;
     let (_, web) = wiki.release("two").await?;
-    wiki.put("hold", "^ps ");
+    let untouched = async |rollback: Deployment, status: &str| -> laravel::Result<()> {
+        let log = rollback.log.unwrap_or_default();
+        assert_eq!(rollback.status, status, "{log}");
+        assert!(log.contains("stay as they were before the rollback"), "{log}");
+        assert_eq!(wiki.runs("web").as_ref(), Some(&web));
+        let service = wiki.service().await?;
+        assert!(service.compose.starts_with("# two"));
+        assert_eq!(service.variables()["PASSWORD"], "secret-of-two");
+        Ok(())
+    };
 
+    let before = wiki.calls().len();
+    wiki.put("hold", "^network create");
     let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
     let mut rollback = started.expect("nothing else is going on");
-    until(async || Ok(wiki.service().await?.compose.starts_with("# one"))).await?;
+    until(async || {
+        Ok(wiki.calls()[before..]
+            .iter()
+            .any(|call| call.starts_with("network create")))
+    })
+    .await?;
     assert_eq!(deploys::cancel(&mut rollback).await?, deploys::Cancellation::Asked);
+    wiki.take("hold");
+    untouched(wiki.ended(rollback.id).await?, "cancelled").await?;
+    assert_eq!(wiki.service().await?.status, "running");
+
+    wiki.put("fail", "^network create");
+    let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
+    let rollback = started.expect("nothing else is going on");
+    untouched(wiki.ended(rollback.id).await?, "failed").await?;
+    wiki.take("fail");
+    app.get(format!("/services/{}", wiki.service.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("deployments.rows.2.current", true);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_rollback_never_overwrites_what_was_saved_while_it_began(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (good, _) = wiki.release("one").await?;
+    let (_, web) = wiki.release("two").await?;
+    let before = wiki.calls().len();
+    wiki.put("hold", "^network create");
+
+    let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
+    let rollback = started.expect("nothing else is going on");
+    until(async || {
+        Ok(wiki.calls()[before..]
+            .iter()
+            .any(|call| call.starts_with("network create")))
+    })
+    .await?;
+    let mut service = wiki.service().await?;
+    update!(service {
+        env: Some("VERSION=two\nSSO_SLUG=wiki\n")
+    })
+    .await?;
     wiki.take("hold");
     let rollback = wiki.ended(rollback.id).await?;
 
-    assert_eq!(rollback.status, "cancelled");
-    let log = rollback.log.unwrap_or_default();
-    assert!(log.contains("variables are the older ones already"), "{log}");
+    assert_eq!(rollback.status, "failed");
+    assert!(
+        rollback
+            .log
+            .unwrap_or_default()
+            .contains("were changed while this began")
+    );
     assert_eq!(wiki.runs("web"), Some(web));
+    assert_eq!(wiki.service().await?.variables()["SSO_SLUG"], "wiki");
+
+    Ok(())
+}
+
+/// What a restore leaves behind: no container, and a status that is up to the next deploy.
+async fn restored(wiki: &Wiki) -> laravel::Result<()> {
+    std::fs::remove_file(wiki.dir.join("containers/web"))?;
+    std::fs::remove_file(wiki.dir.join("containers/db"))?;
+    create!(Deployment {
+        service: &wiki.service,
+        action: "restore",
+        status: "succeeded",
+        changed: Some(true),
+        finished_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn cancelling_the_deploy_after_a_restore_says_that_nothing_runs(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    wiki.release("one").await?;
+    restored(&wiki).await?;
+    assert_eq!(wiki.service().await?.status, "running");
+    let before = wiki.calls().len();
+    wiki.put("hold", "^pull .*-db");
+
+    let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with("pull")))).await?;
+    assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
+    wiki.take("hold");
+    let deployment = wiki.ended(deployment.id).await?;
+
+    assert_eq!(deployment.status, "cancelled");
+    let log = deployment.log.unwrap_or_default();
+    assert!(log.contains("None of its containers runs"), "{log}");
+    assert_eq!(wiki.runs("web"), None);
+    assert_eq!(wiki.service().await?.status, "stopped");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn cancelling_a_queued_deploy_after_a_restore_says_that_nothing_runs(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    wiki.release("one").await?;
+    restored(&wiki).await?;
+    let mut queued = create!(Deployment {
+        service: &wiki.service,
+        action: "deploy",
+        status: "queued",
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
+        changed: Some(false),
+    })
+    .await?;
+
+    assert_eq!(deploys::cancel(&mut queued).await?, deploys::Cancellation::Ended);
+
+    assert!(queued.log.unwrap_or_default().contains("None of its containers runs"));
+    assert_eq!(wiki.service().await?.status, "stopped");
 
     Ok(())
 }

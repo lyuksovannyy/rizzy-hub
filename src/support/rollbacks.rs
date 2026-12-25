@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use hub_ops::compose::{SERVICE_LABEL, is_image_id};
 use hub_ops::containers::replaced_images;
 use hub_ops::{Container, Containers, ImageRemoval, Stack};
+use laravel::crypt::Encrypted;
 use laravel::db::{self, Json, Raw};
 use laravel::model::update;
 use serde::Serialize;
@@ -18,6 +19,9 @@ use crate::support::{catalog, databases, deploys, forgejo, machines};
 
 /// How many versions of a service keep their images: the one that runs and the one before it.
 const KEPT_VERSIONS: usize = 2;
+
+/// How many deployments are searched for the variables a service has now.
+const COMPARED: u64 = 50;
 
 type Images = BTreeMap<String, String>;
 
@@ -85,11 +89,8 @@ pub async fn refusal(hub: &Hub, service: &Service, to: &Deployment) -> laravel::
     if let Some(reason) = Snapshot::of(to, service).refusal() {
         return Ok(Some(reason.into()));
     }
-    if sign_in_name(&variables(to)) != sign_in_name(&service.variables()) {
-        return Ok(Some(
-            "Its sign-in through Authentik was connected or disconnected since, and a rollback would undo that by halves."
-                .into(),
-        ));
+    if let Some(reason) = sign_in_changed(to, service) {
+        return Ok(Some(reason.into()));
     }
 
     let ids: Vec<String> = images(to).into_values().collect::<BTreeSet<_>>().into_iter().collect();
@@ -132,7 +133,7 @@ pub struct Preview {
     pub current_commit: Option<String>,
     /// Where the next deploy fetches the Compose file from again.
     pub branch: Option<String>,
-    /// The Compose file or variables were saved after the last deploy, so no deployment has them.
+    /// No deployment has the Compose file and variables the service has now.
     pub undeployed: bool,
 }
 
@@ -152,11 +153,12 @@ pub async fn preview(hub: &Hub, service: &Service, to: &Deployment) -> laravel::
         .map(|current| images(&current))
         .unwrap_or_default();
     let names = image_names(service, to).await?;
-    let latest = Deployment::query()
+    let alike = Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
-        .filter(Deployment::compose.is_not_null())
+        .filter(Deployment::compose.eq(service.compose.as_str()))
         .order_by(Deployment::id.desc())
-        .first()
+        .limit(COMPARED)
+        .get()
         .await?;
     let (then, now) = (variables(to), service.variables());
 
@@ -179,9 +181,9 @@ pub async fn preview(hub: &Hub, service: &Service, to: &Deployment) -> laravel::
         commit: to.commit.clone(),
         current_commit: service.commit.clone(),
         branch: service.branch.clone().filter(|_| service.source().is_some()),
-        undeployed: latest.is_none_or(|latest| {
-            latest.compose.as_deref() != Some(service.compose.as_str())
-                || !changed_names(&variables(&latest), &now, &service.compose).is_empty()
+        undeployed: !alike.iter().any(|kept| {
+            kept.compose.as_deref() == Some(service.compose.as_str())
+                && changed_names(&variables(kept), &now, &service.compose).is_empty()
         }),
     })
 }
@@ -215,8 +217,11 @@ fn variables(deployment: &Deployment) -> BTreeMap<String, String> {
     parse_env(env(deployment))
 }
 
-fn sign_in_name(variables: &BTreeMap<String, String>) -> Option<&String> {
-    variables.get("SSO_SLUG")
+/// Why the variables of that deploy no longer fit how the service signs in.
+fn sign_in_changed(then: &Deployment, service: &Service) -> Option<&'static str> {
+    (variables(then).get("SSO_SLUG") != service.variables().get("SSO_SLUG")).then_some(
+        "Its sign-in through Authentik was connected or disconnected since, and its old variables would undo that by halves.",
+    )
 }
 
 /// Whether the hub writes this variable itself: how an app proves itself to Authentik, and in an
@@ -258,34 +263,92 @@ fn variables_for(compose: &str, then: &str, now: &str) -> String {
         .collect()
 }
 
-/// Gives the service back the Compose file, variables and commit of that deploy, so the next one
-/// doesn't bring back what this one leaves.
-pub(crate) async fn restore(service: &mut Service, to: &Deployment, log: &mut String) -> Result<(), String> {
-    let Some(compose) = to.compose.clone() else {
-        return Err("The deployment has no Compose file on record.".into());
-    };
-    let now = service.env.as_deref().map(String::as_str).unwrap_or_default();
-    let env = variables_for(&compose, env(to), now);
-
-    update!(service {
-        compose,
-        env: Some(env).filter(|env| !env.trim().is_empty()),
-        commit: to.commit.clone(),
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    log.push_str("▸ Restored its Compose file and variables\n");
-    if let Some(commit) = &to.commit {
-        log.push_str(&format!("  commit {}\n", commit.get(..12).unwrap_or(commit)));
-    }
-    databases::adopt_detected(service).await.map_err(|e| e.to_string())?;
-
-    Ok(())
+/// The Compose file, variables and commit a service has saved.
+#[derive(PartialEq)]
+struct Settings {
+    compose: String,
+    env: Option<Encrypted<String>>,
+    commit: Option<String>,
 }
 
-/// Makes the stack run the images that deploy ran.
-pub(crate) fn pin(stack: &mut Stack, to: &Deployment) -> Result<(), String> {
-    stack.pin_images(&images(to)).map_err(|e| e.to_string())
+impl Settings {
+    fn of(service: &Service) -> Self {
+        Self {
+            compose: service.compose.clone(),
+            env: service.env.clone(),
+            commit: service.commit.clone(),
+        }
+    }
+}
+
+/// A rollback under way.
+pub(crate) struct Rollback<'a> {
+    to: &'a Deployment,
+    /// What the service had saved when it began.
+    replaces: Settings,
+}
+
+impl<'a> Rollback<'a> {
+    /// Gives `service` the Compose file, variables and commit of that deploy, here and not yet in
+    /// the database: until `save`, a rollback that ends early leaves the service as it was.
+    pub(crate) async fn begin(
+        service: &mut Service,
+        to: &'a Deployment,
+        deployment: &Deployment,
+    ) -> Result<Self, String> {
+        let Some(compose) = to.compose.clone() else {
+            return Err("The deployment has no Compose file on record.".into());
+        };
+        // The hub may have written to it while the machine was asked for the images...
+        service.refresh().await.map_err(|e| e.to_string())?;
+        if let Some(reason) = sign_in_changed(to, service) {
+            return Err(reason.into());
+        }
+        let replaces = Settings::of(service);
+        let now = service.env.as_deref().map(String::as_str).unwrap_or_default();
+        let env = variables_for(&compose, env(to), now);
+
+        // Through the rollback's own row, which keeps them anyway and encrypts them.
+        let mut deployment = deployment.clone();
+        update!(deployment {
+            env: Some(env).filter(|env| !env.trim().is_empty()),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        service.compose = compose;
+        service.env = deployment.env;
+        service.commit = to.commit.clone();
+
+        Ok(Self { to, replaces })
+    }
+
+    /// Makes the stack run the images that deploy ran.
+    pub(crate) fn pin(&self, stack: &mut Stack) -> Result<(), String> {
+        stack.pin_images(&images(self.to)).map_err(|e| e.to_string())
+    }
+
+    /// Saves what the service went back to, so the next deploy doesn't bring back what this one
+    /// leaves. Refuses when somebody saved something else since the rollback began.
+    pub(crate) async fn save(&self, service: &Service, log: &mut String) -> Result<(), String> {
+        let mut saved = Service::find_or_fail(service.id).await.map_err(|e| e.to_string())?;
+        if Settings::of(&saved) != self.replaces {
+            return Err("Its Compose file or variables were changed while this began. Roll back again.".into());
+        }
+        update!(saved {
+            compose: service.compose.clone(),
+            env: service.env.clone(),
+            commit: service.commit.clone(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        log.push_str("▸ Restored its Compose file and variables\n");
+        if let Some(commit) = &service.commit {
+            log.push_str(&format!("  commit {}\n", commit.get(..12).unwrap_or(commit)));
+        }
+        databases::adopt_detected(service).await.map_err(|e| e.to_string())?;
+
+        Ok(())
+    }
 }
 
 /// Reads back which image every service of the stack came up on. `None`, with a line in the log,
