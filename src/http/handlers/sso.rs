@@ -83,12 +83,15 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
         .map(|app| json!({ "key": app.key, "name": app.name }))
         .collect();
 
-    let mut hosts = vec![json!({ "key": "local", "name": "This machine", "reason": null })];
+    let app = catalog::find("authentik").expect("Authentik is in the catalog");
+    let this_machine = Server::this_machine().await?;
+    let mut hosts = vec![json!({
+        "key": "local",
+        "name": this_machine.as_ref().map_or("This machine", |server| server.name.as_str()),
+        "reason": catalog::unfit(app, this_machine.as_ref()),
+    })];
     for server in Server::placeable().await? {
-        let reason = server
-            .wireguard_ip()
-            .is_none()
-            .then(|| format!("{} isn't on the WireGuard network yet", server.name));
+        let reason = catalog::unfit(app, Some(&server));
         hosts.push(json!({ "key": server.uuid, "name": server.name, "reason": reason }));
     }
     let mut proxies = Vec::new();
