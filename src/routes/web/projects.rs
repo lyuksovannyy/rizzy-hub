@@ -3,8 +3,9 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    database_deployments, database_dumps, databases, deployments, operation_logs, projects, service_database_drafts,
-    service_databases, service_deployments, service_domains, service_git_sources, service_stops, services,
+    database_deployments, database_dumps, databases, deployment_cancels, deployments, operation_logs, projects,
+    service_database_drafts, service_databases, service_deployments, service_domains, service_git_sources,
+    service_rollbacks, service_stops, services,
 };
 
 pub fn routes(route: &mut Router) {
@@ -20,6 +21,11 @@ pub fn routes(route: &mut Router) {
     route.post("/services/{service}/deployments", service_deployments::store);
     route.get("/deployments", deployments::index);
     route.get("/deployments/{deployment}/log", operation_logs::deployment);
+    route.get("/deployments/{deployment}/snapshot", deployments::snapshot);
+    route.post("/deployments/{deployment}/cancels", deployment_cancels::store);
+    route.get("/deployments/{deployment}/rollback", service_rollbacks::show);
+    route.post("/deployments/{deployment}/rollbacks", service_rollbacks::store);
+    route.put("/services/{service}/auto-rollback", service_rollbacks::update);
     route.put("/services/{service}/git-source", service_git_sources::update);
     route.delete("/services/{service}/git-source", service_git_sources::destroy);
     route.post("/services/{service}/stops", service_stops::store);

@@ -41,11 +41,11 @@ pub async fn hub_backup(backup: HubBackup) -> Json<OperationLog> {
     log_of!(backup)
 }
 
-/// The end of a failed row's log, for `reason`. The byte length decides and characters are cut,
+/// The end of a failed or cancelled row's log, for `reason`. The byte length decides and characters are cut,
 /// so it leaves room for four bytes each: MariaDB answers nothing when asked for more than there is.
 pub fn failure(table: &'static str) -> Raw {
     db::raw!(AssertSqlSafe(format!(
-        "case when {table}.status = 'failed' then \
+        "case when {table}.status in ('failed', 'cancelled') then \
          case when length({table}.log) > 2000 then substr({table}.log, -500) else {table}.log end end"
     )))
 }

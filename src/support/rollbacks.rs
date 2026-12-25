@@ -1,0 +1,495 @@
+//! Returning a service to what an earlier deploy ran. Every deploy leaves a snapshot on its row:
+//! the Compose file, the variables, the commit and, once its containers are up, the ID of every
+//! image. The images of a service's last good versions stay on their machine for this; a rollback
+//! is a deploy that starts them by ID and fetches nothing.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use hub_ops::compose::{SERVICE_LABEL, is_image_id};
+use hub_ops::containers::replaced_images;
+use hub_ops::{Container, Containers, ImageRemoval, Stack};
+use laravel::db::{self, Json, Raw};
+use laravel::model::update;
+use serde::Serialize;
+
+use crate::config::hub::Hub;
+use crate::models::{Deployment, Server, Service, parse_env};
+use crate::support::{databases, deploys, machines};
+
+/// How many versions of a service keep their images: the one that runs and the one before it.
+const KEPT_VERSIONS: usize = 2;
+
+type Images = BTreeMap<String, String>;
+
+/// What a deployment's row says about returning to it.
+#[derive(Debug, Clone, Copy)]
+pub struct Snapshot {
+    pub taken: bool,
+    pub same_server: bool,
+    pub has_images: bool,
+    pub images_gone: bool,
+}
+
+impl Snapshot {
+    fn of(deployment: &Deployment, service: &Service) -> Self {
+        Self {
+            taken: deployment.compose.is_some(),
+            same_server: deployment.server_id == service.server_id,
+            has_images: deployment.images.is_some(),
+            images_gone: deployment.images_gone,
+        }
+    }
+
+    /// Why there is no way back to it, as far as the hub knows without asking the machine.
+    pub fn refusal(self) -> Option<&'static str> {
+        if !self.taken {
+            Some("It is from before the hub kept what a rollback needs.")
+        } else if !self.same_server {
+            Some("The service has moved to another server since, and the images are not there.")
+        } else if !self.has_images {
+            Some("The hub could not read which images it ran.")
+        } else if self.images_gone {
+            Some("Its images are gone from the server. The hub keeps those of the last two good versions.")
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether a row of `deployments` is the deploy whose containers the service has now: it worked,
+/// and nothing has touched the containers since.
+pub fn is_current() -> Raw {
+    db::raw!(
+        "(deployments.action = 'deploy' and deployments.status = 'succeeded' and deployments.id = (\
+         select max(latest.id) from deployments latest where latest.service_id = deployments.service_id \
+         and latest.status not in ('waiting', 'queued', 'running') \
+         and (latest.status = 'succeeded' or latest.changed is null or latest.changed = 1)))"
+    )
+}
+
+/// The deploy whose containers the service has now, if they are all of one.
+pub async fn current(service: &Service) -> laravel::Result<Option<Deployment>> {
+    Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(is_current())
+        .first()
+        .await
+}
+
+/// Why the service can't return to this deployment, after asking its machine for the images.
+/// Remembers when one is gone.
+pub async fn refusal(hub: &Hub, service: &Service, to: &Deployment) -> laravel::Result<Option<String>> {
+    if to.service_id != service.id || to.action != "deploy" || to.status != "succeeded" {
+        return Ok(Some("Only a deploy that succeeded can be returned to.".into()));
+    }
+    if let Some(reason) = Snapshot::of(to, service).refusal() {
+        return Ok(Some(reason.into()));
+    }
+    if sign_in_name(&variables(to)) != sign_in_name(&service.variables()) {
+        return Ok(Some(
+            "Its sign-in through Authentik was connected or disconnected since, and a rollback would undo that by halves."
+                .into(),
+        ));
+    }
+
+    let ids: Vec<String> = images(to).into_values().collect::<BTreeSet<_>>().into_iter().collect();
+    let containers = deploys::containers(service, hub).await?;
+    let missing = match machines::answer(containers.missing_images(&ids)).await {
+        Ok(missing) => missing,
+        Err(error) => {
+            return Ok(Some(format!(
+                "Could not ask the server whether its images are still there: {error}"
+            )));
+        }
+    };
+    for id in &missing {
+        forget_image(service.server_id, id).await?;
+    }
+
+    Ok(match missing.is_empty() {
+        true => None,
+        false => Snapshot {
+            images_gone: true,
+            ..Snapshot::of(to, service)
+        }
+        .refusal()
+        .map(str::to_owned),
+    })
+}
+
+/// What a rollback would bring back, for the person about to ask for it. Of the variables only
+/// the names.
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    /// Why it can't be done.
+    pub reason: Option<String>,
+    pub server: String,
+    pub images: Vec<PreviewImage>,
+    pub compose_differs: bool,
+    /// The variables whose values change, come back or go.
+    pub variables: Vec<String>,
+    pub commit: Option<String>,
+    pub current_commit: Option<String>,
+    /// Where the next deploy fetches the Compose file from again.
+    pub branch: Option<String>,
+    /// The Compose file or variables were saved after the last deploy, so no deployment has them.
+    pub undeployed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewImage {
+    pub service: String,
+    pub image: Option<String>,
+    pub id: String,
+    /// It runs this one already.
+    pub same: bool,
+}
+
+pub async fn preview(hub: &Hub, service: &Service, to: &Deployment) -> laravel::Result<Preview> {
+    let reason = refusal(hub, service, to).await?;
+    let running = current(service)
+        .await?
+        .map(|current| images(&current))
+        .unwrap_or_default();
+    let names = image_names(service, to).await?;
+    let latest = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::compose.is_not_null())
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+    let (then, now) = (variables(to), service.variables());
+
+    Ok(Preview {
+        reason,
+        server: Server::machine(service.server_id)
+            .await?
+            .map_or_else(|| "this machine".to_owned(), |server| server.name),
+        images: images(to)
+            .into_iter()
+            .map(|(name, id)| PreviewImage {
+                image: names.get(&name).cloned(),
+                same: running.get(&name) == Some(&id),
+                id: id.chars().take(12).collect(),
+                service: name,
+            })
+            .collect(),
+        compose_differs: to.compose.as_deref() != Some(service.compose.as_str()),
+        variables: changed_names(&then, &now, to.compose.as_deref().unwrap_or_default()),
+        commit: to.commit.clone(),
+        current_commit: service.commit.clone(),
+        branch: service.branch.clone().filter(|_| service.source().is_some()),
+        undeployed: latest.is_none_or(|latest| {
+            latest.compose.as_deref() != Some(service.compose.as_str())
+                || !changed_names(&variables(&latest), &now, &service.compose).is_empty()
+        }),
+    })
+}
+
+/// What the Compose file of that deploy calls the image of each service. One it can't be asked
+/// about is left out.
+async fn image_names(service: &Service, to: &Deployment) -> laravel::Result<HashMap<String, String>> {
+    let mut then = service.clone();
+    then.compose = to.compose.clone().unwrap_or_default();
+    then.env = to.env.clone();
+    let stack = databases::links(service).await?.stack(&then);
+
+    Ok(stack
+        .map(|stack| stack.services.into_iter().map(|s| (s.name, s.image)).collect())
+        .unwrap_or_default())
+}
+
+fn images(deployment: &Deployment) -> Images {
+    deployment
+        .images
+        .as_ref()
+        .map(|images| images.0.clone())
+        .unwrap_or_default()
+}
+
+fn env(deployment: &Deployment) -> &str {
+    deployment.env.as_deref().map(String::as_str).unwrap_or_default()
+}
+
+fn variables(deployment: &Deployment) -> BTreeMap<String, String> {
+    parse_env(env(deployment))
+}
+
+fn sign_in_name(variables: &BTreeMap<String, String>) -> Option<&String> {
+    variables.get("SSO_SLUG")
+}
+
+/// Whether the hub writes this variable itself: how an app proves itself to Authentik, and in an
+/// app from the catalog the addresses it listens on and is known by. That is not part of a
+/// version: an old secret would lock everyone out, and an old address could be open to the world.
+fn is_the_hubs(name: &str, compose: &str) -> bool {
+    name.starts_with("SSO_") || (compose.contains("${BIND_IP}") && matches!(name, "BIND_IP" | "ROOT_URL" | "HUB_HOST"))
+}
+
+fn changed_names(then: &BTreeMap<String, String>, now: &BTreeMap<String, String>, compose: &str) -> Vec<String> {
+    let names: BTreeSet<&String> = then.keys().chain(now.keys()).collect();
+
+    names
+        .into_iter()
+        .filter(|name| !is_the_hubs(name, compose) && then.get(*name) != now.get(*name))
+        .cloned()
+        .collect()
+}
+
+/// The variables of `then`, with those the hub writes as they are `now`.
+fn variables_for(compose: &str, then: &str, now: &str) -> String {
+    let name = |line: &str| line.split_once('=').map(|(name, _)| name.trim().to_owned());
+    let current: Vec<&str> = now
+        .lines()
+        .filter(|line| name(line).is_some_and(|name| is_the_hubs(&name, compose)))
+        .collect();
+    if current.is_empty() {
+        return then.to_owned();
+    }
+
+    then.lines()
+        .filter(|line| !current.iter().any(|theirs| name(theirs) == name(line)))
+        .chain(current.iter().copied())
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// Gives the service back the Compose file, variables and commit of that deploy, so the next one
+/// doesn't bring back what this one leaves.
+pub(crate) async fn restore(service: &mut Service, to: &Deployment, log: &mut String) -> Result<(), String> {
+    let Some(compose) = to.compose.clone() else {
+        return Err("The deployment has no Compose file on record.".into());
+    };
+    let now = service.env.as_deref().map(String::as_str).unwrap_or_default();
+    let env = variables_for(&compose, env(to), now);
+
+    update!(service {
+        compose,
+        env: Some(env).filter(|env| !env.trim().is_empty()),
+        commit: to.commit.clone(),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    log.push_str("▸ Restored its Compose file and variables\n");
+    if let Some(commit) = &to.commit {
+        log.push_str(&format!("  commit {}\n", commit.get(..12).unwrap_or(commit)));
+    }
+    databases::adopt_detected(service).await.map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+/// Makes the stack run the images that deploy ran.
+pub(crate) fn pin(stack: &mut Stack, to: &Deployment) -> Result<(), String> {
+    stack.pin_images(&images(to)).map_err(|e| e.to_string())
+}
+
+/// Reads back which image every service of the stack came up on. `None`, with a line in the log,
+/// when one can't be told, and then there is no way back to this deploy.
+pub(crate) fn ran(stack: &[String], after: &[Container], log: &mut String) -> Option<Images> {
+    let mut images = Images::new();
+    for service in stack {
+        let container = after
+            .iter()
+            .find(|container| container.labels.get(SERVICE_LABEL) == Some(service));
+        match container.map(|container| &container.image_id) {
+            Some(id) if is_image_id(id) => images.insert(service.clone(), id.clone()),
+            _ => {
+                log.push_str(&format!(
+                    "! Could not read which image {service} runs, so this deployment can't be returned to later.\n"
+                ));
+                return None;
+            }
+        };
+    }
+
+    Some(images)
+}
+
+#[derive(db::FromRow)]
+struct Version {
+    service_id: u64,
+    images: Json<Images>,
+}
+
+/// The images on a machine (None is the hub's own) that a rollback needs, each with the name of
+/// a service it is kept for. They belong to the last good versions of every service there, where
+/// deploys that ran the same images count as one. Nothing may delete them.
+pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<String, String>> {
+    let services: HashMap<u64, String> = Service::query()
+        .filter(Service::server_id.eq(server_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|service| (service.id, service.name))
+        .collect();
+    // A deploy that is about to succeed has its images on record already.
+    let versions = db::table("deployments")
+        .select(["service_id", "images"])
+        .filter(Deployment::service_id.is_in(services.keys().copied().collect::<Vec<_>>()))
+        .filter(Deployment::server_id.eq(server_id))
+        .filter(Deployment::images.is_not_null())
+        .filter(Deployment::status.is_in(["succeeded", "running"]))
+        .order_by(Deployment::id.desc())
+        .get::<Version>()
+        .await?;
+
+    let mut kept: HashMap<u64, Vec<Images>> = HashMap::new();
+    for version in versions {
+        let seen = kept.entry(version.service_id).or_default();
+        if seen.len() < KEPT_VERSIONS && !seen.contains(&version.images.0) {
+            seen.push(version.images.0);
+        }
+    }
+
+    Ok(kept
+        .into_iter()
+        .flat_map(|(service, versions)| {
+            let name = services[&service].clone();
+            versions
+                .into_iter()
+                .flat_map(Images::into_values)
+                .map(move |id| (id, name.clone()))
+        })
+        .collect())
+}
+
+/// Why an image has to stay, given what `kept_images` said.
+pub fn kept_because(kept: &BTreeMap<String, String>, id: &str) -> Option<String> {
+    kept.get(id)
+        .map(|service| format!("Kept so {service} can be rolled back."))
+}
+
+/// Notes that an image left a machine, so nothing offers to return to a deploy that ran it.
+pub async fn forget_image(server_id: Option<u64>, id: &str) -> laravel::Result<()> {
+    if !is_image_id(id) {
+        return Ok(());
+    }
+    let named = format!("%\"{id}\"%");
+    let ran_it = Deployment::query()
+        .filter(Deployment::server_id.eq(server_id))
+        .filter(Deployment::images_gone.eq(false))
+        .filter(db::raw!("images like {named}"));
+
+    update!(ran_it { images_gone: true }).await?;
+
+    Ok(())
+}
+
+/// Removes the images this deploy moved the service off, and those of its older versions, so
+/// pulls and rebuilds don't fill the disk. Only those, never a prune: anything else on the machine
+/// is the owner's. Whatever goes wrong here is logged and leaves the deploy succeeded.
+pub(crate) async fn tidy(
+    containers: &Containers,
+    service: &Service,
+    before: &[Container],
+    after: &[Container],
+    log: &mut String,
+) {
+    if let Err(error) = remove_old(containers, service, before, after, log).await {
+        log.push_str(&format!("! Old images not removed: {error}\n"));
+    }
+}
+
+async fn remove_old(
+    containers: &Containers,
+    service: &Service,
+    before: &[Container],
+    after: &[Container],
+    log: &mut String,
+) -> laravel::Result<()> {
+    let kept = kept_images(service.server_id).await?;
+    let replaced = replaced_images(before, after);
+    let older = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::server_id.eq(service.server_id))
+        .filter(Deployment::images.is_not_null())
+        .filter(Deployment::images_gone.eq(false))
+        .pluck(Deployment::images)
+        .await?;
+    let candidates: BTreeSet<String> = older
+        .into_iter()
+        .flatten()
+        .flat_map(|images| images.0.into_values())
+        .filter(|id| !after.iter().any(|container| container.image_id == *id))
+        .chain(replaced.iter().cloned())
+        .collect();
+
+    for id in candidates {
+        let short: String = id.chars().take(12).collect();
+        let just_replaced = replaced.contains(&id);
+        if kept.contains_key(&id) {
+            if just_replaced {
+                log.push_str(&format!("▸ Kept the replaced image {short} for a rollback\n"));
+            }
+            continue;
+        }
+
+        let what = if just_replaced { "replaced" } else { "older" };
+        match containers.remove_image(&id).await {
+            Ok(ImageRemoval::Removed) => {
+                log.push_str(&format!("▸ Removed the {what} image {short}\n"));
+                forget_image(service.server_id, &id).await?;
+            }
+            Ok(ImageRemoval::Missing) => forget_image(service.server_id, &id).await?,
+            Ok(ImageRemoval::Kept(_)) if just_replaced => {
+                log.push_str(&format!("▸ Kept the replaced image {short}: still in use\n"));
+            }
+            Ok(ImageRemoval::Kept(_)) => {}
+            Err(error) => log.push_str(&format!("! The {what} image {short} was not removed: {error}\n")),
+        }
+    }
+
+    Ok(())
+}
+
+/// The newest deploy before `failed` that the service can return to, for an automatic rollback.
+/// Goes no further back than the last good one: `Err` says why that one won't do.
+pub(crate) async fn last_good(service: &Service, failed: &Deployment) -> laravel::Result<Result<Deployment, String>> {
+    let last = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::action.eq("deploy"))
+        .filter(Deployment::status.eq("succeeded"))
+        .filter(Deployment::id.lt(failed.id))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+
+    Ok(match last {
+        None => Err("No earlier deploy succeeded.".into()),
+        Some(last) => match Snapshot::of(&last, service).refusal() {
+            Some(reason) => Err(reason.into()),
+            None => Ok(last),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rollback_keeps_what_the_hub_writes_itself() {
+        let then = "PORT=1\nBIND_IP=0.0.0.0\nSSO_CLIENT_SECRET=old\n";
+        let now = "PORT=2\nBIND_IP=10.213.7.2\nSSO_CLIENT_SECRET=new\n";
+
+        assert_eq!(
+            variables_for("ports: ['${BIND_IP}:80:80']", then, now),
+            "PORT=1\nBIND_IP=10.213.7.2\nSSO_CLIENT_SECRET=new\n"
+        );
+        // In a Compose file of the owner's own it is a variable like any other.
+        assert_eq!(
+            variables_for("", then, now),
+            "PORT=1\nBIND_IP=0.0.0.0\nSSO_CLIENT_SECRET=new\n"
+        );
+        assert_eq!(variables_for("", "A=1", "A=2"), "A=1");
+    }
+
+    #[test]
+    fn only_the_names_of_changed_variables_are_told() {
+        let then = parse_env("A=1\nB=1\nGONE=1\nSSO_URL=x");
+        let now = parse_env("A=1\nB=2\nNEW=1\nSSO_URL=y");
+
+        assert_eq!(changed_names(&then, &now, ""), ["B", "GONE", "NEW"]);
+    }
+}

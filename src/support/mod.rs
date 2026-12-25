@@ -31,6 +31,7 @@ pub mod proxies;
 pub mod proxy_logs;
 pub mod public_ids;
 pub mod removals;
+pub mod rollbacks;
 pub mod s3;
 pub mod startup;
 pub mod unlock;

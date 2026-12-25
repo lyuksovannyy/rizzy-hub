@@ -54,6 +54,9 @@ pub struct Service {
     /// Compose services running a database that the user stopped managing.
     #[default]
     pub unmanaged_databases: Json<Vec<String>>,
+    /// Return to the last good deployment when a deploy fails after it replaced containers.
+    #[default]
+    pub auto_rollback: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

@@ -453,9 +453,12 @@ async fn install_ended(authentik: &Service, setup: &AuthentikSetup) -> laravel::
         .order_by(Deployment::id.desc())
         .get()
         .await?;
-    if deploys.iter().any(|deploy| deploy.status == "failed") {
+    if deploys
+        .iter()
+        .any(|deploy| matches!(deploy.status.as_str(), "failed" | "cancelled"))
+    {
         return Ok(Some(
-            "Its first deploy failed. Deploy it again until it runs, then finish the setup.",
+            "Its first deploy did not finish. Deploy it again until it runs, then finish the setup.",
         ));
     }
 

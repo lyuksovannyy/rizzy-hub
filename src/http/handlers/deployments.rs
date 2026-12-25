@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+
 use laravel::config::Section;
-use laravel::db::{self, Builder};
+use laravel::db::{self, Builder, IntoSelections};
 use laravel::inertia::{self, Page, props};
+use laravel::prelude::Json;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
@@ -8,11 +11,12 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::{failure, reason};
-use crate::models::{Deployment, Project, Service};
+use crate::models::{Deployment, Project, Service, parse_env};
 use crate::support::deploys;
 use crate::support::lists::{ListQuery, Paged, alphabetical, day_of};
+use crate::support::rollbacks::{self, Snapshot};
 
-const STATUSES: [&str; 5] = ["running", "queued", "waiting", "failed", "succeeded"];
+const STATUSES: [&str; 6] = ["running", "queued", "waiting", "failed", "cancelled", "succeeded"];
 
 #[derive(db::FromRow)]
 struct Row {
@@ -23,6 +27,15 @@ struct Row {
     failure: Option<String>,
     created_at: Timestamp,
     finished_at: Option<Timestamp>,
+    commit: Option<String>,
+    cancelling: bool,
+    current: bool,
+    restores_id: Option<u64>,
+    has_snapshot: bool,
+    server_id: Option<u64>,
+    has_images: bool,
+    images_gone: bool,
+    service_server_id: Option<u64>,
     service_uuid: Uuid,
     service_name: String,
     project_uuid: Uuid,
@@ -95,25 +108,12 @@ pub async fn page(
         .group_by_named::<Uuid>("service", Service::uuid, "services.name")
         .group_by::<String>("status", Deployment::status, STATUSES)
         .initially("-created", group)
-        .rows::<Row>(
-            Deployment::id,
-            (
-                Deployment::uuid.expr(),
-                Deployment::action.expr(),
-                Deployment::status.expr(),
-                Deployment::trigger.expr(),
-                failure("deployments").alias("failure"),
-                Deployment::created_at.expr(),
-                Deployment::finished_at.expr(),
-                Service::uuid.expr().alias("service_uuid"),
-                Service::name.expr().alias("service_name"),
-                Project::uuid.expr().alias("project_uuid"),
-                Project::name.expr().alias("project_name"),
-            ),
-        )
+        .rows::<Row>(Deployment::id, columns())
         .await?;
+    let restored = restored(page.rows.iter().filter_map(|row| row.restores_id).collect()).await?;
 
     Ok(page.map(|row| {
+        let restores = row.restores_id.and_then(|id| restored.get(&id));
         json!({
             "uuid": row.uuid,
             "action": row.action,
@@ -122,9 +122,84 @@ pub async fn page(
             "reason": reason(row.failure.as_deref()),
             "created_at": row.created_at,
             "finished_at": row.finished_at,
+            "commit": row.commit,
+            "cancelling": row.cancelling,
+            "current": row.current,
+            "has_snapshot": row.has_snapshot,
+            "restores": restores.map(|(uuid, created_at)| json!({ "uuid": uuid, "created_at": created_at })),
+            "rollback": rollback(&row),
             "day": day_of(row.created_at, tz),
             "service": { "uuid": row.service_uuid, "name": row.service_name },
             "project": { "uuid": row.project_uuid, "name": row.project_name },
         })
+    }))
+}
+
+/// Two parts, because a tuple of columns only goes so far.
+fn columns() -> impl IntoSelections {
+    let mut columns = (
+        Deployment::uuid.expr(),
+        Deployment::action.expr(),
+        Deployment::status.expr(),
+        Deployment::trigger.expr(),
+        failure("deployments").alias("failure"),
+        Deployment::created_at.expr(),
+        Deployment::finished_at.expr(),
+        Service::uuid.expr().alias("service_uuid"),
+        Service::name.expr().alias("service_name"),
+        Project::uuid.expr().alias("project_uuid"),
+        Project::name.expr().alias("project_name"),
+    )
+        .into_selections();
+    let for_rollbacks = (
+        Deployment::commit.expr(),
+        db::expr(Deployment::cancel_requested_at.is_not_null()).alias("cancelling"),
+        rollbacks::is_current().alias("current"),
+        Deployment::restores_id.expr(),
+        db::expr(Deployment::compose.is_not_null()).alias("has_snapshot"),
+        Deployment::server_id.expr(),
+        db::expr(Deployment::images.is_not_null()).alias("has_images"),
+        Deployment::images_gone.expr(),
+        Service::server_id.expr().alias("service_server_id"),
+    );
+    columns.extend(for_rollbacks.into_selections());
+
+    columns
+}
+
+/// Whether the service can return to this deployment: null where that makes no sense, else why
+/// not, as far as the hub knows without asking the server.
+fn rollback(row: &Row) -> Option<Value> {
+    let snapshot = Snapshot {
+        taken: row.has_snapshot,
+        same_server: row.server_id == row.service_server_id,
+        has_images: row.has_images,
+        images_gone: row.images_gone,
+    };
+
+    (row.action == "deploy" && row.status == "succeeded" && !row.current)
+        .then(|| json!({ "reason": snapshot.refusal() }))
+}
+
+/// The deployments that rollbacks returned to, by ID.
+async fn restored(ids: Vec<u64>) -> laravel::Result<HashMap<u64, (Uuid, Timestamp)>> {
+    let deployments = db::table("deployments")
+        .select(["id", "uuid", "created_at"])
+        .filter(Deployment::id.is_in(ids))
+        .get::<(u64, Uuid, Timestamp)>()
+        .await?;
+
+    Ok(deployments.into_iter().map(|(id, uuid, at)| (id, (uuid, at))).collect())
+}
+
+/// What the deployment deployed. Of the variables only the names.
+pub async fn snapshot(deployment: Deployment) -> Json<Value> {
+    let variables = parse_env(deployment.env.as_deref().map(String::as_str).unwrap_or_default());
+
+    Json(json!({
+        "compose": deployment.compose,
+        "commit": deployment.commit,
+        "images": deployment.images,
+        "variables": variables.keys().collect::<Vec<_>>(),
     }))
 }

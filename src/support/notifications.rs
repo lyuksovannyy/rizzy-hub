@@ -74,7 +74,7 @@ pub struct Message {
 /// What to say about an operation, if anything: success is no news.
 pub fn about_operation(event: &OperationFinished) -> Option<Message> {
     let (status, parting) = match event.outcome {
-        Outcome::Succeeded => return None,
+        Outcome::Succeeded | Outcome::Cancelled => return None,
         Outcome::Partial => ("partial", "finished, but"),
         Outcome::Failed => ("failed", "failed:"),
     };
@@ -90,9 +90,11 @@ pub fn about_operation(event: &OperationFinished) -> Option<Message> {
         None => (event.summary.clone(), None),
     };
     let (kind, page) = match event.kind {
-        OperationKind::Deploy | OperationKind::Stop | OperationKind::Remove | OperationKind::Restore => {
-            (Kind::Deploys, "/services")
-        }
+        OperationKind::Deploy
+        | OperationKind::Stop
+        | OperationKind::Remove
+        | OperationKind::Restore
+        | OperationKind::Rollback => (Kind::Deploys, "/services"),
         OperationKind::DatabaseDeploy | OperationKind::DatabaseRemove | OperationKind::DatabaseRestore => {
             (Kind::Deploys, "/databases")
         }

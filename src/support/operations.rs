@@ -157,13 +157,28 @@ pub(crate) async fn announce(
         ),
         Err(error) => (Outcome::Failed, format!("{name}: {} failed: {error}", kind.label())),
     };
-    let event = OperationFinished {
+
+    publish(OperationFinished {
         kind,
         subject,
         outcome,
         summary: one_line(&summary),
-    };
+    })
+    .await;
+}
 
+/// `announce` for an operation that someone stopped.
+pub(crate) async fn announce_cancelled(kind: OperationKind, subject: Option<Uuid>, name: &str) {
+    publish(OperationFinished {
+        kind,
+        subject,
+        outcome: Outcome::Cancelled,
+        summary: one_line(&format!("{name}: {} cancelled", kind.label())),
+    })
+    .await;
+}
+
+async fn publish(event: OperationFinished) {
     if task::background(tell(event.clone())).is_ok() {
         return;
     }

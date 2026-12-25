@@ -21,6 +21,8 @@ pub enum OperationKind {
     Remove,
     /// A service's volumes, from a backup. The deploy that follows is an operation of its own.
     Restore,
+    /// A deploy of what an earlier one ran.
+    Rollback,
     Backup,
     DatabaseDeploy,
     DatabaseRemove,
@@ -37,6 +39,7 @@ impl OperationKind {
             Self::Stop => "stop",
             Self::Remove | Self::DatabaseRemove => "removal",
             Self::Restore | Self::DatabaseRestore => "restore",
+            Self::Rollback => "rollback",
             Self::Backup | Self::DatabaseBackup | Self::HubBackup => "backup",
         }
     }
@@ -49,4 +52,6 @@ pub enum Outcome {
     /// that did not start again.
     Partial,
     Failed,
+    /// Someone stopped it on purpose.
+    Cancelled,
 }
