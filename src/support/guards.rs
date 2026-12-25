@@ -123,12 +123,13 @@ pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
         }
     }
     task::map(behind, AT_ONCE, async |mut proxy| {
-        // A push goes on by itself; one that hangs must not keep the others from the next round.
-        if let Ok(outcome) = task::timeout(PUSH_PATIENCE, proxies::sync(hub, &mut proxy)).await
-            && let Err(error) = outcome?
-        {
-            tracing::warn!(%error, proxy = %proxy.uuid, "A proxy didn't take its guarded domains");
-        }
+        // A push goes on by itself; one that hangs or breaks must not keep the others waiting.
+        let error = match task::timeout(PUSH_PATIENCE, proxies::sync(hub, &mut proxy)).await {
+            Ok(Ok(Err(error))) => error,
+            Ok(Err(error)) => error.to_string(),
+            Ok(Ok(Ok(_))) | Err(_) => return Ok(()),
+        };
+        tracing::warn!(%error, proxy = %proxy.uuid, "A proxy didn't take its guarded domains");
         Ok::<_, laravel::Error>(())
     })
     .await?;
