@@ -14,6 +14,7 @@ import Reason from '@/components/ui/Reason';
 import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, Project, ProjectService, Server } from '@/types';
+import { confirm } from '@/lib/confirm';
 import { formatTime } from '@/lib/time';
 import { useFollow } from '@/lib/useFollow';
 import type { DumpBackupRow, Paged } from '@/types/history';
@@ -72,6 +73,13 @@ export default function DatabaseShow({
     const [removing, setRemoving] = useState(false);
 
     useFollow(busyReason !== null, ['database', 'backups', 'backing_up']);
+
+    const restore = async (backup: DumpBackupRow) => {
+        const question = `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`;
+        if (await confirm(question, { action: 'Restore' })) {
+            router.post(`/database-backups/${backup.uuid}/restores`, {}, { preserveScroll: true });
+        }
+    };
 
     const shown = (key: string, value: string) => (reveal || !/(PASSWORD|URL)$/.test(key) ? value : '••••••••');
 
@@ -146,7 +154,7 @@ export default function DatabaseShow({
                             {reveal ? 'Hide secrets' : 'Show secrets'}
                         </button>
                     </div>
-                    <p className="text-xs text-fg-subtle">
+                    <p className="text-xs text-fg-muted">
                         Services in {project.name} get these as <code>${'{VARIABLE}'}</code> in their Compose file, with
                         the right host for the machine they run on.
                     </p>
@@ -248,11 +256,8 @@ export default function DatabaseShow({
                         destinations={destinations}
                         restore={(backup) => ({
                             label: 'Restore',
-                            danger: true,
                             reason: busyReason,
-                            confirm: `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`,
-                            onSelect: () =>
-                                router.post(`/database-backups/${backup.uuid}/restores`, {}, { preserveScroll: true }),
+                            onSelect: () => restore(backup),
                         })}
                         toolbar={
                             <Button

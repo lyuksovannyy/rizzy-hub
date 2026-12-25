@@ -100,7 +100,8 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
                 row.size_bytes > 0 ? (
                     <span className="tabular-nums">{humanSize(row.size_bytes)}</span>
                 ) : (
-                    <span className="text-fg-subtle">–</span>
+                    // A phone's row has no heading to say what the dash is about.
+                    <span className="text-fg-subtle max-md:hidden">–</span>
                 ),
             sortable: true,
             align: 'end',

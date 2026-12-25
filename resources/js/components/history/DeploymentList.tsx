@@ -73,7 +73,7 @@ const ofEveryService = (projects: string[]) => ({
             sortable: true,
         } satisfies Column<DeploymentRow>,
         action,
-        ...details,
+        ...details.map((column) => (column.id === 'duration' ? { ...column, visibility: 'optIn' as const } : column)),
     ],
     groupings: [
         byDay<DeploymentRow>(),

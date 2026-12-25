@@ -1,4 +1,4 @@
-import { Link, router } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import EmptyState from '@/components/ui/EmptyState';
@@ -17,14 +17,6 @@ const columns: Column<DetectedDatabase>[] = [
         id: 'service',
         label: 'Database',
         value: (row) => row.service,
-        cell: (row) =>
-            row.database ? (
-                <Link href={`/databases/${row.database}`} className="tap text-accent-ink hover:underline">
-                    {row.service}
-                </Link>
-            ) : (
-                row.service
-            ),
         visibility: 'required',
         mono: true,
         sortable: true,
@@ -70,6 +62,7 @@ export default function DatabasesTab({
                 columns={columns}
                 source={{ kind: 'client', rows: detected }}
                 error={draftError}
+                href={(row) => row.database && `/databases/${row.database}`}
                 actions={(row) =>
                     row.database
                         ? { primary: { label: 'Open', href: `/databases/${row.database}` } }
