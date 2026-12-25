@@ -21,7 +21,7 @@ use crate::support::{catalog, deploys};
 const USERNAME: &str = "ADMIN_USERNAME";
 const EMAIL: &str = "ADMIN_EMAIL";
 /// Missing until the hub made the admin.
-const PASSWORD: &str = "ADMIN_PASSWORD";
+pub const PASSWORD: &str = "ADMIN_PASSWORD";
 
 /// Names Forgejo keeps for its own pages that an email address may well start with.
 const RESERVED: [&str; 7] = ["admin", "api", "ghost", "org", "repo", "user", "forgejo-actions"];

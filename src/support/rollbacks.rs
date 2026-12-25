@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, Server, Service, parse_env};
-use crate::support::{databases, deploys, machines};
+use crate::support::{catalog, databases, deploys, forgejo, machines};
 
 /// How many versions of a service keep their images: the one that runs and the one before it.
 const KEPT_VERSIONS: usize = 2;
@@ -222,8 +222,12 @@ fn sign_in_name(variables: &BTreeMap<String, String>) -> Option<&String> {
 /// Whether the hub writes this variable itself: how an app proves itself to Authentik, and in an
 /// app from the catalog the addresses it listens on and is known by. That is not part of a
 /// version: an old secret would lock everyone out, and an old address could be open to the world.
+/// Nor is the password of Forgejo's admin, which the hub only notes down and keeps nowhere else.
 fn is_the_hubs(name: &str, compose: &str) -> bool {
-    name.starts_with("SSO_") || (compose.contains("${BIND_IP}") && matches!(name, "BIND_IP" | "ROOT_URL" | "HUB_HOST"))
+    let is_noted = name == forgejo::PASSWORD && !catalog::reads(compose, name);
+
+    name.starts_with("SSO_")
+        || (compose.contains("${BIND_IP}") && (is_noted || matches!(name, "BIND_IP" | "ROOT_URL" | "HUB_HOST")))
 }
 
 fn changed_names(then: &BTreeMap<String, String>, now: &BTreeMap<String, String>, compose: &str) -> Vec<String> {
@@ -483,6 +487,24 @@ mod tests {
             "PORT=1\nBIND_IP=0.0.0.0\nSSO_CLIENT_SECRET=new\n"
         );
         assert_eq!(variables_for("", "A=1", "A=2"), "A=1");
+    }
+
+    #[test]
+    fn a_rollback_to_before_forgejos_admin_was_made_keeps_its_password() {
+        let compose = catalog::find("forgejo").expect("in the catalog").compose;
+        let then = "PORT=3000\nADMIN_USERNAME=egor\n";
+        let now = "PORT=3001\nADMIN_USERNAME=egor\nADMIN_PASSWORD=made-by-forgejo\n";
+
+        assert_eq!(
+            variables_for(compose, then, now),
+            "PORT=3000\nADMIN_USERNAME=egor\nADMIN_PASSWORD=made-by-forgejo\n"
+        );
+        // An app that is started with one gets the one of that version.
+        let reads_it = "ports: ['${BIND_IP}:80:80']\nenvironment: ['PASSWORD=${ADMIN_PASSWORD}']";
+        assert_eq!(
+            variables_for(reads_it, "ADMIN_PASSWORD=old", "ADMIN_PASSWORD=new"),
+            "ADMIN_PASSWORD=old"
+        );
     }
 
     #[test]
