@@ -38,7 +38,12 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
         covers: ['/projects', '/services', '/databases', '/deployments'],
     },
     { href: '/apps', label: 'Apps', icon: 'apps' },
-    { href: '/containers', label: 'Containers', icon: 'containers' },
+    {
+        href: '/containers',
+        label: 'Containers',
+        icon: 'containers',
+        covers: sections.containers.map((tab) => tab.href),
+    },
     { href: '/servers', label: 'Servers', icon: 'servers' },
     { href: '/hosts', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },
     { href: '/backups', label: 'Backups', icon: 'backups', covers: sections.backups.map((tab) => tab.href) },

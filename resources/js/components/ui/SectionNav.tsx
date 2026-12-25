@@ -7,6 +7,11 @@ import type { IconName } from '@/components/ui/Icon';
 import { cn } from '@/lib/utils';
 
 export const sections = {
+    containers: [
+        { href: '/containers', label: 'Containers', icon: 'containers' },
+        { href: '/images', label: 'Images', icon: 'images' },
+        { href: '/volumes', label: 'Volumes', icon: 'volumes' },
+    ],
     network: [
         { href: '/hosts', label: 'Hosts', icon: 'hosts' },
         { href: '/proxies', label: 'Proxies', icon: 'proxy' },
