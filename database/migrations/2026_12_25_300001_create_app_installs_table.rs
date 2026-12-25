@@ -1,7 +1,7 @@
 use laravel::db::{self, Transaction, col, values};
 use laravel::str;
 
-/// Catalog apps limited to one per hub, by the image that marks them.
+/// Catalog apps limited to one per hub, by the repository of the image that marks them.
 const ONE_PER_HUB: [(&str, &str, &str); 3] = [
     ("grafana", "grafana/grafana", "instance"),
     ("forgejo", "forgejo/forgejo", "instance"),
@@ -38,19 +38,24 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     }
 
     // The oldest install of each app takes the key. A second one, or one written by hand (without
-    // the catalog's BIND_IP), gets no row: the hub finds it by its image...
+    // the catalog's BIND_IP), gets no row: the hub finds it by its image. A service with two apps
+    // has one row...
     for (app, image, role) in ONE_PER_HUB {
         if db::table("app_installs").filter(col("app_key").eq(app)).exists().await? {
             continue;
         }
-        let oldest: Vec<u64> = db::table("services")
+        let recorded: Vec<u64> = db::table("app_installs").pluck("service_id").await?;
+        let services: Vec<(u64, String)> = db::table("services")
+            .select(["id", "compose"])
             .filter(col("compose").contains(image))
             .filter(col("compose").contains("${BIND_IP}"))
             .order_by(col("id").asc())
-            .limit(1)
-            .pluck("id")
+            .get()
             .await?;
-        for service_id in oldest {
+        let oldest = services
+            .into_iter()
+            .find(|(id, compose)| !recorded.contains(id) && runs(compose, image));
+        if let Some((service_id, _)) = oldest {
             record(app, role, service_id, Some(app)).await?;
         }
     }
@@ -62,6 +67,23 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// Whether an `image:` line names exactly this repository: `grafana/grafana` is neither
+/// `grafana/grafana-image-renderer` nor a line commented out.
+fn runs(compose: &str, repository: &str) -> bool {
+    compose
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("image:"))
+        .filter_map(|image| image.split_whitespace().next())
+        .map(|image| image.trim_matches(['\'', '"']))
+        .any(|image| {
+            image
+                .split_once(repository)
+                .is_some_and(|(host, version)| {
+                    (host.is_empty() || host.ends_with('/')) && (version.is_empty() || version.starts_with([':', '@']))
+                })
+        })
 }
 
 async fn record(app: &str, role: &str, service_id: u64, singleton_key: Option<&str>) -> laravel::Result<()> {
