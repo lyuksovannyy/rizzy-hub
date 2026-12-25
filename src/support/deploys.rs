@@ -584,9 +584,10 @@ async fn attempt(
     log: &mut String,
 ) -> Result<(), String> {
     if action == Action::Deploy {
+        keep(deployment).await?;
         bring_up_to_date(service, hub, log).await.map_err(|e| e.to_string())?;
     }
-    pull(service, action, log).await?;
+    pull(service, action, deployment, log).await?;
     keep(deployment).await?;
     guards::close_before(hub, service, action).await?;
 
@@ -634,7 +635,7 @@ async fn append_log(deployment: &mut Deployment, line: &str) -> laravel::Result<
 }
 
 /// A service that deploys from a repository fetches its Compose file again before every deploy.
-async fn pull(service: &mut Service, action: Action, log: &mut String) -> Result<(), String> {
+async fn pull(service: &mut Service, action: Action, deployment: &Deployment, log: &mut String) -> Result<(), String> {
     let (Action::Deploy, Some(source)) = (action, service.source()) else {
         return Ok(());
     };
@@ -647,6 +648,7 @@ async fn pull(service: &mut Service, action: Action, log: &mut String) -> Result
     let snapshot = provider.api().snapshot(&source).await.map_err(|e| e.to_string())?;
     log.push_str(&format!("  commit {}\n", short(&snapshot.commit)));
 
+    keep(deployment).await?;
     update!(service {
         compose: snapshot.compose,
         commit: Some(snapshot.commit),
@@ -676,6 +678,7 @@ async fn upload_source(
     containers: &Containers,
     stack: &mut Stack,
     hub: &Hub,
+    deployment: &Deployment,
     log: &mut String,
 ) -> Result<(), String> {
     let (Some(source), Some(commit)) = (service.source(), service.commit.as_deref()) else {
@@ -684,24 +687,33 @@ async fn upload_source(
     let provider = provider(service).await?;
 
     let compose_dir = source.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let workdir = hub.data_dir().join("builds").join(&service.app_name);
+    // A name of its own: a deploy that was given up may still write to and remove its folder...
+    let workdir = hub
+        .data_dir()
+        .join("builds")
+        .join(format!("{}-{}", service.app_name, deployment.id));
     tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
     let archive = workdir.join("source.tar.gz");
 
     log.push_str(&format!("▸ Download {} at {}\n", source.repository, short(commit)));
-    let built = match provider.api().archive(&source, commit, &archive).await {
-        Ok(size) => {
-            log.push_str(&format!(
-                "  {:.1} MB\n▸ Copy it to the build machine\n",
-                size as f64 / 1e6
-            ));
-            containers
-                .prepare_builds(stack, compose_dir, &archive)
-                .await
-                .map_err(|e| e.to_string())
-        }
-        Err(error) => Err(error.to_string()),
-    };
+    let built = async {
+        let size = provider
+            .api()
+            .archive(&source, commit, &archive)
+            .await
+            .map_err(|e| e.to_string())?;
+        log.push_str(&format!(
+            "  {:.1} MB\n▸ Copy it to the build machine\n",
+            size as f64 / 1e6
+        ));
+        // The volume it goes to is the service's, and so its successor's...
+        keep(deployment).await?;
+        containers
+            .prepare_builds(stack, compose_dir, &archive)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
     let _ = tokio::fs::remove_dir_all(&workdir).await;
     log.push_str(&built?);
 
@@ -748,7 +760,7 @@ async fn execute(
                 log.push_str(&format!("! {warning}\n"));
             }
             if stack.builds() {
-                upload_source(service, &containers, &mut stack, hub, log).await?;
+                upload_source(service, &containers, &mut stack, hub, deployment, log).await?;
             }
             stack.deploy_steps(&existing)
         }

@@ -223,7 +223,9 @@ pub async fn seal_and_store(
     log.push_str("▸ Seal with the recovery key\n");
     let data_dir = std::path::absolute(hub.data_dir()).map_err(|e| e.to_string())?;
     let sealed = workdir.join("hub.tar.gz.age");
-    let skip = ["backups", "restores", "dumps"].map(|dir| data_dir.join(dir)).to_vec();
+    let skip = ["backups", "restores", "dumps", "builds"]
+        .map(|dir| data_dir.join(dir))
+        .to_vec();
     let size = {
         let (stage, sealed, database_file) = (stage.clone(), sealed.clone(), database_file.to_owned());
         tokio::task::spawn_blocking(move || {

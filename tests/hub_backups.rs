@@ -136,6 +136,8 @@ async fn a_hub_bundle_holds_the_database_keys_and_app_key_and_opens_with_the_rec
     std::fs::write(data_dir.join("ssh/server-1"), "ssh private key").unwrap();
     std::fs::create_dir_all(data_dir.join("backups/old")).unwrap();
     std::fs::write(data_dir.join("backups/old/junk"), "scratch").unwrap();
+    std::fs::create_dir_all(data_dir.join("builds/wiki-1")).unwrap();
+    std::fs::write(data_dir.join("builds/wiki-1/source.tar.gz"), "scratch").unwrap();
     let hub = Hub {
         data_dir: data_dir.display().to_string(),
         ..app.config().section::<Hub>().clone()
