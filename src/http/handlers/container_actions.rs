@@ -1,14 +1,11 @@
 use hub_ops::Action;
-use hub_ops::compose::STACK_LABEL;
 use hub_ops::inventory::{self, ContainerDetails};
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
-use crate::models::Service;
-use crate::support::deploys;
-use crate::support::machines::{self, Machine};
+use crate::support::machines::{self, Busy, Machine};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -45,15 +42,9 @@ pub async fn store(
             return Ok(Redirect::back());
         }
     };
-    if let Some(reason) = refusal(&container.name, action) {
+    let busy = Busy::load().await?.reason(&container.labels).map(str::to_owned);
+    if let Some(reason) = refusal(&machine, &container, action).or(busy) {
         inertia::flash("error", reason)?;
-        return Ok(Redirect::back());
-    }
-
-    if let Some(service) = service_of(&container).await?
-        && deploys::busy(&service).await?
-    {
-        inertia::flash("error", deploys::busy_message(&service).await?)?;
         return Ok(Redirect::back());
     }
 
@@ -65,25 +56,23 @@ pub async fn store(
     Ok(Redirect::back())
 }
 
-/// The service a container was started for. While the hub works on one it needs its containers as
-/// it left them: a database started during its backup would write to the volume being archived.
-async fn service_of(container: &ContainerDetails) -> laravel::Result<Option<Service>> {
-    match container.labels.get(STACK_LABEL) {
-        Some(stack) => Service::query().filter(Service::app_name.eq(stack)).first().await,
-        None => Ok(None),
-    }
-}
+/// Why the hub never does this to a container it can't do without.
+pub fn refusal(machine: &Machine, container: &ContainerDetails, action: Action) -> Option<String> {
+    let name = &container.name;
+    let part = inventory::hubs_part(name, &container.labels)?;
 
-/// Why the hub won't do this to a container it can't do without.
-fn refusal(name: &str, action: Action) -> Option<String> {
-    match action {
-        Action::Stop | Action::Remove if inventory::is_hubs_own(name) => Some(format!(
+    match (action, part) {
+        (Action::Stop | Action::Remove, _) => Some(format!(
             "{name} is part of Rizzy Hub, so it can't be stopped or removed here."
         )),
         // The container this process runs in: nobody would be left to start it again.
-        Action::Restart if name == "rizzy-hub" => Some(format!(
-            "{name} can't restart itself. Run `systemctl --user restart rizzy-hub` on its machine."
-        )),
+        (Action::Restart, "rizzy-hub") if machine.is_hub() => {
+            Some("The hub can't restart itself. Run `systemctl --user restart rizzy-hub` on its machine.".into())
+        }
+        // The hub's units require it, so systemd restarts them along with it.
+        (Action::Restart, "rizzy-mariadb") if machine.is_hub() => Some(
+            "The hub restarts with its database. Run `systemctl --user restart rizzy-mariadb` on its machine.".into(),
+        ),
         _ => None,
     }
 }

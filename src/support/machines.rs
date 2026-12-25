@@ -11,8 +11,8 @@ use laravel::task;
 use serde::Serialize;
 
 use crate::config::hub::Hub;
-use crate::models::{Database, Deployment, Server, Service};
-use crate::support::{databases, deploys};
+use crate::models::{Backup, Database, DatabaseBackup, Deployment, Server, Service};
+use crate::support::{backups, database_backups, databases, deploys};
 
 /// A machine that doesn't answer in this time is shown as an error, not waited for.
 const ANSWER_WITHIN: Duration = Duration::from_secs(25);
@@ -189,7 +189,7 @@ impl Owners {
 
     /// Who `name` belongs to, by its labels. `None` for something started by hand.
     pub fn of(&self, name: &str, labels: &BTreeMap<String, String>) -> Option<Owner> {
-        if inventory::is_hubs_own(name) {
+        if inventory::hubs_part(name, labels).is_some() {
             return Some(Owner {
                 kind: "hub",
                 key: "rizzy-hub".into(),
@@ -218,6 +218,76 @@ impl Owners {
                 name: project.clone(),
                 href: None,
             })
+    }
+}
+
+/// The services and databases the hub is working on, by the name their containers carry, each with
+/// what to tell whoever wants to act on such a container. The work needs the containers as it left
+/// them: a database started during its backup would write to the volume being archived.
+pub struct Busy {
+    services: HashMap<String, &'static str>,
+    databases: HashMap<String, &'static str>,
+}
+
+impl Busy {
+    pub async fn load() -> laravel::Result<Self> {
+        deploys::recover().await?;
+        backups::recover().await?;
+        database_backups::recover().await?;
+
+        let deploying = Deployment::query()
+            .filter(Deployment::status.is_in(["queued", "running", "waiting"]))
+            .get()
+            .await?
+            .into_iter()
+            .map(|deployment| deployment.service_id);
+        let backing_up = Backup::query()
+            .filter(Backup::status.is_in(["queued", "running"]))
+            .get()
+            .await?
+            .into_iter()
+            .map(|backup| backup.service_id);
+        let ids: Vec<u64> = deploying.chain(backing_up).collect();
+        let mut services = HashMap::new();
+        for service in Service::query().filter(Service::id.is_in(ids)).get().await? {
+            let reason = deploys::busy_message(&service).await?;
+            services.insert(service.app_name, reason);
+        }
+
+        let dumped: Vec<u64> = DatabaseBackup::query()
+            .filter(DatabaseBackup::status.is_in(["queued", "running"]))
+            .get()
+            .await?
+            .into_iter()
+            .map(|backup| backup.database_id)
+            .collect();
+        let databases = Database::query()
+            .filter(Database::service_id.is_null())
+            .get()
+            .await?
+            .into_iter()
+            .filter_map(|database| {
+                let reason = if dumped.contains(&database.id) {
+                    "A backup of this database is running. Try again when it's done."
+                } else if databases::is_busy(&database) {
+                    "Wait for the running operation to finish."
+                } else {
+                    return None;
+                };
+                Some((database.container, reason))
+            })
+            .collect();
+
+        Ok(Self { services, databases })
+    }
+
+    /// Why a container with these labels has to be left alone for now.
+    pub fn reason(&self, labels: &BTreeMap<String, String>) -> Option<&'static str> {
+        labels
+            .get(STACK_LABEL)
+            .and_then(|stack| self.services.get(stack))
+            .or_else(|| labels.get(DATABASE_LABEL).and_then(|name| self.databases.get(name)))
+            .copied()
     }
 }
 

@@ -6,11 +6,16 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::compose::STACK_LABEL;
 use crate::containers::{bare_id, check_name, published};
+use crate::database::DATABASE_LABEL;
 use crate::{Containers, OpsError, Result, garage, proxy};
 
 /// Adding up volume sizes reads every file in them.
 const SIZE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Podman's own label on what a systemd unit started.
+const UNIT_LABEL: &str = "PODMAN_SYSTEMD_UNIT";
 
 /// Exit codes of a container that was told to stop: the signal it ended by, plus 128.
 const STOPPED_BY_SIGNAL: [i64; 3] = [130, 137, 143];
@@ -94,12 +99,21 @@ pub struct Volume {
     pub labels: BTreeMap<String, String>,
 }
 
-/// Whether a container or volume is one the hub's own installers create. They are never
-/// stopped, removed or deleted from the panel, on any machine.
-pub fn is_hubs_own(name: &str) -> bool {
-    matches!(name, "rizzy-mariadb" | "rizzy-proxy" | "rizzy-dns")
-        || name.starts_with("rizzy-hub")
-        || name.starts_with("rizzy-s3-")
+/// Which of the hub's own parts a container or volume is, such as `rizzy-proxy`. The hub's
+/// installers create them, and they are never stopped, removed or deleted from the panel, on any
+/// machine. A renamed container is still known by its unit, and a service or database of the
+/// owner's is never one, whatever its name starts with.
+pub fn hubs_part<'a>(name: &'a str, labels: &'a BTreeMap<String, String>) -> Option<&'a str> {
+    if labels.contains_key(STACK_LABEL) || labels.contains_key(DATABASE_LABEL) {
+        return None;
+    }
+    let unit = labels.get(UNIT_LABEL).and_then(|unit| unit.strip_suffix(".service"));
+
+    unit.into_iter().chain([name]).find(|name| {
+        matches!(*name, "rizzy-hub" | "rizzy-mariadb" | "rizzy-proxy" | "rizzy-dns")
+            || name.starts_with("rizzy-hub-")
+            || name.starts_with("rizzy-s3-")
+    })
 }
 
 impl ContainerDetails {
@@ -727,10 +741,29 @@ mod tests {
             "rizzy-dns",
             "rizzy-s3-main",
         ] {
-            assert!(is_hubs_own(name), "{name}");
+            assert_eq!(hubs_part(name, &BTreeMap::new()), Some(name));
         }
-        for name in ["grafana", "rizzy-proxy-x7k2p9-web", "my-rizzy-hub", "rizzy-t3-1"] {
-            assert!(!is_hubs_own(name), "{name}");
+        for name in [
+            "grafana",
+            "rizzy-proxy-x7k2p9-web",
+            "my-rizzy-hub",
+            "rizzy-hubble",
+            "rizzy-t3-1",
+        ] {
+            assert_eq!(hubs_part(name, &BTreeMap::new()), None);
+        }
+
+        let labelled = |label: &str, value: &str| BTreeMap::from([(label.to_owned(), value.to_owned())]);
+        assert_eq!(
+            hubs_part("old-proxy", &labelled(UNIT_LABEL, "rizzy-proxy.service")),
+            Some("rizzy-proxy")
+        );
+        assert_eq!(hubs_part("shop", &labelled(UNIT_LABEL, "shop.service")), None);
+        for label in [STACK_LABEL, DATABASE_LABEL] {
+            assert_eq!(
+                hubs_part("rizzy-s3-docs-x7k2p9-web", &labelled(label, "rizzy-s3-docs-x7k2p9")),
+                None
+            );
         }
 
         let image = |tags: &[&str], repositories: &[&str]| Image {

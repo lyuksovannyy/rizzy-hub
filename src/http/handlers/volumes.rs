@@ -127,7 +127,9 @@ fn users(volume: &str, containers: &[ContainerDetails]) -> Vec<String> {
 /// data is still its data.
 fn kept_because(volume: &inventory::Volume, users: &[String], owner: Option<&Owner>) -> Option<String> {
     match owner {
-        _ if inventory::is_hubs_own(&volume.name) => Some("Rizzy Hub keeps its data in it.".into()),
+        _ if inventory::hubs_part(&volume.name, &volume.labels).is_some() => {
+            Some("Rizzy Hub keeps its data in it.".into())
+        }
         Some(owner) if owner.kind == "service" || owner.kind == "database" => Some(format!(
             "It belongs to the {} {}. Remove that with its data instead.",
             owner.kind, owner.name

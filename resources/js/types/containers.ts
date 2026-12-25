@@ -44,8 +44,12 @@ export interface Container {
     networks: { name: string; address: string | null }[];
     ports: string[];
     owner: Owner | null;
-    /** The hub's own: it can't be stopped or removed. */
-    protected: boolean;
+    /** What the hub is doing with it. No action on it is taken meanwhile. */
+    busy: string | null;
+    /** Why it can't be stopped or removed: it is the hub's own. */
+    kept: string | null;
+    /** Why it can't be restarted from here. */
+    no_restart: string | null;
 }
 
 export interface Image {

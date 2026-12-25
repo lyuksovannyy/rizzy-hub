@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import ContainerDetails from '@/components/containers/ContainerDetails';
 import {
@@ -202,7 +202,7 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
                 {
                     key: HUB,
                     label: 'Rizzy Hub',
-                    collapsed: !rows.some((row) => row.protected && !isUp(row)),
+                    collapsed: !rows.some((row) => row.owner?.kind === 'hub' && !isUp(row)),
                 },
             ],
             detail: ({ key }) => {
@@ -235,6 +235,9 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
         { id: 'image', label: 'Image', key: (row) => shortImage(row.image) },
     ];
 }
+
+/** How often a machine is read again while the hub works on something there. */
+const BUSY_AGAIN_MS = 10_000;
 
 const doing: Record<Action, string> = {
     start: 'starting',
@@ -272,16 +275,25 @@ export default function ContainersIndex() {
             },
         );
 
+    const busy = [...new Set(rows.filter((row) => row.busy).map((row) => answerOf(row.machine)))].join();
+    useEffect(() => {
+        if (!busy) return;
+        const { stop } = router.poll(BUSY_AGAIN_MS, {
+            only: busy.split(','),
+            // One failed answer must not cover the page with an error.
+            onHttpException: ({ status }) => (status >= 500 ? false : undefined),
+        });
+        return stop;
+    }, [busy]);
+
     const actions = (row: Row): { primary: RowAction; menu: RowAction[] } => {
-        const own = row.protected ? 'Part of Rizzy Hub, so it stays.' : null;
         const restart: RowAction = {
             label: 'Restart',
             confirm: `Restart ${row.name}? It doesn't answer until it is up again.`,
-            reason:
-                row.name === 'rizzy-hub' ? "The hub can't restart itself. Use systemctl on its machine." : undefined,
+            reason: row.busy ?? row.no_restart,
             onSelect: () => act(row, 'restart'),
         };
-        const start: RowAction = { label: 'Start', onSelect: () => act(row, 'start') };
+        const start: RowAction = { label: 'Start', reason: row.busy, onSelect: () => act(row, 'start') };
 
         return {
             primary: isUp(row) ? restart : start,
@@ -303,7 +315,7 @@ export default function ContainersIndex() {
                               icon: 'close' as const,
                               danger: true,
                               confirm: `Stop ${row.name}? What it serves is unreachable until it is started again.`,
-                              reason: own,
+                              reason: row.kept ?? row.busy,
                               onSelect: () => act(row, 'stop'),
                           },
                       ]
@@ -316,7 +328,7 @@ export default function ContainersIndex() {
                         row.owner?.kind === 'service'
                             ? `Remove ${row.name}? ${row.owner.name} runs without it until its next deploy. Named volumes stay.`
                             : `Remove ${row.name}? It is stopped first. Named volumes stay, anything else it wrote is lost.`,
-                    reason: own,
+                    reason: row.kept ?? row.busy,
                     onSelect: () => act(row, 'remove'),
                 },
             ],

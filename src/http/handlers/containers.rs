@@ -1,4 +1,4 @@
-use hub_ops::{ContainerDetails, inventory};
+use hub_ops::{Action, ContainerDetails};
 use laravel::config::Section;
 use laravel::inertia::{self, Props};
 use laravel::prelude::*;
@@ -6,7 +6,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::support::machines::{self, Machine, Owner, Owners};
+use crate::http::handlers::container_actions::refusal;
+use crate::support::machines::{self, Busy, Machine, Owner, Owners};
 
 #[laravel::query]
 pub struct ContainerFilters {
@@ -22,8 +23,11 @@ struct Row {
     status: String,
     status_detail: Option<String>,
     owner: Option<Owner>,
-    /// The hub's own, which can't be stopped or removed here.
-    protected: bool,
+    /// What the hub is doing with it, so nobody else may start, stop, restart or remove it now.
+    busy: Option<&'static str>,
+    /// Why it is never stopped, removed or restarted here. Set for the hub's own.
+    kept: Option<String>,
+    no_restart: Option<String>,
 }
 
 /// Each machine is asked in a request of its own, so the ones that answer don't wait for one
@@ -52,24 +56,32 @@ pub async fn index(hub: Section<Hub>, Query(filters): Query<ContainerFilters>) -
 
 async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
     let owners = Owners::load().await?;
+    let containers = machines::answer(machine.engine.details()).await;
+    // After the machine answered, which can take a while.
+    let busy = Busy::load().await?;
 
-    Ok(match machines::answer(machine.engine.details()).await {
+    Ok(match containers {
         Ok(containers) => json!({
-            "rows": containers.into_iter().map(|container| row(container, &owners)).collect::<Vec<_>>(),
+            "rows": containers
+                .into_iter()
+                .map(|container| row(machine, container, &owners, &busy))
+                .collect::<Vec<_>>(),
             "error": null,
         }),
         Err(error) => json!({ "rows": [], "error": error }),
     })
 }
 
-fn row(details: ContainerDetails, owners: &Owners) -> Row {
+fn row(machine: &Machine, details: ContainerDetails, owners: &Owners, busy: &Busy) -> Row {
     let (status, status_detail) = details.condition();
 
     Row {
         status: status.to_owned(),
         status_detail,
         owner: owners.of(&details.name, &details.labels),
-        protected: inventory::is_hubs_own(&details.name),
+        busy: busy.reason(&details.labels),
+        kept: refusal(machine, &details, Action::Remove),
+        no_restart: refusal(machine, &details, Action::Restart),
         details,
     }
 }
