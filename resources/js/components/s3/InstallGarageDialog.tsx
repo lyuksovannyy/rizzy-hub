@@ -2,7 +2,7 @@ import { Form } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
-import Button from '@/components/ui/Button';
+import DialogActions from '@/components/network/DialogActions';
 import Dialog from '@/components/ui/Dialog';
 import SelectField from '@/components/ui/SelectField';
 
@@ -68,14 +68,13 @@ export default function InstallGarageDialog({
                             It listens only on the server&apos;s WireGuard address, so the test passes only if the
                             hub&apos;s own machine is in the WireGuard network too.
                         </p>
-                        <div className="flex justify-end gap-2 pt-1">
-                            <Button type="button" variant="ghost" onClick={onClose}>
-                                Cancel
-                            </Button>
-                            <Button disabled={processing || !server}>
-                                {processing ? 'Installing, up to a minute…' : 'Install Garage'}
-                            </Button>
-                        </div>
+                        <DialogActions
+                            onClose={onClose}
+                            processing={processing}
+                            error={errors.install}
+                            label="Install Garage"
+                            busyLabel="Installing, up to a minute…"
+                        />
                     </>
                 )}
             </Form>

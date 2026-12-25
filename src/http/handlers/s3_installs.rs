@@ -1,8 +1,8 @@
 use hub_ops::garage::{self, Garage};
 use laravel::config::Section;
-use laravel::inertia;
 use laravel::model::create;
 use laravel::prelude::*;
+use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::http::handlers::s3_destination_checks;
@@ -24,8 +24,7 @@ pub struct NewInstall {
 /// or the internet.
 pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInstall>) -> laravel::Result<Redirect> {
     if let Some(refusal) = server.podman_only("The one-click S3") {
-        inertia::flash("error", refusal)?;
-        return Ok(Redirect::back());
+        invalid!(install => refusal);
     }
     let port = u16::try_from(form.port).map_err(|_| laravel::abort(422))?;
     let bind = server.wireguard_ip();
@@ -33,8 +32,7 @@ pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInst
         Garage::new(&form.name, port, &form.bucket, bind).map_err(|error| laravel::Error::msg(error.to_string()))?;
 
     if let Err(error) = garage.install(&server.ssh(&hub)).await {
-        inertia::flash("error", error.to_string())?;
-        return Ok(Redirect::back());
+        invalid!(install => error.to_string());
     }
 
     let priority = S3Destination::by_priority()

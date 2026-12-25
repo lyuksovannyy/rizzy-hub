@@ -494,3 +494,29 @@ async fn the_list_gives_the_reason_a_server_is_kept_for(app: Application) -> lar
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_failed_garage_install_is_an_error_of_its_form(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut nas = add(&app, &session, "nas", "127.0.0.1").await?;
+    // Nothing listens there, so the answer is a refusal at once...
+    update!(nas { port: 1 }).await?;
+    let path = format!("/servers/{}/s3", nas.uuid);
+    let install = || {
+        app.post(path.as_str()).with_cookies_from(&session).from("/s3").form([
+            ("name", "mine"),
+            ("port", "3900"),
+            ("bucket", "backups"),
+        ])
+    };
+
+    install().await.assert_redirect_back_with_errors(&["install"]);
+    app.assert_database_count("s3_destinations", 0).await;
+
+    update!(nas { runtime: "docker" }).await?;
+    install()
+        .await
+        .assert_invalid_messages(&[("install", "nas runs Docker")]);
+
+    Ok(())
+}
