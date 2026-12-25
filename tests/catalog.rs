@@ -1,4 +1,6 @@
-use app::models::{AppInstall, Database, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::models::{
+    AgentInstance, AppInstall, Database, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
+};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -441,6 +443,77 @@ async fn t3_code_installs_from_the_catalog_once_per_server(app: Application) -> 
         .equals("catalog.1.installs.0.managed", true)
         .equals("catalog.1.hosts.1.reason", "T3 Code is already on it.")
         .has_count("catalog.0.installs", 0);
+
+    Ok(())
+}
+
+/// What the services of a hub from before the catalog kept records turn into.
+#[laravel::test]
+async fn the_migration_records_the_oldest_copy_of_each_app(app: Application) -> laravel::Result<()> {
+    let home = server("home", Some("10.213.7.2")).await?;
+    let project = create!(Project { name: "Apps" }).await?;
+    let from_the_catalog = async |name: &str, key: &str| {
+        create!(Service {
+            project: &project,
+            server_id: Some(home.id),
+            name,
+            app_name: Service::app_name_for(name),
+            compose: app::support::catalog::find(key).expect("in the catalog").compose,
+        })
+        .await
+    };
+    handmade("Handmade", "docker.io/grafana/grafana:12.0.0", &home).await?;
+    let grafana = from_the_catalog("Grafana", "grafana").await?;
+    from_the_catalog("Grafana 2", "grafana").await?;
+    let authentik = from_the_catalog("Authentik", "authentik").await?;
+    let agents = from_the_catalog("T3 Code home", "t3code").await?;
+    create!(AgentInstance {
+        server: &home,
+        service: &agents,
+        main: true,
+    })
+    .await?;
+
+    for _ in 0..2 {
+        laravel::db::table("migrations")
+            .filter(laravel::db::col("migration").eq("2026_12_25_300001_create_app_installs_table"))
+            .delete()
+            .await?;
+        app.command("migrate --force").await.assert_successful();
+    }
+
+    let recorded: Vec<(String, u64, InstallRole, Option<String>)> = AppInstall::query()
+        .order_by(AppInstall::app_key.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|row| (row.app_key, row.service_id, row.role, row.singleton_key))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (
+                "authentik".into(),
+                authentik.id,
+                InstallRole::Core,
+                Some("authentik".into())
+            ),
+            (
+                "grafana".into(),
+                grafana.id,
+                InstallRole::Instance,
+                Some("grafana".into())
+            ),
+            ("t3code".into(), agents.id, InstallRole::Instance, None),
+        ]
+    );
+    let detected = app::support::catalog::installed()
+        .await?
+        .into_iter()
+        .filter(|install| install.record.is_none())
+        .map(|install| install.service.name)
+        .collect::<Vec<_>>();
+    assert_eq!(detected, ["Handmade", "Grafana 2"]);
 
     Ok(())
 }
