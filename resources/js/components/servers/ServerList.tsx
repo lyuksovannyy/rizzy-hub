@@ -27,7 +27,7 @@ const sshAddress = ({ username, host, port }: ServerRow) => `${username}@${host}
 
 const unknown = <span className="text-fg-muted">Unknown</span>;
 
-/** How full something is, with the bytes on hover. Past `limit` a word says so too. */
+/** How full something is. Past `limit` a word says so too. */
 function Share({
     value,
     used,
@@ -42,9 +42,9 @@ function Share({
     if (value === null || used === null || of === null) return unknown;
 
     return (
-        <span className="tabular-nums" title={`${humanSize(used)} of ${humanSize(of)}`}>
+        <span className="tabular-nums" title={`${humanSize(used)} used`}>
             {value >= limit && <span className="text-warning">Almost full </span>}
-            {value}%
+            {value}% of {humanSize(of)}
         </span>
     );
 }
@@ -103,7 +103,6 @@ const columns: Column<ServerRow>[] = [
         sortable: true,
         mono: true,
         nowrap: true,
-        mobile: 'secondary',
     },
     {
         id: 'memory',
@@ -134,6 +133,7 @@ const columns: Column<ServerRow>[] = [
         sortable: true,
         align: 'end',
         nowrap: true,
+        mobile: 'secondary',
     },
     {
         id: 'cpu',
