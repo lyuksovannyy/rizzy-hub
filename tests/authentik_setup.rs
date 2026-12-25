@@ -862,7 +862,12 @@ async fn proxies_only_ask_where_authentik_was_seen(app: Application) -> laravel:
 
     *authentik_itself.outpost.lock().unwrap() = Err("the machine is off".into());
     let _ = proxies::sync(&hub, &mut proxy).await?;
-    assert!(is_asked(&lab).await?, "not being able to look changes nothing");
+    assert!(!is_asked(&lab).await?, "a guard that can't be verified is closed");
+    app.tick("reopen-guards").await?;
+    assert!(!is_asked(&lab).await?, "it still can't be");
+    *authentik_itself.outpost.lock().unwrap() = Ok(Some(OUTPOST));
+    app.tick("reopen-guards").await?;
+    assert!(is_asked(&lab).await?, "nobody has to do anything for it");
 
     *authentik_itself.outpost.lock().unwrap() = Ok(None);
     let authentik = &mut lab.authentik;

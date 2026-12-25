@@ -55,7 +55,9 @@ fn is_web_server(service: &StackService) -> bool {
 }
 
 /// Where the container described by `inspect` serves Authentik's outpost to `machine`'s
-/// address, if it is Authentik's web server. Podman and Docker describe it the same way.
+/// address, if it is Authentik's web server and running: one that is stopped has its ports in
+/// its description, but anything may be listening on them. Podman and Docker describe it the
+/// same way.
 pub fn address(inspected: &Value, machine: Ipv4Addr) -> Option<SocketAddrV4> {
     let config = &inspected["Config"];
     let words = |value: &Value| -> Vec<String> {
@@ -66,7 +68,12 @@ pub fn address(inspected: &Value, machine: Ipv4Addr) -> Option<SocketAddrV4> {
         }
     };
     let starts_authentik = words(&config["Entrypoint"]).last().is_some_and(|word| word == "ak");
-    if !is_authentik_image(config["Image"].as_str()?) || !starts_authentik || !is_web_command(&words(&config["Cmd"])) {
+    let running = inspected["State"]["Running"].as_bool() == Some(true);
+    if !running
+        || !is_authentik_image(config["Image"].as_str()?)
+        || !starts_authentik
+        || !is_web_command(&words(&config["Cmd"]))
+    {
         return None;
     }
 
@@ -209,6 +216,7 @@ mod tests {
     fn a_running_container_says_where_it_serves_the_outpost() {
         let inspected = |image: &str, command: &str, host_ip: &str| {
             json!({
+                "State": { "Running": true },
                 "Config": { "Image": image, "Cmd": [command], "Entrypoint": ["dumb-init", "--", "ak"] },
                 "HostConfig": { "PortBindings": { "9000/tcp": [{ "HostIp": host_ip, "HostPort": "9100" }] } },
             })
@@ -224,6 +232,9 @@ mod tests {
         let mut other = inspected(image, "server", "");
         other["Config"]["Entrypoint"] = json!(["nginx"]);
         assert_eq!(address(&other, MACHINE), None);
+        let mut stopped = inspected(image, "server", "");
+        stopped["State"]["Running"] = json!(false);
+        assert_eq!(address(&stopped, MACHINE), None);
         assert_eq!(address(&json!({}), MACHINE), None);
     }
 }

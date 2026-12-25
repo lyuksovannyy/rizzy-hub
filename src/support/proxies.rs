@@ -135,7 +135,7 @@ async fn push(hub: &Hub, id: u64) -> laravel::Result<Result<String, String>> {
                 .filter(|route| route.sign_in == Some(SignIn::Unavailable))
                 .map(|route| {
                     format!(
-                        "! {} answers 503: no Authentik was seen where it would be asked for the sign-in; deploy that again\n",
+                        "! {} answers 503: no Authentik was seen where it would be asked for the sign-in. The hub looks again every minute\n",
                         route.hostname
                     )
                 })

@@ -1,7 +1,8 @@
 //! Where the proxies may ask whether a guarded domain's visitor is signed in. Whatever answers
 //! there decides who gets in, so the address is written down only once the hub saw Authentik's
 //! own web server on it, and dropped, from the proxies first, before a deploy or a stop leaves
-//! it to anything else. A guard without an address answers 503.
+//! it to anything else. A guard without an address answers 503, and so does one whose Authentik
+//! can't be looked at: `reopen` lets people in again once it can.
 
 use std::net::SocketAddrV4;
 
@@ -21,19 +22,19 @@ pub async fn outpost_address(authentik: &Service) -> laravel::Result<Option<Sock
     Ok(setup.and_then(|setup| setup.outpost?.parse().ok()))
 }
 
-/// Looks where Authentik's web server listens and remembers it. While Authentik is being
-/// deployed, isn't up or can't be asked, what is known stays: only seeing something else there
-/// takes an address away.
+/// Looks where Authentik's web server listens and remembers it. Nothing there, something else
+/// there or no way to look: each takes the address away. Only a deploy that is under way leaves
+/// what is known, because `close_before` decided about that one.
 pub async fn verify(hub: &Hub, authentik: &Service) -> laravel::Result<Option<SocketAddrV4>> {
-    // The revision is read before the status: a deploy that starts in between changes both, and
-    // then this look counts for nothing.
+    // The revision is read before the status: a deploy that starts in between and gives the
+    // address up changes both, and then this look counts for nothing.
     let Some(setup) = AuthentikSetup::find_for(authentik).await? else {
         return Ok(None);
     };
-    let settled = Service::find(authentik.id)
+    let deploying = Service::find(authentik.id)
         .await?
-        .is_some_and(|authentik| authentik.status == "running");
-    if !settled {
+        .is_some_and(|authentik| authentik.status == "deploying");
+    if deploying {
         return outpost_address(authentik).await;
     }
 
@@ -41,17 +42,43 @@ pub async fn verify(hub: &Hub, authentik: &Service) -> laravel::Result<Option<So
         Ok(shell) => shell.outpost(hub, authentik).await,
         Err(error) => Err(error),
     };
-    match seen {
-        Ok(seen) => {
-            let seen = seen.map(|address| address.to_string());
-            if seen != setup.outpost {
-                record(&setup, seen).await?;
-            }
-        }
-        Err(error) => tracing::warn!(%error, service = %authentik.name, "couldn't look for Authentik's outpost"),
+    let seen = seen.unwrap_or_else(|error| {
+        tracing::warn!(%error, service = %authentik.name, "Couldn't look for Authentik's web server; the domains it guards stay closed");
+        None
+    });
+    let seen = seen.map(|address| address.to_string());
+    if seen != setup.outpost {
+        record(&setup, seen).await?;
     }
 
     outpost_address(authentik).await
+}
+
+/// Looks again for every Authentik whose guarded domains are closed, and opens them to people
+/// who sign in once its web server is seen. The web server runs this every minute.
+pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
+    let closed = AuthentikSetup::query()
+        .filter(AuthentikSetup::outpost.is_null())
+        .get()
+        .await?;
+
+    for setup in closed {
+        let guards = ServiceDomain::query()
+            .filter(ServiceDomain::authentik_id.eq(setup.service_id))
+            .exists()
+            .await?;
+        if !guards {
+            continue;
+        }
+        if let Some(authentik) = Service::find(setup.service_id).await?
+            && verify(hub, &authentik).await?.is_some()
+            && let Err(error) = proxies::sync_guarded_by(hub, &authentik).await?
+        {
+            tracing::warn!(%error, service = %authentik.name, "A proxy didn't take its guarded domains back");
+        }
+    }
+
+    Ok(())
 }
 
 /// `verify` for every Authentik that guards a domain on this proxy.
