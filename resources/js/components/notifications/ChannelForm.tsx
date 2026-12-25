@@ -16,6 +16,14 @@ const hints: Record<ChannelKind, string> = {
     webhook: 'The hub sends a JSON POST with id, kind, status, title, body, url and created_at.',
 };
 
+/** The fields each service shows its own errors under. */
+const fields: Record<ChannelKind, string[]> = {
+    ntfy: ['url', 'topic', 'token'],
+    telegram: ['token', 'chat_id', 'thread_id'],
+    discord: ['url'],
+    webhook: ['url', 'token'],
+};
+
 /** Adds a channel, or edits the one given. What opens a channel is never sent back to the page. */
 export default function ChannelForm({ row, onClose }: { row?: ChannelRow; onClose: () => void }) {
     const channel = row?.channel;
@@ -29,7 +37,7 @@ export default function ChannelForm({ row, onClose }: { row?: ChannelRow; onClos
         <Form
             action={channel ? `/settings/notification-channels/${channel.uuid}` : '/settings/notification-channels'}
             method={channel ? 'put' : 'post'}
-            transform={(data) => ({ ...data, kind, events })}
+            transform={(data) => ({ ...data, kind, events, enabled: channel?.enabled ?? true })}
             onSuccess={onClose}
             options={{ preserveScroll: true }}
             className="space-y-3"
@@ -42,9 +50,7 @@ export default function ChannelForm({ row, onClose }: { row?: ChannelRow; onClos
                             it again.
                         </Reason>
                     )}
-                    {channel ? (
-                        <input type="hidden" name="enabled" value={channel.enabled ? '1' : ''} />
-                    ) : (
+                    {!channel && (
                         <SelectField
                             label="Service"
                             data-autofocus
@@ -171,6 +177,14 @@ export default function ChannelForm({ row, onClose }: { row?: ChannelRow; onClos
                             </p>
                         )}
                     </fieldset>
+                    {Object.entries(errors)
+                        .filter(([field]) => !['name', 'events', ...fields[kind]].includes(field))
+                        .filter(([field]) => channel || field !== 'kind')
+                        .map(([field, error]) => (
+                            <p key={field} role="alert" className="error">
+                                {error}
+                            </p>
+                        ))}
                     <div className="flex justify-end gap-2">
                         <Button type="button" variant="ghost" onClick={onClose}>
                             Cancel
