@@ -36,7 +36,7 @@ pub async fn store(
         invalid!(authentik => "Only Grafana and Forgejo from the catalog sign in through Authentik.");
     }
     if deploys::busy(&service).await? {
-        inertia::flash("error", "A deploy is already running. Try again when it's done.")?;
+        inertia::flash("error", deploys::busy_message(&service).await?)?;
         return Ok(Redirect::back());
     }
     let previous = service.authentik_id.filter(|id| *id != authentik.id);
@@ -70,7 +70,7 @@ pub async fn destroy(hub: Section<Hub>, mut service: Service) -> laravel::Result
         return Ok(Redirect::back());
     }
     if deploys::busy(&service).await? {
-        inertia::flash("error", "A deploy is already running. Try again when it's done.")?;
+        inertia::flash("error", deploys::busy_message(&service).await?)?;
         return Ok(Redirect::back());
     }
     let slug = service.variables().remove("SSO_SLUG");

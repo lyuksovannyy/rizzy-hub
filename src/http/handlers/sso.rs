@@ -154,7 +154,7 @@ pub async fn update(
     }
     let admin = checked_admin(&form.username, &form.name, &form.email, &form.password)?;
     if deploys::busy(&service).await? {
-        inertia::flash("error", "Authentik is being deployed. Try again when it's done.")?;
+        inertia::flash("error", deploys::busy_message(&service).await?)?;
         return Ok(redirect!(show));
     }
     if let Err(reason) = authentik_setup::finish(&hub, &service, admin).await? {
