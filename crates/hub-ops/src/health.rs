@@ -350,11 +350,12 @@ impl State {
         };
         let output = probe.output.trim();
         let output = match output.char_indices().nth(300) {
-            Some((at, _)) => format!("{}…", &output[..at]),
-            None => output.to_owned(),
+            _ if output.is_empty() => String::new(),
+            Some((at, _)) => format!(": {}…", &output[..at]),
+            None => format!(": {output}"),
         };
 
-        format!("; last check (exit {}): {output}", probe.exit_code)
+        format!("; last check (exit {}){output}", probe.exit_code)
     }
 }
 
@@ -577,6 +578,10 @@ mod tests {
             r#"{"Status": "running", "Running": true, "Health": {"Status": "unhealthy",
                 "Log": [{"ExitCode": 1, "Output": "old"}, {"ExitCode": 2, "Output": "refused\n"}]}}"#,
         );
+        let silent = state(
+            r#"{"Status": "running", "Running": true, "Health": {"Status": "unhealthy",
+                "Log": [{"ExitCode": 1, "Output": ""}]}}"#,
+        );
         let unchecked = state(r#"{"Status": "running", "Running": true}"#);
         let finished = state(r#"{"Status": "exited", "Running": false, "ExitCode": 0}"#);
         let created = state(r#"{"Status": "created", "Running": false, "Health": {"Status": "starting"}}"#);
@@ -590,6 +595,10 @@ mod tests {
         assert_eq!(
             Until::Healthy.verdict(&unhealthy),
             Verdict::Failed("turned unhealthy; last check (exit 2): refused".into())
+        );
+        assert_eq!(
+            Until::Healthy.verdict(&silent),
+            Verdict::Failed("turned unhealthy; last check (exit 1)".into())
         );
         assert!(matches!(Until::Healthy.verdict(&unchecked), Verdict::Failed(m) if m.contains("no health check")));
         assert_eq!(
