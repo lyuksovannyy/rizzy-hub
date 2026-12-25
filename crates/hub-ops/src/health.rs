@@ -184,7 +184,7 @@ pub struct Wait {
     pub until: Until,
     pub limit: Duration,
     /// The services this deploy has started by the time of the wait, which a failure leaves
-    /// running: nothing is rolled back.
+    /// running.
     pub left_running: Vec<String>,
 }
 
@@ -194,7 +194,7 @@ impl Wait {
         OpsError::Unhealthy {
             service: self.service.clone(),
             reason: format!(
-                "{reason}. Nothing was rolled back: the containers this deploy started stay as they are ({})",
+                "{reason}. Containers this deploy had started by then: {}",
                 self.left_running.join(", ")
             ),
         }
@@ -626,7 +626,7 @@ mod tests {
             "{podman}"
         );
         assert!(podman.contains("no health check ever ran") && podman.contains("click Check server on its page"));
-        assert!(podman.ends_with("stay as they are (db, cache)"), "{podman}");
+        assert!(podman.ends_with("started by then: db, cache"), "{podman}");
         assert!(
             !wait
                 .timed_out(Some(&never_checked), Runtime::Docker)
