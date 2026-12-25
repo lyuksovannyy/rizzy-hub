@@ -575,6 +575,54 @@ async fn a_busy_database_takes_no_second_operation(app: Application) -> laravel:
 }
 
 #[laravel::test]
+async fn of_two_requests_at_once_only_one_gets_the_database(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let mut database = managed_database(&machine).await?;
+    let mut same = Database::find_or_fail(database.id).await?;
+
+    let (deploy, removal) = tokio::join!(
+        databases::start(&mut database, databases::Action::Deploy, machine.hub(&app)),
+        databases::start(&mut same, databases::Action::Remove { volume: true }, machine.hub(&app)),
+    );
+    let (deploy, removal) = (deploy?, removal?);
+
+    assert_ne!(deploy, removal, "exactly one of them starts");
+    let status = Database::find_or_fail(database.id).await?.status;
+    assert_eq!(status, if deploy { "deploying" } else { "removing" });
+
+    Ok(())
+}
+
+/// A deploy that ends while a removal has the database must not take the removal's status for
+/// its own and delete the record.
+#[laravel::test]
+async fn a_deploy_does_not_end_the_removal_that_took_over(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let mut database = managed_database(&machine).await?;
+
+    databases::start(&mut database, databases::Action::Deploy, machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume create")))).await?;
+    let removal = operations::runner();
+    update!(database {
+        status: "removing",
+        runner: Some(removal.clone()),
+    })
+    .await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    let row = Database::find(database.id)
+        .await?
+        .expect("the removal has not finished");
+    assert_eq!(row.status, "removing");
+    assert_eq!(row.runner, Some(removal));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_database_operation_that_was_given_up_stops(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
@@ -705,7 +753,7 @@ async fn an_operation_given_up_before_it_started_does_not_start(app: Application
 
 #[laravel::test]
 async fn a_backup_that_was_given_up_starts_its_containers_and_uploads_nothing(app: Application) -> laravel::Result<()> {
-    let _http = client::fake();
+    let http = client::fake();
     let machine = Machine::new().await?;
     destination().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
@@ -723,6 +771,7 @@ async fn a_backup_that_was_given_up_starts_its_containers_and_uploads_nothing(ap
     assert_eq!(backup.volumes, None);
     let copy = BackupCopy::query().first().await?.expect("one copy per destination");
     assert_eq!(copy.status, "failed");
+    assert!(http.sent().is_empty());
     assert!(machine.calls().contains(&format!("start {}", machine.container("web"))));
 
     Ok(())

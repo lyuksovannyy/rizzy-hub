@@ -90,6 +90,37 @@ async fn the_hub_does_not_back_itself_up_without_a_recovery_key(app: Application
 }
 
 #[laravel::test]
+async fn a_hub_backup_that_was_given_up_uploads_nothing(app: Application) -> laravel::Result<()> {
+    let http = client::fake();
+    destination().await?;
+    let key = bundle::generate_recovery_key();
+    create!(RecoveryKey {
+        recipient: &key.recipient
+    })
+    .await?;
+    let data_dir = scratch("given-up-data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let hub = Hub {
+        data_dir: data_dir.display().to_string(),
+        ..app.config().section::<Hub>().clone()
+    };
+    let workdir = scratch("given-up-work");
+    std::fs::create_dir_all(workdir.join("stage")).unwrap();
+    std::fs::write(workdir.join("stage/database.sqlite"), "sqlite bytes").unwrap();
+
+    let backup = hub_backups::create("schedule").await?;
+    assert!(hub_backups::give_up(HubBackup::find_or_fail(backup.id).await?).await?);
+    let outcome = hub_backups::seal_and_store(&backup, &hub, &workdir, "database.sqlite", &mut String::new()).await;
+
+    assert!(outcome.is_err());
+    assert!(http.sent().is_empty(), "`latest` still names the backup before it");
+
+    let _ = std::fs::remove_dir_all(data_dir);
+    let _ = std::fs::remove_dir_all(workdir);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_hub_bundle_holds_the_database_keys_and_app_key_and_opens_with_the_recovery_key(
     app: Application,
 ) -> laravel::Result<()> {
