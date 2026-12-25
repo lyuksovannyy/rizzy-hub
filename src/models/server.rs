@@ -44,6 +44,15 @@ pub struct Server {
     /// is always Podman.
     #[default]
     pub runtime: String,
+    /// When the health watch last looked, every few minutes, and why it could not get in; the
+    /// figures are from the last time it could.
+    pub sampled_at: Option<Timestamp>,
+    pub sample_error: Option<String>,
+    pub cpu_percent: Option<i64>,
+    pub memory_used_bytes: Option<i64>,
+    pub memory_total_bytes: Option<i64>,
+    pub disk_used_bytes: Option<i64>,
+    pub disk_total_bytes: Option<i64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

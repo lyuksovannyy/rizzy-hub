@@ -23,6 +23,9 @@ pub struct User {
     #[default]
     pub home_widgets: Json<Vec<HomeWidget>>,
     pub home_note: Option<String>,
+    /// The `id` of the newest notification this account has seen.
+    #[serde(skip)]
+    pub notifications_read: Option<u64>,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub created_at: Timestamp,

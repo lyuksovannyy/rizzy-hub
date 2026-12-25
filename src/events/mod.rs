@@ -1,11 +1,6 @@
 use laravel::event::Event;
 use laravel::str::Uuid;
 
-#[derive(Event)]
-pub struct ExampleEvent {
-    pub id: u64,
-}
-
 /// A long operation ended, whichever way. Dispatched once for each, after its row has its last
 /// status and log, also when the operation was found cut off by a restart.
 #[derive(Debug, Clone, Event)]

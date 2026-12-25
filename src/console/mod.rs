@@ -7,7 +7,11 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::config::hub::Hub;
-use crate::support::{agents, authentik_setup, backups, database_backups, hub_backups, proxies};
+use crate::models::{Database, Notification};
+use crate::support::{
+    agents, authentik_setup, backups, database_backups, databases, deploys, health_watch, hub_backups, notifications,
+    proxies,
+};
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
 /// recurring hub work belong here too.
@@ -39,11 +43,54 @@ fn schedule(schedule: &mut Schedule) {
         .name("authentik-setups")
         .every_five_minutes()
         .without_overlapping_for(10.minutes());
+
+    schedule
+        .call(recover_operations)
+        .name("cut-off-work")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(watch_health)
+        .name("health")
+        .every_five_minutes()
+        .without_overlapping_for(15.minutes());
+
+    schedule
+        .call(send_undelivered)
+        .name("notifications")
+        .every_minute()
+        .without_overlapping_for(15.minutes());
 }
 
 /// Ends Authentik setups that were cut off, which forgets the admin password typed for them.
 pub async fn settle_authentik_setups() -> laravel::Result<()> {
     authentik_setup::settle_unfinished().await
+}
+
+/// Fails what a stopped hub process left behind, so its owner hears of it without opening a page.
+pub async fn recover_operations() -> laravel::Result<()> {
+    deploys::recover().await?;
+    backups::recover().await?;
+    database_backups::recover().await?;
+    hub_backups::recover().await?;
+    for mut database in Database::query().get().await? {
+        databases::recover(&mut database).await?;
+    }
+
+    Ok(())
+}
+
+/// Looks at every machine, its containers and the hub's certificates.
+pub async fn watch_health(hub: Section<Hub>) -> laravel::Result<()> {
+    health_watch::watch(&hub).await
+}
+
+/// Tries again what a channel didn't take, and forgets old notifications.
+pub async fn send_undelivered() -> laravel::Result<()> {
+    notifications::retry().await?;
+
+    Notification::prune().await
 }
 
 /// Links T3 Code instances that came up since, and keeps idle links from expiring.
