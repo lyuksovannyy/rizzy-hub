@@ -4,8 +4,9 @@ use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    account_passwords, account_sessions, accounts, appearances, home_widgets, passkeys, settings, sso_enforcements,
-    sso_identities, sso_provider_checks, sso_providers, totp,
+    account_passwords, account_sessions, accounts, appearances, home_widgets, notification_channel_tests,
+    notification_channels, notification_reads, notifications, passkeys, settings, sso_enforcements, sso_identities,
+    sso_provider_checks, sso_providers, totp,
 };
 
 pub fn routes(route: &mut Router) {
@@ -32,6 +33,24 @@ pub fn routes(route: &mut Router) {
         sso_identities::store,
     );
     route.delete("/settings/sso-identities/{sso_identity}", sso_identities::destroy);
+    route.get("/settings/notifications", notification_channels::index);
+    route.post("/settings/notification-channels", notification_channels::store);
+    route.put(
+        "/settings/notification-channels/{notification_channel}",
+        notification_channels::update,
+    );
+    route.delete(
+        "/settings/notification-channels/{notification_channel}",
+        notification_channels::destroy,
+    );
+    route.post(
+        "/settings/notification-channels/{notification_channel}/tests",
+        notification_channel_tests::store,
+    );
+    // Names of servers and services are in them, and those are private while locked.
+    route.get("/notifications", notifications::index);
+    route.get("/notifications/recent", notifications::recent);
+    route.post("/notifications/reads", notification_reads::store);
     route.put("/settings/password", account_passwords::update);
     route.delete("/settings/sessions", account_sessions::destroy_all);
     route.delete("/settings/sessions/{session}", account_sessions::destroy);

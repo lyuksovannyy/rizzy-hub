@@ -206,8 +206,19 @@ const SERVERS: Area = Area {
 };
 
 const SETTINGS: Area = Area {
-    gets: &["/appearance", "/settings", "/settings/accounts", "/settings/sign-in"],
+    gets: &[
+        "/appearance",
+        "/notifications",
+        "/notifications/recent",
+        "/settings",
+        "/settings/accounts",
+        "/settings/notifications",
+        "/settings/sign-in",
+    ],
     posts: &[
+        "/notifications/reads",
+        "/settings/notification-channels",
+        "/settings/notification-channels/{notification_channel}/tests",
         "/settings/accounts",
         "/settings/totp",
         "/settings/sso-enforcement",
@@ -221,11 +232,13 @@ const SETTINGS: Area = Area {
         "/home/widgets",
         "/appearance",
         "/settings",
+        "/settings/notification-channels/{notification_channel}",
         "/settings/password",
         "/settings/sso-providers/{sso_provider}",
     ],
     deletes: &[
         "/settings/accounts/{user}",
+        "/settings/notification-channels/{notification_channel}",
         "/settings/sessions",
         "/settings/sessions/{session}",
         "/settings/sso-enforcement",

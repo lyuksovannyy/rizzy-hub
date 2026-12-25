@@ -6,6 +6,7 @@ import Breadcrumb from '@/components/Breadcrumb';
 import type { Crumb } from '@/components/Breadcrumb';
 import ConfirmHost from '@/components/ConfirmHost';
 import Flash from '@/components/Flash';
+import NotificationBell from '@/components/NotificationBell';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
 import UnlockBadge from '@/components/UnlockBadge';
@@ -284,7 +285,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
 
 /** The slot for the notification bell, between the unlock badge and the theme. Mount it here and nowhere else. */
 function TopBarNotifications() {
-    return null;
+    return <NotificationBell />;
 }
 
 /**

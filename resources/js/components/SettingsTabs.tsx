@@ -7,6 +7,7 @@ const tabs = [
     { href: '/settings', label: 'Your account' },
     { href: '/settings/sign-in', label: 'Sign-in' },
     { href: '/settings/accounts', label: 'Accounts' },
+    { href: '/settings/notifications', label: 'Notifications' },
     { href: '/appearance', label: 'Appearance' },
 ];
 
