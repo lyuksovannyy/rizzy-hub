@@ -7,10 +7,12 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use app::models::{Deployment, Project, Server, Service, User};
+use app::models::{Backup, Database, DatabaseBackup, Deployment, Project, Server, Service, User};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 const STACK: &str = "rizzy-probe-w9-containers";
 /// The untagged image of the 5.4 capture, and one of its containers' images.
@@ -18,7 +20,8 @@ const UNTAGGED: &str = "d002dadb5ece93e05ca3fa7a7e011190257954ac2958e425af9646b8
 const USED: &str = "846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49";
 const ANONYMOUS: &str = "bf663ad41ded1c63e9c080db70b658f1323bfcf7dfedf7c5fc004ad3480882fc";
 
-/// Answers like Podman 5 or 6. A container's log is three lines, and `endless` never ends.
+/// Answers like Podman 5 or 6. A container's log is three lines, and `endless` never ends. A shell
+/// in a container writes down its process and prints for ever.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >> "$here/podman-calls"
@@ -28,6 +31,15 @@ case "$*" in
         for last; do :; done
         name=$last; [ "$last" = 0123456789ab ] && name=rizzy-mariadb
         echo "[{\"Id\":\"id-of-$name\",\"Name\":\"$name\",\"State\":{\"Status\":\"running\"}}]" ;;
+    "inspect --type container stack-"*)
+        echo "[{\"Id\":\"id-of-$4\",\"Name\":\"$4\",\"State\":{\"Status\":\"exited\"},\"Config\":{\"Labels\":{\"rizzy.stack\":\"rizzy-probe-w9-containers\"}}}]" ;;
+    "inspect --type container main-db-"*)
+        echo "[{\"Id\":\"id-of-$4\",\"Name\":\"$4\",\"State\":{\"Status\":\"running\"},\"Config\":{\"Labels\":{\"rizzy.database\":\"$4\"}}}]" ;;
+    "inspect --type container old-proxy")
+        echo "[{\"Id\":\"id-of-$4\",\"Name\":\"$4\",\"State\":{\"Status\":\"running\"},\"Config\":{\"Labels\":{\"PODMAN_SYSTEMD_UNIT\":\"rizzy-proxy.service\"}}}]" ;;
+    "exec --interactive "*)
+        for name; do [ "$name" = sh ] && break; container=$name; done
+        echo $$ > "$here/shell-in-$container"; exec yes ;;
     "inspect --type container gone") echo "Error: no such container gone" >&2; exit 125 ;;
     "inspect --type container "*) cat "$here/podman-containers.json" ;;
     "images "*) echo 1; echo 1; echo 2 ;;
@@ -38,6 +50,17 @@ case "$*" in
     "logs "*" endless") echo "first line"; exec sleep 60 ;;
     "logs "*" gone") echo "Error: no container with name or ID \"gone\" found" >&2; exit 125 ;;
     "logs "*) echo one; echo two >&2; printf three ;;
+esac
+"#;
+
+/// Two unused images. Deleting the first takes until the test says it is done.
+const SLOW_PODMAN: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/slow-podman-calls"
+case "$*" in
+    "images "*) echo aaaa; echo bbbb ;;
+    "image inspect "*) echo '[{"Id":"aaaa"},{"Id":"bbbb"}]' ;;
+    "rmi aaaa") while [ ! -e "$here/first-image-gone" ]; do sleep 0.05; done ;;
 esac
 "#;
 
@@ -71,7 +94,12 @@ static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
 
     let dir = std::env::temp_dir().join(format!("rizzy-fake-engines-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, script) in [("podman", PODMAN), ("docker", DOCKER), ("ssh", SSH)] {
+    for (name, script) in [
+        ("podman", PODMAN),
+        ("slow-podman", SLOW_PODMAN),
+        ("docker", DOCKER),
+        ("ssh", SSH),
+    ] {
         std::fs::write(dir.join(name), script).unwrap();
         std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -95,10 +123,16 @@ static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
 });
 
 fn app() -> Application {
-    let podman = BIN.join("podman");
+    app_with("podman")
+}
 
+fn slow_app() -> Application {
+    app_with("slow-podman")
+}
+
+fn app_with(podman: &str) -> Application {
     app::testing::configure()
-        .with_env("HUB_PODMAN", podman.to_string_lossy())
+        .with_env("HUB_PODMAN", BIN.join(podman).to_string_lossy())
         .create()
 }
 
@@ -258,6 +292,8 @@ async fn the_hubs_own_containers_refuse_to_stop_or_go(app: Application) -> larav
         "rizzy-s3-main",
         // The start of its ID, instead of its name.
         "0123456789ab",
+        // Renamed, but still the proxy's unit.
+        "old-proxy",
     ] {
         act(name, "stop").await;
         act(name, "remove").await;
@@ -267,6 +303,9 @@ async fn the_hubs_own_containers_refuse_to_stop_or_go(app: Application) -> larav
     }
     act("rizzy-hub", "restart").await;
     assert!(!asked("podman", "restart id-of-rizzy-hub"));
+    // systemd would restart the hub along with it.
+    act("rizzy-mariadb", "restart").await;
+    assert!(!asked("podman", "restart id-of-rizzy-mariadb"));
 
     act("rizzy-proxy", "restart").await;
     assert!(asked("podman", "restart id-of-rizzy-proxy"));
@@ -274,6 +313,84 @@ async fn the_hubs_own_containers_refuse_to_stop_or_go(app: Application) -> larav
     assert!(asked("podman", "stop id-of-rizzy-blog-x1-web"));
     act("rizzy-blog-x1-web", "remove").await;
     assert!(asked("podman", "rm --force id-of-rizzy-blog-x1-web"));
+
+    // On another machine it is not the database this hub needs.
+    let vps = server("vps", "vps.example.test", "podman").await?;
+    app.post(format!("/containers/{}/rizzy-mariadb/actions", vps.uuid))
+        .with_cookies_from(&session)
+        .form([("action", "restart")])
+        .await;
+    assert!(asked("podman", "restart id-of-rizzy-mariadb"));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn containers_are_left_alone_while_the_hub_works_on_them(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let act = async |name: &str, action: &str| {
+        app.post(format!("/containers/local/{name}/actions"))
+            .with_cookies_from(&session)
+            .from("/containers")
+            .form([("action", action)])
+            .await
+            .assert_redirect_to("/containers");
+    };
+    let service = service().await?;
+    let backup = create!(Backup {
+        service: &service,
+        trigger: "manual",
+        status: "running",
+        prefix: "probe",
+        runner: app::support::operations::runner(),
+        heartbeat_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    for action in ["start", "stop", "restart", "remove"] {
+        act("stack-web", action).await;
+    }
+    for command in ["start", "stop", "restart", "rm --force"] {
+        assert!(!asked("podman", &format!("{command} id-of-stack-web")), "{command}");
+    }
+    app.get("/containers")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .equals(
+            "on_local.rows.0.busy",
+            "A backup of this service is running. Try again when it's done.",
+        )
+        .equals("on_local.rows.1.busy", Option::<String>::None);
+
+    backup.delete().await?;
+    act("stack-web", "start").await;
+    assert!(asked("podman", "start id-of-stack-web"));
+
+    let database = create!(Database {
+        project_id: service.project_id,
+        name: "main",
+        engine: "mariadb",
+        container: "main-db-x1",
+        status: "running",
+    })
+    .await?;
+    let dump = create!(DatabaseBackup {
+        database_id: database.id,
+        trigger: "manual",
+        status: "running",
+        key: "probe",
+        runner: app::support::operations::runner(),
+        heartbeat_at: laravel::now().timestamp(),
+    })
+    .await?;
+    act("main-db-x1", "stop").await;
+    assert!(!asked("podman", "stop id-of-main-db-x1"));
+    dump.delete().await?;
+    act("main-db-x1", "stop").await;
+    assert!(asked("podman", "stop id-of-main-db-x1"));
 
     Ok(())
 }
@@ -328,6 +445,43 @@ async fn an_image_goes_only_when_it_was_named_and_nothing_uses_it(app: Applicati
     assert!(asked("podman", &format!("rmi {UNTAGGED}")));
     let calls = std::fs::read_to_string(BIN.join("podman-calls"))?;
     assert!(!calls.contains("prune") && !calls.contains("rmi --force"));
+
+    Ok(())
+}
+
+#[laravel::test(app = slow_app)]
+async fn a_cleanup_stops_when_a_deploy_starts(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service().await?;
+
+    let clean = async {
+        app.post("/images/local/cleanups")
+            .with_cookies_from(&session)
+            .from("/images")
+            .json(json!({ "images": ["aaaa", "bbbb"] }))
+            .await
+    };
+    let deploy = async {
+        while !asked("slow-podman", "rmi aaaa") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let deployment = create!(Deployment {
+            service: &service,
+            action: "deploy",
+            status: "running",
+            runner: app::support::operations::runner(),
+            heartbeat_at: laravel::now().timestamp(),
+        })
+        .await;
+        std::fs::write(BIN.join("first-image-gone"), "").unwrap();
+        deployment
+    };
+    let (_, deployment) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(clean, deploy) })
+        .await
+        .expect("the cleanup ends");
+    deployment?;
+
+    assert!(!asked("slow-podman", "rmi bbbb"));
 
     Ok(())
 }
@@ -446,6 +600,127 @@ async fn a_shell_has_a_page_that_names_its_container(app: Application) -> larave
         .component("Containers/Terminal")
         .equals("machine.id", "local")
         .equals("name", "blog");
+
+    Ok(())
+}
+
+/// Asks for the shell of `container` over a real connection, as a browser on `origin` would.
+async fn open_shell(
+    app: &Application,
+    session: &TestResponse,
+    container: &str,
+    origin: Option<&str>,
+) -> laravel::Result<(TcpStream, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let host = listener.local_addr()?.to_string();
+    let router = app.clone().into_router();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let cookies: Vec<&str> = session
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|cookie| cookie.to_str().ok()?.split(';').next())
+        .collect();
+    let origin = origin.map_or_else(|| format!("http://{host}"), str::to_owned);
+    let mut socket = TcpStream::connect(&host).await?;
+    socket
+        .write_all(
+            format!(
+                "GET /containers/local/{container}/terminal/socket HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n\
+                 Cookie: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                cookies.join("; ")
+            )
+            .as_bytes(),
+        )
+        .await?;
+    let mut answer = vec![0; 12];
+    socket.read_exact(&mut answer).await?;
+
+    Ok((socket, String::from_utf8_lossy(&answer).into_owned()))
+}
+
+/// The process of the shell in `container`, once it printed all that the way to a browser that
+/// doesn't read can hold.
+async fn stuck_shell(container: &str) -> String {
+    let mut printed = String::new();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let Ok(pid) = std::fs::read_to_string(BIN.join(format!("shell-in-{container}"))) else {
+            continue;
+        };
+        let io = std::fs::read_to_string(format!("/proc/{}/io", pid.trim())).unwrap_or_default();
+        let wrote = io.lines().find(|line| line.starts_with("wchar")).unwrap_or_default();
+        if !wrote.is_empty() && wrote == printed {
+            return pid.trim().to_owned();
+        }
+        printed = wrote.to_owned();
+    }
+}
+
+fn runs(pid: &str) -> bool {
+    std::path::Path::new("/proc").join(pid).exists()
+}
+
+#[laravel::test(app = app)]
+async fn a_shell_ends_when_the_hub_locks_even_if_its_browser_stopped_reading(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+
+    let (socket, answer) = open_shell(&app, &session, "stuck", None).await?;
+    assert_eq!(answer, "HTTP/1.1 101");
+    let pid = tokio::time::timeout(Duration::from_secs(60), stuck_shell("stuck"))
+        .await
+        .expect("the shell fills the connection");
+
+    app.delete("/unlock").with_cookies_from(&session).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        // What was started in the container is hung up last.
+        while runs(&pid) || !hung_up("stuck") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the shell ends with the unlock");
+    drop(socket);
+
+    Ok(())
+}
+
+fn hung_up(container: &str) -> bool {
+    std::fs::read_to_string(BIN.join("podman-calls"))
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line.starts_with(&format!("exec {container} sh -c ")) && line.contains("kill -HUP"))
+}
+
+#[laravel::test(app = app)]
+async fn a_shell_says_why_it_ended_and_opens_for_the_hubs_own_pages_only(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+
+    let (_, answer) = open_shell(&app, &session, "foreign", Some("https://evil.example")).await?;
+    assert_eq!(answer, "HTTP/1.1 403");
+    assert!(!BIN.join("shell-in-foreign").exists());
+
+    let (mut socket, answer) = open_shell(&app, &session, "read", None).await?;
+    assert_eq!(answer, "HTTP/1.1 101");
+    let read = async {
+        let mut printed = Vec::new();
+        socket.read_to_end(&mut printed).await.map(|_| printed)
+    };
+    let lock = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        app.delete("/unlock").with_cookies_from(&session).await;
+    };
+    let (printed, ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(read, lock) })
+        .await
+        .expect("the connection closes with the unlock");
+    let printed = printed?;
+    let end = String::from_utf8_lossy(&printed[printed.len().saturating_sub(200)..]).into_owned();
+    assert!(end.contains("Locked. Unlock again to reconnect."), "{end}");
+
+    let (_, answer) = open_shell(&app, &session, "locked", None).await?;
+    assert_eq!(answer, "HTTP/1.1 403");
 
     Ok(())
 }
