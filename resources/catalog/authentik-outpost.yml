@@ -1,0 +1,10 @@
+services:
+    outpost:
+        image: ${IMAGE}
+        restart: unless-stopped
+        ports:
+            - '${BIND_IP}:${PORT}:9000'
+        environment:
+            AUTHENTIK_HOST: ${AUTHENTIK_URL}
+            AUTHENTIK_HOST_BROWSER: ${SIGN_IN_URL}
+            AUTHENTIK_TOKEN: ${OUTPOST_TOKEN}

@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::http::handlers::outposts;
 use crate::models::{
     AgentInstance, AppInstall, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
 };
@@ -44,7 +45,7 @@ struct Install {
 }
 
 #[derive(Clone, Serialize)]
-struct Machine {
+pub struct Machine {
     /// `local`, or the server's UUID.
     key: String,
     /// The server's page. The hub's own machine has none until it is added.
@@ -55,11 +56,11 @@ struct Machine {
 }
 
 #[derive(Serialize)]
-struct Host {
+pub struct Host {
     #[serde(flatten)]
-    machine: Machine,
+    pub machine: Machine,
     /// Why the app can't go here.
-    reason: Option<String>,
+    pub reason: Option<String>,
 }
 
 /// How people get in to one copy, as far as the hub's Authentik goes.
@@ -83,6 +84,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         props! {
             catalog => entries,
             proxies => proxies().await?,
+            outposts => outposts::overview().await?,
             username => forgejo::username_for(&user.email),
         },
     ))
@@ -153,7 +155,7 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
 }
 
 /// `None` is the hub's own machine before it was added as a server.
-fn machine(server: Option<&Server>) -> Machine {
+pub fn machine(server: Option<&Server>) -> Machine {
     match server {
         Some(server) => Machine {
             key: match server.local {
@@ -241,7 +243,7 @@ async fn install_row(
     })
 }
 
-fn failure_in(log: &str) -> Option<String> {
+pub fn failure_in(log: &str) -> Option<String> {
     let (_, reason) = log.rsplit_once("✗ ")?;
 
     Some(reason.trim().chars().take(400).collect())

@@ -15,7 +15,7 @@ use laravel::validation::invalid;
 use tokio::sync::Notify;
 
 use crate::config::hub::Hub;
-use crate::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
+use crate::models::{DnsProvider, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
 use crate::support::dns::{self, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::operations::{self, BEAT};
@@ -869,6 +869,10 @@ pub fn internal_name(project: &str, service: &str, hash: &str) -> String {
 /// publishes, served by the proxy on its own machine or else the gateway's. Does nothing when
 /// it already has one, publishes nothing, or no proxy is in reach.
 pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
+    // Only the proxy beside an outpost talks to it, without any name.
+    if Outpost::find_for(service).await?.is_some() {
+        return Ok(None);
+    }
     if ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
         .filter(ServiceDomain::scope.eq("internal"))

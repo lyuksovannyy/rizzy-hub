@@ -256,7 +256,7 @@ async fn furnish(
 }
 
 /// Apps live apart from the user's own projects, in one project made on the first install.
-async fn apps_project() -> laravel::Result<Project> {
+pub async fn apps_project() -> laravel::Result<Project> {
     match Project::query().filter(Project::name.eq(APPS_PROJECT)).first().await? {
         Some(project) => Ok(project),
         None => create!(Project { name: APPS_PROJECT }).await,
@@ -266,7 +266,7 @@ async fn apps_project() -> laravel::Result<Project> {
 pub const APPS_PROJECT: &str = "Apps";
 
 /// The app's name, numbered when the project already has a service called that.
-async fn unique_name(project: &Project, base: &str) -> laravel::Result<String> {
+pub async fn unique_name(project: &Project, base: &str) -> laravel::Result<String> {
     let names: Vec<String> = Service::query()
         .filter(Service::project_id.eq(project.id))
         .get()

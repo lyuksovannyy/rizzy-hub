@@ -54,6 +54,7 @@ pub mod notification_channels;
 pub mod notification_reads;
 pub mod notifications;
 pub mod operation_logs;
+pub mod outposts;
 pub mod panels;
 pub mod passkey_unlocks;
 pub mod passkeys;

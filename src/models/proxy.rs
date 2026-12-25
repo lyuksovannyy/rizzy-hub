@@ -50,13 +50,15 @@ pub struct Proxy {
 pub struct ToldGuard {
     pub domain: Uuid,
     /// Where it asks for the sign-in; without one the domain answers 503.
-    pub asks: Option<Outpost>,
+    pub asks: Option<Asked>,
 }
 
-/// An Authentik, by its service's id, and where its web server answers proxies.
+/// What a proxy asks for the sign-in: an Authentik or one of its outposts, by its service's id,
+/// and where that answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Outpost {
-    pub authentik: u64,
+pub struct Asked {
+    #[serde(rename = "authentik")]
+    pub service: u64,
     pub address: SocketAddrV4,
 }
 
@@ -80,7 +82,7 @@ impl ToldGuards {
     }
 
     /// Everywhere the server may be asking right now.
-    pub fn outposts(&self) -> impl Iterator<Item = &Outpost> {
+    pub fn asked(&self) -> impl Iterator<Item = &Asked> {
         [&self.taken, &self.tried]
             .into_iter()
             .flatten()

@@ -27,6 +27,7 @@ pub mod network;
 pub mod notifications;
 pub mod oidc;
 pub mod operations;
+pub mod outposts;
 pub mod passkeys;
 pub mod proxies;
 pub mod proxy_logs;

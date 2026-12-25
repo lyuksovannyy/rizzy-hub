@@ -94,7 +94,10 @@ export function SignIn({ signIn }: { signIn: SignInState }) {
 
 /** The sign-in of all copies as one status: their own when they agree, else how many are wired. */
 export function appSignIn(app: CatalogApp): { value: string; detail?: string } | null {
-    const states = app.installs.map((install) => signInOf(install.sign_in));
+    // An outpost is a part of Authentik, which nobody signs in to.
+    const states = app.installs
+        .filter((install) => install.role !== 'outpost')
+        .map((install) => signInOf(install.sign_in));
     if (states.length === 0) return null;
     if (new Set(states).size === 1) return { value: states[0] };
     const failed = states.find((state) => state === 'failed');

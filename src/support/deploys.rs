@@ -15,11 +15,13 @@ use laravel::time::Timestamp;
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::http::handlers::operation_logs;
-use crate::models::{Deployment, GitProvider, Server, Service};
+use crate::models::{Deployment, GitProvider, Outpost, Server, Service};
 use crate::support::notifications::{self, Kind, Message};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
-use crate::support::{agents, authentik, backups, catalog, databases, forgejo, guards, proxies, proxy_logs, rollbacks};
+use crate::support::{
+    agents, authentik, backups, catalog, databases, forgejo, guards, outposts, proxies, proxy_logs, rollbacks,
+};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -711,7 +713,9 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
 
     if succeeded && matches!(action, Action::Remove { .. }) {
         let removed = service.clone();
+        let outpost = Outpost::find_for(&removed).await?;
         service.delete().await?;
+        outposts::forget_later(&hub, outpost)?;
         // Another T3 Code takes over when that was the main one...
         agents::main_or_oldest().await?;
         authentik::forget_removed_later(&hub, &removed)?;
@@ -748,6 +752,11 @@ async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Deployment) ->
         Ok(Some(report)) => append_log(deployment, &report).await?,
         Ok(None) => {}
         Err(error) => append_log(deployment, &format!("! Authentik: {error}")).await?,
+    }
+    match outposts::deployed(hub, service).await {
+        Ok(Some(report)) => append_log(deployment, &report).await?,
+        Ok(None) => {}
+        Err(error) => append_log(deployment, &format!("! Outposts: {error}")).await?,
     }
     match proxy_logs::grafana_changed(hub, service).await {
         Ok(Some(report)) => append_log(deployment, &report).await?,
@@ -938,6 +947,7 @@ async fn bring_up_to_date(service: &mut Service, hub: &Hub, log: &mut String) ->
     let changes = [
         catalog::keep_current(service).await?,
         authentik::keep_current(hub, service).await?,
+        outposts::keep_current(hub, service).await?,
         proxy_logs::upgrade(service).await?,
     ];
     for line in changes.into_iter().flatten() {

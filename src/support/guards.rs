@@ -4,6 +4,10 @@
 //! it to anything else. A guard without an address answers 503, and so does one whose Authentik
 //! can't be looked at: `reopen` lets people in again once it can.
 //!
+//! Next to Authentik's own web server there may be outposts on other servers (`Outpost`). A proxy
+//! asks the one on its own server when there is one, and Authentik otherwise, under the same
+//! rules: both are a `Keeper` here. One that stops answering keeps its domains, closed.
+//!
 //! That address is what the proxies should ask. What each one does is in its `Proxy::guards`,
 //! and an address stays Authentik's own until no proxy may be asking it any more.
 //!
@@ -12,26 +16,27 @@
 //! then a domain that was open stays as it was, for `SET_UP_WITHIN` at most, and one that was
 //! guarded goes on asking where it did.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hub_ops::compose::STACK_LABEL;
+use hub_ops::outpost::{self, Kind};
 use hub_ops::proxy::{self, Protocol};
-use hub_ops::{ContainerDetails, Stack, outpost};
+use hub_ops::{ContainerDetails, Stack};
 use laravel::model::update;
 use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
 
 use crate::config::hub::Hub;
-use crate::models::{AuthentikSetup, Outpost, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
+use crate::models::{Asked, AuthentikSetup, Outpost, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
-use crate::support::authentik_shell::{shell, web_container};
+use crate::support::authentik_shell::{outpost_container, shell};
 use crate::support::deploys::{self, Action};
 use crate::support::machines::Machine;
-use crate::support::{authentik, proxies};
+use crate::support::{authentik, outposts, proxies};
 
 /// Machines and proxies the hub talks to at the same time in `reopen`.
 const AT_ONCE: usize = 8;
@@ -43,15 +48,153 @@ const PUSH_PATIENCE: Duration = Duration::from_secs(45);
 const SET_UP_WITHIN: Duration = Duration::from_secs(3 * 60);
 const SET_UP_POLL: Duration = Duration::from_secs(2);
 
-/// Where Traefik reaches Authentik's embedded outpost, as last verified.
-fn seen_at(setup: &AuthentikSetup) -> Option<SocketAddrV4> {
-    setup.outpost.as_ref()?.parse().ok()
+/// What a proxy can ask for the sign-in: an Authentik, or an outpost of it on another server.
+/// Either remembers where it was last seen answering.
+#[derive(Clone)]
+enum Keeper {
+    Authentik(AuthentikSetup),
+    Outpost(Outpost),
 }
 
-async fn outpost_address(authentik: &Service) -> laravel::Result<Option<SocketAddrV4>> {
-    let setup = AuthentikSetup::find_for(authentik).await?;
+impl Keeper {
+    async fn of(service_id: u64) -> laravel::Result<Option<Self>> {
+        let outpost = Outpost::query()
+            .filter(Outpost::service_id.eq(service_id))
+            .first()
+            .await?;
+        if let Some(outpost) = outpost {
+            return Ok(Some(Self::Outpost(outpost)));
+        }
+        let setup = AuthentikSetup::query()
+            .filter(AuthentikSetup::service_id.eq(service_id))
+            .first()
+            .await?;
 
-    Ok(setup.as_ref().and_then(seen_at))
+        Ok(setup.map(Self::Authentik))
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Authentik(_) => Kind::Embedded,
+            Self::Outpost(_) => Kind::Standalone,
+        }
+    }
+
+    fn service_id(&self) -> u64 {
+        match self {
+            Self::Authentik(setup) => setup.service_id,
+            Self::Outpost(outpost) => outpost.service_id,
+        }
+    }
+
+    /// Where the proxies reach it, as last verified.
+    fn seen_at(&self) -> Option<SocketAddrV4> {
+        let address = match self {
+            Self::Authentik(setup) => setup.outpost.as_ref(),
+            Self::Outpost(outpost) => outpost.address.as_ref(),
+        };
+
+        address?.parse().ok()
+    }
+
+    fn asked(&self) -> Option<Asked> {
+        Some(Asked {
+            service: self.service_id(),
+            address: self.seen_at()?,
+        })
+    }
+
+    fn is_leaving(&self) -> bool {
+        let until = match self {
+            Self::Authentik(setup) => setup.outpost_leaves_until,
+            Self::Outpost(outpost) => outpost.leaves_until,
+        };
+
+        until.is_some_and(|until| until > laravel::now().timestamp())
+    }
+
+    /// Its container still runs while the proxies are told, and a push that looks would find it.
+    async fn leaving(&self, leaves: bool) -> laravel::Result<()> {
+        let until = leaves.then(|| laravel::now().timestamp() + LEAVES_WITHIN.minutes());
+        match self {
+            Self::Authentik(setup) => {
+                let setup = AuthentikSetup::query().filter(AuthentikSetup::id.eq(setup.id));
+                update!(setup {
+                    outpost_leaves_until: until
+                })
+                .await
+            }
+            Self::Outpost(outpost) => {
+                let outpost = Outpost::query().filter(Outpost::id.eq(outpost.id));
+                update!(outpost { leaves_until: until }).await
+            }
+        }
+        .map(drop)
+    }
+
+    /// Writes down where it is, unless somebody else did since this was read.
+    async fn record(&self, address: Option<SocketAddrV4>) -> laravel::Result<u64> {
+        let address = address.map(|address| address.to_string());
+        match self {
+            Self::Authentik(setup) => {
+                let unchanged = AuthentikSetup::query()
+                    .filter(AuthentikSetup::id.eq(setup.id))
+                    .filter(AuthentikSetup::outpost_revision.eq(setup.outpost_revision));
+                update!(unchanged {
+                    outpost: address,
+                    outpost_revision: setup.outpost_revision + 1,
+                })
+                .await
+            }
+            Self::Outpost(outpost) => {
+                let unchanged = Outpost::query()
+                    .filter(Outpost::id.eq(outpost.id))
+                    .filter(Outpost::address_revision.eq(outpost.address_revision));
+                update!(unchanged {
+                    address,
+                    address_revision: outpost.address_revision + 1,
+                })
+                .await
+            }
+        }
+    }
+
+    /// Drops the address, whatever a look that is under way finds.
+    async fn forget(&self) -> laravel::Result<()> {
+        let mut now = self.clone();
+        while now.record(None).await? == 0 {
+            match &mut now {
+                Self::Authentik(setup) => setup.refresh().await?,
+                Self::Outpost(outpost) => outpost.refresh().await?,
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Where the proxies reach a service that keeps the sign-in, as last verified.
+pub async fn outpost_address(service: &Service) -> laravel::Result<Option<SocketAddrV4>> {
+    Ok(Keeper::of(service.id).await?.and_then(|keeper| keeper.seen_at()))
+}
+
+/// The service that is to guard a domain: the outpost of its Authentik on the proxy's own
+/// server, else that Authentik.
+pub async fn keeper_of(domain: &ServiceDomain) -> laravel::Result<Option<u64>> {
+    let Some(authentik) = domain.authentik_id else {
+        return Ok(None);
+    };
+    let Some(proxy) = Proxy::find(domain.proxy_id).await? else {
+        return Ok(Some(authentik));
+    };
+    let beside = Outpost::query()
+        .filter(Outpost::server_id.eq(proxy.server_id))
+        .filter(Outpost::authentik_id.eq(authentik))
+        .first()
+        .await?
+        .filter(Outpost::is_in_use);
+
+    Ok(Some(beside.map_or(authentik, |outpost| outpost.service_id)))
 }
 
 /// What a machine that can't be asked means for the address known so far.
@@ -63,49 +206,45 @@ pub enum NoAnswer {
     ChangesNothing,
 }
 
-/// Looks where Authentik's web server listens and remembers it. Nothing there, something else
+/// Looks where an Authentik or an outpost listens and remembers it. Nothing there, something else
 /// there or no way to look: each takes the address away. Only a deploy or stop that is under way
 /// leaves what is known, because `close` decided about that one.
-pub async fn verify(hub: &Hub, authentik: &Service) -> laravel::Result<Option<SocketAddrV4>> {
-    look(hub, authentik, NoAnswer::TakesItAway).await
+pub async fn verify(hub: &Hub, service: &Service) -> laravel::Result<Option<SocketAddrV4>> {
+    look(hub, service, NoAnswer::TakesItAway).await
 }
 
-async fn look(hub: &Hub, authentik: &Service, no_answer: NoAnswer) -> laravel::Result<Option<SocketAddrV4>> {
+pub(crate) async fn look(hub: &Hub, service: &Service, no_answer: NoAnswer) -> laravel::Result<Option<SocketAddrV4>> {
     // The revision is read before the status: a deploy that starts in between and gives the
     // address up changes both, and then this look counts for nothing.
-    let Some(setup) = AuthentikSetup::find_for(authentik).await? else {
+    let Some(keeper) = Keeper::of(service.id).await? else {
         return Ok(None);
     };
-    let deploying = Service::find(authentik.id)
+    let deploying = Service::find(service.id)
         .await?
-        .is_some_and(|authentik| authentik.status == "deploying");
-    let leaves = setup
-        .outpost_leaves_until
-        .is_some_and(|until| until > laravel::now().timestamp());
-    if deploying || leaves {
-        return outpost_address(authentik).await;
+        .is_some_and(|service| service.status == "deploying");
+    if deploying || keeper.is_leaving() {
+        return outpost_address(service).await;
     }
 
     let seen = match shell().await {
-        Ok(shell) => shell.outpost(hub, authentik).await,
+        Ok(shell) => shell.outpost(hub, service, keeper.kind()).await,
         Err(error) => Err(error),
     };
     let seen = match seen {
         Ok(seen) => seen,
         Err(error) => {
-            tracing::warn!(%error, service = %authentik.name, "Couldn't look for Authentik's web server");
+            tracing::warn!(%error, service = %service.name, "Couldn't look where the proxies ask for the sign-in");
             match no_answer {
                 NoAnswer::TakesItAway => None,
-                NoAnswer::ChangesNothing => return Ok(seen_at(&setup)),
+                NoAnswer::ChangesNothing => return Ok(keeper.seen_at()),
             }
         }
     };
-    let seen = seen.map(|address| address.to_string());
-    if seen != setup.outpost {
-        record(&setup, seen).await?;
+    if seen != keeper.seen_at() {
+        keeper.record(seen).await?;
     }
 
-    outpost_address(authentik).await
+    outpost_address(service).await
 }
 
 /// Looks again at every Authentik the proxies ask, or would ask if it were seen, then tells each
@@ -117,18 +256,24 @@ pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
         .filter(ServiceDomain::authentik_id.is_not_null())
         .get()
         .await?;
-    task::map(asked_by(&guarded), AT_ONCE, async |id| {
+    outposts::check(hub).await?;
+    let mut asked: Vec<u64> = guarded.iter().filter_map(|domain| domain.authentik_id).collect();
+    asked.extend(asked_by(&guarded).await?);
+    asked.sort_unstable();
+    asked.dedup();
+    task::map(asked, AT_ONCE, async |id| {
         if let Some(authentik) = Service::find(id).await? {
             look(hub, &authentik, NoAnswer::ChangesNothing).await?;
         }
         Ok::<_, laravel::Error>(())
     })
     .await?;
-    let mut waiting: Vec<u64> = guarded
-        .iter()
-        .filter(|domain| domain.guarded_by_id != domain.authentik_id)
-        .map(|domain| domain.proxy_id)
-        .collect();
+    let mut waiting = Vec::new();
+    for domain in &guarded {
+        if domain.guarded_by_id != keeper_of(domain).await? {
+            waiting.push(domain.proxy_id);
+        }
+    }
     waiting.sort_unstable();
     waiting.dedup();
     for proxy_id in waiting {
@@ -198,21 +343,11 @@ pub async fn wanted(domain: &ServiceDomain) -> laravel::Result<Wanted> {
         }
         _ => None,
     };
-    let setup = match asked {
-        Some(id) => {
-            AuthentikSetup::query()
-                .filter(AuthentikSetup::service_id.eq(id))
-                .first()
-                .await?
-        }
+    let keeper = match asked {
+        Some(id) => Keeper::of(id).await?,
         None => None,
     };
-    let asks = setup.and_then(|setup| {
-        Some(Outpost {
-            authentik: setup.service_id,
-            address: seen_at(&setup)?,
-        })
-    });
+    let asks = keeper.and_then(|keeper| keeper.asked());
 
     Ok(Wanted::Guard(ToldGuard {
         domain: domain.uuid,
@@ -228,72 +363,74 @@ pub fn open_until(domain: &ServiceDomain) -> Option<Timestamp> {
     (!domain.is_guarded()).then(|| laravel::now().timestamp() + within)
 }
 
-/// The services whose outposts these domains ask, or are to ask.
-fn asked_by(domains: &[ServiceDomain]) -> Vec<u64> {
-    let mut ids: Vec<u64> = domains
-        .iter()
-        .flat_map(|domain| [domain.authentik_id, domain.guarded_by_id])
-        .flatten()
-        .collect();
+/// The services these domains ask, or are to ask, for the sign-in.
+async fn asked_by(domains: &[ServiceDomain]) -> laravel::Result<Vec<u64>> {
+    let mut ids = Vec::new();
+    for domain in domains.iter().filter(|domain| domain.authentik_id.is_some()) {
+        ids.extend(keeper_of(domain).await?);
+        ids.extend(domain.guarded_by_id);
+    }
     ids.sort_unstable();
     ids.dedup();
 
-    ids
+    Ok(ids)
 }
 
-/// Asks the outposts about the guarded domains of a proxy that they weren't seen guarding yet.
-/// Answers with the ones they still don't.
+/// Asks about the guarded domains of a proxy that weren't seen guarded where they are to be yet.
+/// Answers with the ones that still aren't.
 async fn meet(hub: &Hub, proxy_id: u64) -> laravel::Result<Vec<ServiceDomain>> {
-    let mut waiting: Vec<ServiceDomain> = ServiceDomain::query()
+    let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy_id))
         .filter(ServiceDomain::authentik_id.is_not_null())
         .get()
-        .await?
-        .into_iter()
-        .filter(|domain| domain.guarded_by_id != domain.authentik_id)
-        .collect();
-    let mut authentiks: Vec<u64> = waiting.iter().filter_map(|domain| domain.authentik_id).collect();
-    authentiks.sort_unstable();
-    authentiks.dedup();
-
-    for id in authentiks {
-        let Some(authentik) = Service::find(id).await? else {
-            continue;
-        };
-        if outpost_address(&authentik).await?.is_none() {
-            continue;
+        .await?;
+    let mut waiting: BTreeMap<u64, Vec<ServiceDomain>> = BTreeMap::new();
+    for domain in domains {
+        if let Some(id) = keeper_of(&domain).await?
+            && domain.guarded_by_id != Some(id)
+        {
+            waiting.entry(id).or_default().push(domain);
         }
-        let hostnames: Vec<String> = waiting
-            .iter()
-            .filter(|domain| domain.authentik_id == Some(id))
-            .map(|domain| domain.hostname.clone())
-            .collect();
-        let guarded = match shell().await {
-            Ok(shell) => shell.guarded(hub, &authentik, &hostnames).await,
-            Err(error) => Err(error),
-        };
-        let guarded = match guarded {
-            Ok(guarded) => guarded,
-            Err(error) => {
-                tracing::warn!(%error, service = %authentik.name, "Couldn't ask an outpost what it guards");
-                continue;
-            }
-        };
-        for domain in waiting.iter().filter(|domain| guarded.contains(&domain.hostname)) {
+    }
+
+    let mut left = Vec::new();
+    for (id, mut domains) in waiting {
+        let guarded = ask(hub, id, &domains).await?;
+        for domain in domains.extract_if(.., |domain| guarded.contains(&domain.hostname)) {
             // It may have been given to another Authentik, or to none, meanwhile...
             let same = ServiceDomain::query()
                 .filter(ServiceDomain::id.eq(domain.id))
-                .filter(ServiceDomain::authentik_id.eq(id));
+                .filter(ServiceDomain::authentik_id.eq(domain.authentik_id));
             update!(same {
                 guarded_by_id: Some(id),
                 open_until: None::<Timestamp>,
             })
             .await?;
         }
-        waiting.retain(|domain| domain.authentik_id != Some(id) || !guarded.contains(&domain.hostname));
+        left.append(&mut domains);
     }
 
-    Ok(waiting)
+    Ok(left)
+}
+
+/// The hostnames of these domains that the service with this id is seen guarding.
+async fn ask(hub: &Hub, id: u64, domains: &[ServiceDomain]) -> laravel::Result<Vec<String>> {
+    let (Some(service), Some(keeper)) = (Service::find(id).await?, Keeper::of(id).await?) else {
+        return Ok(Vec::new());
+    };
+    if keeper.seen_at().is_none() {
+        return Ok(Vec::new());
+    }
+    let hostnames: Vec<String> = domains.iter().map(|domain| domain.hostname.clone()).collect();
+    let guarded = match shell().await {
+        Ok(shell) => shell.guarded(hub, &service, keeper.kind(), &hostnames).await,
+        Err(error) => Err(error),
+    };
+
+    Ok(guarded.unwrap_or_else(|error| {
+        tracing::warn!(%error, service = %service.name, "Couldn't ask an outpost what it guards");
+        Vec::new()
+    }))
 }
 
 /// Puts a guarded domain into Authentik and has its proxy ask for it. `false` when that didn't
@@ -320,6 +457,11 @@ pub async fn serve(
     domain: &ServiceDomain,
     authentik: &ReadyAuthentik,
 ) -> laravel::Result<Result<(), String>> {
+    // Authentik's own outpost has it now. It goes to where the proxy is to ask, and stays where it
+    // still does.
+    if let Err(error) = outposts::assign(hub, authentik).await {
+        return Ok(Err(error));
+    }
     let deadline = Instant::now() + SET_UP_WITHIN;
     loop {
         meet(hub, domain.proxy_id).await?;
@@ -327,19 +469,28 @@ pub async fn serve(
         let Some(now) = now.filter(|now| now.authentik_id == Some(authentik.id)) else {
             return Ok(Err("Its sign-in was changed meanwhile.".into()));
         };
-        let guarded = now.guarded_by_id == now.authentik_id;
+        let guarded = now.guarded_by_id == keeper_of(&now).await?;
         if guarded || Instant::now() >= deadline {
-            let pushed = proxies::sync_affected(hub, domain.proxy_id).await?;
-            return Ok(match pushed {
-                Ok(_) if guarded => Ok(()),
-                Ok(_) => Err(format!(
-                    "{} knows it, but doesn't answer for it yet, so the domain is closed. The hub goes on trying.",
-                    authentik.name
-                )),
-                Err(error) => Err(format!(
+            if let Err(error) = proxies::sync_affected(hub, domain.proxy_id).await? {
+                return Ok(Err(format!(
                     "Authentik knows it, but its proxy didn't take the guard yet: {error}"
-                )),
-            });
+                )));
+            }
+            if !guarded {
+                return Ok(Err(format!(
+                    "{} knows it, but its outpost doesn't answer for it yet. Nobody gets in without a sign-in meanwhile, and the hub goes on trying.",
+                    authentik.name
+                )));
+            }
+            // Whoever guarded it before needn't any more...
+            if domain
+                .guarded_by_id
+                .is_some_and(|before| Some(before) != now.guarded_by_id)
+                && let Err(error) = outposts::assign(hub, authentik).await
+            {
+                tracing::warn!(%error, domain = %domain.hostname, "Couldn't take a guard off the outpost that had it");
+            }
+            return Ok(Ok(()));
         }
         task::sleep(SET_UP_POLL).await;
     }
@@ -367,6 +518,32 @@ async fn set_up_later(hub: &Hub, domain: &ServiceDomain) -> laravel::Result<()> 
     task::background(async move { set_up(&hub, &domain, &authentik).await.map(drop) })?;
 
     Ok(())
+}
+
+/// Lets an outpost that just started answering take over the guards of its server, in the
+/// background. Answers with their hostnames.
+pub async fn take_over(hub: &Hub, outpost: &Outpost) -> laravel::Result<Vec<String>> {
+    let mut moving = Vec::new();
+    for proxy in Proxy::query()
+        .filter(Proxy::server_id.eq(outpost.server_id))
+        .get()
+        .await?
+    {
+        let domains = ServiceDomain::query()
+            .filter(ServiceDomain::proxy_id.eq(proxy.id))
+            .filter(ServiceDomain::authentik_id.eq(outpost.authentik_id))
+            .order_by(ServiceDomain::hostname.asc())
+            .get()
+            .await?;
+        for domain in domains {
+            if domain.guarded_by_id != Some(outpost.service_id) {
+                set_up_later(hub, &domain).await?;
+                moving.push(domain.hostname);
+            }
+        }
+    }
+
+    Ok(moving)
 }
 
 fn being_set_up() -> MutexGuard<'static, HashSet<Uuid>> {
@@ -407,7 +584,7 @@ async fn is_behind(proxy: &Proxy) -> laravel::Result<bool> {
     Ok(match told.settled() {
         Some(taken) => taken != guards,
         // One that never took anything and guards nothing is the owner's to start.
-        None => told.taken.is_some() || !guards.is_empty() || told.outposts().next().is_some(),
+        None => told.taken.is_some() || !guards.is_empty() || told.asked().next().is_some(),
     })
 }
 
@@ -421,9 +598,9 @@ pub async fn look_on(hub: &Hub, proxy_id: u64, no_answer: NoAnswer) -> laravel::
         .filter(ServiceDomain::proxy_id.eq(proxy_id))
         .get()
         .await?;
-    for id in asked_by(&domains) {
-        if let Some(authentik) = Service::find(id).await? {
-            look(hub, &authentik, no_answer).await?;
+    for id in asked_by(&domains).await? {
+        if let Some(service) = Service::find(id).await? {
+            look(hub, &service, no_answer).await?;
         }
     }
 
@@ -431,49 +608,95 @@ pub async fn look_on(hub: &Hub, proxy_id: u64, no_answer: NoAnswer) -> laravel::
 }
 
 /// Before a deploy or a stop of `service`, with the `stack` a deploy is about to start: closes
-/// the domains it guards if that takes Authentik's web server away from where the proxies ask,
-/// and refuses to put anything where they ask another Authentik. `Err` says why nothing may be
-/// changed yet.
+/// the domains it guards if that takes it away from where the proxies ask, and refuses to put
+/// anything where they ask another one. Before a removal, an outpost hands what it guards back to
+/// its Authentik. `Err` says why nothing may be changed yet.
 pub async fn close_before(hub: &Hub, service: &Service, action: Action, stack: Option<&Stack>) -> Result<(), String> {
     if let Action::Remove { .. } = action {
-        return Ok(());
+        return outposts::hand_back(hub, service).await;
     }
     if let Some(stack) = stack {
         refuse_taking(service, stack).await?;
     }
 
-    close(hub, service, |address| {
-        stack.is_some_and(|stack| outpost::is_served_by(stack, address))
+    close(hub, service, |kind, address| {
+        stack.is_some_and(|stack| outpost::is_served_by(kind, stack, address))
     })
     .await
 }
 
-/// Makes sure no proxy asks `authentik` anywhere but where it `stays`. A proxy that already took
-/// that isn't told again, so one that is unreachable doesn't keep Authentik from coming back.
-async fn close(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> bool) -> Result<(), String> {
-    let Some(setup) = AuthentikSetup::find_for(authentik).await.map_err(|e| e.to_string())? else {
+/// Makes Authentik itself guard what `outpost` does, which is no longer in use, and waits until
+/// every proxy that asked the outpost took that.
+pub async fn move_home(hub: &Hub, outpost: &Service, authentik: &Service) -> Result<(), String> {
+    let text = |error: laravel::Error| error.to_string();
+    let theirs = || {
+        ServiceDomain::query()
+            .filter(ServiceDomain::guarded_by_id.eq(outpost.id))
+            .filter(ServiceDomain::authentik_id.eq(authentik.id))
+            .order_by(ServiceDomain::hostname.asc())
+            .get()
+    };
+    let moving = theirs().await.map_err(text)?;
+    if !moving.is_empty() {
+        let ready = authentik_setup::ready(authentik).await.map_err(text)??;
+        outposts::assign(hub, &ready).await?;
+        verify(hub, authentik).await.map_err(text)?;
+    }
+    let mut proxy_ids: Vec<u64> = moving.iter().map(|domain| domain.proxy_id).collect();
+    proxy_ids.sort_unstable();
+    proxy_ids.dedup();
+
+    let deadline = Instant::now() + SET_UP_WITHIN;
+    loop {
+        for id in &proxy_ids {
+            meet(hub, *id).await.map_err(text)?;
+        }
+        let left = theirs().await.map_err(text)?;
+        if left.is_empty() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let hostnames: Vec<_> = left.into_iter().map(|domain| domain.hostname).collect();
+            return Err(format!(
+                "{} didn't take over the sign-in of {}, so nothing was removed. Check that it runs, then try again.",
+                authentik.name,
+                hostnames.join(", ")
+            ));
+        }
+        task::sleep(SET_UP_POLL).await;
+    }
+
+    close(hub, outpost, |_, _| false).await
+}
+
+/// Makes sure no proxy asks `service`, an Authentik or an outpost, anywhere but where it `stays`. A
+/// proxy that already took that isn't told again, so one that is unreachable doesn't keep it from
+/// coming back.
+async fn close(hub: &Hub, service: &Service, stays: impl Fn(Kind, SocketAddrV4) -> bool) -> Result<(), String> {
+    let Some(keeper) = Keeper::of(service.id).await.map_err(|e| e.to_string())? else {
         return Ok(());
     };
-    let keeps_its_place = seen_at(&setup).is_some_and(&stays);
+    let stays = |address| stays(keeper.kind(), address);
+    let keeps_its_place = keeper.seen_at().is_some_and(stays);
     if !keeps_its_place {
-        forget(&setup).await.map_err(|e| e.to_string())?;
+        keeper.forget().await.map_err(|e| e.to_string())?;
     }
 
     let guarded = ServiceDomain::query()
-        .filter(ServiceDomain::authentik_id.eq(authentik.id) | ServiceDomain::guarded_by_id.eq(authentik.id))
+        .filter(ServiceDomain::authentik_id.eq(service.id) | ServiceDomain::guarded_by_id.eq(service.id))
         .get()
         .await
         .map_err(|e| e.to_string())?;
     let guards_on = |proxy: &Proxy| guarded.iter().any(|domain| domain.proxy_id == proxy.id);
     let is_unknown = |proxy: &Proxy| told(proxy).taken.is_none() && guards_on(proxy);
     let proxies = Proxy::query().get().await.map_err(|e| e.to_string())?;
-    let returns =
-        keeps_its_place || (proxies.iter().any(is_unknown) && returns_to_its_place(hub, authentik, &stays).await);
+    let returns = keeps_its_place
+        || (proxies.iter().any(is_unknown) && returns_to_its_place(hub, service, keeper.kind(), stays).await);
     let may_ask_elsewhere = |proxy: &Proxy| {
         (is_unknown(proxy) && !returns)
             || told(proxy)
-                .outposts()
-                .any(|outpost| outpost.authentik == authentik.id && !stays(outpost.address))
+                .asked()
+                .any(|asked| asked.service == service.id && !stays(asked.address))
     };
 
     for mut proxy in proxies {
@@ -488,7 +711,7 @@ async fn close(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> b
                 "{} may ask {} who is signed in, and couldn't be told to stop that first: {}\n\
                  Nothing was changed. Try again when that proxy answers. {WAY_OUT}",
                 name_of(&proxy).await,
-                authentik.name,
+                service.name,
                 pushed.err().unwrap_or_else(|| "it was changed again meanwhile".into())
             ));
         }
@@ -497,26 +720,28 @@ async fn close(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> b
     Ok(())
 }
 
-/// Whether Authentik's web server, down as it may be, was last put exactly where it `stays`. That
-/// is where a proxy asks whose answers were never written down.
-async fn returns_to_its_place(hub: &Hub, authentik: &Service, stays: impl Fn(SocketAddrV4) -> bool) -> bool {
+/// Whether the container of `service`, down as it may be, was last put exactly where it `stays`.
+/// That is where a proxy asks whose answers were never written down.
+async fn returns_to_its_place(hub: &Hub, service: &Service, kind: Kind, stays: impl Fn(SocketAddrV4) -> bool) -> bool {
     let look = async {
-        let Some(machine) = proxies::upstream(authentik).await? else {
+        let Some(machine) = proxies::upstream(service).await? else {
             return Ok(None);
         };
-        let inspected = deploys::containers(authentik, hub)
+        let inspected = deploys::containers(service, hub)
             .await?
-            .inspect(&web_container(authentik))
+            .inspect(&outpost_container(service, kind))
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
-        Ok::<_, laravel::Error>(inspected.and_then(|inspected| outpost::address_once_started(&inspected, machine)))
+        Ok::<_, laravel::Error>(
+            inspected.and_then(|inspected| outpost::address_once_started(kind, &inspected, machine)),
+        )
     };
 
     match look.await {
         Ok(address) => address.is_some_and(stays),
         Err(error) => {
-            tracing::warn!(%error, service = %authentik.name, "Couldn't look where Authentik's web server was");
+            tracing::warn!(%error, service = %service.name, "Couldn't look where the proxies asked for the sign-in");
             false
         }
     }
@@ -558,51 +783,44 @@ pub async fn act(
             .await
             .map_err(|e| e.to_string())
     };
-    match (action, &service) {
+    let keeper = match &service {
+        Some(service) => Keeper::of(service.id).await.map_err(|e| e.to_string())?,
+        None => None,
+    };
+    match (action, service.as_ref().zip(keeper)) {
         // A restart starts one that was stopped, too.
         (Start | Restart, _) => {
             refuse_starting(machine, service.as_ref(), container).await?;
             run().await
         }
-        (Stop | Remove, Some(authentik)) if container.name == web_container(authentik) => {
-            leaving(authentik, true).await.map_err(|e| e.to_string())?;
-            let done = match close(hub, authentik, |_| false).await {
+        (Stop | Remove, Some((service, keeper))) if container.name == outpost_container(service, keeper.kind()) => {
+            keeper.leaving(true).await.map_err(|e| e.to_string())?;
+            let done = match close(hub, service, |_, _| false).await {
                 Ok(()) => run().await,
                 Err(reason) => Err(reason),
             };
-            leaving(authentik, false).await.map_err(|e| e.to_string())?;
+            keeper.leaving(false).await.map_err(|e| e.to_string())?;
             done
         }
         (Stop | Remove, _) => run().await,
     }
 }
 
-/// How long a web server that is being stopped by hand doesn't count, should the hub die before
+/// How long an outpost that is being stopped by hand doesn't count, should the hub die before
 /// it is done.
 const LEAVES_WITHIN: i64 = 10;
 
-/// Its container still runs while the proxies are told, and a push that looks would find it.
-async fn leaving(authentik: &Service, leaves: bool) -> laravel::Result<()> {
-    let setup = AuthentikSetup::query().filter(AuthentikSetup::service_id.eq(authentik.id));
-
-    update!(setup {
-        outpost_leaves_until: leaves.then(|| laravel::now().timestamp() + LEAVES_WITHIN.minutes()),
-    })
-    .await
-    .map(drop)
-}
-
-/// An address only one Authentik may have, because a proxy asks it there or may still do.
+/// An address only one keeper may have, because a proxy asks it there or may still do.
 struct Kept {
-    outpost: Outpost,
+    asked: Asked,
     /// The proxy that wasn't told otherwise yet, when that is all that keeps it.
     by: Option<Proxy>,
 }
 
 impl Kept {
     async fn refusal(&self) -> String {
-        let port = self.outpost.address.port();
-        let authentik = match Service::find(self.outpost.authentik).await {
+        let port = self.asked.address.port();
+        let authentik = match Service::find(self.asked.service).await {
             Ok(Some(service)) => service.name,
             _ => "an Authentik that is gone".into(),
         };
@@ -620,29 +838,32 @@ impl Kept {
 }
 
 async fn kept_on(machine: Ipv4Addr) -> laravel::Result<Vec<Kept>> {
-    let seen = AuthentikSetup::query()
+    let setups = AuthentikSetup::query()
         .filter(AuthentikSetup::outpost.is_not_null())
         .get()
         .await?;
-    let mut kept: Vec<Kept> = seen
-        .iter()
-        .filter_map(|setup| {
-            let outpost = Outpost {
-                authentik: setup.service_id,
-                address: seen_at(setup)?,
-            };
-            Some(Kept { outpost, by: None })
+    let outposts = Outpost::query().filter(Outpost::address.is_not_null()).get().await?;
+    let keepers = setups
+        .into_iter()
+        .map(Keeper::Authentik)
+        .chain(outposts.into_iter().map(Keeper::Outpost));
+    let mut kept: Vec<Kept> = keepers
+        .filter_map(|keeper| {
+            Some(Kept {
+                asked: keeper.asked()?,
+                by: None,
+            })
         })
         .collect();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
-        for outpost in told(&proxy).outposts() {
+        for asked in told(&proxy).asked() {
             kept.push(Kept {
-                outpost: outpost.clone(),
+                asked: asked.clone(),
                 by: Some(proxy.clone()),
             });
         }
     }
-    kept.retain(|kept| *kept.outpost.address.ip() == machine);
+    kept.retain(|kept| *kept.asked.address.ip() == machine);
 
     Ok(kept)
 }
@@ -654,7 +875,7 @@ async fn refuse_taking(service: &Service, stack: &Stack) -> Result<(), String> {
         return Ok(());
     };
     for kept in kept_on(machine).await.map_err(|e| e.to_string())? {
-        if kept.outpost.authentik != service.id && outpost::is_taken_by(stack, kept.outpost.address) {
+        if kept.asked.service != service.id && outpost::is_taken_by(stack, kept.asked.address) {
             return Err(kept.refusal().await);
         }
     }
@@ -675,7 +896,7 @@ pub async fn refused_routes(config: &proxy::Proxy) -> laravel::Result<Vec<(u64, 
         let listens_there = config.bind_address(route).is_none_or(|address| address == machine);
         let taken = kept
             .iter()
-            .find(|kept| listens_there && kept.outpost.address.port() == route.public_port);
+            .find(|kept| listens_there && kept.asked.address.port() == route.public_port);
         if let Some(kept) = taken {
             refused.push((route.id, kept.refusal().await));
         }
@@ -703,35 +924,19 @@ async fn refuse_starting(
         return Ok(());
     };
 
+    let keeper = match service {
+        Some(service) => Keeper::of(service.id).await.map_err(|e| e.to_string())?,
+        None => None,
+    };
     for kept in kept {
-        let is_its_own = service.is_some_and(|service| service.id == kept.outpost.authentik)
-            && outpost::address_once_started(&inspected, address) == Some(kept.outpost.address);
-        if !is_its_own && outpost::is_taken_by_container(&inspected, kept.outpost.address) {
+        let is_its_own = keeper.as_ref().is_some_and(|keeper| {
+            keeper.service_id() == kept.asked.service
+                && outpost::address_once_started(keeper.kind(), &inspected, address) == Some(kept.asked.address)
+        });
+        if !is_its_own && outpost::is_taken_by_container(&inspected, kept.asked.address) {
             return Err(kept.refusal().await);
         }
     }
 
     Ok(())
-}
-
-/// Drops the address, whatever a look that is under way finds.
-async fn forget(setup: &AuthentikSetup) -> laravel::Result<()> {
-    let mut setup = setup.clone();
-    while record(&setup, None).await? == 0 {
-        setup.refresh().await?;
-    }
-
-    Ok(())
-}
-
-async fn record(seen_from: &AuthentikSetup, outpost: Option<String>) -> laravel::Result<u64> {
-    let unchanged = AuthentikSetup::query()
-        .filter(AuthentikSetup::id.eq(seen_from.id))
-        .filter(AuthentikSetup::outpost_revision.eq(seen_from.outpost_revision));
-
-    update!(unchanged {
-        outpost,
-        outpost_revision: seen_from.outpost_revision + 1,
-    })
-    .await
 }

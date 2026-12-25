@@ -6,7 +6,7 @@ use std::net::SocketAddrV4;
 use std::pin::Pin;
 use std::time::Duration;
 
-use hub_ops::outpost;
+use hub_ops::outpost::{self, Kind};
 use laravel::container::{Inject, singleton};
 use laravel::str::Uuid;
 use serde::Deserialize;
@@ -101,17 +101,31 @@ pub trait AuthentikShell: Send + Sync {
     /// and Authentik's own, so another database never has it. Asks once, without waiting.
     fn identify<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, admin_uuid: &'a str) -> Answer<'a, Identity>;
 
-    /// Where its web server, as it is deployed now, answers the proxies: an address of its
-    /// machine in the WireGuard network. `None` when anything else, or nothing, is in its place.
-    /// Asks once, without waiting.
-    fn outpost<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, Option<SocketAddrV4>>;
+    /// Where `service`, an Authentik or a standalone outpost as it is deployed now, answers the
+    /// proxies: an address of its machine in the WireGuard network. `None` when anything else, or
+    /// nothing, is in its place. Asks once, without waiting.
+    fn outpost<'a>(&'a self, hub: &'a Hub, service: &'a Service, kind: Kind) -> Answer<'a, Option<SocketAddrV4>>;
 
     /// Runs `apply.py`, which puts something into Authentik or takes it out. Answers with
     /// Authentik's id of the group that may sign in to what was put in.
     fn apply<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, Option<String>>;
 
-    /// Which of `hostnames` its outpost asks for a sign-in already. Asks once, without waiting.
-    fn guarded<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, hostnames: &'a [String]) -> Answer<'a, Vec<String>>;
+    /// Which of `hostnames` that outpost asks for a sign-in already. Asks once, without waiting.
+    fn guarded<'a>(
+        &'a self,
+        hub: &'a Hub,
+        service: &'a Service,
+        kind: Kind,
+        hostnames: &'a [String],
+    ) -> Answer<'a, Vec<String>>;
+
+    /// Whether a standalone outpost answers. `Err` when its machine doesn't. Asks once, without
+    /// waiting.
+    fn answers<'a>(&'a self, hub: &'a Hub, outpost: &'a Service) -> Answer<'a, bool>;
+
+    /// Runs `outposts.py`, made with `script`, and answers with the token it was asked for.
+    fn keep_outposts<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str)
+    -> Answer<'a, Option<String>>;
 
     /// Runs one of the hub's own Python scripts, made with `script`.
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()>;
@@ -130,7 +144,12 @@ pub fn script(source: &str, arguments: &Value) -> String {
 
 /// The container of Authentik's web server.
 pub fn web_container(authentik: &Service) -> String {
-    format!("{}-{}", authentik.app_name, outpost::WEB_SERVICE)
+    outpost_container(authentik, Kind::Embedded)
+}
+
+/// The container of `service` that answers the proxies.
+pub fn outpost_container(service: &Service, kind: Kind) -> String {
+    format!("{}-{}", service.app_name, kind.compose_service())
 }
 
 /// The shell of the running application.
@@ -287,18 +306,18 @@ impl AuthentikShell for AkShell {
         })
     }
 
-    fn outpost<'a>(&'a self, hub: &'a Hub, authentik: &'a Service) -> Answer<'a, Option<SocketAddrV4>> {
+    fn outpost<'a>(&'a self, hub: &'a Hub, service: &'a Service, kind: Kind) -> Answer<'a, Option<SocketAddrV4>> {
         Box::pin(async move {
-            let Some(machine) = proxies::upstream(authentik).await.map_err(|e| e.to_string())? else {
+            let Some(machine) = proxies::upstream(service).await.map_err(|e| e.to_string())? else {
                 return Ok(None);
             };
-            let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
+            let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
             let inspected = containers
-                .inspect(&web_container(authentik))
+                .inspect(&outpost_container(service, kind))
                 .await
                 .map_err(|e| e.to_string())?;
 
-            Ok(inspected.and_then(|inspected| outpost::address(&inspected, machine)))
+            Ok(inspected.and_then(|inspected| outpost::address(kind, &inspected, machine)))
         })
     }
 
@@ -306,14 +325,45 @@ impl AuthentikShell for AkShell {
         Box::pin(async move { retry(|| self.ask(hub, authentik, script)).await })
     }
 
-    fn guarded<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, hostnames: &'a [String]) -> Answer<'a, Vec<String>> {
+    fn guarded<'a>(
+        &'a self,
+        hub: &'a Hub,
+        service: &'a Service,
+        kind: Kind,
+        hostnames: &'a [String],
+    ) -> Answer<'a, Vec<String>> {
         Box::pin(async move {
-            let containers = deploys::containers(authentik, hub).await.map_err(|e| e.to_string())?;
+            let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
 
-            outpost::guarded(&containers, &web_container(authentik), hostnames)
+            outpost::guarded(&containers, &outpost_container(service, kind), hostnames)
                 .await
                 .map_err(|e| e.to_string())
         })
+    }
+
+    fn answers<'a>(&'a self, hub: &'a Hub, outpost: &'a Service) -> Answer<'a, bool> {
+        Box::pin(async move {
+            let containers = deploys::containers(outpost, hub).await.map_err(|e| e.to_string())?;
+            let container = outpost_container(outpost, Kind::Standalone);
+            let inspected = containers.inspect(&container).await.map_err(|e| e.to_string())?;
+            // Nothing can be run in a container that is gone or stopped.
+            if !inspected.is_some_and(|inspected| inspected["State"]["Running"].as_bool() == Some(true)) {
+                return Ok(false);
+            }
+
+            outpost::answers(&containers, &container)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn keep_outposts<'a>(
+        &'a self,
+        hub: &'a Hub,
+        authentik: &'a Service,
+        script: &'a str,
+    ) -> Answer<'a, Option<String>> {
+        Box::pin(async move { retry(|| self.ask(hub, authentik, script)).await })
     }
 
     fn run<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, script: &'a str) -> Answer<'a, ()> {

@@ -11,13 +11,14 @@ use crate::config::hub::Hub;
 use crate::http::handlers::service_git_sources::{self, GitSource};
 use crate::http::handlers::{deployments, dump_backups, hosts, service_backups};
 use crate::models::{
-    Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
+    Database, Deployment, GitProvider, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain,
+    parse_env,
 };
 use crate::support::deploys::{self, Action};
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
-use crate::support::{agents, authentik, authentik_setup, backups, databases, env_edits, proxy_logs};
+use crate::support::{agents, authentik, authentik_setup, backups, databases, env_edits, outposts, proxy_logs};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -375,7 +376,9 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
     if form.forget {
         proxies::detach(&hub, &service).await?;
         let removed = service.clone();
+        let outpost = Outpost::find_for(&removed).await?;
         service.delete().await?;
+        outposts::forget_later(&hub, outpost)?;
         // Another T3 Code takes over when that was the main one...
         agents::main_or_oldest().await?;
         authentik::forget_removed_later(&hub, &removed)?;

@@ -1,0 +1,564 @@
+//! Outposts of the hub's Authentik on other servers: who may get one, what each proxy is told to
+//! ask, and what happens when one stops answering or goes away. A stand-in for `ssh` plays the
+//! servers, another one Authentik.
+
+use std::sync::Arc;
+
+use app::config::hub::Hub;
+use app::models::{
+    AppInstall, AuthentikSetup, Deployment, InstallRole, Notification, Outpost, OutpostState, Project, Proxy, Server,
+    Service, ServiceDomain, SetupState, User,
+};
+use app::support::deploys::{self, Action};
+use app::support::{guards, proxies};
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+mod fake_authentik;
+mod fake_ssh;
+
+use fake_authentik::{FakeAuthentik, OUTPOST, fake};
+use fake_ssh::FakeServer;
+
+const AUTHENTIK: &str = "services:\n  server:\n    image: ghcr.io/goauthentik/server:2026.11.0\n    command: server\n    ports: ['9000:9000']\n  worker:\n    image: ghcr.io/goauthentik/server:2026.11.0\n    command: worker\n";
+
+/// An Authentik on `home`, and `nas` whose proxy serves `photos.example.com` behind its sign-in.
+struct Lab {
+    hub: Hub,
+    session: TestResponse,
+    itself: Arc<FakeAuthentik>,
+    authentik: Service,
+    home: (Server, FakeServer),
+    nas: (Server, FakeServer),
+    proxy: Proxy,
+    photos: ServiceDomain,
+}
+
+async fn server(name: &str, test: &str, wg_address: Option<&str>) -> laravel::Result<(Server, FakeServer)> {
+    let fake = FakeServer::new(&format!("{name}-{test}.test"));
+    let server = create!(Server {
+        name,
+        host: &fake.host,
+        port: 22,
+        username: "podman",
+        public_key: "",
+        status: "ready",
+        wg_address,
+    })
+    .await?;
+
+    Ok((server, fake))
+}
+
+/// `test` keeps the servers of tests that run at the same time apart.
+async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
+    let itself = fake(app);
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+    let session = app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await;
+
+    let home = server("home", test, Some("10.213.7.2")).await?;
+    let nas = server("nas", test, Some("10.213.7.3")).await?;
+    let project = create!(Project { name: "Apps" }).await?;
+    let authentik = create!(Service {
+        project: &project,
+        server_id: Some(home.0.id),
+        name: "Authentik",
+        app_name: "authentik-abc123",
+        compose: AUTHENTIK,
+        env: Some("ROOT_URL=https://auth.example.com/\n"),
+        status: "running",
+    })
+    .await?;
+    create!(AppInstall {
+        service: &authentik,
+        app_key: "authentik",
+        role: InstallRole::Core,
+        singleton_key: Some("authentik"),
+    })
+    .await?;
+    let mut setup = AuthentikSetup::of(&authentik).await?;
+    update!(setup {
+        state: SetupState::Ready,
+        admin_uuid: Some("0c9d6f3e-admin"),
+        failure: None,
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &nas.0 }).await?;
+    let mut photos = guarded(&proxy, "photos.example.com", &authentik).await?;
+    app.tick("reopen-guards").await?;
+    let hub = app.config().section::<Hub>().clone();
+    guards::verify(&hub, &authentik).await?;
+    photos.refresh().await?;
+
+    Ok(Lab {
+        hub,
+        session,
+        itself,
+        authentik,
+        home,
+        nas,
+        proxy,
+        photos,
+    })
+}
+
+async fn guarded(proxy: &Proxy, hostname: &str, authentik: &Service) -> laravel::Result<ServiceDomain> {
+    create!(ServiceDomain {
+        proxy: proxy,
+        hostname,
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+        target_host: Some("127.0.0.1"),
+        guarded: true,
+        authentik_id: Some(authentik.id),
+        guard_slug: Some(app::support::authentik::guard_slug(hostname)),
+    })
+    .await
+}
+
+impl Lab {
+    async fn add(&self, app: &Application, servers: &[&str]) -> TestResponse {
+        app.post(format!("/sso/{}/outposts", self.authentik.uuid))
+            .with_cookies_from(&self.session)
+            .from("/sso")
+            .form(servers.iter().map(|server| ("servers[]", *server)).collect::<Vec<_>>())
+            .await
+    }
+
+    /// Adds one to `nas` and waits until it guards what is there.
+    async fn with_outpost(&self, app: &Application) -> laravel::Result<(Outpost, Service)> {
+        self.add(app, &[&self.nas.0.uuid.to_string()])
+            .await
+            .assert_redirect_to("/sso");
+        self.settled().await?;
+        let outpost = Outpost::query().first_or_fail().await?;
+        let service = Service::find_or_fail(outpost.service_id).await?;
+        self.until_asked(&outpost_at(&self.nas.0)).await;
+
+        Ok((outpost, service))
+    }
+
+    /// Waits for the operations that run in the background.
+    async fn settled(&self) -> laravel::Result<()> {
+        for _ in 0..200 {
+            let mut busy = false;
+            for deployment in Deployment::query().get().await? {
+                busy |= deployment.is_active();
+            }
+            if !busy {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("an operation never ended");
+    }
+
+    async fn until_asked(&self, address: &str) {
+        for _ in 0..200 {
+            if asked(&self.nas.1) == [address] {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the proxy asks {:?}, not {address}", asked(&self.nas.1));
+    }
+
+    async fn run(&self, service: &Service, action: Action, name: &str) -> laravel::Result<(String, String)> {
+        let mut deployment = create!(Deployment {
+            service: service,
+            action: name,
+            status: "queued",
+        })
+        .await?;
+        deploys::running(deployment.id, action, self.hub.clone()).await?;
+        // Gone with its service after a removal.
+        Ok(match Deployment::find(deployment.id).await? {
+            Some(ended) => {
+                deployment = ended;
+                (deployment.status, deployment.log.unwrap_or_default())
+            }
+            None => ("removed".into(), String::new()),
+        })
+    }
+
+    async fn state(&self) -> laravel::Result<OutpostState> {
+        Ok(Outpost::query().first_or_fail().await?.state)
+    }
+}
+
+fn outpost_at(server: &Server) -> String {
+    format!("{}:9000", server.wireguard_ip().expect("an address"))
+}
+
+/// Where the proxy on this server asks for the sign-in, each place once.
+fn asked(server: &FakeServer) -> Vec<String> {
+    let mut places: Vec<String> = server
+        .routes()
+        .split("http://")
+        .filter_map(|rest| rest.split_once("/outpost.goauthentik.io/auth/traefik"))
+        .map(|(address, _)| address.to_owned())
+        .filter(|address| address.len() < 30)
+        .collect();
+    places.sort();
+    places.dedup();
+    places
+}
+
+fn is_closed(server: &FakeServer) -> bool {
+    asked(server).is_empty() && server.routes().contains("servers: []")
+}
+
+#[laravel::test]
+async fn an_outpost_takes_over_what_its_server_serves(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "takes-over").await?;
+    let (server, nas) = &lab.nas;
+    // The proxy of another server goes on asking Authentik itself.
+    let vps = self::server("vps", "takes-over", Some("10.213.7.1")).await?;
+    let gateway = create!(Proxy { server: &vps.0 }).await?;
+    guarded(&gateway, "wiki.example.com", &lab.authentik).await?;
+    app.tick("reopen-guards").await?;
+    assert_eq!(asked(nas), [OUTPOST.to_string()]);
+
+    let (outpost, service) = lab.with_outpost(&app).await?;
+    app.tick("reopen-guards").await?;
+    assert_eq!(asked(&vps.1), [OUTPOST.to_string()]);
+    assert_eq!(asked(nas), [outpost_at(server)]);
+
+    let outpost = Outpost::find_or_fail(outpost.id).await?;
+    assert_eq!(outpost.state, OutpostState::Running);
+    assert_eq!(outpost.version.as_deref(), Some("2026.11.0"));
+    assert!(outpost.answered_at.is_some());
+    let record = AppInstall::query()
+        .filter(AppInstall::service_id.eq(service.id))
+        .first_or_fail()
+        .await?;
+    assert_eq!(record.role, InstallRole::Outpost);
+    assert!(record.parent_id.is_some() && record.singleton_key.is_none());
+
+    // Pinned to Authentik's version, on the WireGuard address only, its token nowhere in sight.
+    let commands = nas.commands();
+    let token = format!("token-{}", outpost.uuid);
+    assert_eq!(service.variables()["OUTPOST_TOKEN"], token);
+    assert!(commands.contains("ghcr.io/goauthentik/proxy:2026.11.0"), "{commands}");
+    assert!(commands.contains("'10.213.7.3:9000:9000'"), "{commands}");
+    assert!(!commands.contains(&token), "{commands}");
+    let page = app
+        .get(format!("/services/{}", service.uuid))
+        .with_cookies_from(&lab.session)
+        .await;
+    page.assert_ok();
+    assert!(!page.text().contains(&token));
+
+    // The guard went along, and only that one.
+    let given = lab.itself.given.lock().unwrap().clone();
+    let slug = app::support::authentik::guard_slug;
+    assert_eq!(given[&outpost.uuid.to_string()], [slug("photos.example.com")]);
+    assert_eq!(given["embedded"], [slug("wiki.example.com")]);
+    // Nobody needs a name for it.
+    assert_eq!(
+        ServiceDomain::query()
+            .filter(ServiceDomain::service_id.eq(service.id))
+            .count()
+            .await?,
+        0
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outpost_that_stops_keeps_its_domains_closed(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "stops").await?;
+    let nas = &lab.nas.1;
+    let (_, service) = lab.with_outpost(&app).await?;
+    let told = async || Notification::query().order_by(Notification::id.asc()).get().await;
+
+    lab.itself.down.lock().unwrap().push(service.name.clone());
+    app.tick("reopen-guards").await?;
+    assert!(is_closed(nas), "it must not go on, and not ask Authentik either");
+    assert_eq!(lab.state().await?, OutpostState::Unreachable);
+    assert_eq!(told().await?.len(), 0, "one bad look is no news");
+    for _ in 0..3 {
+        app.tick("reopen-guards").await?;
+    }
+    let notes = told().await?;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].title, "Outpost on nas doesn't answer");
+    assert!(notes[0].body.as_deref().unwrap().contains("photos.example.com"));
+
+    lab.itself.down.lock().unwrap().clear();
+    for _ in 0..2 {
+        app.tick("reopen-guards").await?;
+    }
+    assert_eq!(asked(nas), [outpost_at(&lab.nas.0)]);
+    assert_eq!(lab.state().await?, OutpostState::Running);
+    let notes = told().await?;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[1].title, "Outpost on nas answers again");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_else_gets_an_outposts_address(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "address").await?;
+    let (server, nas) = &lab.nas;
+    let (_, mut service) = lab.with_outpost(&app).await?;
+    let other = create!(Service {
+        project_id: service.project_id,
+        server_id: Some(server.id),
+        name: "Other",
+        app_name: "other-abc123",
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['9000:80']\n",
+    })
+    .await?;
+    let (status, log) = lab.run(&other, Action::Deploy, "deploy").await?;
+    assert_eq!(status, "failed");
+    assert!(log.contains("where the proxies ask Outpost on nas"), "{log}");
+
+    // A raw route would make the proxy itself listen there.
+    let refused = app
+        .post(format!("/proxies/{}/routes", lab.proxy.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/hosts")
+        .form([
+            ("hostname", "raw.example.com"),
+            ("target", "127.0.0.1:8081"),
+            ("protocol", "tcp"),
+            ("public_port", "9000"),
+        ])
+        .await;
+    refused.assert_invalid_messages(&[("public_port", "Pick another port")]);
+    assert_eq!(
+        ServiceDomain::query()
+            .filter(ServiceDomain::protocol.eq("tcp"))
+            .count()
+            .await?,
+        0
+    );
+
+    // Nor does another image in the outpost's own service: its domains are closed first.
+    update!(service {
+        compose: service
+            .compose
+            .replace("image: ${IMAGE}", "image: docker.io/library/nginx:1.27")
+    })
+    .await?;
+    lab.itself.down.lock().unwrap().push(service.name.clone());
+    let (status, log) = lab.run(&service, Action::Stop, "stop").await?;
+    assert_eq!(status, "succeeded", "{log}");
+    assert!(is_closed(nas));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn removing_an_outpost_hands_its_domains_back_first(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "remove").await?;
+    let nas = &lab.nas.1;
+    let (outpost, service) = lab.with_outpost(&app).await?;
+    let remove = async || {
+        app.delete(format!("/outposts/{}", outpost.uuid))
+            .with_cookies_from(&lab.session)
+            .from("/sso")
+            .await
+            .assert_redirect_to("/sso");
+        lab.settled().await
+    };
+
+    // Not while its proxy can't be told.
+    nas.goes_down();
+    remove().await?;
+    assert_ne!(lab.state().await?, OutpostState::Removing);
+    let failed = Deployment::query()
+        .filter(Deployment::action.eq("remove"))
+        .first_or_fail()
+        .await?;
+    let log = failed.log.unwrap_or_default();
+    assert!(log.contains("The proxy on nas may ask Outpost on nas"), "{log}");
+    nas.comes_back();
+    assert!(!nas.commands().contains("'podman' 'rm'"), "{}", nas.commands());
+
+    app.tick("reopen-guards").await?;
+    app.tick("reopen-guards").await?;
+    lab.until_asked(&outpost_at(&lab.nas.0)).await;
+    remove().await?;
+    assert_eq!(asked(nas), [OUTPOST.to_string()]);
+    assert!(Service::find(service.id).await?.is_none());
+    assert!(Outpost::find(outpost.id).await?.is_none());
+    let domain = ServiceDomain::find_or_fail(lab.photos.id).await?;
+    assert_eq!(domain.guarded_by_id, Some(lab.authentik.id));
+    let removed = async || {
+        lab.itself
+            .scripts()
+            .iter()
+            .any(|script| script.contains("outpost.delete()") && script.contains(&outpost.uuid.to_string()))
+    };
+    for _ in 0..100 {
+        if removed().await {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("Authentik still has the outpost");
+}
+
+#[laravel::test]
+async fn authentik_stays_while_it_has_outposts(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "core").await?;
+    let mut photos = lab.photos.clone();
+    update!(photos {
+        authentik_id: None,
+        guarded: false,
+        guarded_by_id: None,
+    })
+    .await?;
+    lab.add(&app, &[&lab.nas.0.uuid.to_string()]).await;
+    lab.settled().await?;
+
+    let response = app
+        .delete(format!("/services/{}", lab.authentik.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/sso")
+        .form([("volumes", "1")])
+        .await;
+    response.assert_redirect_to("/sso");
+    assert!(Service::find(lab.authentik.id).await?.is_some());
+    let dependents = app::support::authentik::dependents(&lab.authentik).await?;
+    assert_eq!(dependents, ["Outpost on nas"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outpost_follows_its_authentik(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "follows").await?;
+    let (_, service) = lab.with_outpost(&app).await?;
+    let mut authentik = Service::find_or_fail(lab.authentik.id).await?;
+    update!(authentik {
+        compose: AUTHENTIK.replace("2026.11.0", "2026.12.0")
+    })
+    .await?;
+    let (status, log) = lab.run(&authentik, Action::Deploy, "deploy").await?;
+    assert_eq!(status, "succeeded", "{log}");
+    assert!(log.contains("Redeploying Outpost on nas"), "{log}");
+    lab.settled().await?;
+
+    let service = Service::find_or_fail(service.id).await?;
+    assert_eq!(service.variables()["IMAGE"], "ghcr.io/goauthentik/proxy:2026.12.0");
+    lab.until_asked(&outpost_at(&lab.nas.0)).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn servers_that_cannot_take_one_are_refused(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "refused").await?;
+    let (mut away, _) = server("away", "refused", Some("10.213.7.5")).await?;
+    update!(away { status: "unreachable" }).await?;
+    let (alone, _) = server("alone", "refused", None).await?;
+    let nas = lab.nas.0.uuid.to_string();
+    let refused = async |servers: &[&str], reason: &str| -> laravel::Result<()> {
+        let answer = lab.add(&app, servers).await;
+        answer.assert_invalid_messages(&[("servers", reason)]);
+        assert_eq!(Outpost::query().count().await?, 0);
+        Ok(())
+    };
+
+    refused(&[&nas, &away.uuid.to_string()], "was unreachable when last checked").await?;
+    refused(&[&alone.uuid.to_string()], "isn't in the WireGuard network").await?;
+    refused(&[&lab.home.0.uuid.to_string()], "its built-in outpost").await?;
+    refused(&["local"], "Add this machine on the Servers page").await?;
+
+    // Nothing is put into an Authentik in any state but ready.
+    let mut setup = AuthentikSetup::of(&lab.authentik).await?;
+    for state in [
+        SetupState::Installing,
+        SetupState::CreatingAdmin,
+        SetupState::Verifying,
+        SetupState::Incomplete,
+        SetupState::Suspended,
+    ] {
+        update!(setup { state }).await?;
+        refused(&[&nas], "Nothing new can be connected to Authentik").await?;
+    }
+    update!(setup {
+        state: SetupState::Ready
+    })
+    .await?;
+    lab.itself.given.lock().unwrap().clear();
+
+    // Nor into one that turns out to be another one.
+    *lab.itself.replaced.lock().unwrap() = Some("Its admin is gone.".into());
+    lab.add(&app, &[&nas]).await.assert_redirect_to("/sso");
+    lab.settled().await?;
+    assert!(lab.itself.given.lock().unwrap().is_empty());
+    let service = Service::query()
+        .filter(Service::name.eq("Outpost on nas"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(service.status, "failed");
+    assert!(!lab.nas.1.commands().contains("goauthentik/proxy"));
+    assert_eq!(asked(&lab.nas.1), [OUTPOST.to_string()], "what was guarded stays so");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_takes_only_one_outpost(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "one").await?;
+    let nas = lab.nas.0.uuid.to_string();
+    let (twice, once) = ([nas.as_str(), &nas], [nas.as_str()]);
+    let _ = tokio::join!(lab.add(&app, &twice), lab.add(&app, &once));
+    lab.settled().await?;
+    assert_eq!(Outpost::query().count().await?, 1);
+    let services = Service::query()
+        .filter(Service::name.starts_with("Outpost"))
+        .count()
+        .await?;
+    assert_eq!(services, 1, "the one that lost leaves nothing behind");
+    lab.add(&app, &[&nas])
+        .await
+        .assert_invalid_messages(&[("servers", "already has an outpost")]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outpost_on_a_dead_server_can_be_forgotten(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "dead").await?;
+    let (outpost, service) = lab.with_outpost(&app).await?;
+    lab.nas.1.goes_down();
+    app.delete(format!("/outposts/{}", outpost.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/sso")
+        .form([("forget", "1")])
+        .await
+        .assert_redirect_to("/sso");
+    assert!(Service::find(service.id).await?.is_none());
+
+    // Its proxy comes back, and asks Authentik from then on.
+    lab.nas.1.comes_back();
+    app.tick("reopen-guards").await?;
+    lab.until_asked(&OUTPOST.to_string()).await;
+    proxies::sync(&lab.hub, &mut lab.proxy.clone()).await?.unwrap();
+    assert_eq!(asked(&lab.nas.1), [OUTPOST.to_string()]);
+
+    Ok(())
+}

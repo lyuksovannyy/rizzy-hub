@@ -15,6 +15,7 @@ import {
     signOnLabel,
     useFollowInstalls,
 } from '@/components/apps/parts';
+import AddOutpostsDialog, { outpostsBlocked } from '@/components/sso/AddOutpostsDialog';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
@@ -24,6 +25,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import type { AppCategory, AppInstall, CatalogApp, ProxyOption, Topology } from '@/types/apps';
+import type { OutpostOverview } from '@/types/outposts';
 
 const optionsOf = <K extends string>(labels: Record<K, string>) =>
     (Object.keys(labels) as K[]).map((value) => ({ value, label: labels[value] }));
@@ -113,14 +115,18 @@ const groupings: ListGrouping<CatalogApp>[] = [
 export default function AppsIndex({
     catalog,
     proxies,
+    outposts,
     username,
 }: {
     catalog: CatalogApp[];
     proxies: ProxyOption[];
+    /** Null without an Authentik. */
+    outposts: OutpostOverview | null;
     username: string;
 }) {
     const [chosen, setChosen] = useState<string | null>(null);
     const [open, setOpen] = useState(false);
+    const [addingOutposts, setAddingOutposts] = useState(false);
     const installing = catalog.find((app) => app.key === chosen);
     useFollowInstalls(
         catalog.flatMap((app) => app.installs),
@@ -142,10 +148,18 @@ export default function AppsIndex({
     const actionsOf = (app: CatalogApp) => {
         if (app.installs.length === 0) return { primary: install(app) };
         const more = app.topology === 'per_server' && !installBlocked(app);
+        const outpost = app.topology === 'core_with_outposts' && outposts !== null && outposts;
 
         return {
             primary: { label: 'Manage', href: homeOf(app) } as RowAction,
-            menu: [more && { ...install(app), label: 'Install on more servers' }],
+            menu: [
+                more && { ...install(app), label: 'Install on more servers' },
+                outpost && {
+                    label: 'Add outpost',
+                    reason: outpostsBlocked(outpost),
+                    onSelect: () => setAddingOutposts(true),
+                },
+            ],
         };
     };
 
@@ -182,6 +196,9 @@ export default function AppsIndex({
                     open={open}
                     onClose={() => setOpen(false)}
                 />
+            )}
+            {outposts && (
+                <AddOutpostsDialog outposts={outposts} open={addingOutposts} onClose={() => setAddingOutposts(false)} />
             )}
         </AppLayout>
     );
@@ -266,6 +283,7 @@ function InstallLine({ install }: { install: AppInstall }) {
             </Link>
             <Status value={install.status} />
             {install.main && <span className="text-xs text-fg-muted">main</span>}
+            {install.role === 'outpost' && <span className="text-xs text-fg-muted">outpost</span>}
             {!install.managed && <span className="text-xs text-fg-muted">detected by its image</span>}
             {install.open_registration && (
                 <span className="inline-flex items-center gap-1 text-xs text-warning">

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::app_installs::{self, NewInstall};
+use crate::http::handlers::outposts;
 use crate::models::{PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User};
 use crate::support::{authentik, authentik_setup, catalog, deploys, sso_wiring};
 
@@ -102,6 +103,7 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
             hosts,
             proxies,
             admin,
+            outposts => outposts::overview().await?,
             // Asks each unfinished Authentik who is in it, which takes a command on its machine.
             next_steps => inertia::defer(async move || {
                 let mut steps = BTreeMap::new();

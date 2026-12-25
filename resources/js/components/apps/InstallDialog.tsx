@@ -274,13 +274,14 @@ function Where({
     );
 }
 
-function HostChoice({
+/** One machine an app can go on, with the reason when it can't. */
+export function HostChoice({
     host,
     several,
     checked,
     onPick,
 }: {
-    host: AppHost;
+    host: AppHost & { note?: string | null };
     several: boolean;
     checked: boolean;
     onPick: (on: boolean) => void;
@@ -319,7 +320,9 @@ function HostChoice({
                             </span>
                         )}
                     </span>
-                    {host.reason && <span className="block text-xs text-fg-muted">{host.reason}</span>}
+                    {(host.reason ?? host.note) && (
+                        <span className="block text-xs text-fg-muted">{host.reason ?? host.note}</span>
+                    )}
                 </span>
             </label>
         </li>

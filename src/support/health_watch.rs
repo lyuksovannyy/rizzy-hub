@@ -12,7 +12,7 @@ use laravel::task;
 use laravel::time::Timestamp;
 
 use crate::config::hub::Hub;
-use crate::models::{Certificate, Database, HealthProblem, Server, ServerSample, Service};
+use crate::models::{Certificate, Database, HealthProblem, Outpost, Server, ServerSample, Service};
 use crate::support::notifications::{self, Kind, Message};
 use crate::support::{backups, database_backups};
 
@@ -249,6 +249,9 @@ impl Machine {
         let mut seen = HashSet::new();
 
         for container in containers {
+            if subjects.outposts.iter().any(|outpost| outpost.owns(container)) {
+                continue;
+            }
             let earlier = before.containers.iter().find(|earlier| earlier.name == container.name);
             let owner = subjects.owner(container);
             let known = self.problems.has(Kind::Containers, &container.name);
@@ -441,6 +444,9 @@ impl Machine {
 /// What the hub runs on one machine, and so expects to find there.
 struct Subjects {
     services: Vec<Subject>,
+    /// `support::outposts` asks these every minute and tells of them itself, once and with what
+    /// they guard.
+    outposts: Vec<Subject>,
     databases: Vec<Subject>,
 }
 
@@ -460,13 +466,22 @@ impl Subjects {
             None => Database::query().filter(Database::server_id.is_null()),
         };
 
-        Ok(Self {
-            services: services
-                .get()
-                .await?
+        let outposts: HashSet<u64> = Outpost::query().pluck(Outpost::service_id).await?.into_iter().collect();
+        let (outposts, services): (Vec<_>, Vec<_>) = services
+            .get()
+            .await?
+            .into_iter()
+            .partition(|service| outposts.contains(&service.id));
+        let subjects = |services: Vec<Service>| {
+            services
                 .into_iter()
                 .map(|service| Subject::Service(Box::new(service)))
-                .collect(),
+                .collect()
+        };
+
+        Ok(Self {
+            services: subjects(services),
+            outposts: subjects(outposts),
             // One inside a service's Compose file is a container of that service.
             databases: databases
                 .filter(Database::service_id.is_null())

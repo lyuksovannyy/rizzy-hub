@@ -23,11 +23,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
-use crate::models::{Service, ServiceDomain, SsoProvider, parse_env};
+use crate::models::{Outpost, Service, ServiceDomain, SsoProvider, parse_env};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{ADMINS, retry, script, shell};
 use crate::support::sso_wiring::{self, Subject};
-use crate::support::{catalog, databases, deploys, proxies};
+use crate::support::{catalog, databases, deploys, outposts, proxies};
 
 /// The name of Forgejo's login source; it is part of the callback URL.
 const FORGEJO_SOURCE: &str = "authentik";
@@ -325,9 +325,13 @@ fn with_sign_in(env: &str, variables: &[(&str, String)]) -> String {
     lines.join("\n") + "\n"
 }
 
-/// What signs in through this install: linked apps by name, guarded domains by hostname, and
-/// the hub itself when one of its sign-in providers is this Authentik. Removing it, or only forgetting it, would break every one of them.
+/// What signs in through this install: linked apps by name, guarded domains by hostname, its
+/// outposts, and the hub itself when one of its sign-in providers is this Authentik. Removing it, or only forgetting it, would break every one of them.
 pub async fn dependents(authentik: &Service) -> laravel::Result<Vec<String>> {
+    // What an outpost guards goes back to its Authentik before it is removed...
+    if Outpost::find_for(authentik).await?.is_some() {
+        return Ok(Vec::new());
+    }
     let clients = Service::query()
         .filter(Service::authentik_id.eq(authentik.id))
         .order_by(Service::name.asc())
@@ -340,6 +344,11 @@ pub async fn dependents(authentik: &Service) -> laravel::Result<Vec<String>> {
         .get()
         .await?;
 
+    let mut outposts = Vec::new();
+    for outpost in Outpost::of(authentik).await? {
+        outposts.push(Service::find_or_fail(outpost.service_id).await?.name);
+    }
+
     Ok(clients
         .into_iter()
         .map(|client| client.name)
@@ -349,6 +358,7 @@ pub async fn dependents(authentik: &Service) -> laravel::Result<Vec<String>> {
                 .filter(|domain| domain.service_id != Some(authentik.id))
                 .map(|domain| domain.hostname),
         )
+        .chain(outposts)
         .chain(panel_providers(authentik).await?)
         .collect())
 }
@@ -391,31 +401,31 @@ pub async fn forget_first_admin(service: &mut Service) -> laravel::Result<()> {
     update!(service { env: Some(kept) }).await
 }
 
-/// The variable holding what an app proves itself to Authentik with. Nobody has to read it.
+/// What an app proves itself to Authentik with.
 const CLIENT_SECRET: &str = "SSO_CLIENT_SECRET";
+
+/// The variables nobody has to read.
+const SECRETS: [&str; 2] = [CLIENT_SECRET, outposts::TOKEN];
 
 /// Shown in the secret's place. Saved back unchanged, it means the stored secret.
 const HIDDEN: &str = "(hidden)";
 
-/// `env` for the service page, with the sign-in secret hidden.
+/// `env` for the service page, with the sign-in secrets hidden.
 pub fn hide_secrets(env: &str) -> String {
-    replace_secret(env, |value| (!value.is_empty()).then(|| HIDDEN.to_owned()))
+    replace_secrets(env, |_, value| (!value.is_empty()).then(|| HIDDEN.to_owned()))
 }
 
 /// The edited `env` with a secret that is still hidden put back from the `saved` one.
 pub fn restore_secrets(env: &str, saved: &str) -> String {
-    let secret = parse_env(saved).remove(CLIENT_SECRET);
-    replace_secret(env, |value| secret.clone().filter(|_| value == HIDDEN))
+    let saved = parse_env(saved);
+    replace_secrets(env, |name, value| saved.get(name).cloned().filter(|_| value == HIDDEN))
 }
 
-fn replace_secret(env: &str, replacement: impl Fn(&str) -> Option<String>) -> String {
+fn replace_secrets(env: &str, replacement: impl Fn(&str, &str) -> Option<String>) -> String {
     env.split_inclusive('\n')
         .map(|line| match line.split_once('=') {
-            Some((key, value)) if key.trim() == CLIENT_SECRET => match replacement(value.trim()) {
-                Some(value) => format!(
-                    "{CLIENT_SECRET}={value}{}",
-                    if line.ends_with('\n') { "\n" } else { "" }
-                ),
+            Some((key, value)) if SECRETS.contains(&key.trim()) => match replacement(key.trim(), value.trim()) {
+                Some(value) => format!("{}={value}{}", key.trim(), if line.ends_with('\n') { "\n" } else { "" }),
                 None => line.to_owned(),
             },
             _ => line.to_owned(),
