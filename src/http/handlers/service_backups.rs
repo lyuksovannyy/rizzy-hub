@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::{failure, reason};
 use crate::models::{Backup, BackupCopy, S3Destination, Service};
-use crate::support::backups;
 use crate::support::lists::{ListQuery, Paged, day_of};
+use crate::support::{backups, deploys};
 
 #[derive(db::FromRow)]
 struct Row {
@@ -128,11 +128,10 @@ pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redir
             "error",
             "This service declares no named volumes, so there is nothing to back up.",
         )?;
-    } else if backups::busy(&service).await? {
-        inertia::flash("error", "Wait for the running operation to finish.")?;
-    } else {
-        backups::start(&service, "manual", Hub::clone(&hub)).await?;
+    } else if backups::start(&service, "manual", Hub::clone(&hub)).await?.is_some() {
         inertia::flash("toast", "Backing up…")?;
+    } else {
+        inertia::flash("error", deploys::busy_message(&service).await?)?;
     }
 
     Ok(Redirect::back())

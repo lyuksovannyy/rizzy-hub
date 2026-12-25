@@ -125,10 +125,9 @@ pub async fn back_up_due(hub: Section<Hub>) -> laravel::Result<()> {
     }
 
     for service in backups::due(&tz).await? {
-        if backups::busy(&service).await? {
+        let Some(backup) = backups::claim(&service, "schedule").await? else {
             continue;
-        }
-        let backup = backups::create(&service, "schedule").await?;
+        };
         backups::run(backup.id, Hub::clone(&hub)).await?;
     }
 

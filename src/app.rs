@@ -8,7 +8,7 @@ use crate::config::hub::Hub;
 use crate::http::middleware::{HandleInertiaRequests, forget_expired_unlock};
 use crate::models::User;
 use crate::routes;
-use crate::support::guards;
+use crate::support::{deploys, guards};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -58,6 +58,12 @@ pub fn configure() -> ApplicationBuilder {
             ticks
                 .every(1.minutes(), async |hub: Section<Hub>| guards::reopen(&hub).await)
                 .name("reopen-guards")
+                .when(|host| host.is_server());
+            ticks
+                .every(1.minutes(), async |hub: Section<Hub>| {
+                    deploys::resume_waiting(&hub).await
+                })
+                .name("waiting-deploys")
                 .when(|host| host.is_server());
         })
 }

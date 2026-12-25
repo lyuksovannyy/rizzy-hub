@@ -2,9 +2,8 @@
 //! step by step while the work runs in the background, so the page can follow it.
 //!
 //! Background work, not a queued job: the hub runs no queue worker. A deploy cut short by a hub
-//! restart is marked failed the next time anyone looks, and is simply deployed again.
-
-use std::collections::HashSet;
+//! restart is marked failed the next time anyone looks, and is simply deployed again. One that
+//! still waited then is not lost: `resume_waiting` starts it.
 
 use hub_ops::compose::{self, Step};
 use hub_ops::containers::replaced_images;
@@ -22,6 +21,9 @@ use crate::support::{agents, authentik, backups, catalog, databases, forgejo, gu
 
 const MAX_LOG: usize = 256 * 1024;
 
+const NOT_AFTER_FAILED_RESTORE: &str =
+    "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.";
+
 /// Not finished: waiting behind another operation, about to start, or under way.
 const ACTIVE: [&str; 3] = ["waiting", "queued", "running"];
 
@@ -31,7 +33,7 @@ const UNDER_WAY: [&str; 2] = ["queued", "running"];
 /// Held while an operation is recorded or a waiting deploy started, so two of them don't both
 /// find the service free and one that finishes at that moment doesn't miss the waiting deploy.
 /// The scheduler is another process with a lock of its own; `claim` says how those two agree.
-static HANDOVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static HANDOVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -276,24 +278,11 @@ pub(crate) async fn begin(deployment: &Deployment) -> laravel::Result<bool> {
     Ok(begun)
 }
 
-/// Says the operation still runs, and so does the wait of the deploy behind it. Goes on once the
-/// outcome is recorded, because what a deploy does after that (names, sign-ins, Authentik's
-/// setup) can take minutes and another process has to know that someone is still at it.
+/// Says the operation still runs. Goes on once the outcome is recorded, because what a deploy does
+/// after that (names, sign-ins, Authentik's setup) can take minutes and another process has to
+/// know that someone is still at it.
 pub async fn beat(deployment: &Deployment) -> laravel::Result<()> {
     update!(started_by_its_runner(deployment) {
-        heartbeat_at: laravel::now()
-    })
-    .await?;
-
-    beat_waiting(deployment.service_id).await
-}
-
-/// Nobody runs a waiting deploy yet, so what it waits for keeps it alive.
-pub(crate) async fn beat_waiting(service_id: u64) -> laravel::Result<()> {
-    let waiting = Deployment::query()
-        .filter(Deployment::service_id.eq(service_id))
-        .filter(Deployment::status.eq("waiting"));
-    update!(waiting {
         heartbeat_at: laravel::now()
     })
     .await?;
@@ -323,13 +312,27 @@ async fn waiting(service_id: u64) -> laravel::Result<Option<Deployment>> {
         .await
 }
 
+/// Starts the deploys whose wait is over but that nobody handed on, because the process that ran
+/// what they waited for died. For the web server, which lives long enough to finish them.
+pub async fn resume_waiting(hub: &Hub) -> laravel::Result<()> {
+    let services = Deployment::query()
+        .filter(Deployment::status.eq("waiting"))
+        .pluck(Deployment::service_id)
+        .await?;
+
+    for service_id in services {
+        task::background(run_waiting(service_id, hub.clone()))?;
+    }
+
+    Ok(())
+}
+
 /// Does the deploy that waited for an operation or backup that just ended, if there is one. Not
 /// in the background: the scheduler's process, which takes the nightly backups, leaves
 /// background work only seconds once its tasks are done.
 pub(crate) async fn run_waiting(service_id: u64, hub: Hub) -> laravel::Result<()> {
     let ready = {
         let _handover = HANDOVER.lock().await;
-        beat_waiting(service_id).await?;
         hand_over(service_id).await?
     };
 
@@ -339,7 +342,8 @@ pub(crate) async fn run_waiting(service_id: u64, hub: Hub) -> laravel::Result<()
     }
 }
 
-/// Queues the service's waiting deploy once nothing has its containers, for the caller to run.
+/// Queues the service's waiting deploy once nothing has its containers, for the caller to run. One
+/// that waited for a restore that failed ends here instead: the volumes may be half restored.
 /// When what it waited for was given up and something else runs by now, it goes on waiting.
 async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
     while !is_under_way(service_id).await? && !backups::is_under_way(service_id).await? {
@@ -347,6 +351,11 @@ async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
             return Ok(None);
         };
         let still_waiting = owned(&deployment).filter(Deployment::status.eq("waiting"));
+        if restore_failed_during(&deployment).await? {
+            let reason = Err(NOT_AFTER_FAILED_RESTORE.to_owned());
+            finish(still_waiting, &mut deployment, reason, String::new()).await?;
+            return Ok(None);
+        }
         let queued = update!(still_waiting {
             status: "queued",
             runner: Some(runner()),
@@ -368,41 +377,29 @@ async fn hand_over(service_id: u64) -> laravel::Result<Option<u64>> {
     Ok(None)
 }
 
-/// Ends an operation that failed in a way no deploy may follow, and the deploy that waited for it.
-pub(crate) async fn end_with_waiting(
-    deployment: &mut Deployment,
-    error: String,
-    log: String,
-    reason: &str,
-) -> laravel::Result<bool> {
-    let _handover = HANDOVER.lock().await;
-    let ended = end(deployment, Err(error), log).await?;
-    if ended && let Some(mut waiting) = waiting(deployment.service_id).await? {
-        finish(owned(&waiting), &mut waiting, Err(reason.to_owned()), String::new()).await?;
-    }
-
-    Ok(ended)
+async fn restore_failed_during(wait: &Deployment) -> laravel::Result<bool> {
+    Deployment::query()
+        .filter(Deployment::service_id.eq(wait.service_id))
+        .filter(Deployment::action.eq("restore"))
+        .filter(Deployment::status.eq("failed"))
+        .filter(Deployment::finished_at.ge(wait.created_at))
+        .exists()
+        .await
 }
 
 /// Fails the operations whose hub process stopped before they finished, so they no longer
-/// block the service. One another process still runs, such as the scheduler, is left alone, and
-/// so is a deploy waiting behind an operation or backup that is still going.
+/// block the service. One another process still runs, such as the scheduler, is left alone. So is
+/// a deploy that waits: nobody runs it yet, and `resume_waiting` starts it.
 pub async fn recover() -> laravel::Result<()> {
     backups::recover().await?;
-    let active = Deployment::query()
-        .filter(Deployment::status.is_in(ACTIVE))
+    let started = Deployment::query()
+        .filter(Deployment::status.is_in(UNDER_WAY))
         .get()
         .await?;
 
-    let (waiting, started): (Vec<_>, Vec<_>) = active.into_iter().partition(|d| d.status == "waiting");
-    let mut going: HashSet<u64> = backups::services_under_way().await?;
-    for deployment in started.into_iter().chain(waiting) {
-        if deployment.status == "waiting" && going.contains(&deployment.service_id) {
-            continue;
-        }
-        let service_id = deployment.service_id;
-        if !is_cut_off(&deployment) || !give_up(deployment).await? {
-            going.insert(service_id);
+    for deployment in started {
+        if is_cut_off(&deployment) {
+            give_up(deployment).await?;
         }
     }
 

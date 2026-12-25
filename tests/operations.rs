@@ -13,6 +13,7 @@ use app::models::{
     Server, Service, ServiceDomain, User,
 };
 use app::support::{backups, database_backups, databases, deploys, hub_backups, operations};
+use laravel::db;
 use laravel::event::{self, Event};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::client;
@@ -40,6 +41,9 @@ for dir in "$here"/*/; do
     fi
     case "$*" in
         ps\ *) cat "$dir/ps"; exit ;;
+        inspect\ *)
+            for name; do :; done
+            echo "[{\"Id\":\"$name\",\"Name\":\"$name\",\"State\":{\"Status\":\"exited\"},\"Config\":{\"Labels\":{\"rizzy.stack\":\"$app\"}}}]" ;;
         volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
         *\ --extract\ *) cat > /dev/null ;;
         *\ --create\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; echo archive ;;
@@ -339,13 +343,18 @@ async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> la
     std::fs::write(machine.dir.join("hold"), "")?;
     let page = format!("/services/{}", service.uuid);
 
-    let backup = backups::start(service, "schedule", machine.hub(&app)).await?;
+    let backup = backups::start(service, "schedule", machine.hub(&app))
+        .await?
+        .expect("nothing else is going on");
     until(async || Ok(machine.calls().iter().any(|call| call.contains(" --create ")))).await?;
     let archiving = machine.calls().len();
     for request in [
         app.post(format!("{page}/deployments")),
         app.post(format!("{page}/stops")),
         app.delete(&page),
+        app.post(format!("{page}/backups")),
+        app.post(format!("/containers/local/{}/actions", machine.container("db")))
+            .form([("action", "start")]),
     ] {
         let refused = request.with_cookies_from(&session).from(&page).await;
         refused.assert_redirect_to(&page);
@@ -358,6 +367,7 @@ async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> la
         );
     }
     app.assert_database_count("deployments", 0).await;
+    app.assert_database_count("backups", 1).await;
     app.get(&page)
         .with_cookies_from(&session)
         .await
@@ -371,12 +381,203 @@ async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> la
     deploys::recover().await?;
     assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
     let touched: Vec<String> = machine.calls().split_off(archiving);
-    assert!(touched.iter().all(|call| call.starts_with("ps ")), "{touched:?}");
+    assert!(
+        touched
+            .iter()
+            .all(|call| call.starts_with("ps ") || call.starts_with("inspect ")),
+        "{touched:?}"
+    );
 
     std::fs::remove_file(machine.dir.join("hold"))?;
     until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
     assert_eq!(Backup::find_or_fail(backup.id).await?.status, "succeeded");
     app.assert_database_count("deployments", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn of_two_backups_asked_for_at_once_only_one_starts(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
+    let session = unlocked(&app).await?;
+    let machine = Machine::new().await?;
+    destination().await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    let path = format!("/services/{}/backups", machine.service.uuid);
+
+    let (first, second) = tokio::join!(async { app.post(&path).with_cookies_from(&session).await }, async {
+        app.post(&path).with_cookies_from(&session).await
+    },);
+    first.assert_redirect();
+    second.assert_redirect();
+    app.assert_database_count("backups", 1).await;
+
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || Ok(!backups::busy(&machine.service).await?)).await
+}
+
+/// Makes the database do what the scheduler's process could: begin a deployment or a backup right
+/// after the hub recorded one of its own, before it looks again.
+async fn meanwhile(ours: &str, theirs: &str) -> laravel::Result<()> {
+    let triggers = match (ours, theirs) {
+        ("deployment", "deployment") => db::query!(
+            "CREATE TRIGGER meanwhile AFTER INSERT ON deployments WHEN NEW.status = 'queued'
+             BEGIN UPDATE deployments SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
+        ),
+        ("deployment", "backup") => db::query!(
+            "CREATE TRIGGER meanwhile AFTER INSERT ON deployments WHEN NEW.status = 'queued'
+             BEGIN UPDATE backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
+        ),
+        ("handover", "backup") => db::query!(
+            "CREATE TRIGGER meanwhile AFTER UPDATE ON deployments WHEN NEW.status = 'queued'
+             BEGIN UPDATE backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
+        ),
+        ("backup", "backup") => db::query!(
+            "CREATE TRIGGER meanwhile AFTER INSERT ON backups WHEN NEW.status = 'queued'
+             BEGIN UPDATE backups SET status = 'running' WHERE runner = 'cli-the-scheduler'; END"
+        ),
+        _ => unreachable!("no test arranges that"),
+    };
+    triggers.unprepared().await?;
+
+    Ok(())
+}
+
+/// Rows of the scheduler's that have ended, for `meanwhile` to bring to life.
+async fn ended_by_the_scheduler(service: &Service) -> laravel::Result<()> {
+    create!(Deployment {
+        service: service,
+        status: "succeeded",
+        runner: "cli-the-scheduler",
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    let mut backup = stored_backup(service).await?;
+    update!(backup {
+        runner: Some("cli-the-scheduler".to_owned())
+    })
+    .await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_operation_steps_back_when_another_process_was_first(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    ended_by_the_scheduler(&machine.service).await?;
+    meanwhile("deployment", "deployment").await?;
+
+    let stop = deploys::start_if_free(&machine.service, deploys::Action::Stop, machine.hub(&app)).await?;
+
+    assert!(stop.is_none());
+    app.assert_database_count("deployments", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_operation_steps_back_for_a_backup_that_began_meanwhile(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    ended_by_the_scheduler(&machine.service).await?;
+    meanwhile("deployment", "backup").await?;
+
+    let stop = deploys::start_if_free(&machine.service, deploys::Action::Stop, machine.hub(&app)).await?;
+
+    assert!(stop.is_none());
+    app.assert_database_count("deployments", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_steps_back_when_another_process_was_first(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    ended_by_the_scheduler(&machine.service).await?;
+    meanwhile("backup", "backup").await?;
+
+    let second = backups::start(&machine.service, "manual", machine.hub(&app)).await?;
+
+    assert!(second.is_none());
+    app.assert_database_count("backups", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_waiting_deploy_goes_on_waiting_for_a_backup_that_began_meanwhile(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    ended_by_the_scheduler(&machine.service).await?;
+    let waiting = create!(Deployment {
+        service: &machine.service,
+        status: "waiting",
+        runner: deploys::runner(),
+    })
+    .await?;
+    meanwhile("handover", "backup").await?;
+
+    app.tick("waiting-deploys").await?;
+    laravel::task::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(Deployment::find_or_fail(waiting.id).await?.status, "waiting");
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_push_that_waited_for_a_backup_whose_process_died_is_deployed(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let mut backup = backups::create(&machine.service, "schedule").await?;
+    update!(backup {
+        status: "running",
+        runner: Some("cli-the-scheduler".to_owned()),
+    })
+    .await?;
+    let pushed = deploys::start_or_wait(&machine.service, machine.hub(&app)).await?;
+
+    app.tick("waiting-deploys").await?;
+    laravel::task::sleep(Duration::from_millis(300)).await;
+    assert_eq!(Deployment::find_or_fail(pushed.id).await?.status, "waiting");
+
+    app.travel(3.minutes());
+    deploys::recover().await?;
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, "failed");
+    assert_eq!(Deployment::find_or_fail(pushed.id).await?.status, "waiting");
+
+    app.tick("waiting-deploys").await?;
+    until(async || Ok(Deployment::find_or_fail(pushed.id).await?.finished_at.is_some())).await?;
+    let pushed = Deployment::find_or_fail(pushed.id).await?;
+    assert_eq!(pushed.status, "succeeded", "{:?}", pushed.log);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_does_not_follow_a_restore_whose_process_died(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    create!(Deployment {
+        service: &machine.service,
+        action: "restore",
+        status: "running",
+        runner: "cli-gone",
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+    let waiting = deploys::start_or_wait(&machine.service, machine.hub(&app)).await?;
+
+    app.travel(3.minutes());
+    app.tick("waiting-deploys").await?;
+    until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
+
+    let waiting = Deployment::find_or_fail(waiting.id).await?;
+    assert_eq!(waiting.status, "failed");
+    let log = waiting.log.unwrap_or_default();
+    assert!(log.contains("restore before this deploy failed"), "{log}");
+    assert!(
+        machine.calls().iter().all(|call| !call.starts_with("run ")),
+        "{:?}",
+        machine.calls()
+    );
 
     Ok(())
 }
@@ -412,7 +613,9 @@ async fn a_backup_lets_an_operation_that_was_first_finish(app: Application) -> l
     })
     .await?;
 
-    let backup = backups::start(&machine.service, "manual", machine.hub(&app)).await?;
+    // The scheduler recorded its operation right after the backup had found the service free...
+    let backup = backups::create(&machine.service, "manual").await?;
+    laravel::task::background(backups::run(backup.id, machine.hub(&app)))?;
     laravel::task::sleep(Duration::from_millis(300)).await;
     assert!(machine.calls().is_empty(), "{:?}", machine.calls());
 
@@ -925,7 +1128,9 @@ async fn a_backup_that_was_given_up_starts_its_containers_and_uploads_nothing(ap
     destination().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
 
-    let backup = backups::start(&machine.service, "schedule", machine.hub(&app)).await?;
+    let backup = backups::start(&machine.service, "schedule", machine.hub(&app))
+        .await?
+        .expect("nothing else is going on");
     until(async || Ok(machine.calls().iter().any(|call| call.contains(" --create ")))).await?;
     backups::give_up(Backup::find_or_fail(backup.id).await?).await?;
     std::fs::remove_file(machine.dir.join("hold"))?;
