@@ -176,8 +176,11 @@ export default function ServerList({ servers, empty }: { servers: ServerRow[]; e
             source={{ kind: 'client', rows: servers }}
             href={({ uuid }) => `/servers/${uuid}`}
             pending={({ uuid }) => pending[uuid] ?? null}
-            actions={({ uuid, name, hosted, proxy }) => ({
-                primary: { label: 'Terminal', href: `/servers/${uuid}/terminal` },
+            actions={({ uuid, name, status, hosted, proxy }) => ({
+                primary:
+                    status === 'new'
+                        ? { label: 'Set up', href: `/servers/${uuid}?tab=setup` }
+                        : { label: 'Terminal', href: `/servers/${uuid}/terminal` },
                 menu: [
                     {
                         label: 'Check server',

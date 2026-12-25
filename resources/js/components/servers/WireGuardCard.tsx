@@ -49,13 +49,19 @@ export default function WireGuardCard({
             </div>
             <Reason>{noGateway}</Reason>
             <p className="max-w-prose text-sm text-fg-muted">
-                This server&apos;s permanent address is{' '}
-                <code className="text-fg">{server.wg_address ?? 'not set'}</code>. Point apps at it, never at the real
-                address.{' '}
+                {server.wg_address ? (
+                    <>
+                        This server&apos;s permanent address is <code className="text-fg">{server.wg_address}</code>.
+                        Point apps at it, never at the real address.
+                    </>
+                ) : (
+                    'Connecting gives this server a permanent address. Point apps at that, never at the real address.'
+                )}{' '}
                 {gateway &&
                     (server.wg_gateway
                         ? `This is the gateway: every other server dials ${gateway.endpoint}.`
-                        : `It dials the gateway, ${gateway.name}. Connecting again is safe.`)}
+                        : `It dials the gateway, ${gateway.name}.`)}{' '}
+                {server.wg_address && 'Connecting again is safe.'}
             </p>
             <details className="text-sm">
                 <summary className="flex cursor-pointer items-center">If it asks for root</summary>
