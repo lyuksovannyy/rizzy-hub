@@ -543,6 +543,28 @@ async fn a_cancelled_deploy_leaves_no_container_taken_down(app: Application) -> 
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_cancelled_rollback_says_that_the_settings_went_back(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (good, _) = wiki.release("one").await?;
+    let (_, web) = wiki.release("two").await?;
+    wiki.put("hold", "^ps ");
+
+    let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
+    let mut rollback = started.expect("nothing else is going on");
+    until(async || Ok(wiki.service().await?.compose.starts_with("# one"))).await?;
+    assert_eq!(deploys::cancel(&mut rollback).await?, deploys::Cancellation::Asked);
+    wiki.take("hold");
+    let rollback = wiki.ended(rollback.id).await?;
+
+    assert_eq!(rollback.status, "cancelled");
+    let log = rollback.log.unwrap_or_default();
+    assert!(log.contains("variables are the older ones already"), "{log}");
+    assert_eq!(wiki.runs("web"), Some(web));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_waiting_deploy_is_cancelled_at_once(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     wiki.save("one").await?;

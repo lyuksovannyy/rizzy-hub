@@ -857,7 +857,11 @@ async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &
         .iter()
         .filter_map(|title| title.strip_prefix("Start "))
         .collect();
-    let left = if started.is_empty() {
+    let left = if started.is_empty() && deployment.restores_id.is_some() {
+        // The next deploy would bring the older version, which nobody expects of a cancelled rollback...
+        "No container was touched: what ran before still runs. Its Compose file and variables are the older ones already."
+            .to_owned()
+    } else if started.is_empty() {
         "No container was touched: what ran before still runs.".to_owned()
     } else {
         format!(
