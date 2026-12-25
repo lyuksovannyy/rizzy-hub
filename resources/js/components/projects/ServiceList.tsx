@@ -1,7 +1,7 @@
 import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
-import SeenNote from '@/components/services/SeenNote';
+import LiveStatus from '@/components/services/LiveStatus';
 import MachineName, { machineName, THIS_MACHINE } from '@/components/servers/MachineName';
 import Breakable from '@/components/ui/Breakable';
 import DataList from '@/components/ui/list/DataList';
@@ -41,12 +41,7 @@ const columns: Column<ServiceRow>[] = [
         id: 'status',
         label: 'Status',
         value: ({ status }) => status,
-        cell: ({ status, seen }) => (
-            <>
-                <Status value={status} />
-                <SeenNote seen={seen} />
-            </>
-        ),
+        cell: ({ status, seen }) => <LiveStatus status={status} seen={seen} />,
         filter: { kind: 'multi', options: workloadStatusOptions },
         sortable: true,
         sortValue: byUrgency,

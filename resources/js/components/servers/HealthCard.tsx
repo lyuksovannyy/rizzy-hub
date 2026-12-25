@@ -42,7 +42,7 @@ export default function HealthCard({
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <h2 className="text-base font-medium">Health</h2>
                 <p className="text-xs text-fg-muted">
-                    {figures.sample_error ? 'Last tried' : 'Seen'} <Time value={figures.sampled_at} />, last 24 hours
+                    Last 24 hours, {figures.sample_error ? 'last tried' : 'seen'} <Time value={figures.sampled_at} />
                 </p>
             </div>
             {figures.sample_error && (

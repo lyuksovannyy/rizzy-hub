@@ -1,9 +1,8 @@
 import { engineLabel, engineOptions } from '@/components/projects/ServiceList';
-import SeenNote from '@/components/services/SeenNote';
+import LiveStatus from '@/components/services/LiveStatus';
 import MachineName, { machineName } from '@/components/servers/MachineName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
-import Status from '@/components/ui/Status';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
 import type { DatabaseRow } from '@/types/inventories';
 
@@ -22,12 +21,7 @@ const columns: Column<DatabaseRow>[] = [
         id: 'status',
         label: 'Status',
         value: ({ status }) => status,
-        cell: ({ status, seen }) => (
-            <>
-                <Status value={status} />
-                <SeenNote seen={seen} />
-            </>
-        ),
+        cell: ({ status, seen }) => <LiveStatus status={status} seen={seen} />,
         filter: { kind: 'multi', options: workloadStatusOptions },
         sortable: true,
         sortValue: byUrgency,

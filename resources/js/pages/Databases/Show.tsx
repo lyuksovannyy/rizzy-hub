@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
-import SeenNote from '@/components/services/SeenNote';
+import LiveStatus from '@/components/services/LiveStatus';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -12,7 +12,7 @@ import LogView from '@/components/ui/LogView';
 import Menu, { MenuItem } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
-import Status, { statusLabel } from '@/components/ui/Status';
+import { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -99,9 +99,8 @@ export default function DatabaseShow({
                 title={database.name}
                 description={
                     <>
-                        <Status value={database.status} />
-                        <SeenNote seen={database.seen} /> · {engine.label} {database.version} ·{' '}
-                        {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
+                        <LiveStatus status={database.status} seen={database.seen} /> · {engine.label} {database.version}{' '}
+                        · {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
                     </>
                 }
                 actions={

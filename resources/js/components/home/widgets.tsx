@@ -63,6 +63,7 @@ export interface Overview {
     fromGit?: number;
     databases?: number;
     running?: number;
+    /** Deployed and not stopped, but failed, down or not well. */
     failed?: number;
     /** When the oldest look behind these numbers was, once that is too long ago to pass for now. */
     asOf?: string | null;
@@ -1265,7 +1266,7 @@ export function StatusWidget({ overview }: { overview: Overview }) {
     const idle = Math.max(0, services - running - failed);
     const rows = [
         { label: 'running', value: running, dot: 'bg-success' },
-        { label: 'failed', value: failed, dot: 'bg-danger' },
+        { label: 'in trouble', value: failed, dot: 'bg-danger' },
         { label: 'idle', value: idle, dot: 'bg-fg-subtle' },
     ];
 
@@ -1296,7 +1297,7 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
         { label: 'Projects', value: projects, href: '/projects', tone: '' },
         { label: 'Services', value: services, href: '/projects', tone: '' },
         { label: 'Running', value: running, href: '/containers', tone: running > 0 ? 'text-success' : '' },
-        { label: 'Failed', value: failed, href: '/projects', tone: failed > 0 ? 'text-danger' : '' },
+        { label: 'In trouble', value: failed, href: '/projects', tone: failed > 0 ? 'text-danger' : '' },
     ];
 
     return (

@@ -1,11 +1,10 @@
 import { Link } from '@inertiajs/react';
 
-import SeenNote from '@/components/services/SeenNote';
+import LiveStatus from '@/components/services/LiveStatus';
 import Breakable from '@/components/ui/Breakable';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
-import Status from '@/components/ui/Status';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
 import type { HostedRow } from '@/types/inventories';
 
@@ -22,12 +21,7 @@ const columns: Column<HostedRow>[] = [
         id: 'status',
         label: 'Status',
         value: ({ status }) => status,
-        cell: ({ status, seen }) => (
-            <>
-                <Status value={status} />
-                <SeenNote seen={seen} />
-            </>
-        ),
+        cell: ({ status, seen }) => <LiveStatus status={status} seen={seen} />,
         filter: { kind: 'multi', options: workloadStatusOptions },
         sortable: true,
         sortValue: byUrgency,
