@@ -1,20 +1,32 @@
 import { Form } from '@inertiajs/react';
+import { useState } from 'react';
 
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 
+interface Target {
+    server: string;
+    name: string;
+    main: boolean;
+    others: number;
+}
+
 /** Takes T3 Code off one server. */
 export default function UninstallAgentDialog({
-    target,
+    target: asked,
     onClose,
 }: {
     /** The server it runs on; null keeps the dialog closed. */
-    target: { server: string; name: string; main: boolean; others: number } | null;
+    target: Target | null;
     onClose: () => void;
 }) {
+    // The last one stays in the dialog while it fades out.
+    const [target, setTarget] = useState(asked);
+    if (asked && asked !== target) setTarget(asked);
+
     return (
-        <Dialog open={target !== null} onClose={onClose} title={`Uninstall T3 Code from ${target?.name ?? ''}?`}>
+        <Dialog open={asked !== null} onClose={onClose} title={`Uninstall T3 Code from ${target?.name ?? ''}?`}>
             {target && (
                 <Form
                     action={`/ai/servers/${target.server}/instance`}
