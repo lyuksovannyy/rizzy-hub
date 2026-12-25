@@ -188,7 +188,18 @@ async fn save(mut provider: SsoProvider, form: &ProviderForm, issuer: String) ->
 
 /// Takes every account's link with it. Passwords keep working.
 pub async fn destroy(provider: SsoProvider) -> laravel::Result<Redirect> {
-    if provider.required_since.is_some() {
+    let only_way_in = db::transaction(async |_| {
+        SsoProvider::take_turn().await?;
+        let now = SsoProvider::find_or_fail(provider.id).await?;
+        if now.required_since.is_some() {
+            return Ok(true);
+        }
+        now.delete().await?;
+
+        Ok(false)
+    })
+    .await?;
+    if only_way_in {
         inertia::flash(
             "error",
             format!(
@@ -199,9 +210,7 @@ pub async fn destroy(provider: SsoProvider) -> laravel::Result<Redirect> {
         return Ok(redirect!(index));
     }
 
-    let name = provider.name.clone();
-    provider.delete().await?;
-    inertia::flash("toast", format!("{name} removed."))?;
+    inertia::flash("toast", format!("{} removed.", provider.name))?;
 
     Ok(redirect!(index))
 }

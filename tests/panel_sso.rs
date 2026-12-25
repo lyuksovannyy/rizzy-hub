@@ -1469,13 +1469,14 @@ fn app_with_connections() -> Application {
 
 /// Turning password logins off rests on a link. Whatever takes that link away at the same moment
 /// must notice, or be noticed: together they would leave no way in. So each overtakes the other
-/// after every statement about sign-in providers.
+/// after every statement about sign-in providers. Nor may an enforcement that was accepted be undone
+/// without a word: its owner was told that passwords are off.
 #[laravel::test(app = app_with_connections)]
 async fn password_logins_never_go_together_with_the_last_link(app: Application) -> laravel::Result<()> {
     app.command("migrate").await.assert_successful();
     let idp = Idp::start();
     let overtaker = Overtaker::listen();
-    let mut locked_out = Vec::new();
+    let (mut locked_out, mut undone) = (Vec::new(), Vec::new());
 
     for ending in [
         "unlink",
@@ -1493,6 +1494,10 @@ async fn password_logins_never_go_together_with_the_last_link(app: Application) 
                 account("friend@example.test").await?;
                 let session = signed_in_and_unlocked(&app, &idp, &provider).await;
                 let friend = unlocked(&app, "friend@example.test").await;
+                // Accepting an enforcement clears these, which shows later that it happened.
+                db::table("users")
+                    .update(db::values! { remember_token: "kept" })
+                    .await?;
 
                 let enforce = app.post(ENFORCEMENT).with_cookies_from(&session);
                 let end = match ending {
@@ -1535,6 +1540,10 @@ async fn password_logins_never_go_together_with_the_last_link(app: Application) 
                 if off && !open {
                     locked_out.push((ending, enforcing_first, statement));
                 }
+                let accepted = User::query().filter(User::remember_token.is_null()).exists().await?;
+                if accepted && !off {
+                    undone.push((ending, enforcing_first, statement));
+                }
             }
         }
     }
@@ -1542,6 +1551,7 @@ async fn password_logins_never_go_together_with_the_last_link(app: Application) 
         locked_out.is_empty(),
         "(ending, enforcing first, statement): {locked_out:?}"
     );
+    assert!(undone.is_empty(), "(ending, enforcing first, statement): {undone:?}");
 
     Ok(())
 }
