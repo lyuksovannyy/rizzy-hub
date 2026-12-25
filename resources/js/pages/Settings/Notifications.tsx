@@ -101,7 +101,13 @@ const columns: Column<ChannelRow>[] = [
 
 export default function Notifications({ channels }: { channels: ChannelRow[] }) {
     const [adding, setAdding] = useState(false);
-    const [editing, setEditing] = useState<ChannelRow | null>(null);
+    // The row stays while its dialog fades out, or the dialog would empty and shrink first.
+    const [edited, setEdited] = useState<ChannelRow | null>(null);
+    const [editing, setEditing] = useState(false);
+    const edit = (row: ChannelRow) => {
+        setEdited(row);
+        setEditing(true);
+    };
     const [testing, setTesting] = useState<string[]>([]);
     const add = (
         <Button type="button" onClick={() => setAdding(true)}>
@@ -158,7 +164,7 @@ export default function Notifications({ channels }: { channels: ChannelRow[] }) 
                     return {
                         primary: { label: 'Send test', icon: 'activity', onSelect: () => test(row), reason: lost },
                         menu: [
-                            { label: 'Edit', icon: 'note', onSelect: () => setEditing(row) },
+                            { label: 'Edit', icon: 'note', onSelect: () => edit(row) },
                             row.channel.enabled
                                 ? { label: 'Turn off', icon: 'close', onSelect: () => turn(row, false), reason: lost }
                                 : { label: 'Turn on', icon: 'check', onSelect: () => turn(row, true), reason: lost },
@@ -190,12 +196,12 @@ export default function Notifications({ channels }: { channels: ChannelRow[] }) 
                 <ChannelForm onClose={() => setAdding(false)} />
             </Dialog>
             <Dialog
-                open={editing !== null}
-                onClose={() => setEditing(null)}
-                title={`Edit ${editing?.channel.name ?? ''}`}
-                description={editing && channelLabel(editing.channel.kind)}
+                open={editing}
+                onClose={() => setEditing(false)}
+                title={`Edit ${edited?.channel.name ?? ''}`}
+                description={edited && channelLabel(edited.channel.kind)}
             >
-                {editing && <ChannelForm row={editing} onClose={() => setEditing(null)} />}
+                {edited && <ChannelForm key={edited.channel.uuid} row={edited} onClose={() => setEditing(false)} />}
             </Dialog>
         </AppLayout>
     );
