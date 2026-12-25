@@ -400,6 +400,13 @@ async fn removing_an_outpost_hands_its_domains_back_first(app: Application) -> l
     lab.until_asked(&outpost_at(&lab.nas.0)).await;
     remove().await?;
     assert_eq!(asked(nas), [OUTPOST.to_string()]);
+    // The service goes right after its removal has ended.
+    for _ in 0..200 {
+        if Service::find(service.id).await?.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert!(Service::find(service.id).await?.is_none());
     assert!(Outpost::find(outpost.id).await?.is_none());
     let domain = ServiceDomain::find_or_fail(lab.photos.id).await?;
