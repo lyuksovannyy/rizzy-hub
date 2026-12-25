@@ -27,6 +27,9 @@ const SECRET: &str = "s3cret/with+signs";
 const CODE: &str = "one-time-code";
 const SUBJECT: &str = "9f1c-Egor";
 const PAGE: &str = "/settings/sign-in";
+/// The same provider answers here, for a discovery document that lists them.
+const LOCAL_KEYS: &str = "https://10.0.0.1/keys";
+const LOCAL_TOKEN: &str = "https://10.0.0.1/token";
 
 struct Idp {
     key: EcdsaKeyPair,
@@ -77,19 +80,22 @@ impl Idp {
         let token = Arc::new(Mutex::new(String::new()));
         let challenge = Arc::new(Mutex::new(String::new()));
         let meanwhile = Arc::new(Mutex::new(None::<Meanwhile>));
+        let token_endpoint = {
+            let (token, challenge) = (Arc::clone(&token), Arc::clone(&challenge));
+            let meanwhile = Arc::clone(&meanwhile);
+            move |request: &Request| {
+                if let Some(happens) = meanwhile.lock().unwrap().take() {
+                    happens();
+                }
+                answer_code(request, &token.lock().unwrap(), &challenge.lock().unwrap())
+            }
+        };
         let http = client::fake()
             .with("https://idp.test/hub/.well-known/openid-configuration", discovery)
-            .with("https://idp.test/keys", keys)
-            .with("https://idp.test/token", {
-                let (token, challenge) = (Arc::clone(&token), Arc::clone(&challenge));
-                let meanwhile = Arc::clone(&meanwhile);
-                move |request: &Request| {
-                    if let Some(happens) = meanwhile.lock().unwrap().take() {
-                        happens();
-                    }
-                    answer_code(request, &token.lock().unwrap(), &challenge.lock().unwrap())
-                }
-            })
+            .with("https://idp.test/keys", keys.clone())
+            .with("https://idp.test/token", token_endpoint.clone())
+            .with(LOCAL_KEYS, keys)
+            .with(LOCAL_TOKEN, token_endpoint)
             .prevent_stray_requests();
 
         Self {
@@ -229,6 +235,7 @@ async fn provider() -> laravel::Result<SsoProvider> {
         client_secret: SECRET,
         scopes: "openid email",
         enabled: true,
+        on_local_network: Some(false),
     })
     .await
 }
@@ -1081,15 +1088,154 @@ async fn endpoints_on_the_hubs_own_machine_need_an_issuer_there(app: Application
     ] {
         let _idp = client::fake().with("https://idp.test/*", document("https://idp.test", endpoint));
         assert!(
-            app::support::oidc::discover("https://idp.test").await.is_err(),
+            app::support::oidc::discover("https://idp.test", false).await.is_err(),
             "{endpoint}"
         );
     }
 
     let local = "http://127.0.0.1:9000";
     let _idp = client::fake().with("http://127.0.0.1:9000/*", document(local, "http://127.0.0.1:9000/t"));
-    assert!(app::support::oidc::discover(local).await.is_ok());
+    assert!(app::support::oidc::discover(local, false).await.is_ok());
     drop(app);
+
+    Ok(())
+}
+
+/// The kept discovery document is used for an hour, so every request checks where it goes.
+#[laravel::test]
+async fn a_sign_in_follows_endpoints_onto_a_local_network_only_for_an_issuer_saved_there(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = account("egor@example.test").await?;
+
+    for (endpoint, url) in [("token_endpoint", LOCAL_TOKEN), ("jwks_uri", LOCAL_KEYS)] {
+        for on_local_network in [false, true] {
+            SsoProvider::query().delete().await?;
+            let idp = Idp::with_discovery(json!({ endpoint: url }));
+            let mut provider = provider().await?;
+            update!(provider {
+                on_local_network: Some(on_local_network)
+            })
+            .await?;
+            linked(&user, &provider).await?;
+
+            let trip = idp.leave(&app, &provider).await;
+            idp.hand_out(&idp.claims(&trip));
+            let back = come_back(&app, &trip).await;
+            if on_local_network {
+                back.assert_redirect_to("/");
+                idp.http.assert_sent(move |request| request.url() == url);
+            } else {
+                assert_error(&app, &back, "/login", "Signing in with Authentik failed").await;
+                idp.http.assert_not_sent(move |request| request.url() == url);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn saving_and_testing_name_an_endpoint_no_sign_in_could_reach(app: Application) -> laravel::Result<()> {
+    let provider = provider().await?;
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+
+    for (endpoint, url) in [("token_endpoint", LOCAL_TOKEN), ("jwks_uri", LOCAL_KEYS)] {
+        let idp = Idp::with_discovery(json!({ endpoint: url }));
+
+        app.post("/settings/sso-providers")
+            .with_cookies_from(&session)
+            .from(PAGE)
+            .form(form(&[]))
+            .await
+            .assert_redirect_back_with_errors(&["issuer"]);
+        assert_eq!(SsoProvider::query().count().await?, 1);
+
+        app.post(format!("/settings/sso-providers/{}/checks", provider.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_redirect_to(PAGE);
+        let page = app.get(PAGE).with_cookies_from(&session).await;
+        let shown = json!(page.assert_inertia().page()).to_string();
+        assert!(shown.contains("10.0.0.1 leads to"), "{shown}");
+        idp.http.assert_not_sent(move |request| request.url() == url);
+    }
+
+    Ok(())
+}
+
+/// Whoever runs the issuer's DNS can move it, so only saving the provider decides this again.
+#[laravel::test]
+async fn saving_a_provider_decides_whether_it_is_on_a_local_network(app: Application) -> laravel::Result<()> {
+    let discovery = |issuer: &str| {
+        json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": format!("{issuer}/token"),
+            "jwks_uri": format!("{issuer}/keys"),
+        })
+    };
+    let (local, public) = ("https://192.168.0.5", "https://203.0.113.7");
+    let _idp = client::fake()
+        .with("https://192.168.0.5/*", discovery(local))
+        .with("https://203.0.113.7/*", discovery(public));
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let stored = async || {
+        SsoProvider::query()
+            .first_or_fail()
+            .await
+            .map(|provider| provider.on_local_network)
+    };
+
+    app.post("/settings/sso-providers")
+        .with_cookies_from(&session)
+        .from(PAGE)
+        .form(form(&[("issuer", local)]))
+        .await
+        .assert_redirect_to(PAGE);
+    assert_eq!(stored().await?, Some(true));
+    let mut provider = SsoProvider::query().first_or_fail().await?;
+    let path = format!("/settings/sso-providers/{}", provider.uuid);
+    let save = |issuer: &'static str| {
+        app.put(&path)
+            .with_cookies_from(&session)
+            .from(PAGE)
+            .form(form(&[("issuer", issuer), ("enabled", "1")]))
+    };
+
+    save(public).await.assert_redirect_to(PAGE);
+    assert_eq!(stored().await?, Some(false));
+
+    // As if its name led elsewhere when it was saved. A sign-in doesn't notice, saving does.
+    update!(provider {
+        issuer: local,
+        on_local_network: Some(false)
+    })
+    .await?;
+    app.get(format!("/auth/sso/{}/redirect", provider.uuid)).await;
+    assert_eq!(stored().await?, Some(false));
+    save(local).await.assert_redirect_to(PAGE);
+    assert_eq!(stored().await?, Some(true));
+
+    // A provider from before this was kept settles it at its first use.
+    update!(provider {
+        on_local_network: None::<bool>
+    })
+    .await?;
+    app.get(format!("/auth/sso/{}/redirect", provider.uuid)).await;
+    assert_eq!(stored().await?, Some(true));
+
+    // The only way in stays open, whatever its name leads to while it is saved.
+    update!(provider {
+        issuer: public,
+        on_local_network: Some(true),
+        required_since: laravel::now().timestamp(),
+    })
+    .await?;
+    save(public).await.assert_redirect_to(PAGE);
+    assert_eq!(stored().await?, Some(true));
 
     Ok(())
 }
@@ -1112,7 +1258,7 @@ async fn a_provider_that_trickles_its_answer_is_given_up_on(app: Application) ->
 
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        app::support::oidc::discover(&issuer),
+        app::support::oidc::discover(&issuer, false),
     )
     .await;
     assert!(answer.expect("the hub gives up by itself").is_err());

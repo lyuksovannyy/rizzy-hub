@@ -199,9 +199,11 @@ async fn arrive(
     let Some(client_secret) = provider.client_secret.reveal() else {
         return Ok(Err(oidc::Error::Secret));
     };
+    let on_local_network = provider.reaches_local_networks().await?;
     let registration = Registration {
         client_id: &provider.client_id,
         client_secret: &client_secret,
+        on_local_network,
     };
 
     Ok(flow.finish(&discovery, &registration, code).await)

@@ -101,7 +101,7 @@ async fn create(request: Request) -> laravel::Result<Redirect> {
     let Some(client_secret) = secret(&form) else {
         invalid!(client_secret => "The client secret is required.");
     };
-    let discovery = discover(&form).await?;
+    let (discovery, on_local_network) = discover(&form).await?;
 
     create!(SsoProvider {
         name: &form.name,
@@ -111,6 +111,7 @@ async fn create(request: Request) -> laravel::Result<Redirect> {
         scopes: scopes(&form),
         button_label: label(&form),
         enabled: true,
+        on_local_network: Some(on_local_network),
         discovery: Some(discovery.clone()),
         discovered_at: laravel::now().timestamp(),
     })
@@ -129,25 +130,40 @@ async fn change(provider: SsoProvider, request: Request) -> laravel::Result<Redi
         refuse_a_way_out(&provider, &form)?;
     }
     // The provider is asked only when its address changes, so it can be turned off while down.
-    let issuer = if form.issuer.trim() == provider.issuer {
-        provider.issuer.clone()
+    let (issuer, local) = if form.issuer.trim() != provider.issuer {
+        let (discovery, local) = discover(&form).await?;
+        (discovery.issuer, Some(local))
+    } else if form.enabled {
+        let local = oidc::is_on_local_network(&provider.issuer).await;
+        (provider.issuer.clone(), local)
     } else {
-        discover(&form).await?.issuer
+        (provider.issuer.clone(), None)
     };
 
-    db::transaction(async |_| {
+    let opened = db::transaction(async |_| {
         SsoProvider::take_turn().await?;
-        save(SsoProvider::find_or_fail(provider.id).await?, &form, issuer).await
+        save(SsoProvider::find_or_fail(provider.id).await?, &form, issuer, local).await
     })
     .await?;
-    inertia::flash("toast", format!("{} saved.", form.name))?;
+    let note = if opened {
+        " Its issuer is on a local network now, so the hub follows its addresses there."
+    } else {
+        ""
+    };
+    inertia::flash("toast", format!("{} saved.{note}", form.name))?;
 
     Ok(redirect!(index))
 }
 
 /// Decides on the row as it is now: it may have been linked, or become the only way in, while its
-/// new issuer was asked.
-async fn save(mut provider: SsoProvider, form: &ProviderForm, issuer: String) -> laravel::Result<()> {
+/// new issuer was asked. `local` is whether the issuer is on a local network, if that is known.
+/// Answers whether this save let the provider onto local networks.
+async fn save(
+    mut provider: SsoProvider,
+    form: &ProviderForm,
+    issuer: String,
+    local: Option<bool>,
+) -> laravel::Result<bool> {
     if provider.required_since.is_some() {
         refuse_a_way_out(&provider, form)?;
     }
@@ -170,6 +186,10 @@ async fn save(mut provider: SsoProvider, form: &ProviderForm, issuer: String) ->
         }
         None => provider.client_secret.clone(),
     };
+    let before = provider.on_local_network;
+    // The only way in may gain addresses it reaches, but never lose any.
+    let kept = provider.required_since.is_some() && before == Some(true);
+    let on_local_network = local.map(|local| local || kept).or(before);
 
     update!(provider {
         name: &form.name,
@@ -179,11 +199,12 @@ async fn save(mut provider: SsoProvider, form: &ProviderForm, issuer: String) ->
         scopes: scopes(form),
         button_label: label(form),
         enabled: form.enabled,
+        on_local_network,
         discovery: None::<Discovery>,
     })
     .await?;
 
-    Ok(())
+    Ok(before == Some(false) && on_local_network == Some(true))
 }
 
 /// Takes every account's link with it. Passwords keep working.
@@ -241,11 +262,18 @@ fn refuse_a_way_out(provider: &SsoProvider, form: &ProviderForm) -> laravel::Res
     Ok(())
 }
 
-async fn discover(form: &ProviderForm) -> laravel::Result<Discovery> {
-    match oidc::discover(&form.issuer).await {
-        Ok(discovery) => Ok(discovery),
+/// The provider's discovery document, and whether its issuer is on a local network.
+async fn discover(form: &ProviderForm) -> laravel::Result<(Discovery, bool)> {
+    let local = oidc::is_on_local_network(&form.issuer).await.unwrap_or(false);
+    let discovery = match oidc::discover(&form.issuer, local).await {
+        Ok(discovery) => discovery,
         Err(error) => invalid!(issuer => error.to_string()),
+    };
+    if let Err(error) = discovery.check_endpoints(local).await {
+        invalid!(issuer => error.to_string());
     }
+
+    Ok((discovery, local))
 }
 
 fn secret(form: &ProviderForm) -> Option<&str> {

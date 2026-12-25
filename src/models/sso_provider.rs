@@ -28,6 +28,10 @@ pub struct SsoProvider {
     pub enabled: bool,
     /// Set on the provider that password logins were turned off for. See [`SsoProvider::is_required`].
     pub required_since: Option<Timestamp>,
+    /// Whether the issuer was on a local network when an account saved it, which is what lets its
+    /// endpoints be on one. Use [`SsoProvider::reaches_local_networks`].
+    #[serde(skip)]
+    pub on_local_network: Option<bool>,
     /// The provider's discovery document, kept for an hour. Use [`SsoProvider::current_discovery`].
     #[serde(skip)]
     pub discovery: Option<Discovery>,
@@ -130,6 +134,25 @@ impl SsoProvider {
             .collect())
     }
 
+    /// Whether requests for this provider may end on a local network. A row from before this was
+    /// kept settles it once, at its first use. From then on only saving the provider changes it.
+    pub async fn reaches_local_networks(&mut self) -> laravel::Result<bool> {
+        if self.on_local_network.is_none()
+            && let Some(local) = oidc::is_on_local_network(&self.issuer).await
+        {
+            Self::query()
+                .filter(Self::id.eq(self.id))
+                .filter(Self::issuer.eq(&self.issuer))
+                .filter(Self::on_local_network.is_null())
+                .update()
+                .on_local_network(Some(local))
+                .await?;
+            self.on_local_network = Some(local);
+        }
+
+        Ok(self.on_local_network.unwrap_or(false))
+    }
+
     /// Where the provider's endpoints are, asked again once the kept answer is an hour old, so
     /// guests opening the sign-in link can't make the hub call the provider every time. One that
     /// fails is asked six times a minute at most.
@@ -147,7 +170,8 @@ impl SsoProvider {
         if rate_limit::check(&failures, limit).await?.is_err() {
             return Ok(Err(oidc::Error::Resting));
         }
-        let answer = match oidc::discover(&self.issuer).await {
+        let local = self.reaches_local_networks().await?;
+        let answer = match oidc::discover(&self.issuer, local).await {
             Ok(discovery) if discovery.issuer != self.issuer => Err(oidc::Error::IssuerChanged(discovery.issuer)),
             answer => answer,
         };
