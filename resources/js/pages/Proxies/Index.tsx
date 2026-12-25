@@ -97,12 +97,15 @@ const columns: Column<Proxy>[] = [
         id: 'hosts',
         label: 'Hosts',
         value: (proxy) => proxy.hosts,
-        cell: ({ hosts, server }) => (
-            <Link href={hostsWhere('proxy', server.name)} className="text-accent-ink tabular-nums hover:underline">
-                {hosts}
-                <span className="sr-only"> hosts on {server.name}</span>
-            </Link>
-        ),
+        cell: ({ hosts, server }) =>
+            hosts > 0 ? (
+                <Link href={hostsWhere('proxy', server.uuid)} className="text-accent-ink tabular-nums hover:underline">
+                    {hosts}
+                    <span className="sr-only"> hosts on {server.name}</span>
+                </Link>
+            ) : (
+                <span className="text-fg-muted tabular-nums">0</span>
+            ),
         sortable: true,
         align: 'end',
     },

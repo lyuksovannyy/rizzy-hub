@@ -167,7 +167,8 @@ const columns = {
     proxy: {
         id: 'proxy',
         label: 'Proxy',
-        value: (host) => host.server.name,
+        // Two servers may share a name.
+        value: ({ server }) => server.uuid ?? server.name,
         cell: ({ server, proxy_status }) => (
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span>
@@ -178,6 +179,7 @@ const columns = {
         ),
         filter: { kind: 'multi' },
         sortable: true,
+        sortValue: (host) => host.server.name,
     },
     reach: {
         id: 'reach',
@@ -263,7 +265,7 @@ const columns = {
 } satisfies Record<string, Column<Host>>;
 
 /** The hosts of every proxy. `zones` are the DNS zones names are filed under, once they are known. */
-export function hostColumns(zones: string[] | undefined): Column<Host>[] {
+export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<Host>[] {
     const { host, target, protocol, guard, certificate, proxy, reach, project } = columns;
     const { dns, managed, cloudflare, publicPort, srv, added } = columns;
     const domain: Column<Host> = {
@@ -274,6 +276,10 @@ export function hostColumns(zones: string[] | undefined): Column<Host>[] {
         sortable: true,
         visibility: 'optIn',
     };
+    const servers = new Map(hosts.map(({ server }) => [server.uuid ?? server.name, server.name]));
+    const options = [...servers]
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label));
 
     return [
         host,
@@ -282,7 +288,7 @@ export function hostColumns(zones: string[] | undefined): Column<Host>[] {
         protocol,
         guard,
         certificate,
-        proxy,
+        { ...proxy, filter: { kind: 'multi', options } },
         domain,
         project,
         dns,

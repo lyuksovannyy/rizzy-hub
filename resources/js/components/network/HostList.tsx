@@ -78,7 +78,7 @@ export default function HostList({
     const [known, setKnown] = useState(zones);
     if (zones && zones !== known) setKnown(zones);
 
-    const columns = useMemo(() => hostColumns(known?.names), [known]);
+    const columns = useMemo(() => hostColumns(hosts, known?.names), [hosts, known]);
     const groupings = useMemo(() => hostGroupings(hosts, known?.names, known?.unread ?? []), [hosts, known]);
     const { list, dialog } = useHostActions(installs);
     // A link to one domain's hosts would say "No hosts match" until the zones are in.
