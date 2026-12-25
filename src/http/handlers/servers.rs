@@ -279,9 +279,19 @@ pub async fn update(
         inertia::flash("toast", "Runtime changed. Check the server again.")?;
     }
     if moved {
+        // Everything found so far is about the machine that was there before...
         update!(server {
             status: "new",
             status_detail: None::<String>,
+            preflight: None::<String>,
+            checked_at: None::<Timestamp>,
+            sampled_at: None::<Timestamp>,
+            sample_error: None::<String>,
+            cpu_percent: None::<i64>,
+            memory_used_bytes: None::<i64>,
+            memory_total_bytes: None::<i64>,
+            disk_used_bytes: None::<i64>,
+            disk_total_bytes: None::<i64>,
         })
         .await?;
         inertia::flash(

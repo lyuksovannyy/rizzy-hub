@@ -410,10 +410,30 @@ async fn an_unreachable_server_keeps_the_reason_until_it_is_repointed(app: Appli
         .assert_inertia()
         .satisfies("servers.0.status_detail", |shown: String| shown == reason);
 
+    // What an earlier look found is about the old machine...
+    let mut checked = Server::find_or_fail(nas.id).await?;
+    update!(checked {
+        preflight: "{}",
+        sampled_at: laravel::now(),
+        sample_error: "timed out",
+        cpu_percent: 12,
+        disk_used_bytes: 90,
+        disk_total_bytes: 100,
+    })
+    .await?;
+    update("1").await.assert_redirect_to("/servers");
+    assert!(Server::find_or_fail(nas.id).await?.preflight.is_some());
+
     update("2222").await.assert_redirect_to("/servers");
     let repointed = Server::find_or_fail(nas.id).await?;
     assert_eq!(repointed.status, "new");
     assert_eq!(repointed.status_detail, None);
+    assert_eq!(repointed.preflight, None);
+    assert_eq!(repointed.checked_at, None);
+    assert_eq!(repointed.sampled_at, None);
+    assert_eq!(repointed.sample_error, None);
+    assert_eq!(repointed.cpu_percent, None);
+    assert_eq!(repointed.disk_total_bytes, None);
 
     Ok(())
 }
