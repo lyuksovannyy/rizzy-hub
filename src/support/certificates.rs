@@ -8,6 +8,7 @@ use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, NewAccount, NewOrder, OrderStatus,
     RetryPolicy,
 };
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
 use rcgen::{
@@ -40,7 +41,7 @@ pub async fn authority() -> laravel::Result<Certificate> {
     }
     let (cert_pem, key_pem, expires_at) = new_authority().map_err(|e| laravel::Error::msg(e.to_string()))?;
 
-    create!(Certificate {
+    let created = create!(Certificate {
         name: AUTHORITY,
         kind: "authority",
         domains: LOCAL_SUFFIXES.join(","),
@@ -48,7 +49,12 @@ pub async fn authority() -> laravel::Result<Certificate> {
         key_pem: key_pem,
         expires_at: Some(expires_at),
     })
-    .await
+    .await;
+    match created {
+        // Another request made it since the check above, and everyone must use the same one...
+        Err(error) if db::is_unique_violation(&error) => Certificate::named(AUTHORITY).await?.ok_or(error),
+        created => created,
+    }
 }
 
 fn new_authority() -> Result<(String, String, Timestamp), rcgen::Error> {
