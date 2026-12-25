@@ -11,6 +11,7 @@ use hub_ops::{Container, Containers, ImageRemoval, Stack, VolumeKind};
 use laravel::db::Builder;
 use laravel::model::{create, update};
 use laravel::task;
+use laravel::time::Timestamp;
 
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
@@ -104,6 +105,15 @@ pub(crate) async fn is_under_way(service_id: u64) -> laravel::Result<bool> {
     Deployment::query()
         .filter(Deployment::service_id.eq(service_id))
         .filter(Deployment::status.is_in(UNDER_WAY))
+        .exists()
+        .await
+}
+
+/// Whether an operation on the service ended at `since` or later.
+pub(crate) async fn ended_since(service_id: u64, since: Timestamp) -> laravel::Result<bool> {
+    Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
+        .filter(Deployment::finished_at.ge(since))
         .exists()
         .await
 }

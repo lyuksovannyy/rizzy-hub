@@ -520,13 +520,23 @@ async fn archive(
         .map(|c| c.name)
         .collect();
 
+    let since = laravel::now().timestamp();
+
     let exported = stop_and_export(containers, backup, &running, volumes, workdir, log).await;
 
     // All of them, also one whose stop failed: it may still go down later, and starting a
-    // container that runs changes nothing. Also for a backup that was given up: nobody else
-    // knows what it stopped...
+    // container that runs changes nothing. Also for a backup that was given up, because nobody
+    // else knows what it stopped, unless somebody else has the service by now...
     let mut down = Vec::new();
     for name in running.iter().rev() {
+        if keep(backup).await.is_err() && taken_over(service.id, since).await.unwrap_or(true) {
+            tracing::warn!(
+                backup = backup.id,
+                container = %name,
+                "A backup that had been given up did not start this container again: another operation took the service"
+            );
+            continue;
+        }
         log.push_str(&format!("▸ Start {name}\n"));
         if let Err(error) = containers.act(name, ContainerAction::Start).await {
             log.push_str(&format!("  ! {error}\n"));
@@ -538,6 +548,14 @@ async fn archive(
         Ok(size) => Ok((size, down)),
         Err(error) => Err(and_down(error, &down)),
     }
+}
+
+/// Whether another operation has the service's containers, or has had them `since`.
+async fn taken_over(service_id: u64, since: Timestamp) -> laravel::Result<bool> {
+    Ok(Service::find(service_id).await?.is_none()
+        || is_under_way(service_id).await?
+        || deploys::is_under_way(service_id).await?
+        || deploys::ended_since(service_id, since).await?)
 }
 
 async fn stop_and_export(
