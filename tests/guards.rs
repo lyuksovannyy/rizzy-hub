@@ -12,6 +12,7 @@ use app::support::proxies;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use serde_json::json;
 
 mod fake_authentik;
 mod fake_ssh;
@@ -307,6 +308,78 @@ async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
         .with_cookies_from(&login)
         .form([("password", "correct-horse")])
         .await)
+}
+
+fn container(name: &str, stack: &str, image: &str, command: &str, port: &str) -> serde_json::Value {
+    json!({
+        "Id": format!("id-of-{name}"),
+        "Name": name,
+        "State": { "Status": "exited", "Running": false },
+        "Config": {
+            "Image": image,
+            "Cmd": [command],
+            "Entrypoint": ["dumb-init", "--", "ak"],
+            "Labels": { "rizzy.stack": stack },
+        },
+        "HostConfig": { "PortBindings": { port: [{ "HostIp": "10.213.7.2", "HostPort": "9000" }] } },
+    })
+}
+
+#[laravel::test]
+async fn containers_changed_by_hand_follow_the_same_rules(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "by-hand").await?;
+    let session = unlocked(&app).await?;
+    let (gateway, home) = (&lab.gateway.1, &lab.home.1);
+    let act = async |name: &str, action: &str| {
+        app.post(format!("/containers/{}/{name}/actions", lab.home.0.uuid))
+            .with_cookies_from(&session)
+            .from("/containers")
+            .form([("action", action)])
+            .await
+            .assert_redirect_to("/containers");
+        home.commands().contains(&format!("'id-of-{name}'"))
+            && home.commands().contains(&format!("'podman' '{action}'"))
+    };
+
+    // From before Authentik was installed. A restart starts it as well.
+    let web = "other-abc123-web";
+    home.has_container(&container(
+        web,
+        "other-abc123",
+        "docker.io/library/nginx:1.27",
+        "nginx",
+        "80/tcp",
+    ));
+    for action in ["start", "restart"] {
+        act(web, action).await;
+        assert!(
+            !home.commands().contains(&format!("'podman' '{action}'")),
+            "{}",
+            home.commands()
+        );
+    }
+    assert!(asks(gateway));
+
+    let web_server = "authentik-abc123-server";
+    let image = "ghcr.io/goauthentik/server:2026.11.0";
+    home.has_container(&container(web_server, "authentik-abc123", image, "server", "9000/tcp"));
+    gateway.goes_down();
+    act(web_server, "stop").await;
+    assert!(!home.commands().contains("'podman' 'stop'"), "a proxy can't be told");
+    gateway.comes_back();
+
+    // It is still seen running while the proxies are told.
+    assert!(act(web_server, "stop").await, "{}", home.commands());
+    assert!(!asks(gateway) && !asks(&lab.second.1));
+    lab.authentik_is(false);
+    app.tick("reopen-guards").await?;
+
+    assert!(act(web_server, "start").await, "its own place: {}", home.commands());
+    lab.authentik_is(true);
+    app.tick("reopen-guards").await?;
+    assert!(asks(gateway) && asks(&lab.second.1));
+
+    Ok(())
 }
 
 #[laravel::test]

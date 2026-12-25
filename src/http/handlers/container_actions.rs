@@ -5,6 +5,7 @@ use laravel::inertia;
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
+use crate::support::guards;
 use crate::support::machines::{self, Busy, Machine};
 
 #[laravel::input]
@@ -48,7 +49,7 @@ pub async fn store(
         return Ok(Redirect::back());
     }
 
-    match machine.engine.act(&container.id, action).await {
+    match guards::act(&hub, &machine, &container, action).await {
         Ok(()) => inertia::flash("toast", format!("{} {}.", container.name, done(action)))?,
         Err(error) => inertia::flash("error", format!("{} on {}: {error}", container.name, machine.name))?,
     }
