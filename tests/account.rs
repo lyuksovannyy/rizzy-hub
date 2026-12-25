@@ -308,6 +308,27 @@ async fn guesses_from_one_address_do_not_lock_out_another(app: Application) -> l
     Ok(())
 }
 
+#[laravel::test(app = crate::behind_a_proxy)]
+async fn made_up_addresses_do_not_buy_more_guesses(app: Application) -> laravel::Result<()> {
+    account("egor@example.test").await?;
+
+    for guess in 0..50 {
+        login_through(&app, [10, 89, 0, 5], &format!("203.0.113.{guess}"), "a-wild-guess")
+            .await
+            .assert_redirect();
+    }
+    login_through(&app, [10, 89, 0, 5], "203.0.113.99", "correct-horse")
+        .await
+        .assert_status(429);
+
+    app.travel(3.minutes());
+    login_through(&app, [10, 89, 0, 5], "203.0.113.99", "correct-horse")
+        .await
+        .assert_redirect_to("/");
+
+    Ok(())
+}
+
 #[test]
 fn the_whole_internet_is_never_a_trusted_proxy() {
     let trusting = |proxies: &str| app::config::hub::Hub {

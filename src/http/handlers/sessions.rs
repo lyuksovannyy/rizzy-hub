@@ -43,19 +43,43 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
         return Ok(Redirect::to("/login"));
     }
 
-    let limit = Limit::per_minute(5);
-    let key = format!("login:{}|{}", login.email, login.request().ip());
+    // Per address, and per account from anywhere, because an address can be made up...
+    let limits = [
+        (
+            format!("login:{}|{}", login.email, login.request().ip()),
+            Limit::per_minute(5),
+        ),
+        (format!("login:{}", account(&login.email).await?), Limit::per_hour(50)),
+    ];
 
-    rate_limit::check(&key, limit).await??;
+    for (key, limit) in &limits {
+        rate_limit::check(key, *limit).await??;
+    }
 
     if let Err(error) = auth.attempt(&login.email, &login.password).remember(true).await {
-        rate_limit::hit(&key, limit).await?;
+        for (key, limit) in &limits {
+            rate_limit::hit(key, *limit).await?;
+        }
         return Err(error);
     }
 
-    rate_limit::clear(&key).await?;
+    for (key, _) in &limits {
+        rate_limit::clear(key).await?;
+    }
 
     Ok(Redirect::intended(home::show, ()))
+}
+
+/// The account an email address means, or the address itself when there is none. MariaDB finds
+/// `egor@…` for `égor@…` too, so counting by what was typed would give each spelling its own tries.
+async fn account(email: &str) -> laravel::Result<String> {
+    let id = User::query()
+        .filter(User::email.eq(email))
+        .first()
+        .await?
+        .map(|user| user.id);
+
+    Ok(id.map_or_else(|| email.to_owned(), |id| id.to_string()))
 }
 
 pub async fn destroy(auth: Auth<User>, session: Session, inertia: Inertia) -> laravel::Result<Redirect> {
