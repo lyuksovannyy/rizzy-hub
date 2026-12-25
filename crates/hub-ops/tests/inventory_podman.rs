@@ -23,7 +23,7 @@ struct Cleanup(Containers);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        cli(&self.0, &["rm", "--force", "--time", "0", NAME]);
+        cli(&self.0, &["rm", "--force", NAME]);
         cli(&self.0, &["volume", "rm", NAME]);
     }
 }
@@ -128,7 +128,7 @@ async fn a_machine_is_read_followed_and_cleaned_one_thing_at_a_time() {
     let left = cli(&engine, &["exec", NAME, "ps", "-o", "args"]);
     assert!(!left.contains("sleep 4321"), "{left}");
 
-    cli(&engine, &["rm", "--force", "--time", "0", NAME]);
+    cli(&engine, &["rm", "--force", NAME]);
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(10), async { while log.read().await.is_some() {} }).await,
         Ok(())
