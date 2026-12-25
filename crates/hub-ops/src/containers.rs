@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -26,6 +26,8 @@ const INSPECT_ATTEMPTS: u32 = 5;
 pub struct Containers {
     target: Target,
     runtime: Runtime,
+    /// What runs in place of the runtime's own program on this machine.
+    program: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,12 +129,24 @@ pub struct RunSpec {
 
 impl Containers {
     pub fn new(target: Target, runtime: Runtime) -> Self {
-        Self { target, runtime }
+        Self {
+            target,
+            runtime,
+            program: None,
+        }
     }
 
     /// The hub's own machine, which the installer sets up with Podman.
     pub fn local() -> Self {
         Self::new(Target::Local, Runtime::Podman)
+    }
+
+    /// Like `local`, with another program in Podman's place: its full path, or a test's stand-in.
+    pub fn local_through(podman: impl Into<PathBuf>) -> Self {
+        Self {
+            program: Some(podman.into()),
+            ..Self::local()
+        }
     }
 
     pub fn runtime(&self) -> Runtime {
@@ -569,7 +583,10 @@ impl Containers {
     pub(crate) fn command(&self, args: &[&str]) -> Result<Command> {
         Ok(match &self.target {
             Target::Local => {
-                let mut command = Command::new(self.runtime.program());
+                let mut command = match &self.program {
+                    Some(program) => Command::new(program),
+                    None => Command::new(self.runtime.program()),
+                };
                 command.args(args).kill_on_drop(true);
                 command
             }

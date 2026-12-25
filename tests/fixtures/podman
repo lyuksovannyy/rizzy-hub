@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for podman in tests (src/testing.rs): notes the command and claims it worked.
+echo "$*" >>"$(dirname "$0")/calls"
+case "$*" in
+    ps\ *) echo '[]' ;;
+esac

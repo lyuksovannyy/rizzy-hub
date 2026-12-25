@@ -367,7 +367,7 @@ async fn the_service_page_lists_backups_and_the_server_page_offers_a_restore(app
 /// A whole backup and restore against a real S3 server and the local `podman`. Set
 /// `RIZZY_E2E_S3="http://127.0.0.1:3900 <access key> <secret key>"` (a bucket named `backups`)
 /// and run `cargo test --test backups -- --ignored`.
-#[laravel::test]
+#[laravel::test(app = app::testing::with_real_podman)]
 #[ignore = "needs Podman and a real S3 server"]
 async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> laravel::Result<()> {
     let settings = std::env::var("RIZZY_E2E_S3").expect("RIZZY_E2E_S3 is set");

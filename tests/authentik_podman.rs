@@ -140,7 +140,7 @@ async fn check(hub: &Hub, service: &Service, condition: &str) {
     assert!(answer.is_ok(), "{condition}: {answer:?}");
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::with_real_podman)]
 #[ignore]
 async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::Result<()> {
     clean_up();

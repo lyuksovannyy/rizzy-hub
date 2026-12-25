@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use hub_ops::Containers;
 use laravel::config::Section;
 use laravel::time::tz::TimeZone;
 
@@ -51,9 +52,19 @@ pub struct Hub {
     /// separated by commas. Only these may say who the visitor is; empty trusts none.
     #[env("HUB_TRUSTED_PROXIES", default = "")]
     pub trusted_proxies: String,
+
+    /// The program that runs containers on the hub's own machine. Tests put a stand-in here.
+    #[env("HUB_PODMAN", default = "podman")]
+    pub podman: String,
 }
 
 impl Hub {
+    /// The container engine of the hub's own machine. Nothing else in the app may reach it, so
+    /// that a test never does.
+    pub fn containers(&self) -> Containers {
+        Containers::local_through(&self.podman)
+    }
+
     pub fn data_dir(&self) -> PathBuf {
         PathBuf::from(&self.data_dir)
     }

@@ -2,6 +2,7 @@ use app::config::hub::Hub;
 use app::models::{Deployment, GitProvider, Project, Service, User};
 use app::support::deploys::{self, Action};
 use app::support::git::Source;
+use app::testing::podman_calls;
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
@@ -413,7 +414,7 @@ async fn a_provider_in_use_cannot_be_disconnected(app: Application) -> laravel::
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::with_fake_podman)]
 async fn a_signed_push_to_the_branch_redeploys_from_the_new_commit(app: Application) -> laravel::Result<()> {
     let provider = forgejo().await?;
     let service = git_service(&provider).await?;
@@ -440,10 +441,21 @@ async fn a_signed_push_to_the_branch_redeploys_from_the_new_commit(app: Applicat
     assert_eq!(service.compose, NEWER);
     assert_eq!(service.commit.as_deref(), Some(SECOND));
 
+    let calls = podman_calls(&app);
+    let started: Vec<&String> = calls.iter().filter(|call| call.starts_with("run ")).collect();
+    assert_eq!(
+        started,
+        [concat!(
+            "run --detach --replace --name blog-abc123-web --network blog-abc123 --network-alias web --restart always ",
+            "--label rizzy.stack=blog-abc123 --label rizzy.service=web docker.io/library/nginx:1.28"
+        )],
+        "{calls:?}"
+    );
+
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::with_fake_podman)]
 async fn pushes_during_a_deploy_wait_and_deploy_once_it_ends(app: Application) -> laravel::Result<()> {
     let provider = forgejo().await?;
     let service = git_service(&provider).await?;

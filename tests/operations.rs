@@ -1,6 +1,6 @@
 //! Backups and restores against a stand-in for `podman`, so what happens on the way (a stop
 //! that fails, a page opened halfway) can be arranged. This file's tests run in their own
-//! process, whose `PATH` leads to the stand-in.
+//! process, and every app in it is told where the stand-in is.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -14,6 +14,7 @@ use app::models::{
 };
 use app::support::{backups, database_backups, databases, deploys, hub_backups, operations};
 use laravel::event::{self, Event};
+use laravel::foundation::ApplicationBuilder;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -55,11 +56,16 @@ static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("podman"), PODMAN).unwrap();
     std::fs::set_permissions(dir.join("podman"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = std::env::var("PATH").unwrap_or_default();
-    // SAFETY: nothing in this process reads the environment through C while tests start...
-    unsafe { std::env::set_var("PATH", format!("{}:{path}", dir.display())) };
     dir
 });
+
+fn hub() -> Application {
+    configured().create()
+}
+
+fn configured() -> ApplicationBuilder {
+    app::testing::configure().with_env("HUB_PODMAN", BIN.join("podman").to_string_lossy())
+}
 
 /// A service whose `db` and `web` containers the stand-in reports as running.
 struct Machine {
@@ -190,7 +196,7 @@ async fn until(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel:
     panic!("it never happened");
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn an_operation_another_process_still_runs_is_left_alone(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let machine = Machine::new().await?;
@@ -225,7 +231,7 @@ async fn an_operation_another_process_still_runs_is_left_alone(app: Application)
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn work_keeps_its_heartbeat_going(_app: Application) -> laravel::Result<()> {
     let beats = std::cell::Cell::new(0);
     let beat = || async {
@@ -250,7 +256,7 @@ async fn work_keeps_its_heartbeat_going(_app: Application) -> laravel::Result<()
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_page_opened_during_a_restore_does_not_fail_it(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
     let session = unlocked(&app).await?;
@@ -289,7 +295,7 @@ async fn a_page_opened_during_a_restore_does_not_fail_it(app: Application) -> la
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_deploy_that_waited_for_a_failed_restore_does_not_start(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
     let machine = Machine::new().await?;
@@ -323,7 +329,7 @@ async fn a_deploy_that_waited_for_a_failed_restore_does_not_start(app: Applicati
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
     let session = unlocked(&app).await?;
@@ -377,7 +383,7 @@ async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> la
 
 /// The scheduler's process ends soon after its tasks do, and a deploy still running then is cut
 /// off.
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_backup_is_over_only_once_the_deploy_that_waited_is(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
     let machine = Machine::new().await?;
@@ -393,7 +399,7 @@ async fn a_backup_is_over_only_once_the_deploy_that_waited_is(app: Application) 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_backup_lets_an_operation_that_was_first_finish(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
     let machine = Machine::new().await?;
@@ -417,7 +423,7 @@ async fn a_backup_lets_an_operation_that_was_first_finish(app: Application) -> l
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_deploy_shows_signs_of_life_until_its_follow_up_work_is_done(_app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     let long_ago = laravel::now().timestamp() - 5.minutes();
@@ -437,7 +443,7 @@ async fn a_deploy_shows_signs_of_life_until_its_follow_up_work_is_done(_app: App
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_container_that_will_not_stop_leaves_the_others_running(app: Application) -> laravel::Result<()> {
     let _http = client::fake();
     let machine = Machine::new().await?;
@@ -470,7 +476,7 @@ async fn a_container_that_will_not_stop_leaves_the_others_running(app: Applicati
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_backup_that_was_not_stored_still_says_which_container_is_down(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::failed_connection());
     let machine = Machine::new().await?;
@@ -489,7 +495,7 @@ async fn a_backup_that_was_not_stored_still_says_which_container_is_down(app: Ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_backup_cut_off_by_a_restart_stops_blocking_and_says_what_may_be_down(
     app: Application,
 ) -> laravel::Result<()> {
@@ -521,7 +527,7 @@ async fn a_backup_cut_off_by_a_restart_stops_blocking_and_says_what_may_be_down(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn every_operation_announces_its_end_once(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("s3.example.com/*", client::failed_connection());
     let events = event::fake().only::<OperationFinished>();
@@ -573,7 +579,7 @@ async fn every_operation_announces_its_end_once(app: Application) -> laravel::Re
 }
 
 fn app_with_a_slow_listener() -> Application {
-    app::testing::configure()
+    configured()
         .with_events(|events, _| {
             events.listen(async |_: Event<OperationFinished>| -> laravel::Result<()> {
                 laravel::task::sleep(Duration::from_secs(20)).await;
@@ -606,7 +612,7 @@ async fn a_restored_service_stays_busy_until_its_deploy_and_no_listener_holds_it
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn an_operation_given_up_cannot_end_the_one_after_it(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
@@ -632,7 +638,7 @@ async fn an_operation_given_up_cannot_end_the_one_after_it(app: Application) -> 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_removal_takes_the_domains_along_only_once_it_worked(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     let session = unlocked(&app).await?;
@@ -680,7 +686,7 @@ async fn a_removal_takes_the_domains_along_only_once_it_worked(app: Application)
 }
 
 fn app_with_a_broken_listener() -> Application {
-    app::testing::configure()
+    configured()
         .with_events(|events, _| {
             events.listen(async |event: Event<OperationFinished>| -> laravel::Result<()> {
                 panic!("a listener broke on {}", event.summary);
@@ -706,7 +712,7 @@ async fn a_broken_listener_does_not_fail_the_operation(app: Application) -> lara
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_busy_database_takes_no_second_operation(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
@@ -735,7 +741,7 @@ async fn a_busy_database_takes_no_second_operation(app: Application) -> laravel:
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn of_two_requests_at_once_only_one_gets_the_database(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
@@ -757,7 +763,7 @@ async fn of_two_requests_at_once_only_one_gets_the_database(app: Application) ->
 
 /// A deploy that ends while a removal has the database must not take the removal's status for
 /// its own and delete the record.
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_deploy_does_not_end_the_removal_that_took_over(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
@@ -783,7 +789,7 @@ async fn a_deploy_does_not_end_the_removal_that_took_over(app: Application) -> l
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_database_operation_that_was_given_up_stops(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     std::fs::write(machine.dir.join("hold"), "")?;
@@ -807,7 +813,7 @@ async fn a_database_operation_that_was_given_up_stops(app: Application) -> larav
 
 /// The runner was silent for minutes, but its heartbeat came back between the moment recovery
 /// read the row and the moment it fails it.
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn an_operation_that_resumed_is_not_given_up(_app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     let silent = laravel::now().timestamp() - 5.minutes();
@@ -886,7 +892,7 @@ async fn an_operation_that_resumed_is_not_given_up(_app: Application) -> laravel
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn an_operation_given_up_before_it_started_does_not_start(app: Application) -> laravel::Result<()> {
     let _http = client::fake();
     let machine = Machine::new().await?;
@@ -912,7 +918,7 @@ async fn an_operation_given_up_before_it_started_does_not_start(app: Application
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_backup_that_was_given_up_starts_its_containers_and_uploads_nothing(app: Application) -> laravel::Result<()> {
     let http = client::fake();
     let machine = Machine::new().await?;
@@ -938,7 +944,7 @@ async fn a_backup_that_was_given_up_starts_its_containers_and_uploads_nothing(ap
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = crate::hub)]
 async fn a_deploy_that_was_given_up_stops_and_leaves_its_successor_alone(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;
     let service = &machine.service;

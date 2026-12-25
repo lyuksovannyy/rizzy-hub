@@ -1,4 +1,4 @@
-use hub_ops::{Containers, Service, host};
+use hub_ops::{Service, host};
 use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
@@ -51,7 +51,7 @@ pub async fn show(
         false => None,
     };
     let (services, services_error) = match reveals(&["services"]) {
-        true => match Containers::local().containers().await {
+        true => match hub.containers().containers().await {
             Ok(containers) => (
                 Some(containers.iter().filter_map(|c| c.service()).collect::<Vec<Service>>()),
                 None,

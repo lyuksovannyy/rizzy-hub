@@ -120,7 +120,7 @@ impl Server {
     /// The engine behind a `server_id`: that server's, or the local Podman for `None`.
     pub async fn containers_for(server_id: Option<u64>, hub: &Hub) -> laravel::Result<Containers> {
         Ok(match server_id {
-            None => Containers::local(),
+            None => hub.containers(),
             Some(id) => Self::find_or_fail(id).await?.containers(hub),
         })
     }

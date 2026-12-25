@@ -51,7 +51,7 @@ async fn deploy(hub: &Hub, service: &Service) -> laravel::Result<String> {
     Ok(log)
 }
 
-#[laravel::test]
+#[laravel::test(app = app::testing::with_real_podman)]
 #[ignore]
 async fn a_real_forgejo_has_the_hubs_admin_and_takes_no_strangers(app: Application) -> laravel::Result<()> {
     let _leftovers = Leftovers;
