@@ -70,7 +70,7 @@ const AI: Area = Area {
         "/ai/servers/{server}/sign-in",
     ],
     puts: &["/ai/harnesses", "/ai/servers/{server}/main"],
-    deletes: &[],
+    deletes: &["/ai/servers/{server}/instance"],
 };
 
 const APPS: Area = Area {

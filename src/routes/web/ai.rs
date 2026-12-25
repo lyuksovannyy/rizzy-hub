@@ -12,6 +12,7 @@ pub fn routes(route: &mut Router) {
     route.post("/ai/setup", agent_setups::store);
     route.put("/ai/harnesses", agent_harnesses::update);
     route.post("/ai/servers/{server}/instance", agent_instances::store);
+    route.delete("/ai/servers/{server}/instance", agent_instances::destroy);
     route.put("/ai/servers/{server}/main", agent_mains::update);
     route.post("/ai/servers/{server}/sign-in", agent_sign_ins::store);
 }

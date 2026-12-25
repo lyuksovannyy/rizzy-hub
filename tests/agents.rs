@@ -300,3 +300,50 @@ async fn the_chosen_coding_agents_go_to_every_instance_and_new_ones(app: Applica
 
     Ok(())
 }
+
+/// Waits for the background operations on T3 Code, which fail at once against port 1.
+async fn idle() -> laravel::Result<()> {
+    for _ in 0..50 {
+        let mut busy = false;
+        for service in Service::query().get().await? {
+            busy |= app::support::deploys::busy(&service).await?;
+        }
+        if !busy {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn uninstalling_the_main_instance_leaves_another_one_to_open(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    install(&app, &session, &vps).await;
+    install(&app, &session, &home).await;
+    idle().await?;
+    let uninstall = async |form: &[(&str, &str)]| {
+        app.delete(format!("/ai/servers/{}/instance", vps.uuid))
+            .with_cookies_from(&session)
+            .from("/ai")
+            .form(form)
+            .await
+            .assert_redirect_to("/ai");
+    };
+
+    uninstall(&[]).await;
+    app.assert_database_has("deployments", json!({ "action": "remove" }))
+        .await;
+    assert!(!AgentInstance::for_server(&vps).await?.expect("still going").main);
+    assert!(AgentInstance::for_server(&home).await?.expect("left").main);
+
+    idle().await?;
+    uninstall(&[("forget", "1")]).await;
+    assert!(AgentInstance::for_server(&vps).await?.is_none());
+    app.assert_database_count("services", 1).await;
+
+    Ok(())
+}

@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use hub_ops::Containers;
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::task;
 use serde::Deserialize;
@@ -159,6 +160,96 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     deploys::start(&service, Action::Deploy, hub.clone()).await?;
 
     Ok(Ok(instance))
+/// Takes T3 Code off a server. When it was the main instance, the oldest one left takes over at
+/// once, so there is always one to open. `Err` says why it can't be done now.
+pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel::Result<Result<(), String>> {
+    let Some(mut instance) = AgentInstance::for_server(server).await? else {
+        return Ok(Err(format!("{} has no T3 Code.", server.name)));
+    };
+    let service = Service::find_or_fail(instance.service_id).await?;
+    if removal != Removal::Forget && deploys::busy(&service).await? {
+        return Ok(Err(format!(
+            "T3 Code on {} is busy with another operation. Wait for it to finish.",
+            server.name
+        )));
+    }
+
+    let successor = AgentInstance::query()
+        .filter(AgentInstance::id.ne(instance.id))
+        .order_by(AgentInstance::id.asc())
+        .first()
+        .await?;
+    if let (true, Some(mut successor)) = (instance.main, successor) {
+        db::transaction(async |_| {
+            update!(instance { main: false }).await?;
+            update!(successor { main: true }).await
+        })
+        .await?;
+    }
+
+    let address = link_address(&service).await?;
+    proxies::detach(hub, &service).await?;
+    match removal {
+        Removal::Forget => {
+            service.delete().await?;
+        }
+        Removal::Containers { volumes } => {
+            deploys::start(&service, Action::Remove { volumes }, hub.clone()).await?;
+        }
+    }
+
+    let hub = hub.clone();
+    task::background(async move {
+        if let Some(address) = address {
+            unlink(&hub, &address).await?;
+        }
+        pair(&hub).await
+    })?;
+
+    Ok(Ok(()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    Containers {
+        /// Its sign-ins, sessions and workspace too.
+        volumes: bool,
+    },
+    /// Only the hub's record goes; nothing on the server is touched.
+    Forget,
+}
+
+/// Takes an instance that was removed off the main instance's list. When that isn't answering,
+/// the link stays there as unreachable.
+async fn unlink(hub: &Hub, address: &str) -> laravel::Result<()> {
+    let _running = PAIRING.lock().await;
+    let Some(main) = AgentInstance::main_one().await? else {
+        return Ok(());
+    };
+    let service = Service::find_or_fail(main.service_id).await?;
+    let containers = deploys::containers(&service, hub).await?;
+    let container = container(&service);
+    let Ok(output) = containers
+        .exec_in(&container, &["t3", "environment", "list", "--json"])
+        .await
+    else {
+        return Ok(());
+    };
+    let linked: Vec<Linked> = parse(&output).unwrap_or_default();
+    let gone = linked
+        .iter()
+        .find(|environment| environment.urls.iter().any(|url| url == address));
+    if let Some(id) = gone.and_then(|environment| environment.id.as_deref())
+        && let Err(error) = containers
+            .exec_in(&container, &["t3", "environment", "unlink", id])
+            .await
+    {
+        tracing::warn!(%error, "couldn't unlink a removed T3 Code instance");
+    }
+
+    Ok(())
+}
+
 }
 
 /// Brings a T3 Code instance up to date before its deploy. Its Compose file is the hub's, so
@@ -325,6 +416,8 @@ struct Issued {
     pair_url: Option<String>,
 }
 
+    #[serde(rename = "environmentId", default)]
+    id: Option<String>,
 #[derive(Deserialize)]
 struct Linked {
     urls: Vec<String>,
@@ -381,10 +474,16 @@ pub async fn pair(hub: &Hub) -> laravel::Result<()> {
     let main_service = Service::find_or_fail(main.service_id).await?;
     let main_containers = deploys::containers(&main_service, hub).await?;
     let main_container = container(&main_service);
-    let others = AgentInstance::query()
+    let mut others = Vec::new();
+    for other in AgentInstance::query()
         .filter(AgentInstance::id.ne(main.id))
         .get()
-        .await?;
+        .await?
+    {
+        if !deploys::being_removed(&Service::find_or_fail(other.service_id).await?).await? {
+            others.push(other);
+        }
+    }
 
     // An instance deployed before any proxy was in reach has no `.internal` name yet.
     for other in &others {

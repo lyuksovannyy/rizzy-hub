@@ -2,8 +2,10 @@ import { Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import { statusLabel } from '@/components/StatusDot';
+import UninstallAgentDialog from '@/components/apps/UninstallAgentDialog';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
+import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import AppLayout from '@/layouts/AppLayout';
@@ -106,6 +108,7 @@ export default function Ai({ servers, harnesses }: Props) {
     const installed = servers.filter((row) => row.instance).length;
     const missing = servers.filter((row) => !row.instance && row.server.wg_address).length;
     const page = usePagination(servers, 'ai-servers');
+    const [uninstalling, setUninstalling] = useState<Parameters<typeof UninstallAgentDialog>[0]['target']>(null);
 
     return (
         <AppLayout title="AI">
@@ -172,24 +175,7 @@ export default function Ai({ servers, harnesses }: Props) {
                                         </div>
                                     )}
                                 </div>
-                                <div className="flex gap-2">
-                                    <Link href={`/services/${instance.service.uuid}`} className="btn-ghost">
-                                        Service
-                                    </Link>
-                                    {!instance.main && (
-                                        <button
-                                            className="btn-ghost"
-                                            onClick={() =>
-                                                router.put(
-                                                    `/ai/servers/${server.uuid}/main`,
-                                                    {},
-                                                    { preserveScroll: true },
-                                                )
-                                            }
-                                        >
-                                            Make main
-                                        </button>
-                                    )}
+                                <div className="flex items-center gap-1">
                                     {instance.main && (
                                         <Button
                                             reason={openBlocked(instance)}
@@ -198,6 +184,46 @@ export default function Ai({ servers, harnesses }: Props) {
                                             Open
                                         </Button>
                                     )}
+                                    <Menu label={`Actions for T3 Code on ${server.name}`}>
+                                        {(close) => (
+                                            <>
+                                                <MenuItem icon="projects" href={`/services/${instance.service.uuid}`}>
+                                                    Open the service
+                                                </MenuItem>
+                                                {!instance.main && (
+                                                    <MenuItem
+                                                        icon="ai"
+                                                        onSelect={() => {
+                                                            close();
+                                                            router.put(
+                                                                `/ai/servers/${server.uuid}/main`,
+                                                                {},
+                                                                { preserveScroll: true },
+                                                            );
+                                                        }}
+                                                    >
+                                                        Make main
+                                                    </MenuItem>
+                                                )}
+                                                <MenuSeparator />
+                                                <MenuItem
+                                                    icon="delete"
+                                                    danger
+                                                    onSelect={() => {
+                                                        close();
+                                                        setUninstalling({
+                                                            server: server.uuid,
+                                                            name: server.name,
+                                                            main: instance.main,
+                                                            others: installed - 1,
+                                                        });
+                                                    }}
+                                                >
+                                                    Uninstall
+                                                </MenuItem>
+                                            </>
+                                        )}
+                                    </Menu>
                                 </div>
                                 {instance.main && (
                                     <div className="basis-full">
@@ -246,6 +272,7 @@ export default function Ai({ servers, harnesses }: Props) {
                     outside WireGuard, give its service a public or LAN domain.
                 </p>
             </div>
+            <UninstallAgentDialog target={uninstalling} onClose={() => setUninstalling(null)} />
         </AppLayout>
     );
 }
