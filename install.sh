@@ -227,8 +227,12 @@ EOF
 
 # Requests through a published port reach the hub from its own Podman network. While that port only
 # listens on localhost, whatever sends them is a proxy on this machine, so the hub may believe it
-# about who the visitor is. On any other address visitors come the same way and could lie.
+# about who the visitor is. On any other address visitors come the same way and could lie. Where the
+# port listens can change later, so every run takes back what an earlier one wrote and looks again.
+PROXY_MARK='# The proxy on this machine reaches the hub through this Podman network.'
+
 trust_own_proxy() {
+    forget_own_proxy
     ! grep -q '^HUB_TRUSTED_PROXIES=' "$HUB_ENV" || return 0
     ports=$(systemctl --user cat rizzy-hub.service 2>/dev/null | grep '^ExecStart=' | grep -Eo -- '(--publish|-p)[ =][^ ]+' || true)
     if [ -z "$ports" ] || printf '%s\n' "$ports" | grep -Evq '[ =]127\.0\.0\.1:'; then
@@ -245,7 +249,23 @@ trust_own_proxy() {
             return 0
             ;;
     esac
-    printf '# The proxy on this machine reaches the hub through this Podman network.\nHUB_TRUSTED_PROXIES=%s\n' "$subnet" >>"$HUB_ENV"
+    printf '%s\n# Checked again on every run of install.sh. To set your own, delete these two comments.\nHUB_TRUSTED_PROXIES=%s\n' \
+        "$PROXY_MARK" "$subnet" >>"$HUB_ENV"
+}
+
+# Drops the setting under PROXY_MARK. One without the mark is the owner's and stays.
+forget_own_proxy() {
+    grep -qxF "$PROXY_MARK" "$HUB_ENV" || return 0
+    old_umask=$(umask)
+    umask 077
+    awk -v mark="$PROXY_MARK" '
+        $0 == mark { ours = 1; next }
+        ours && /^# Checked again on every run of install.sh/ { next }
+        ours && /^HUB_TRUSTED_PROXIES=/ { ours = 0; next }
+        { ours = 0; print }
+    ' "$HUB_ENV" >"$HUB_ENV.new"
+    mv "$HUB_ENV.new" "$HUB_ENV"
+    umask "$old_umask"
 }
 
 start_services() {
