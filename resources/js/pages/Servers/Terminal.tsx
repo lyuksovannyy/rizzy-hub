@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 
+import Button from '@/components/ui/Button';
 import PageHeader from '@/components/ui/PageHeader';
 import { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
@@ -70,7 +71,10 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
                 title="Terminal"
                 description={
                     <>
-                        {server.username}@{server.host} ·{' '}
+                        <span className="font-mono">
+                            {server.username}@{server.host}
+                        </span>
+                        ,{' '}
                         <span role="status">
                             {status === 'open' ? 'Connected, tmux session "rizzy"' : statusLabel(status)}
                         </span>
@@ -78,19 +82,19 @@ export default function ServerTerminal({ server, tmuxMissing }: { server: Server
                 }
                 actions={
                     status === 'closed' && (
-                        <button className="btn-ghost" onClick={() => setAttempt((n) => n + 1)}>
+                        <Button type="button" onClick={() => setAttempt((n) => n + 1)}>
                             Reconnect
-                        </button>
+                        </Button>
                     )
                 }
             />
             {tmuxMissing && (
-                <div className="card text-sm text-warning">
+                <p className="max-w-prose text-sm text-warning">
                     tmux isn&apos;t installed on this server, so the shell ends when you close this tab. Check server on
                     the server page shows the command that installs it.
-                </div>
+                </p>
             )}
-            <div className="rounded-xl border border-line bg-black p-2">
+            <div className="rounded-2xl border border-line bg-black p-2">
                 <div ref={element} className="h-[75vh] overflow-hidden" />
             </div>
         </AppLayout>
