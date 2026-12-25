@@ -7,6 +7,7 @@ use laravel::task;
 use crate::config::hub::Hub;
 use crate::support::backups::human_size;
 use crate::support::machines::{self, Machine};
+use crate::support::rollbacks;
 
 /// The images the owner ticked, by ID. Nothing is ever deleted that isn't in this list.
 #[laravel::input]
@@ -24,6 +25,7 @@ pub async fn store(
     Valid(form): Valid<Cleanup>,
 ) -> laravel::Result<Redirect> {
     let machine = Machine::find(&server, &hub).await?;
+    let server_id = machine.server_id().await?;
     laravel::abort_unless(form.images.iter().all(|id| is_valid_name(id)), 422)?;
 
     if machine.is_busy().await? {
@@ -56,20 +58,26 @@ pub async fn store(
             continue;
         };
         let name = image.tags.first().map_or(&id[..id.len().min(12)], String::as_str);
-        if let Some(reason) = image.kept_because(&containers, machine.is_hub()) {
-            kept.push(format!("{name}: {reason}"));
-            continue;
-        }
         // A deploy that started since may have just built this one...
         if machine.is_busy().await? {
             stopped = true;
             break;
+        }
+        // ...and one that ended since may have made it what a rollback needs.
+        let for_rollbacks = rollbacks::kept_images(server_id).await?;
+        let reason = image
+            .kept_because(&containers, machine.is_hub())
+            .or_else(|| rollbacks::kept_because(&for_rollbacks, id));
+        if let Some(reason) = reason {
+            kept.push(format!("{name}: {reason}"));
+            continue;
         }
 
         match machine.engine.remove_image(id).await {
             Ok(ImageRemoval::Removed) => {
                 deleted += 1;
                 freed += image.size;
+                rollbacks::forget_image(server_id, id).await?;
             }
             Ok(ImageRemoval::Missing) => {}
             Ok(ImageRemoval::Kept(reason)) => kept.push(format!("{name}: {reason}")),

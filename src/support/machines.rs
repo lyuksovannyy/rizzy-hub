@@ -96,14 +96,19 @@ impl Machine {
         Ok(server.and_then(|server| server.wireguard_ip()))
     }
 
+    /// What the rows of its services and databases say in `server_id`: None for the hub's own.
+    pub async fn server_id(&self) -> laravel::Result<Option<u64>> {
+        Ok(match self.id.as_str() {
+            "local" => None,
+            uuid => Server::by_uuid(uuid).await?.map(|server| server.id),
+        })
+    }
+
     /// Whether a deploy, restore, stop or removal of a service or database is under way here. It
     /// may be about to use an image no container holds yet.
     pub async fn is_busy(&self) -> laravel::Result<bool> {
         deploys::recover().await?;
-        let server_id = match self.id.as_str() {
-            "local" => None,
-            uuid => Server::by_uuid(uuid).await?.map(|server| server.id),
-        };
+        let server_id = self.server_id().await?;
         let services: Vec<u64> = Deployment::query()
             .filter(Deployment::status.is_in(["queued", "running", "waiting"]))
             .get()

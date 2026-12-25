@@ -99,8 +99,8 @@ export default function CleanupDialog({
                 />
             </div>
             <p className="text-xs text-fg-muted">
-                Images share layers, so less may be freed than their sizes add up to. Once a deploy can be rolled back,
-                the images kept for that will be left out here.
+                Images share layers, so less may be freed than their sizes add up to. The images a service can be rolled
+                back to are left out.
             </p>
             <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button type="button" variant="ghost" onClick={onClose}>

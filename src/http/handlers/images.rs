@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::support::machines::{self, Machine, Owner, Owners};
+use crate::support::rollbacks;
 
 /// An untagged image younger than this may belong to a build that is still being worked on.
 const SETTLED_AFTER_HOURS: i64 = 24;
@@ -50,6 +51,7 @@ pub async fn index(hub: Section<Hub>) -> laravel::Result<Page> {
 
 async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
     let owners = Owners::load().await?;
+    let for_rollbacks = rollbacks::kept_images(machine.server_id().await?).await?;
     let found = machines::answer(async {
         // Images first: a container started in between makes one look unused, not used, and
         // the deletion asks again.
@@ -62,7 +64,9 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
             let rows: Vec<Row> = images
                 .into_iter()
                 .map(|image| {
-                    let kept = image.kept_because(&containers, machine.is_hub());
+                    let kept = image
+                        .kept_because(&containers, machine.is_hub())
+                        .or_else(|| rollbacks::kept_because(&for_rollbacks, &image.id));
                     let old = image
                         .created
                         .as_deref()
