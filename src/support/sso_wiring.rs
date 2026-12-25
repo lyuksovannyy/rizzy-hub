@@ -1043,7 +1043,7 @@ async fn wire_app(
             .map(|_| Wired::Recorded);
     }
 
-    authentik::link(hub, &mut service, authentik).await?;
+    // Claimed before it is linked, so no rollback or other deploy works with the old variables.
     let mut deployment = loop {
         if let Some(claimed) = deploys::claim(&service, "deploy", deploys::Trigger::Hub)
             .await
@@ -1052,10 +1052,20 @@ async fn wire_app(
             break claimed;
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err("Something else kept it busy for half an hour. Deploy it to finish.".into());
+            return Err("Something else kept it busy for half an hour. Wire it again.".into());
         }
         task::sleep(DEPLOY_POLL).await;
     };
+    let link = async {
+        service.refresh().await.map_err(said)?;
+        authentik::link(hub, &mut service, authentik).await
+    };
+    let linked = operations::alive(deployment.runner.clone(), BEAT, || deploys::beat(&deployment), link).await;
+    if let Err(reason) = linked {
+        deployment.delete().await.map_err(said)?;
+        deploys::run_waiting(service.id, hub.clone()).await.map_err(said)?;
+        return Err(reason);
+    }
     // This goes on until the deploy's own follow-up has told Authentik about the app.
     deploys::running(deployment.id, deploys::Action::Deploy, hub.clone())
         .await
