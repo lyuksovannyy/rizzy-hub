@@ -21,7 +21,7 @@ export default function DeploymentsIndex({
             <PageHeader
                 icon="clock"
                 title="Deployments"
-                description="Every deploy, stop and restore, over all projects. Removing a service removes its history too."
+                description="Every deploy, stop, restore and rollback, over all projects. Removing a service removes its history too."
             />
             <DeploymentList
                 deployments={deployments}

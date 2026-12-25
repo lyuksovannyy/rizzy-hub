@@ -19,9 +19,19 @@ export type DeploymentAction = 'deploy' | 'stop' | 'remove' | 'restore';
 
 export interface DeploymentRow extends Operation {
     action: DeploymentAction;
-    status: JobStatus | 'waiting';
+    status: JobStatus | 'waiting' | 'cancelled';
     /** Null on deployments from before the hub kept it. */
-    trigger: 'manual' | 'push' | 'hub' | null;
+    trigger: 'manual' | 'push' | 'hub' | 'rollback' | null;
+    commit: string | null;
+    /** Asked to stop, which it does before its next step. */
+    cancelling: boolean;
+    /** The service runs what this one deployed. */
+    current: boolean;
+    /** The deployment this one returned to. */
+    restores: { uuid: string; created_at: string } | null;
+    /** Whether the service can return to it, and if not why; null where that makes no sense. */
+    rollback: { reason: string | null } | null;
+    has_snapshot: boolean;
     service: { uuid: string; name: string };
     project: { uuid: string; name: string };
 }
@@ -30,6 +40,27 @@ export interface DeploymentRow extends Operation {
 export interface ProjectChoice {
     uuid: string;
     name: string;
+}
+
+/** What `GET /deployments/{uuid}/rollback` answers. */
+export interface RollbackPreview {
+    reason: string | null;
+    server: string;
+    images: { service: string; image: string | null; id: string; same: boolean }[];
+    compose_differs: boolean;
+    variables: string[];
+    commit: string | null;
+    current_commit: string | null;
+    branch: string | null;
+    undeployed: boolean;
+}
+
+/** What `GET /deployments/{uuid}/snapshot` answers. */
+export interface DeployedVersion {
+    compose: string | null;
+    commit: string | null;
+    images: Record<string, string> | null;
+    variables: string[];
 }
 
 /** The newest deployment with the last lines of its log, for the service's overview. */

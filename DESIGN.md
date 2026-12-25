@@ -54,7 +54,7 @@ Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostna
 | `info`, pulsing | Happening now | queued, waiting, deploying, removing, checking, in progress (a running job) |
 | `warning` | Works, but someone must look | **partial**, needs attention, incomplete, expiring, unhealthy, warning |
 | `danger` | Broken | failed, unreachable, expired |
-| `neutral` | Off, or nothing yet | stopped, not deployed yet, not set up, unknown |
+| `neutral` | Off, or nothing yet | stopped, cancelled, not deployed yet, not set up, unknown |
 
 - **Partial** is any result where some parts succeeded and some failed. It is never green, and it says how many: "Partial: 2 of 3 copies".
 - A failure shows its reason next to the status, not only in the log.

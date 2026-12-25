@@ -49,7 +49,7 @@ export default function ServiceShow({
     git_providers,
     containers,
 }: {
-    service: ProjectService & { seen?: Seen | null };
+    service: ProjectService & { seen?: Seen | null; auto_rollback: boolean };
     project: Project;
     server: Server | null;
     target: string;
@@ -245,7 +245,7 @@ export default function ServiceShow({
 
                 {tab === 'deployments' && (
                     <TabPanel tab="deployments">
-                        <DeploymentsTab deployments={deployments} />
+                        <DeploymentsTab service={service} deployments={deployments} busy={busyReason} />
                     </TabPanel>
                 )}
             </Tabs>

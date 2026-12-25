@@ -15,6 +15,7 @@ export const triggerLabels: Record<string, string> = {
     manual: 'By hand',
     push: 'Git push',
     hub: 'By the hub',
+    rollback: 'Rollback',
     schedule: 'Schedule',
 };
 

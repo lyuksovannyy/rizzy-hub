@@ -38,6 +38,7 @@ const states: Record<string, State> = {
     starting: now('Starting'),
     stopping: now('Stopping'),
     deleting: now('Deleting'),
+    cancelling: now('Cancelling'),
     creating_admin: now('Creating the admin'),
     verifying: now('Verifying'),
     pushing: now('Pushing'),
@@ -62,6 +63,7 @@ const states: Record<string, State> = {
 
     off: { label: 'Off', tone: 'neutral' },
     stopped: { label: 'Stopped', tone: 'neutral' },
+    cancelled: { label: 'Cancelled', tone: 'neutral' },
     exited: { label: 'Stopped', tone: 'neutral' },
     created: { label: 'Not started', tone: 'neutral' },
     paused: { label: 'Paused', tone: 'neutral' },
