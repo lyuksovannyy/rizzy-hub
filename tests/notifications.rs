@@ -9,13 +9,14 @@ use app::models::{
 };
 use app::support::live_status::LiveStatuses;
 use app::support::notifications::{self, Kind, Message};
-use app::support::{deploys, health_watch};
+use app::support::{deploys, health_watch, lists};
 use hub_ops::host::{ContainerSample, Sample, Usage};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::str::Uuid;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
@@ -845,6 +846,13 @@ async fn each_account_has_its_own_mark_of_what_it_read(app: Application) -> lara
         .assert_no_content();
     let seen = bell().await?;
     assert_eq!(seen["unread"], 1);
+    let page = app.get("/notifications").with_cookies_from(&session).await;
+    page.assert_inertia()
+        .equals(
+            "notifications.1.day",
+            lists::day_of(first.created_at, &TimeZone::system()),
+        )
+        .equals("notifications.1.unread", false);
     assert_eq!(
         (&seen["latest"][0]["unread"], &seen["latest"][1]["unread"]),
         (&json!(true), &json!(false))

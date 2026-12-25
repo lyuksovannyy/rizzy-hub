@@ -1,17 +1,20 @@
 use std::collections::HashMap;
 
 use laravel::auth::Authenticated;
+use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::config::hub::Hub;
 use crate::models::{Notification, NotificationChannel, NotificationDelivery, User};
+use crate::support::lists;
 
 /// The most the bell's own list shows.
 const IN_BELL: u64 = 5;
 
 /// Everything kept, newest first: `Notification::prune` bounds it.
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let kept = Notification::query()
         .order_by(Notification::id.desc())
         .with(Notification::deliveries)
@@ -24,6 +27,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .map(|channel| (channel.id, channel.name))
         .collect();
     let read = user.notifications_read.unwrap_or(0);
+    let tz = hub.timezone();
     let notifications: Vec<_> = kept
         .iter()
         .map(|notification| {
@@ -33,6 +37,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 .map(|delivery| describe(delivery, &channels))
                 .collect();
             let mut row = summary(notification, read);
+            row["day"] = lists::day_of(notification.created_at, &tz).into();
             row["deliveries"] = deliveries.into();
             row
         })

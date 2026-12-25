@@ -13,6 +13,12 @@ export interface HubNotification {
     unread: boolean;
 }
 
+export interface NotificationRow extends HubNotification {
+    /** The day it came, in the hub's time zone. */
+    day: string;
+    deliveries: Delivery[];
+}
+
 /** One notification on its way to one channel. */
 export interface Delivery {
     channel: string | null;

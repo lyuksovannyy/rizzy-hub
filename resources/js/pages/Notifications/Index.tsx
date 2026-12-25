@@ -10,11 +10,10 @@ import PageHeader from '@/components/ui/PageHeader';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
-import type { Delivery, HubNotification } from '@/types/notifications';
+import { dayLabel } from '@/lib/history';
+import type { NotificationRow } from '@/types/notifications';
 
-type Row = HubNotification & { deliveries: Delivery[] };
-
-const columns: Column<Row>[] = [
+const columns: Column<NotificationRow>[] = [
     {
         id: 'title',
         label: 'What happened',
@@ -67,7 +66,6 @@ const columns: Column<Row>[] = [
         value: (row) => row.kind,
         cell: (row) => kindLabel(row.kind),
         filter: { kind: 'multi', options: notificationKinds },
-        visibility: 'optIn',
         nowrap: true,
     },
     {
@@ -79,7 +77,14 @@ const columns: Column<Row>[] = [
     },
 ];
 
-const groupings: ListGrouping<Row>[] = [
+const groupingsFor = (rows: NotificationRow[]): ListGrouping<NotificationRow>[] => [
+    {
+        id: 'day',
+        label: 'Day',
+        key: (row) => row.day,
+        // Spelled out so that the newest day comes first: they arrive in that order.
+        groups: [...new Set(rows.map((row) => row.day))].map((day) => ({ key: day, label: dayLabel(day) })),
+    },
     {
         id: 'kind',
         label: 'About',
@@ -88,7 +93,13 @@ const groupings: ListGrouping<Row>[] = [
     },
 ];
 
-export default function NotificationsIndex({ notifications, keptDays }: { notifications: Row[]; keptDays: number }) {
+export default function NotificationsIndex({
+    notifications,
+    keptDays,
+}: {
+    notifications: NotificationRow[];
+    keptDays: number;
+}) {
     const newest = notifications[0];
 
     // Read once they were on the screen; the rows keep their mark until the next visit.
@@ -116,8 +127,8 @@ export default function NotificationsIndex({ notifications, keptDays }: { notifi
                 noun={['notification', 'notifications']}
                 rowId={(row) => row.uuid}
                 columns={columns}
-                groupings={groupings}
-                initial={{ group: 'kind', sort: [{ id: 'when', desc: true }] }}
+                groupings={groupingsFor(notifications)}
+                initial={{ group: 'day', sort: [{ id: 'when', desc: true }] }}
                 source={{ kind: 'client', rows: notifications }}
                 href={(row) => row.path}
                 expand={(row) => <Details row={row} />}
@@ -132,7 +143,7 @@ export default function NotificationsIndex({ notifications, keptDays }: { notifi
     );
 }
 
-function Details({ row }: { row: Row }) {
+function Details({ row }: { row: NotificationRow }) {
     return (
         <div className="space-y-3 text-sm">
             {row.body && <p className="max-w-prose wrap-anywhere">{row.body}</p>}
