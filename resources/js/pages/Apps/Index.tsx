@@ -224,7 +224,7 @@ function AppCard({ app, actions }: { app: CatalogApp; actions: { primary: RowAct
             <div className="mt-auto space-y-3 border-t border-line pt-3">
                 <Installs app={app} />
                 <div className="flex items-center gap-2 text-xs text-fg-muted">
-                    <Icon name="sso" size={14} className="shrink-0" />
+                    {appSignIn(app) && <span>Sign-in</span>}
                     <SignOnState app={app} />
                 </div>
             </div>

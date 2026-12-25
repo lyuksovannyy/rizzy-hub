@@ -78,7 +78,11 @@ const signInStates = [
     'not_supported',
 ];
 
-export const signInOptions = signInStates.map((value) => ({ value, label: statusLabel(value) }));
+/** With what an app as a whole and an Authentik itself can say. */
+export const signInOptions = [...signInStates, 'partial', 'ready', 'incomplete', 'suspended'].map((value) => ({
+    value,
+    label: statusLabel(value),
+}));
 
 /** One that works but needs a look isn't shown as fine. */
 export const signInOf = ({ state, problem }: SignInState) => (state === 'wired' && problem ? 'needs-attention' : state);
@@ -92,7 +96,8 @@ export function SignIn({ signIn }: { signIn: SignInState }) {
     );
 }
 
-/** The sign-in of all copies as one status: their own when they agree, else how many are wired. */
+/** The sign-in of all copies as one status: their own when they agree, else the worst that needs
+ * somebody, or partial, with how many are wired. */
 export function appSignIn(app: CatalogApp): { value: string; detail?: string } | null {
     // An outpost is a part of Authentik, which nobody signs in to.
     const states = app.installs
@@ -100,8 +105,8 @@ export function appSignIn(app: CatalogApp): { value: string; detail?: string } |
         .map((install) => signInOf(install.sign_in));
     if (states.length === 0) return null;
     if (new Set(states).size === 1) return { value: states[0] };
-    const failed = states.find((state) => state === 'failed');
-    const wired = states.filter((state) => state === 'wired').length;
+    const troubled = signInStates.slice(0, 2).find((state) => states.includes(state));
+    const wired = app.installs.filter((install) => install.sign_in.state === 'wired').length;
 
-    return { value: failed ?? 'partial', detail: `${wired} of ${states.length} wired` };
+    return { value: troubled ?? 'partial', detail: `${wired} of ${states.length} wired` };
 }
