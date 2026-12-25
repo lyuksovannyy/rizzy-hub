@@ -313,6 +313,17 @@ async fn containers_the_engine_told_nothing_about_are_not_missing(_app: Applicat
     assert_eq!(told().await?, []);
     assert_eq!(LiveStatuses::load().await?.of(&wiki).seen, None);
 
+    // Nor is a finished job all there is, while the rest is unknown.
+    let job = ContainerSample {
+        name: "wiki-ab12cd-migrate".into(),
+        restart_policy: "no".into(),
+        ..of_wiki("exited")
+    };
+    for _ in 0..3 {
+        look(&nas, sample(40, &[untold("running"), job.clone()])).await?;
+    }
+    assert_eq!(told().await?, []);
+
     // What was known to be broken still is.
     look(&nas, sample(40, &[of_wiki("exited")])).await?;
     look(&nas, sample(40, &[untold("exited")])).await?;

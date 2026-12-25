@@ -4,7 +4,8 @@ use laravel::time::Timestamp;
 use crate::support::notifications::Kind;
 
 /// Something the health watch sees going wrong, from the first bad look until it is over, and for
-/// a while after: what comes back within the hour is no new problem. The scheduler is a new process every minute, so what it noticed before has to be stored.
+/// a while after: what comes back within the hour is no new problem. The scheduler is a new
+/// process every minute, so what it noticed before has to be stored.
 #[model]
 pub struct HealthProblem {
     pub id: u64,

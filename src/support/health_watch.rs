@@ -321,11 +321,13 @@ impl Machine {
             .any(|container| container.is_running() && subject.owns(container));
         let name = subject.name();
 
+        // One of those the engine told nothing about may be its own.
+        let untold = containers.iter().any(|container| container.uninspected);
+
         let key = missing(subject.container_name());
         let look = match own.is_empty() {
             false => Look::Good,
-            // One of those the engine told nothing about may be its own.
-            true if containers.iter().any(|container| container.uninspected) => Look::Unclear,
+            true if untold => Look::Unclear,
             true => {
                 let broke_since = self.broke_since(subject, &key, ran, before);
                 subject.excuse(self.looked_at, broke_since).await?.unwrap_or(Look::Bad)
@@ -361,11 +363,11 @@ impl Machine {
         let key = idle(subject.container_name());
         let look = if own.iter().any(|container| container.is_running()) {
             Look::Good
-        } else if !own.is_empty() && own.iter().all(|container| judge(container, None).0 == Look::Moot) {
+        } else if !untold && !own.is_empty() && own.iter().all(|container| judge(container, None).0 == Look::Moot) {
             let broke_since = self.broke_since(subject, &key, ran, before);
             subject.excuse(self.looked_at, broke_since).await?.unwrap_or(Look::Bad)
         } else {
-            // It has none, or one that should run and is told of by itself.
+            // It has none, may have one that runs, or has one that should and is told of by itself.
             Look::Unclear
         };
         let news = self.problems.look(Kind::Containers, &key, look).await?;
