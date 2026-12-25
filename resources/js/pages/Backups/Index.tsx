@@ -77,7 +77,17 @@ export default function BackupsIndex({
         <AppLayout title="Backups">
             <PageHeader
                 icon="backups"
-                title="Hub backup"
+                title="Backups"
+                description={
+                    <>
+                        The hub backs itself up every night at {hour}: its database, its SSH and WireGuard keys and its
+                        APP_KEY, sealed with your recovery key and sent to every{' '}
+                        <Link href="/s3" className="text-accent-ink hover:underline">
+                            S3 destination
+                        </Link>
+                        . The newest {schedule.keep} are kept.
+                    </>
+                }
                 actions={
                     <Button reason={reason} onClick={() => router.post('/backups', {}, { preserveScroll: true })}>
                         Back up now
@@ -87,46 +97,6 @@ export default function BackupsIndex({
             <SectionNav section="backups" label="Backups" />
             <Reason>{reason}</Reason>
 
-            <section className="card space-y-2 text-sm text-fg-muted">
-                <p>
-                    Every night at {hour} the hub backs up itself: its database, the SSH and WireGuard keys in its data
-                    directory, and its APP_KEY, which decrypts the S3 keys and service secrets in that database. The
-                    bundle is encrypted with your recovery key and goes to every{' '}
-                    <Link href="/s3" className="text-accent-ink hover:underline">
-                        S3 destination
-                    </Link>
-                    . The newest {schedule.keep} are kept.
-                </p>
-                <p className="text-fg">
-                    To rebuild the hub on a new machine you need two things this machine can&apos;t give you once it is
-                    gone:
-                </p>
-                <ol className="list-decimal space-y-1 pl-5">
-                    <li>
-                        <span className="text-fg">The recovery key.</span> The hub stores only its public half and
-                        can&apos;t show it again. Lose it and these backups can&apos;t be opened by anyone, you
-                        included.
-                    </li>
-                    <li>
-                        <span className="text-fg">The restore sheet</span>: endpoint, bucket and keys of your
-                        destinations, and the command to run.{' '}
-                        <a className="text-accent-ink hover:underline" href="/backups/restore-sheet">
-                            Download it
-                        </a>{' '}
-                        again whenever you change destinations.
-                    </li>
-                </ol>
-                <p>
-                    Keep both in a password manager or on paper, not on this machine and not in the same bucket. The
-                    README section &ldquo;Restoring the hub&rdquo; has the steps.
-                </p>
-                {sheet_outdated && (
-                    <p className="text-warning">
-                        A destination changed after the recovery key was made. Download the restore sheet again.
-                    </p>
-                )}
-            </section>
-
             {secret && (
                 <section className="card space-y-3 border-warning/40">
                     <h2 className="text-base font-medium text-warning">Your recovery key, shown this once</h2>
@@ -135,9 +105,6 @@ export default function BackupsIndex({
                         <button className="btn" onClick={download}>
                             Download recovery-key.txt
                         </button>
-                        <button className="btn-ghost" onClick={() => navigator.clipboard.writeText(secret)}>
-                            Copy
-                        </button>
                         <button className="btn-ghost ml-auto" onClick={() => setSecret(null)}>
                             I saved it
                         </button>
@@ -145,21 +112,54 @@ export default function BackupsIndex({
                 </section>
             )}
 
-            <section className="card space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-medium">Recovery key</h2>
-                    <button className="btn-ghost ml-auto" onClick={newKey}>
-                        {recovery_key ? 'Replace' : 'Create recovery key'}
-                    </button>
+            <section className="card space-y-3 text-sm">
+                <h2 className="text-base font-medium">To rebuild the hub</h2>
+                <p className="max-w-prose text-fg-muted">
+                    You need both of these once this machine is gone. Keep them in a password manager or on paper, not
+                    on this machine and not in the same bucket.
+                </p>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3">
+                    <div className="min-w-0 flex-1 basis-64 space-y-0.5">
+                        <h3 className="font-medium">Recovery key</h3>
+                        {recovery_key ? (
+                            <p className="text-fg-muted">
+                                Made {formatTime(recovery_key.createdAt)}. Public half:{' '}
+                                <span className="font-mono text-xs break-all">{recovery_key.recipient}</span>
+                            </p>
+                        ) : (
+                            <p className="text-warning">None yet, so the hub is not backing itself up.</p>
+                        )}
+                    </div>
+                    <Button type="button" variant="ghost" onClick={newKey}>
+                        {recovery_key ? 'Replace key' : 'Create recovery key'}
+                    </Button>
                 </div>
-                {recovery_key ? (
-                    <p className="text-sm text-fg-muted">
-                        Made {formatTime(recovery_key.createdAt)}. Public half:{' '}
-                        <span className="font-mono text-xs break-all text-fg">{recovery_key.recipient}</span>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3">
+                    <div className="min-w-0 flex-1 basis-64 space-y-0.5">
+                        <h3 className="font-medium">Restore sheet</h3>
+                        {sheet_outdated ? (
+                            <p className="text-warning">
+                                A destination changed after the recovery key was made. Download it again.
+                            </p>
+                        ) : (
+                            <p className="text-fg-muted">
+                                The endpoint, bucket and keys of each destination, and the command to run.
+                            </p>
+                        )}
+                    </div>
+                    <a className="btn-ghost" href="/backups/restore-sheet">
+                        Download sheet
+                    </a>
+                </div>
+                <details className="border-t border-line pt-3">
+                    <summary className="tap cursor-pointer font-medium">Why the hub can&apos;t replace them</summary>
+                    <p className="mt-2 max-w-prose text-fg-muted">
+                        The hub stores only the public half of the recovery key and can&apos;t show the rest again.
+                        Without it nobody can open these backups, you included. The sheet holds the S3 keys, which are
+                        otherwise only inside the sealed backup. The README section &ldquo;Restoring the hub&rdquo; has
+                        the steps.
                     </p>
-                ) : (
-                    <p className="text-sm text-warning">No recovery key yet, so the hub is not backing itself up.</p>
-                )}
+                </details>
             </section>
 
             <section className="space-y-3">
