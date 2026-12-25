@@ -1,0 +1,239 @@
+import { Form } from '@inertiajs/react';
+import { useState } from 'react';
+
+import {
+    answerOf,
+    askAgain,
+    failures,
+    isFailed,
+    machineOptions,
+    notRead,
+    serverGroups,
+    useFleet,
+    Waiting,
+} from '@/components/containers/fleet';
+import type { Placed } from '@/components/containers/fleet';
+import OwnerName, { ownerLabel } from '@/components/containers/OwnerName';
+import Field from '@/components/Field';
+import Breakable from '@/components/ui/Breakable';
+import Button from '@/components/ui/Button';
+import Dialog from '@/components/ui/Dialog';
+import EmptyState from '@/components/ui/EmptyState';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
+import PageHeader from '@/components/ui/PageHeader';
+import SectionNav from '@/components/ui/SectionNav';
+import AppLayout from '@/layouts/AppLayout';
+import { humanSize } from '@/lib/history';
+import type { Machine, Volume } from '@/types/containers';
+
+type Row = Placed<Volume>;
+
+const uses = { used: 'In use', unused: 'Not used' };
+const useOf = (row: Row): keyof typeof uses => (row.used_by.length > 0 ? 'used' : 'unused');
+
+function columnsFor(machines: Machine[]): Column<Row>[] {
+    return [
+        {
+            id: 'name',
+            label: 'Volume',
+            value: (row) => row.name,
+            cell: (row) =>
+                row.anonymous ? (
+                    <span title={row.name}>
+                        {row.name.slice(0, 12)}…{' '}
+                        <span className="font-sans text-xs font-normal text-fg-muted">unnamed</span>
+                    </span>
+                ) : (
+                    <Breakable>{row.name}</Breakable>
+                ),
+            visibility: 'required',
+            mono: true,
+            searchable: true,
+            sortable: true,
+        },
+        {
+            id: 'owner',
+            label: 'Belongs to',
+            value: (row) => (row.owner ? ownerLabel(row.owner) : null),
+            cell: (row) => (row.owner ? <OwnerName owner={row.owner} /> : <span className="text-fg-subtle">–</span>),
+            filter: { kind: 'multi' },
+            searchable: true,
+            sortable: true,
+        },
+        {
+            id: 'use',
+            label: 'Used by',
+            value: useOf,
+            cell: (row) =>
+                row.used_by.length > 0 ? (
+                    <Breakable>{row.used_by.join(', ')}</Breakable>
+                ) : (
+                    <span className="text-fg-muted">{uses.unused}</span>
+                ),
+            filter: { kind: 'select', options: Object.entries(uses).map(([value, label]) => ({ value, label })) },
+            searchable: (row) => row.used_by.join(' '),
+            sortable: true,
+            mobile: 'secondary',
+        },
+        {
+            id: 'size',
+            label: 'Size',
+            value: (row) => row.size,
+            cell: (row) =>
+                row.size === null ? (
+                    <span className="text-fg-muted">Unknown</span>
+                ) : (
+                    <span className="tabular-nums">{humanSize(row.size)}</span>
+                ),
+            sortable: true,
+            align: 'end',
+            nowrap: true,
+            mobile: 'secondary',
+        },
+        {
+            id: 'created',
+            label: 'Created',
+            value: (row) => row.created,
+            filter: { kind: 'date' },
+            sortable: true,
+            nowrap: true,
+        },
+        {
+            id: 'server',
+            label: 'Server',
+            value: (row) => row.machine.id,
+            filter: { kind: 'multi', options: machineOptions(machines) },
+            searchable: (row) => row.machine.name,
+            sortable: true,
+            sortValue: (row) => row.machine.name,
+        },
+        {
+            id: 'anonymous',
+            label: 'Unnamed',
+            value: (row) => row.anonymous,
+            filter: { kind: 'boolean' },
+            visibility: 'optIn',
+        },
+        { id: 'driver', label: 'Driver', value: (row) => row.driver, filter: { kind: 'multi' }, visibility: 'optIn' },
+    ];
+}
+
+export default function VolumesIndex() {
+    const { machines, rows, waiting, failed } = useFleet<Volume>();
+    const [deleting, setDeleting] = useState<Row | null>(null);
+
+    const groupings: ListGrouping<Row>[] = [
+        {
+            id: 'server',
+            label: 'Server',
+            key: (row) => row.machine.id,
+            groups: serverGroups(machines, failed),
+            detail: (group) => {
+                if (isFailed(group.key, failed)) return notRead;
+                const sizes = rows.filter((row) => row.machine.id === group.key).map((row) => row.size ?? 0);
+                return <span className="tabular-nums">{humanSize(sizes.reduce((sum, size) => sum + size, 0))}</span>;
+            },
+        },
+        {
+            id: 'use',
+            label: 'Use',
+            key: useOf,
+            groups: [
+                { key: 'unused', label: uses.unused },
+                { key: 'used', label: uses.used },
+            ],
+        },
+    ];
+
+    return (
+        <AppLayout title="Volumes">
+            <PageHeader
+                icon="volumes"
+                title="Volumes"
+                description="Where containers keep their data. One that nothing uses may still hold data you kept on purpose, so they are deleted one at a time."
+            />
+            <SectionNav section="containers" label="Containers" />
+            <Waiting machines={waiting} />
+            <DataList
+                id="volumes"
+                label="Volumes"
+                noun={['volume', 'volumes']}
+                rowId={(row) => `${row.machine.id}/${row.name}`}
+                columns={columnsFor(machines)}
+                groupings={groupings}
+                initial={{ group: 'server', sort: [{ id: 'name', desc: false }] }}
+                source={{ kind: 'client', rows }}
+                actions={(row) => ({
+                    menu: [
+                        {
+                            label: 'Delete',
+                            icon: 'delete',
+                            danger: true,
+                            reason: row.kept,
+                            onSelect: () => setDeleting(row),
+                        },
+                    ],
+                })}
+                loading={waiting.length > 0}
+                error={failures(failed, () => askAgain(failed.map(({ machine }) => machine)))}
+                empty={
+                    <EmptyState icon="volumes" title="No volumes yet">
+                        A service whose Compose file names volumes creates them on its first deploy.
+                    </EmptyState>
+                }
+            />
+            {deleting && <DeleteDialog volume={deleting} onClose={() => setDeleting(null)} />}
+        </AppLayout>
+    );
+}
+
+function DeleteDialog({ volume, onClose }: { volume: Row; onClose: () => void }) {
+    return (
+        <Dialog
+            open
+            onClose={onClose}
+            title="Delete volume"
+            description={
+                <>
+                    {volume.size === null ? 'Everything' : humanSize(volume.size)} in it on {volume.machine.name} is
+                    lost for good. The hub can bring it back only from a backup.
+                </>
+            }
+        >
+            <Form
+                method="delete"
+                action={`/volumes/${volume.machine.id}/${encodeURIComponent(volume.name)}`}
+                options={{ only: [answerOf(volume.machine)], preserveScroll: true, preserveState: true }}
+                onSuccess={onClose}
+                className="space-y-4"
+            >
+                {({ errors, processing }) => (
+                    <>
+                        <p className="rounded-lg bg-surface-2 px-3 py-2 font-mono text-xs/5 wrap-anywhere select-all">
+                            {volume.name}
+                        </p>
+                        <Field
+                            label="Type its name to confirm"
+                            name="name"
+                            required
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            className="input font-mono"
+                            error={errors.name}
+                        />
+                        <div className="flex justify-end gap-2">
+                            <Button type="button" variant="ghost" onClick={onClose}>
+                                Cancel
+                            </Button>
+                            <Button variant="danger" disabled={processing}>
+                                {processing ? 'Deleting…' : 'Delete volume'}
+                            </Button>
+                        </div>
+                    </>
+                )}
+            </Form>
+        </Dialog>
+    );
+}

@@ -95,4 +95,5 @@ pub mod sso_providers;
 pub mod terminal_sockets;
 pub mod totp;
 pub mod unlocks;
+pub mod volumes;
 pub mod zones;

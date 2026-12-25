@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     container_actions, container_log_streams, container_logs, container_terminals, containers, image_cleanups, images,
-    terminal_sockets,
+    terminal_sockets, volumes,
 };
 
 pub fn routes(route: &mut Router) {
@@ -20,4 +20,7 @@ pub fn routes(route: &mut Router) {
 
     route.get("/images", images::index);
     route.post("/images/{server}/cleanups", image_cleanups::store);
+
+    route.get("/volumes", volumes::index);
+    route.delete("/volumes/{server}/{volume}", volumes::destroy);
 }
