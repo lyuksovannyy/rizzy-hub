@@ -3,7 +3,9 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{AgentInstance, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User};
+use crate::models::{
+    AgentInstance, AppInstall, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
+};
 use crate::support::catalog::{self, App, Installed, SignOn};
 use crate::support::{authentik, authentik_setup, deploys, forgejo};
 
@@ -236,6 +238,20 @@ fn failure_in(log: &str) -> Option<String> {
 
 async fn sign_in(install: &Installed, domains: &[ServiceDomain]) -> laravel::Result<SignIn> {
     let service = &install.service;
+    if let Some(outpost) = install
+        .record
+        .as_ref()
+        .filter(|record| record.role == InstallRole::Outpost)
+    {
+        let core = match outpost.parent_id {
+            Some(id) => AppInstall::find(id).await?,
+            None => None,
+        };
+        return Ok(match named(core.map(|core| core.service_id)).await? {
+            Some(through) => SignIn::Connected { through },
+            None => SignIn::Stranded,
+        });
+    }
     if install.app.sign_on == SignOn::Provider {
         let setup = authentik_setup::settle(service).await?;
         return Ok(SignIn::Setup {

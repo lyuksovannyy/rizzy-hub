@@ -260,9 +260,11 @@ pub async fn installed() -> laravel::Result<Vec<Installed>> {
             APPS.iter()
                 .filter_map(|app| {
                     let record = record.take_if(|record| record.app_key == app.key);
-                    // The record alone tells an app without images of its own, and one whose
-                    // Compose file can't be read right now.
-                    let by_record = record.is_some() && (app.images.is_empty() || unreadable);
+                    // The record alone tells an outpost, an app without images of its own, and one
+                    // whose Compose file can't be read right now.
+                    let by_record = record.as_ref().is_some_and(|record| {
+                        record.role == InstallRole::Outpost || app.images.is_empty() || unreadable
+                    });
                     (by_record || runs(&service, app)).then(|| Installed {
                         app,
                         service: service.clone(),

@@ -869,3 +869,54 @@ async fn a_server_whose_engine_failed_its_check_is_refused(app: Application) -> 
 
     Ok(())
 }
+
+/// An outpost runs another image than its core, so only the hub's record tells it.
+#[laravel::test]
+async fn an_outpost_is_listed_by_its_record_and_takes_no_place(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    let outpost = handmade("Outpost", "ghcr.io/goauthentik/proxy:2026.11.0", &vps).await?;
+    let mut record = create!(AppInstall {
+        service: &outpost,
+        app_key: "authentik",
+        role: InstallRole::Outpost,
+    })
+    .await?;
+    let shown = async || {
+        app.get("/apps")
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .has_count("catalog.2.installs", 1)
+            .equals("catalog.2.installs.0.role", "outpost")
+            .equals("catalog.2.installs.0.sign_in.state", "stranded")
+            .equals("catalog.2.blocked", serde_json::Value::Null);
+    };
+    shown().await;
+    app.assert_database_count("authentik_setups", 0).await;
+
+    let core = handmade("Authentik", "ghcr.io/goauthentik/server:2026.11.0", &home).await?;
+    let core = create!(AppInstall {
+        service: &core,
+        app_key: "authentik",
+        role: InstallRole::Core,
+        singleton_key: Some("authentik"),
+    })
+    .await?;
+    update!(record {
+        parent_id: Some(core.id)
+    })
+    .await?;
+    app.get("/apps")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("catalog.2.installs", 2)
+        .equals("catalog.2.installs.0.sign_in.state", "connected")
+        .equals("catalog.2.installs.0.sign_in.through", "Authentik");
+
+    Ok(())
+}
