@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -151,6 +152,18 @@ impl Containers {
 
     pub fn runtime(&self) -> Runtime {
         self.runtime
+    }
+
+    pub(crate) fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// The engine's command on its machine.
+    pub(crate) fn command_name(&self) -> Cow<'_, str> {
+        match &self.program {
+            Some(program) => program.to_string_lossy(),
+            None => self.runtime.program().into(),
+        }
     }
 
     pub async fn version(&self) -> Result<String> {

@@ -150,6 +150,14 @@ impl Runtime {
         }
     }
 
+    /// The `info` template for the directory images, containers and volumes are kept under.
+    pub(crate) fn storage_template(self) -> &'static str {
+        match self {
+            Self::Podman => "{{.Store.GraphRoot}}",
+            Self::Docker => "{{.DockerRootDir}}",
+        }
+    }
+
     /// Whether a failed `rmi` failed only because the image is gone already.
     pub(crate) fn no_such_image(self, stderr: &str) -> bool {
         let stderr = stderr.to_ascii_lowercase();
