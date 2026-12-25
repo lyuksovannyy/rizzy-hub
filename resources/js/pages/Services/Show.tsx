@@ -32,6 +32,7 @@ export default function ServiceShow({
     server,
     target,
     env,
+    env_opened,
     stack,
     detected,
     variables,
@@ -54,10 +55,12 @@ export default function ServiceShow({
     server: Server | null;
     target: string;
     env: string;
+    env_opened: string;
     stack: StackInfo;
     detected: DetectedDatabase[];
     variables: string[];
-    activity: { deploying: boolean; backing_up: boolean };
+    /** `finishing`: deployed, and the hub still sets something up in it. */
+    activity: { deploying: boolean; backing_up: boolean; finishing: boolean };
     latest_deployment: LatestDeployment | null;
     deployments: Paged<DeploymentRow>;
     backups: Paged<BackupRow>;
@@ -76,7 +79,15 @@ export default function ServiceShow({
         : activity.backing_up
           ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
           : null;
-    useFollow(busyReason !== null, ['service', 'activity', 'latest_deployment', 'deployments', 'backups']);
+    useFollow(busyReason !== null || activity.finishing, [
+        'service',
+        'env',
+        'env_opened',
+        'activity',
+        'latest_deployment',
+        'deployments',
+        'backups',
+    ]);
 
     const post = (path: string) => router.post(path, {}, { preserveScroll: true });
     const [tab, setTab] = useTab(tabKeys, 'overview');
@@ -198,6 +209,7 @@ export default function ServiceShow({
                     <ComposeTab
                         service={service}
                         env={env}
+                        envOpened={env_opened}
                         stack={stack}
                         variables={variables}
                         git={git}

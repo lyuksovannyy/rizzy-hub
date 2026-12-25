@@ -12,6 +12,7 @@ pub mod databases;
 pub mod deploys;
 pub mod dns;
 pub mod engine_icons;
+pub mod env_edits;
 pub mod first_run;
 pub mod forgejo;
 pub mod git;

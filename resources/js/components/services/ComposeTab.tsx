@@ -4,6 +4,7 @@ import type { ReactNode, RefObject } from 'react';
 
 import GitSourceFields from '@/components/GitSourceFields';
 import type { Draft, StackInfo } from '@/components/services/shared';
+import { useSavedText } from '@/components/services/useSavedText';
 import Button from '@/components/ui/Button';
 import CodeEditor from '@/components/ui/CodeEditor';
 import Icon from '@/components/ui/Icon';
@@ -13,6 +14,7 @@ import type { GitProvider, GitSource, ProjectService } from '@/types';
 export default function ComposeTab({
     service,
     env,
+    envOpened,
     stack,
     variables,
     git,
@@ -26,6 +28,8 @@ export default function ComposeTab({
 }: {
     service: ProjectService;
     env: string;
+    /** `env` sealed by the hub, sent back so a save doesn't undo what changed in the meantime. */
+    envOpened: string;
     stack: StackInfo;
     variables: string[];
     git: GitSource | null;
@@ -39,6 +43,9 @@ export default function ComposeTab({
     /** Where the page reads unsaved edits from when a database is added. */
     composeForm: RefObject<HTMLDivElement | null>;
 }) {
+    const compose = useSavedText(composeForm, 'compose', service.compose, service.compose, draft);
+    const environment = useSavedText(composeForm, 'env', env, envOpened, draft);
+
     return (
         <>
             <Source service={service} git={git} providers={providers} />
@@ -49,7 +56,18 @@ export default function ComposeTab({
                     method="put"
                     className="card space-y-3"
                     options={{ preserveScroll: true }}
-                    onSuccess={onDraftDone}
+                    transform={(data) => {
+                        compose.sending();
+                        environment.sending();
+
+                        return { ...data, env_opened: environment.opened.version };
+                    }}
+                    onSuccess={({ props }) => {
+                        const now = props as unknown as { service: ProjectService; env: string; env_opened: string };
+                        compose.saved({ text: now.service.compose, version: now.service.compose });
+                        environment.saved({ text: now.env, version: now.env_opened });
+                        onDraftDone();
+                    }}
                 >
                     {({ errors, processing }) => (
                         <>
@@ -91,11 +109,11 @@ export default function ComposeTab({
                                 </p>
                             ))}
                             <CodeEditor
-                                key={`${service.commit ?? 'manual'}-${draft?.revision ?? 0}`}
+                                key={`${service.commit ?? 'manual'}-${compose.opened.revision}-${draft?.revision ?? 0}`}
                                 name={git ? undefined : 'compose'}
                                 language="yaml"
                                 rows={18}
-                                defaultValue={draft?.compose ?? service.compose}
+                                defaultValue={draft?.compose ?? compose.opened.text}
                                 readOnly={!!git}
                             />
                             {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}
@@ -114,11 +132,11 @@ export default function ComposeTab({
                             <label className="block">
                                 <span className="label">Environment (KEY=value per line, stored encrypted)</span>
                                 <CodeEditor
-                                    key={`env-${draft?.revision ?? 0}`}
+                                    key={`env-${environment.opened.revision}-${draft?.revision ?? 0}`}
                                     name="env"
                                     language="ini"
                                     rows={6}
-                                    defaultValue={draft?.env ?? env}
+                                    defaultValue={draft?.env ?? environment.opened.text}
                                 />
                                 {errors.env && <p className="error">{errors.env}</p>}
                             </label>

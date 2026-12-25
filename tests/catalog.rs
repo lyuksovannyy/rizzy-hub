@@ -1,5 +1,5 @@
 use app::models::{
-    AgentInstance, AppInstall, Database, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
+    AgentInstance, AppInstall, Database, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
 };
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -989,6 +989,23 @@ async fn installs_that_lose_a_race_say_why(app: Application) -> laravel::Result<
     Ok(())
 }
 
+/// The environment as the service page shows it, and its seal.
+async fn shown_env(app: &Application, session: &TestResponse, service: &Service) -> (String, String) {
+    let page = app
+        .get(format!("/services/{}", service.uuid))
+        .with_cookies_from(session)
+        .await;
+    let page = serde_json::json!(page.assert_inertia().page());
+    let prop = |name: &str| {
+        page["props"][name]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: {page}"))
+            .to_owned()
+    };
+
+    (prop("env"), prop("env_opened"))
+}
+
 /// Installs an app and waits until its first deploy is over.
 async fn installed(app: &Application, session: &TestResponse, key: &str) -> laravel::Result<Service> {
     let home = server("home", Some("10.213.7.2")).await?;
@@ -1000,6 +1017,85 @@ async fn installed(app: &Application, session: &TestResponse, key: &str) -> lara
     idle().await?;
 
     Ok(Service::query().first().await?.expect("installed"))
+}
+
+#[laravel::test]
+async fn saving_a_page_from_before_the_admin_was_made_keeps_its_password(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut service = installed(&app, &session, "forgejo").await?;
+    let path = format!("/services/{}", service.uuid);
+    let save = async |env: String, opened: String, compose: &str| {
+        app.put(&path)
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([("compose", compose.to_owned()), ("env", env), ("env_opened", opened)])
+            .await
+    };
+    let (env, opened) = shown_env(&app, &session, &service).await;
+    assert!(!opened.contains("DB_PASSWORD"), "it is sealed");
+
+    // What the deploy does once Forgejo answers, minutes after the page was opened.
+    update!(service {
+        env: Some(format!("{env}ADMIN_PASSWORD=made-by-forgejo\n"))
+    })
+    .await?;
+    let compose = service.compose.replace("forgejo:17.0", "forgejo:17.0.4");
+    let answer = save(env.replace("SSH_PORT=2222", "SSH_PORT=2223"), opened, &compose).await;
+
+    answer.assert_redirect().assert_valid(&[]);
+    service.refresh().await?;
+    assert_eq!(service.compose.trim(), compose.trim());
+    assert_eq!(service.variables()["ADMIN_PASSWORD"], "made-by-forgejo");
+    assert_eq!(service.variables()["SSH_PORT"], "2223");
+    let page = app.get(&path).with_cookies_from(&session).await;
+    let page = serde_json::json!(page.assert_inertia().page()).to_string();
+    assert!(page.contains("kept that way: ADMIN_PASSWORD."), "{page}");
+
+    // Whoever saw the password may take it out.
+    let (env, opened) = shown_env(&app, &session, &service).await;
+    save(env.replace("ADMIN_PASSWORD=made-by-forgejo", ""), opened, &compose)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+    service.refresh().await?;
+    assert!(!service.variables().contains_key("ADMIN_PASSWORD"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_service_page_is_followed_until_forgejos_admin_is_made(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let home = server("home", Some("10.213.7.2")).await?;
+    let mut service = handmade("Git", "codeberg.org/forgejo/forgejo:17.0", &home).await?;
+    create!(Deployment {
+        service: &service,
+        action: "deploy",
+        status: "succeeded",
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+
+    for (env, finishing) in [
+        ("PORT=3000\n", false),
+        ("ADMIN_USERNAME=egor\nADMIN_EMAIL=egor@example.test\n", true),
+        (
+            "ADMIN_USERNAME=egor\nADMIN_EMAIL=egor@example.test\nADMIN_PASSWORD=x\n",
+            false,
+        ),
+    ] {
+        update!(service {
+            env: Some(env.to_owned())
+        })
+        .await?;
+        app.get(format!("/services/{}", service.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .equals("activity.finishing", finishing);
+    }
+
+    Ok(())
 }
 
 fn without(text: &str, word: &str) -> String {

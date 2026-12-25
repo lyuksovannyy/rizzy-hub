@@ -51,6 +51,13 @@ pub fn username_for(email: &str) -> String {
     }
 }
 
+/// Whether the hub has yet to make this install's admin, which writes its password.
+pub fn awaits_admin(service: &Service) -> bool {
+    let variables = service.variables();
+
+    [USERNAME, EMAIL].iter().all(|name| variables.contains_key(*name)) && !variables.contains_key(PASSWORD)
+}
+
 /// Runs after a successful deploy and makes the admin of an install that has none yet. Returns a
 /// line for the deploy log.
 pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {

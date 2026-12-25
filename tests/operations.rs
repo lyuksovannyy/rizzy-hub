@@ -463,7 +463,10 @@ async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> la
         .with_cookies_from(&session)
         .await
         .assert_inertia()
-        .equals("activity", json!({ "deploying": false, "backing_up": true }));
+        .equals(
+            "activity",
+            json!({ "deploying": false, "backing_up": true, "finishing": false }),
+        );
 
     let waiting = deploys::start(service, deploys::Action::Deploy, machine.hub(&app)).await?;
     let pushed_again = deploys::start_or_wait(service, machine.hub(&app)).await?;

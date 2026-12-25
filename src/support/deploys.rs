@@ -131,6 +131,22 @@ pub async fn busy_message(service: &Service) -> laravel::Result<&'static str> {
     })
 }
 
+/// Whether the hub still sets something up in the service after its last deploy ended, so what
+/// that leaves in the environment is yet to come.
+pub async fn finishing(service: &Service) -> laravel::Result<bool> {
+    if !forgejo::awaits_admin(service) {
+        return Ok(false);
+    }
+    let latest = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+
+    // The heartbeat goes on until all of it is done...
+    Ok(latest.is_some_and(|latest| latest.action == "deploy" && latest.status == "succeeded" && !is_cut_off(&latest)))
+}
+
 /// Whether the service is being removed right now, or about to be.
 pub async fn being_removed(service: &Service) -> laravel::Result<bool> {
     recover().await?;

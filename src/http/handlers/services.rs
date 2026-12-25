@@ -1,5 +1,6 @@
 use hub_ops::Stack;
 use laravel::config::Section;
+use laravel::crypt;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -16,7 +17,7 @@ use crate::support::deploys::{self, Action};
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
-use crate::support::{agents, authentik, authentik_setup, backups, databases, proxy_logs};
+use crate::support::{agents, authentik, authentik_setup, backups, databases, env_edits, proxy_logs};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -50,6 +51,9 @@ pub struct ServiceChanges {
     pub compose: Option<String>,
     #[validate(max_length(65535))]
     pub env: Option<String>,
+    /// The page's `env_opened`: the environment as it was when the editor was opened.
+    #[validate(max_length(500000))]
+    pub env_opened: Option<String>,
 }
 
 #[laravel::input]
@@ -140,20 +144,29 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
     Ok(redirect!(show, &service))
 }
 
-fn saved_message(adopted: &[String]) -> String {
-    match adopted {
-        [] => "Saved. Deploy to apply it.".to_owned(),
-        names => format!(
-            "Saved. {} now managed as a database, so backups dump it. Deploy to apply it.",
-            names.join(", ")
-        ),
+fn saved_message(adopted: &[String], kept: &[String]) -> String {
+    let mut message = "Saved.".to_owned();
+    if !kept.is_empty() {
+        message.push_str(&format!(
+            " Changed since you opened this page, and kept that way: {}.",
+            kept.join(", ")
+        ));
     }
+    if !adopted.is_empty() {
+        message.push_str(&format!(
+            " {} now managed as a database, so backups dump it.",
+            adopted.join(", ")
+        ));
+    }
+
+    message + " Deploy to apply it."
 }
 
 pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> laravel::Result<Page> {
     let activity = json!({
         "deploying": deploys::unfinished(&service).await?,
         "backing_up": backups::running(&service).await?,
+        "finishing": deploys::finishing(&service).await?,
     });
     proxies::internal_host(&service).await?;
     service.refresh().await?;
@@ -168,6 +181,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
     let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
     let servers = Server::placeable().await?;
     let env = authentik::hide_secrets(service.env.as_deref().map(String::as_str).unwrap_or_default());
+    // Sealed, as it goes back in a form and could end up in the session with what was typed...
+    let env_opened = crypt::encrypt_string(&env)?;
     let links = databases::links(&service).await?;
     let adopted = Database::query()
         .filter(Database::service_id.eq(service.id))
@@ -213,6 +228,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             server,
             target,
             env,
+            env_opened,
             stack,
             detected,
             variables,
@@ -309,10 +325,16 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
 }
 
 pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {
-    let env = form.env.as_deref().map(|env| {
-        let saved = service.env.as_deref().map(String::as_str).unwrap_or_default();
-        authentik::restore_secrets(env, saved)
-    });
+    let saved = service.env.as_deref().map(String::as_str).unwrap_or_default();
+    let opened = form
+        .env_opened
+        .as_deref()
+        .and_then(|sealed| crypt::decrypt_string(sealed).ok());
+    let (edited, kept) = match (form.env.as_deref().unwrap_or_default(), opened) {
+        (env, Some(opened)) => env_edits::keep_changes(env, &opened, &authentik::hide_secrets(saved)),
+        (env, None) => (env.to_owned(), Vec::new()),
+    };
+    let env = Some(authentik::restore_secrets(&edited, saved));
     let compose = match (service.source(), form.compose) {
         (Some(_), _) => service.compose.clone(),
         (None, Some(compose)) => compose,
@@ -329,7 +351,7 @@ pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) ->
     })
     .await?;
     let adopted = databases::adopt_detected(&service).await?;
-    inertia::flash("toast", saved_message(&adopted))?;
+    inertia::flash("toast", saved_message(&adopted, &kept))?;
 
     Ok(Redirect::back())
 }
