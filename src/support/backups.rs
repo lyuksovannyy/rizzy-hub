@@ -351,7 +351,8 @@ pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {
     let backup = Backup::find_or_fail(id).await?;
     let (row, service_id) = (owned(&backup), backup.service_id);
 
-    let work = back_up(backup.clone(), hub.clone());
+    // Boxed, or whoever hands `run` over to the background needs room for all of it on the stack...
+    let work = Box::pin(back_up(backup.clone(), hub.clone()));
     let outcome = operations::alive(backup.runner, BEAT, || beat(&row), work).await;
     deploys::run_waiting(service_id, hub).await?;
 
