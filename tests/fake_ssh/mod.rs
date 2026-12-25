@@ -1,0 +1,106 @@
+//! A stand-in for `ssh` that keeps what each server was told. It is found through PATH, so a
+//! test file that uses it runs nothing else over SSH.
+
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+/// `<host>.routes` is the last proxy configuration a server took, `<host>.commands` every other
+/// command it ran, and `<host>.inspect` what its engine knows about any container. A server with
+/// `<host>.down` can't be reached. While `<host>.stall` exists, the first proxy push waits right
+/// before writing its routes, and says so with `<host>.stalled`.
+const SSH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+for command; do case "$command" in podman@*) host=${command#podman@} ;; esac; done
+[ -e "$dir/$host.down" ] && { echo "ssh: connect to host $host port 22: No route to host" >&2; exit 255; }
+cat > /dev/null
+case "$command" in
+    *traefik:v*) ;;
+    *) printf '%s\n' "$command" >> "$dir/$host.commands"
+        case "$command" in
+            *"'inspect'"*) cat "$dir/$host.inspect" 2> /dev/null ;;
+            *"'podman' 'ps'"*) echo '[]' ;;
+        esac
+        exit 0 ;;
+esac
+if [ -e "$dir/$host.stall" ] && [ ! -e "$dir/$host.stalled" ]; then
+    : > "$dir/$host.stalled"
+    while [ -e "$dir/$host.stall" ]; do sleep 0.05; done
+fi
+printf '%s' "$command" > "$dir/$host.routes"
+"#;
+
+static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("rizzy-fake-ssh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ssh"), SSH).unwrap();
+    std::fs::set_permissions(dir.join("ssh"), PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // SAFETY: every test of a file comes through this before it does anything else.
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", dir.display())) };
+    dir
+});
+
+/// One server as the stand-in plays it. Tests share the folder, so each uses hosts of its own.
+#[derive(Clone)]
+pub struct FakeServer {
+    pub host: String,
+}
+
+impl FakeServer {
+    pub fn new(host: &str) -> Self {
+        LazyLock::force(&DIR);
+        Self { host: host.to_owned() }
+    }
+
+    fn file(&self, kind: &str) -> PathBuf {
+        DIR.join(format!("{}.{kind}", self.host))
+    }
+
+    fn read(&self, kind: &str) -> String {
+        std::fs::read_to_string(self.file(kind)).unwrap_or_default()
+    }
+
+    /// What its proxy serves: the last routes it took, empty before the first.
+    pub fn routes(&self) -> String {
+        self.read("routes")
+    }
+
+    pub fn commands(&self) -> String {
+        self.read("commands")
+    }
+
+    pub fn goes_down(&self) {
+        std::fs::write(self.file("down"), "").unwrap();
+    }
+
+    pub fn comes_back(&self) {
+        std::fs::remove_file(self.file("down")).unwrap();
+    }
+
+    pub fn has_container(&self, inspected: &serde_json::Value) {
+        std::fs::write(self.file("inspect"), serde_json::json!([inspected]).to_string()).unwrap();
+    }
+
+    pub fn stall(&self) {
+        std::fs::write(self.file("stall"), "").unwrap();
+    }
+
+    pub fn go_on(&self) {
+        let _ = std::fs::remove_file(self.file("stall"));
+    }
+
+    pub async fn stalled(&self) {
+        for _ in 0..200 {
+            if self.file("stalled").exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{} never stalled", self.host);
+    }
+}
