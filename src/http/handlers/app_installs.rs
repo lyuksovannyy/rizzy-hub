@@ -1,4 +1,4 @@
-use hub_ops::proxy::Protocol;
+use hub_ops::proxy::{Protocol, Scope};
 use laravel::config::Section;
 use laravel::db;
 use laravel::inertia;
@@ -119,7 +119,11 @@ pub async fn create_service(
     if let Some(reason) = catalog::unfit(app, machine.as_ref()) {
         invalid!(server => reason);
     }
-    let hostname = form.hostname.as_deref().map(str::trim).filter(|h| !h.is_empty());
+    let hostname = form
+        .hostname
+        .as_deref()
+        .map(|name| name.trim().trim_end_matches('.').to_ascii_lowercase());
+    let hostname = hostname.as_deref().filter(|name| !name.is_empty());
     if hostname.is_some() && machine.as_ref().and_then(Server::wireguard_ip).is_none() {
         invalid!(hostname => "Domains need the app on a machine in the WireGuard network.");
     }
@@ -134,6 +138,14 @@ pub async fn create_service(
             None => invalid!(proxy => "Pick a proxy."),
         },
     };
+    if let (Some(hostname), Some(proxy)) = (hostname, &proxy) {
+        let scope = proxies::scope_for(hostname);
+        if scope == Scope::Internal {
+            invalid!(hostname => "The hub picks .internal names for its services. Leave the domain empty, or use .lan or .home.");
+        }
+        // Before the install takes the app's only place, or a corrected name would be refused...
+        proxies::check_name(proxy, hostname, Protocol::Http, scope).await?;
+    }
     let Some(placement) = catalog::place(app, server_id, machine.as_ref(), hostname).await? else {
         invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
     };
@@ -174,7 +186,7 @@ pub async fn create_service(
         Ok(service)
     })
     .await;
-    let mut service = match created {
+    let service = match created {
         // Another request installed it since the check above...
         Err(error) if db::is_unique_violation(&error) => match catalog::taken(app).await? {
             Some(reason) => invalid!(server => reason),
@@ -183,6 +195,30 @@ pub async fn create_service(
         created => created?,
     };
 
+    let domain = hostname.zip(proxy);
+    match furnish(hub, app, service.clone(), domain, placement.web_port).await {
+        Ok(created) => Ok(created),
+        // Such as a name somebody else took since the check. Nothing runs yet, and a service left
+        // behind would keep the app's only place...
+        Err(error) => {
+            if let Err(error) = proxies::detach(hub, &service).await {
+                tracing::warn!(%error, service = service.name, "couldn't take back the domain of a failed install");
+            }
+            service.delete().await?;
+            Err(error)
+        }
+    }
+}
+
+/// What a new app's service gets before its first deploy: its database adopted, its sign-in and
+/// its domain.
+async fn furnish(
+    hub: &Hub,
+    app: &catalog::App,
+    mut service: Service,
+    domain: Option<(&str, Proxy)>,
+    web_port: u16,
+) -> laravel::Result<CreatedApp> {
     databases::adopt_detected(&service).await?;
 
     let mut report = vec![format!("Installing {}. {}", app.name, app.first_login)];
@@ -197,12 +233,12 @@ pub async fn create_service(
             Err(reason) => format!("It uses its own login. {reason}"),
         });
     }
-    if let (Some(hostname), Some(proxy)) = (hostname, proxy) {
+    if let Some((hostname, proxy)) = domain {
         let route = Attachment {
             hostname,
             protocol: Protocol::Http,
             scope: proxies::scope_for(hostname),
-            port: i64::from(placement.web_port),
+            port: i64::from(web_port),
             public_port: None,
             srv_service: None,
             proxied: false,
