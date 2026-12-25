@@ -199,6 +199,15 @@ impl Runtime {
         }
     }
 
+    /// Frees Ctrl-P, which the engines otherwise hold back as the start of "detach". Docker
+    /// can't be told to have no such keys, so it gets two nobody types in a shell.
+    pub(crate) fn detach_keys(self) -> &'static str {
+        match self {
+            Self::Podman => "--detach-keys=",
+            Self::Docker => "--detach-keys=ctrl-@,ctrl-_",
+        }
+    }
+
     /// Whether a failed `rmi` failed only because the image is gone already.
     pub(crate) fn no_such_image(self, stderr: &str) -> bool {
         let stderr = stderr.to_ascii_lowercase();

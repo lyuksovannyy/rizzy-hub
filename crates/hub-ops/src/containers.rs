@@ -611,6 +611,14 @@ impl Containers {
         })
     }
 
+    /// Like `command`, for a terminal the caller owns.
+    pub(crate) fn interactive(&self, args: &[&str]) -> Result<Command> {
+        match &self.target {
+            Target::Local => self.command(args),
+            Target::Remote(ssh) => ssh.interactive_command(&[&[self.runtime.program()], args].concat()),
+        }
+    }
+
     /// Like `output`, but keeps the stdout the command was given instead of capturing it.
     async fn spawned_output(&self, mut command: Command, timeout: Duration) -> Result<std::process::Output> {
         let child = command.spawn().map_err(|source| OpsError::Spawn {
@@ -633,7 +641,7 @@ impl Containers {
         }
     }
 
-    fn program(&self) -> &'static str {
+    pub(crate) fn program(&self) -> &'static str {
         if matches!(self.target, Target::Local) {
             self.runtime.program()
         } else {

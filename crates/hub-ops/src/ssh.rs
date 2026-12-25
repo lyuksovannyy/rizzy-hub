@@ -98,13 +98,21 @@ impl SshTarget {
     /// An interactive login on a terminal the caller owns: `-tt` asks the server for a pty
     /// sized like ours, and the remote side is a fixed script, never input.
     pub(crate) fn interactive(&self, remote_script: &str) -> Result<Command> {
+        self.on_pty(&[], format!("{RUNTIME_DIR} {remote_script}"))
+    }
+
+    /// One command on a terminal the caller owns. The server ends it when the connection
+    /// drops, which it doesn't do for a command without a terminal. `ssh` keeps quiet about
+    /// the connection closing, so the output is the command's own.
+    pub(crate) fn interactive_command(&self, remote_args: &[&str]) -> Result<Command> {
+        self.on_pty(&["-o", "LogLevel=ERROR"], remote_command(remote_args))
+    }
+
+    fn on_pty(&self, options: &[&str], remote: String) -> Result<Command> {
         self.validate()?;
 
-        let mut command = self.base_with(&["-tt", "-o", "ServerAliveInterval=30"]);
-        command
-            .env("TERM", "xterm-256color")
-            .arg("--")
-            .arg(format!("{RUNTIME_DIR} {remote_script}"));
+        let mut command = self.base_with(&[&["-tt", "-o", "ServerAliveInterval=30"], options].concat());
+        command.env("TERM", "xterm-256color").arg("--").arg(remote);
 
         Ok(command)
     }
