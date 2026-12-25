@@ -415,6 +415,10 @@ async fn a_service_that_became_something_else_gives_its_place_up(app: Applicatio
     install().await.assert_redirect().assert_valid(&[]);
     app.assert_database_count("services", 2).await;
 
+    // The new holder keeps it, whoever asks.
+    app::support::catalog::release(app::support::catalog::find("forgejo").expect("in the catalog")).await?;
+    app.assert_database_count("app_installs", 1).await;
+
     Ok(())
 }
 

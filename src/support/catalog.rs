@@ -242,15 +242,11 @@ pub async fn taken(app: &App) -> laravel::Result<Option<String>> {
     if app.topology == Topology::PerServer {
         return Ok(None);
     }
-    let holder = match installed()
+    let Some(Installed { service, .. }) = installed()
         .await?
         .into_iter()
         .find(|install| install.app.key == app.key && install.role() != InstallRole::Outpost)
-    {
-        Some(install) => Some(install.service),
-        None => holder(app).await?,
-    };
-    let Some(service) = holder else {
+    else {
         return Ok(None);
     };
     let host = match Server::machine(service.server_id).await? {
@@ -264,23 +260,23 @@ pub async fn taken(app: &App) -> laravel::Result<Option<String>> {
     )))
 }
 
-/// The service that holds the app's singleton key though its Compose file no longer shows the
-/// app. One that can't be read right now keeps the key; one that became something else gives it up.
-async fn holder(app: &App) -> laravel::Result<Option<Service>> {
+/// Gives up the app's place when the service that holds it was edited into something else. It
+/// looks at that very service, because another request may have taken the place a moment ago.
+pub async fn release(app: &App) -> laravel::Result<()> {
     let Some(record) = AppInstall::query()
         .filter(AppInstall::singleton_key.eq(app.key))
         .first()
         .await?
     else {
-        return Ok(None);
+        return Ok(());
     };
-    let service = Service::find_or_fail(record.service_id).await?;
-    if service.stack().is_err() {
-        return Ok(Some(service));
+    let service = Service::find(record.service_id).await?;
+    let holds = service.is_some_and(|service| service.stack().is_err() || of(&service) == Some(app));
+    if !holds {
+        record.delete().await?;
     }
-    record.delete().await?;
 
-    Ok(None)
+    Ok(())
 }
 
 /// Why `app` can't go on a machine, whatever runs elsewhere. `None` is the hub's own machine

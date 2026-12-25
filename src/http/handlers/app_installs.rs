@@ -138,6 +138,7 @@ pub async fn create_service(
         invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
     };
 
+    catalog::release(app).await?;
     let created = db::transaction(async |_| {
         let project = apps_project().await?;
         let name = unique_name(&project, app.name).await?;
