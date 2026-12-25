@@ -98,20 +98,24 @@ impl ChannelSettings {
         match self {
             Self::Ntfy { topic, token, .. } => token.iter().map(String::as_str).chain([topic.as_str()]).collect(),
             Self::Telegram { bot_token, .. } => vec![bot_token],
-            Self::Discord { url } => vec![url, after_host(url)],
-            Self::Webhook { url, token } => token
-                .iter()
-                .map(String::as_str)
-                .chain([url.as_str(), after_host(url)])
-                .collect(),
+            Self::Discord { url } => of_address(url).collect(),
+            Self::Webhook { url, token } => token.iter().map(String::as_str).chain(of_address(url)).collect(),
         }
     }
 }
 
-fn after_host(url: &str) -> &str {
+/// An address, what follows its host, and the parts of that: a server that refuses often names the
+/// one part it didn't know. Longest first, so that taking one out never leaves half of another.
+fn of_address(url: &str) -> impl Iterator<Item = &str> {
+    const SHORTEST: usize = 6;
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let path = rest.split_once('/').map_or("", |(_, path)| path);
+    let parts = path
+        .split(['/', '?', '&', '=', '#'])
+        // They say nothing, and without them a refusal would make no sense.
+        .filter(|part| part.len() >= SHORTEST && !matches!(*part, "webhook" | "webhooks"));
 
-    rest.split_once('/').map_or("", |(_, path)| path)
+    [url, path].into_iter().chain(parts)
 }
 
 impl std::fmt::Debug for ChannelSettings {

@@ -518,6 +518,15 @@ mod tests {
             without_secrets("no bot 123:abc here", &settings),
             "no bot [hidden] here"
         );
+
+        let settings = ChannelSettings::Webhook {
+            url: "http://n8n.lan/webhook/4f1c9a77/in?key=abcdef12".into(),
+            token: None,
+        };
+        assert_eq!(
+            without_secrets("The webhook 4f1c9a77 with key abcdef12 is not active", &settings),
+            "The webhook [hidden] with key [hidden] is not active"
+        );
     }
 
     #[test]
