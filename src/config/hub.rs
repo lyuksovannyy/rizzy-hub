@@ -46,11 +46,29 @@ pub struct Hub {
     /// public name gets a per-name certificate from its proxy instead.
     #[env("HUB_ACME_DIRECTORY", default = "https://acme-v02.api.letsencrypt.org/directory")]
     pub acme_directory: String,
+
+    /// The reverse proxies in front of the hub, as addresses or networks (`10.89.0.0/24`)
+    /// separated by commas. Only these may say who the visitor is; empty trusts none.
+    #[env("HUB_TRUSTED_PROXIES", default = "")]
+    pub trusted_proxies: String,
 }
 
 impl Hub {
     pub fn data_dir(&self) -> PathBuf {
         PathBuf::from(&self.data_dir)
+    }
+
+    /// The proxies whose `X-Forwarded-*` headers count. `Err` names an entry that would let any
+    /// visitor claim any address.
+    pub fn trusted_proxies(&self) -> Result<Vec<&str>, &str> {
+        let proxies = self.trusted_proxies.split([',', ' ']).filter(|proxy| !proxy.is_empty());
+
+        proxies
+            .map(|proxy| match proxy == "*" || proxy.ends_with("/0") {
+                true => Err(proxy),
+                false => Ok(proxy),
+            })
+            .collect()
     }
 
     pub fn timezone(&self) -> TimeZone {

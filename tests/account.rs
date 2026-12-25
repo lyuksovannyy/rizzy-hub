@@ -259,3 +259,70 @@ async fn accounts_can_be_deleted_down_to_the_last(app: Application) -> laravel::
 
     Ok(())
 }
+
+fn behind_a_proxy() -> Application {
+    app::testing::configure()
+        .with_env("SESSION_DRIVER", "database")
+        .with_env("HUB_TRUSTED_PROXIES", "10.89.0.0/24, 10.213.7.1")
+        .create()
+}
+
+/// Logs in through whatever connected from `peer`, with a header saying who asked it to.
+async fn login_through(app: &Application, peer: [u8; 4], visitor: &str, password: &str) -> TestResponse {
+    app.post("/login")
+        .with_ip(peer)
+        .header("x-forwarded-for", visitor)
+        .form([("email", "egor@example.test"), ("password", password)])
+        .await
+}
+
+#[laravel::test(app = crate::behind_a_proxy)]
+async fn a_visitor_is_known_by_their_own_address_behind_the_proxy_only(app: Application) -> laravel::Result<()> {
+    account("egor@example.test").await?;
+
+    login_through(&app, [10, 89, 0, 5], "203.0.113.7", "correct-horse").await;
+    login_through(&app, [198, 51, 100, 9], "203.0.113.8", "correct-horse").await;
+    let addresses: Vec<Option<String>> = db::table("sessions")
+        .filter(col("user_id").is_not_null())
+        .pluck("ip_address")
+        .await?;
+
+    assert!(addresses.contains(&Some("203.0.113.7".to_owned())), "{addresses:?}");
+    assert!(addresses.contains(&Some("198.51.100.9".to_owned())), "{addresses:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::behind_a_proxy)]
+async fn guesses_from_one_address_do_not_lock_out_another(app: Application) -> laravel::Result<()> {
+    account("egor@example.test").await?;
+
+    for _ in 0..6 {
+        login_through(&app, [10, 89, 0, 5], "203.0.113.66", "a-wild-guess").await;
+    }
+
+    login_through(&app, [10, 89, 0, 5], "203.0.113.7", "correct-horse")
+        .await
+        .assert_redirect_to("/");
+
+    Ok(())
+}
+
+#[test]
+fn the_whole_internet_is_never_a_trusted_proxy() {
+    let trusting = |proxies: &str| app::config::hub::Hub {
+        trusted_proxies: proxies.to_owned(),
+        ..app::testing::create()
+            .config()
+            .section::<app::config::hub::Hub>()
+            .clone()
+    };
+
+    assert_eq!(
+        trusting("10.89.0.0/24,127.0.0.1").trusted_proxies(),
+        Ok(vec!["10.89.0.0/24", "127.0.0.1"])
+    );
+    assert_eq!(trusting("127.0.0.1, *").trusted_proxies(), Err("*"));
+    assert_eq!(trusting("0.0.0.0/0").trusted_proxies(), Err("0.0.0.0/0"));
+    assert_eq!(trusting("").trusted_proxies(), Ok(Vec::new()));
+}

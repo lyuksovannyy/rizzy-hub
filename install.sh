@@ -225,6 +225,29 @@ EOF
     note "Created hub.env with a new APP_KEY, and mariadb.env with a random database password."
 }
 
+# Requests through a published port reach the hub from its own Podman network. While that port only
+# listens on localhost, whatever sends them is a proxy on this machine, so the hub may believe it
+# about who the visitor is. On any other address visitors come the same way and could lie.
+trust_own_proxy() {
+    ! grep -q '^HUB_TRUSTED_PROXIES=' "$HUB_ENV" || return 0
+    ports=$(systemctl --user cat rizzy-hub.service 2>/dev/null | grep '^ExecStart=' | grep -Eo -- '(--publish|-p)[ =][^ ]+' || true)
+    if [ -z "$ports" ] || printf '%s\n' "$ports" | grep -Evq '[ =]127\.0\.0\.1:'; then
+        note "The hub's port is open beyond localhost, so it trusts no proxy: behind one, every visitor shows as the proxy."
+        note "To change that, set HUB_TRUSTED_PROXIES in $HUB_ENV to the proxy's address."
+        return 0
+    fi
+    systemctl --user start rizzy-network.service 2>/dev/null || true
+    subnet=$(podman network inspect rizzy --format '{{(index .Subnets 0).Subnet}}' 2>/dev/null || true)
+    case "$subnet" in
+        */*) ;;
+        *)
+            warn "couldn't read the address of Podman's rizzy network. Behind a proxy every visitor will show as the proxy."
+            return 0
+            ;;
+    esac
+    printf '# The proxy on this machine reaches the hub through this Podman network.\nHUB_TRUSTED_PROXIES=%s\n' "$subnet" >>"$HUB_ENV"
+}
+
 start_services() {
     step "Starting Rizzy Hub"
     user=$(id -un)
@@ -243,6 +266,7 @@ start_services() {
         fail "systemd didn't pick up the Quadlet units. See why with:
     /usr/libexec/podman/quadlet -dryrun -user"
     fi
+    trust_own_proxy
     systemctl --user restart rizzy-mariadb.service rizzy-hub.service rizzy-hub-scheduler.service
 }
 

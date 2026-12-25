@@ -1,5 +1,6 @@
 use laravel::config::Section;
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::MiddlewareConfig;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia, model};
 
@@ -25,7 +26,8 @@ pub fn configure() -> ApplicationBuilder {
                 .channels(routes::channels::routes)
                 .health("/up");
         })
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            trust_proxies(middleware, config.section::<Hub>());
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(forget_expired_unlock);
@@ -37,6 +39,23 @@ pub fn configure() -> ApplicationBuilder {
                 .name("reopen-guards")
                 .when(|host| host.is_server());
         })
+}
+
+/// A mistake in the setting trusts nobody: the hub then takes its proxy for the visitor, but
+/// nobody can pass for someone else.
+fn trust_proxies(middleware: &mut MiddlewareConfig, hub: &Hub) {
+    let trusted = hub
+        .trusted_proxies()
+        .map_err(|everyone| format!("`{everyone}` would trust everyone"))
+        .and_then(|proxies| {
+            middleware
+                .try_trust_proxies(proxies)
+                .map(drop)
+                .map_err(|e| e.to_string())
+        });
+    if let Err(error) = trusted {
+        tracing::error!("HUB_TRUSTED_PROXIES is ignored: {error}");
+    }
 }
 
 pub fn create() -> Application {
