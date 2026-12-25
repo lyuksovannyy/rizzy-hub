@@ -708,6 +708,7 @@ pub async fn renew_certificates(hub: &Hub) -> laravel::Result<()> {
         }
     }
 
+    certificates::forget_orphans().await?;
     let local_due = crate::models::Certificate::query()
         .filter(crate::models::Certificate::kind.eq("local"))
         .get()

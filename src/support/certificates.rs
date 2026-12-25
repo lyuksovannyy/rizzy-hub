@@ -17,7 +17,7 @@ use rcgen::{
 };
 use time::OffsetDateTime;
 
-use crate::models::{Certificate, DnsProvider};
+use crate::models::{Certificate, DnsProvider, Proxy};
 use crate::support::dns::{self, RecordInput, Zone};
 
 /// The only suffixes the hub's authority can sign. Its name constraints say so, so a device
@@ -118,10 +118,8 @@ pub async fn local(proxy_id: u64, names: &[String]) -> laravel::Result<Vec<Certi
         wanted.push((format!("local:{proxy_id}:{name}"), vec![name]));
     }
 
-    let prefix = format!("local:{proxy_id}:");
     for stale in Certificate::query().filter(Certificate::kind.eq("local")).get().await? {
-        let ours = stale.name == format!("local:{proxy_id}") || stale.name.starts_with(&prefix);
-        if ours && !wanted.iter().any(|(name, _)| *name == stale.name) {
+        if stale.proxy_id() == Some(proxy_id) && !wanted.iter().any(|(name, _)| *name == stale.name) {
             stale.delete().await?;
         }
     }
@@ -132,6 +130,20 @@ pub async fn local(proxy_id: u64, names: &[String]) -> laravel::Result<Vec<Certi
     }
 
     Ok(signed)
+}
+
+/// Drops what was signed for proxies that are gone, which nothing would ever sign again.
+pub async fn forget_orphans() -> laravel::Result<()> {
+    // Certificates first, so a proxy installed in between isn't taken for one that is gone.
+    let certificates = Certificate::query().filter(Certificate::kind.eq("local")).get().await?;
+    let proxies: Vec<u64> = Proxy::query().pluck(Proxy::id).await?;
+    for certificate in certificates {
+        if certificate.proxy_id().is_none_or(|id| !proxies.contains(&id)) {
+            certificate.delete().await?;
+        }
+    }
+
+    Ok(())
 }
 
 async fn sign_named(name: &str, names: &[String]) -> laravel::Result<Certificate> {

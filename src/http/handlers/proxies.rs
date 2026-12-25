@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server, ServiceDomain};
-use crate::support::{authentik, proxies};
+use crate::support::{authentik, certificates, proxies};
 
 /// Every proxy with how many hosts it serves, and the machines that could run one.
 pub async fn index() -> laravel::Result<Page> {
@@ -156,6 +156,8 @@ pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirec
     }
     authentik::forget_guards_later(&hub, removed)?;
     proxy.delete().await?;
+    // It serves no names any more, so this drops what was signed for them.
+    certificates::local(proxy_id, &[]).await?;
     let _ = proxies::sync_affected(&hub, proxy_id).await?;
     inertia::flash("toast", "Proxy removed.")?;
 

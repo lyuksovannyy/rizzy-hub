@@ -25,6 +25,12 @@ impl Certificate {
         Self::query().filter(Self::name.eq(name)).first().await
     }
 
+    /// The proxy a local certificate was signed for: `local:<proxy>` holds its LAN names,
+    /// `local:<proxy>:<name>` one .internal name.
+    pub fn proxy_id(&self) -> Option<u64> {
+        self.name.strip_prefix("local:")?.split(':').next()?.parse().ok()
+    }
+
     /// Valid for at least another 30 days, so renewing now isn't needed yet.
     pub fn is_fresh(&self) -> bool {
         !self.cert_pem.is_empty()

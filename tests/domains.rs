@@ -211,7 +211,7 @@ async fn an_account_with_an_error_and_every_certificate_stay_visible(app: Applic
         .equals("certificates.0.names.0", "*.example.com")
         .equals("certificates.0.state", "failed")
         .equals("certificates.0.error", "refused")
-        .equals("certificates.1.server", "vps")
+        .equals("certificates.1.server.name", "vps")
         .equals("certificates.1.state", "valid")
         .has_count("certificates.1.names", 2)
         .missing("certificates.1.cert_pem");

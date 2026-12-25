@@ -79,17 +79,14 @@ async fn certificates() -> laravel::Result<Vec<Value>> {
         .await?
         .into_iter()
         .map(|certificate| {
-            // `local:<proxy>` holds a proxy's LAN names, `local:<proxy>:<name>` one .internal name.
             let server = certificate
-                .name
-                .strip_prefix("local:")
-                .and_then(|rest| rest.split(':').next()?.parse::<u64>().ok())
+                .proxy_id()
                 .and_then(|id| proxies.iter().find(|proxy| proxy.id == id))
                 .and_then(|proxy| servers.iter().find(|server| server.id == proxy.server_id));
             json!({
                 "kind": certificate.kind,
                 "names": certificate.domains.split(',').filter(|name| !name.is_empty()).collect::<Vec<_>>(),
-                "server": server.map(|server| server.name.as_str()),
+                "server": server.map(|server| json!({ "uuid": server.uuid, "name": server.name })),
                 "state": certificate_state(&certificate),
                 "expires_at": certificate.expires_at,
                 "error": certificate.error,

@@ -741,6 +741,23 @@ async fn each_wireguard_name_gets_a_certificate_of_its_own(_app: Application) ->
 }
 
 #[laravel::test]
+async fn renewing_forgets_the_certificates_of_proxies_that_are_gone(app: Application) -> laravel::Result<()> {
+    let Setup { proxy, .. } = setup(None).await?;
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+    let gone = proxy.id + 1;
+    certificates::local(gone, &["nas.lan".to_owned(), "nas.internal".to_owned()]).await?;
+    let kept = certificates::local(proxy.id, &["blog.lan".to_owned()]).await?;
+
+    proxies::renew_certificates(&hub).await?;
+
+    let left = Certificate::query().filter(Certificate::kind.eq("local")).get().await?;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, kept[0].id);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_service_says_its_guard_is_closed_like_the_hosts_tab(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let Setup { proxy, service } = setup(None).await?;

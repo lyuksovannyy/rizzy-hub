@@ -49,7 +49,7 @@ interface Certificate {
     kind: 'wildcard' | 'local' | 'authority';
     names: string[];
     /** The proxy a local certificate is for. */
-    server: string | null;
+    server: { uuid: string; name: string } | null;
     state: string;
     expires_at: string | null;
     /** Why the last attempt to get or renew it failed. */
@@ -157,9 +157,9 @@ const certificateColumns: Column<Certificate>[] = [
     {
         id: 'proxy',
         label: 'For the proxy on',
-        value: ({ server }) => server,
+        value: ({ server }) => server?.name,
         cell: ({ kind, server }) =>
-            server ?? <span className="text-fg-muted">{kind === 'local' ? 'Gone' : 'All'}</span>,
+            server?.name ?? <span className="text-fg-muted">{kind === 'local' ? 'Gone' : 'All'}</span>,
         filter: { kind: 'multi' },
         sortable: true,
     },
@@ -176,7 +176,7 @@ const certificateGroupings: ListGrouping<Certificate>[] = [
             { key: 'local', label: 'Local names', collapsed: true },
         ],
     },
-    { id: 'proxy', label: 'Proxy', key: ({ server }) => server ?? 'All proxies' },
+    { id: 'proxy', label: 'Proxy', key: ({ server }) => server?.name ?? 'All proxies' },
 ];
 
 export default function DomainsIndex({
@@ -364,7 +364,7 @@ export default function DomainsIndex({
                     id="certificates"
                     label="Certificates"
                     noun={['certificate', 'certificates']}
-                    rowId={({ kind, server, names }) => [kind, server, ...names].join(' ')}
+                    rowId={({ kind, server, names }) => [kind, server?.uuid, ...names].join(' ')}
                     columns={certificateColumns}
                     groupings={certificateGroupings}
                     initial={{ group: 'kind', sort: [{ id: 'names', desc: false }] }}
