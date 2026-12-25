@@ -547,7 +547,7 @@ impl Containers {
 
     /// Runs a `run` step whose container gets an environment, as `run_env` hands it over.
     async fn run_with_env(&self, step: &Step) -> Result<std::process::Output> {
-        let run = run_env::prepare(&step.args, &step.env);
+        let run = run_env::prepare(&step.args, &step.env)?;
         let args: Vec<&str> = run.args.iter().map(String::as_str).collect();
 
         match &self.target {

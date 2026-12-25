@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_norway::{Mapping, Value};
 
 use crate::health::{Health, Until, WAIT_CAP, Wait};
-use crate::{OpsError, Result, Runtime, is_valid_name};
+use crate::{OpsError, Result, Runtime, is_valid_name, run_env};
 
 pub const STACK_LABEL: &str = "rizzy.stack";
 pub const SERVICE_LABEL: &str = "rizzy.service";
@@ -195,6 +195,14 @@ impl Stack {
                 *port = bound_port(port, address);
             }
         }
+    }
+
+    /// Whether every service's environment can be handed to its container without showing it to the
+    /// machine's other users.
+    pub fn check_environments(&self) -> Result<()> {
+        self.services
+            .iter()
+            .try_for_each(|service| run_env::check(&service.env))
     }
 
     /// Parses a Compose file. `${VAR}` references are filled from `env`.
