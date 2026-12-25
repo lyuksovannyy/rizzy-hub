@@ -320,7 +320,7 @@ async fn deleting_a_project_leads_back_to_the_list_as_it_was(app: Application) -
     // Its own page is gone with it...
     app.delete(format!("/projects/{}", opened.uuid))
         .with_cookies_from(&session)
-        .from(format!("/projects/{}", opened.uuid))
+        .from(&format!("/projects/{}", opened.uuid))
         .await
         .assert_redirect_to("/projects");
 
