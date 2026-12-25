@@ -1,4 +1,5 @@
 import type { Database } from '@/types';
+import type { Figures, Seen } from '@/types/health';
 
 /** The server something runs on; `null` is the hub's own machine. */
 export type Machine = { uuid: string; name: string } | null;
@@ -19,6 +20,8 @@ export interface ServiceRow {
     name: string;
     app_name: string;
     status: string;
+    /** The look at its containers that confirms or corrects the status. */
+    seen?: Seen | null;
     server: Machine;
     repository: string | null;
     branch: string | null;
@@ -42,10 +45,11 @@ export interface DatabaseRow {
     server: Machine;
     container: string;
     backup_schedule: 'daily' | 'weekly' | 'off';
+    seen?: Seen | null;
     created_at: string;
 }
 
-export interface ServerRow {
+export interface ServerRow extends Figures {
     uuid: string;
     name: string;
     host: string;
@@ -73,6 +77,7 @@ export interface HostedRow {
     uuid: string;
     name: string;
     status: string;
+    seen?: Seen | null;
     project: { uuid: string; name: string } | null;
 }
 

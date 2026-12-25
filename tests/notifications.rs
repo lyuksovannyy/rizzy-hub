@@ -4,9 +4,10 @@
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::listeners::notify_about_operation;
 use app::models::{
-    Certificate, HealthProblem, Notification, NotificationChannel, NotificationDelivery, Project, Server,
+    Certificate, Database, HealthProblem, Notification, NotificationChannel, NotificationDelivery, Project, Server,
     ServerSample, Service, User,
 };
+use app::support::live_status::LiveStatuses;
 use app::support::notifications::{self, Kind, Message};
 use app::support::{deploys, health_watch};
 use hub_ops::host::{ContainerSample, Sample, Usage};
@@ -871,6 +872,155 @@ async fn a_locked_session_learns_nothing(app: Application) -> laravel::Result<()
     let home = app.get("/").with_cookies_from(&session).await;
     home.assert_ok();
     assert!(!home.text().contains("nas is unreachable"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_dead_container_corrects_its_services_status_on_every_page(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = server("nas").await?;
+    let wiki = service(&nas, "Wiki").await?;
+    let shows = async |url: String, at: &str, status: &str| {
+        app.get(url)
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals(&format!("{at}.status"), status);
+    };
+    let service_page = format!("/services/{}", wiki.uuid);
+    let db = |state| ContainerSample {
+        name: "wiki-ab12cd-db".into(),
+        ..of_wiki(state)
+    };
+
+    // Before the first look, what the deploy left is all there is.
+    shows(service_page.clone(), "service", "running").await;
+
+    for (containers, status, detail) in [
+        (vec![of_wiki("running"), db("running")], "running", None),
+        (
+            vec![of_wiki("exited"), db("running")],
+            "partial",
+            Some("1 of 2 containers in trouble (web)"),
+        ),
+        (vec![of_wiki("exited"), db("exited")], "down", Some("web, db")),
+        (vec![], "missing", Some("none of its containers exist any more")),
+    ] {
+        look(&nas, sample(40, &containers)).await?;
+        app.get(&service_page)
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("service.status", status)
+            .equals("service.seen.detail", json!(detail));
+    }
+
+    app.get("/")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("overview.running", 0)
+        .equals("overview.failed", 1);
+    shows("/projects".into(), "projects.0.services.0", "missing").await;
+    let project = Project::query().first().await?.unwrap();
+    shows(format!("/projects/{}", project.uuid), "services.0", "missing").await;
+    // Only what is shown changes: the row is the deploys' to write.
+    assert_eq!(Service::find_or_fail(wiki.id).await?.status, "running");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_old_look_says_how_old_and_one_from_before_a_deploy_says_nothing(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    let mut wiki = service(&nas, "Wiki").await?;
+    look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    let hours_ago = |hours: i64| laravel::now().timestamp() - hours.hours();
+    ServerSample::query().update().created_at(hours_ago(3)).await?;
+
+    // Deployed since: the container it saw is gone.
+    let shown = LiveStatuses::load().await?.of(&wiki);
+    assert_eq!((shown.status.as_str(), shown.seen), ("running", None));
+
+    update!(wiki {
+        updated_at: hours_ago(5)
+    })
+    .await?;
+    let shown = LiveStatuses::load().await?.of(&wiki);
+    assert_eq!(shown.status, "down");
+    assert!(shown.seen.unwrap().stale);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_dead_database_is_shown_as_down_where_it_is_listed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = server("nas").await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let database = create!(Database {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "shop",
+        engine: "postgres",
+        version: Some("17".to_owned()),
+        container: "shop-ab12cd",
+        status: "running",
+        database_name: Some("shop".to_owned()),
+        username: Some("shop".to_owned()),
+        password: Some("secret".to_owned()),
+    })
+    .await?;
+    let gone = ContainerSample {
+        database: Some("shop-ab12cd".into()),
+        ..container("shop-ab12cd", "exited")
+    };
+    look(&nas, sample(40, &[gone])).await?;
+
+    for (url, at) in [
+        (format!("/databases/{}", database.uuid), "database"),
+        (format!("/projects/{}", project.uuid), "databases.0"),
+        (format!("/servers/{}", nas.uuid), "hosted.0"),
+    ] {
+        app.get(url)
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals(&format!("{at}.status"), "down")
+            .equals(&format!("{at}.seen.detail"), json!(null));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_shows_its_latest_figures_and_the_last_day(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = server("nas").await?;
+    look(&nas, sample(40, &[])).await?;
+    look(&nas, silence()).await?;
+
+    app.get("/servers")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("servers.0.cpu_percent", 12)
+        .equals("servers.0.disk_used_bytes", 40_000_000_000_i64)
+        .equals("servers.0.sample_error", "ssh failed: connection timed out");
+    app.get(format!("/servers/{}", nas.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("looks.0.memory", 40)
+        .equals("looks.0.disk", 40)
+        .equals("looks.1.cpu", json!(null));
 
     Ok(())
 }

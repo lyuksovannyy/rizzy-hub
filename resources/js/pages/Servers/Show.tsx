@@ -16,6 +16,7 @@ import Status from '@/components/ui/Status';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import type { Preflight, Server } from '@/types';
+import type { Figures, Look } from '@/types/health';
 import type { DestinationRow, Gateway, HostedRow, ServerRow } from '@/types/inventories';
 
 const tabKeys = ['overview', 'setup', 's3', 'danger'] as const;
@@ -29,10 +30,11 @@ export default function ServerShow({
     proxy,
     restorable,
     hosted,
+    looks,
     destinations,
     kept,
 }: {
-    server: Server & Pick<ServerRow, 'status_detail'>;
+    server: Server & Figures & Pick<ServerRow, 'status_detail'>;
     preflight: Preflight | null;
     gateway: Gateway | null;
     bootstrap: string;
@@ -40,6 +42,7 @@ export default function ServerShow({
     proxy: ServerProxy | null;
     restorable: string[];
     hosted: HostedRow[];
+    looks: Look[];
     destinations: DestinationRow[];
     kept: string | null;
 }) {
@@ -143,6 +146,7 @@ export default function ServerShow({
                         gateway={gateway}
                         proxy={proxy}
                         hosted={hosted}
+                        looks={looks}
                         onEdit={() => setEditing(true)}
                         wireguard={!settingUp && wireguard('WireGuard', false)}
                     />

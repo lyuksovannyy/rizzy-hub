@@ -7,6 +7,8 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import { DISK_FULL, diskPercent, memoryPercent } from '@/lib/figures';
+import { humanSize } from '@/lib/history';
 import { usePending } from '@/lib/pending';
 import type { ServerRow } from '@/types/inventories';
 
@@ -22,6 +24,34 @@ const roleOf = ({ wg_gateway, local }: ServerRow) => [
     ...(!wg_gateway && !local ? ['remote'] : []),
 ];
 const sshAddress = ({ username, host, port }: ServerRow) => `${username}@${host}:${port}`;
+
+const unknown = <span className="text-fg-muted">Unknown</span>;
+
+/** How full something is, with the bytes on hover. Past `limit` a word says so too. */
+function Share({
+    value,
+    used,
+    of,
+    limit = 101,
+}: {
+    value: number | null;
+    used: number | null;
+    of: number | null;
+    limit?: number;
+}) {
+    if (value === null || used === null || of === null) return unknown;
+
+    return (
+        <span className="tabular-nums" title={`${humanSize(used)} of ${humanSize(of)}`}>
+            {value >= limit && <span className="text-warning">Almost full </span>}
+            {value}%
+        </span>
+    );
+}
+
+/** The full check somebody asked for, or the hub's own look every five minutes: whichever came last. */
+const lastCheck = ({ checked_at, sampled_at }: ServerRow) =>
+    [checked_at, sampled_at].reduce((a, b) => (Date.parse(a ?? '') > Date.parse(b ?? '') || !b ? a : b));
 
 const columns: Column<ServerRow>[] = [
     {
@@ -76,6 +106,47 @@ const columns: Column<ServerRow>[] = [
         mobile: 'secondary',
     },
     {
+        id: 'memory',
+        label: 'Memory',
+        value: memoryPercent,
+        cell: (server) => (
+            <Share value={memoryPercent(server)} of={server.memory_total_bytes} used={server.memory_used_bytes} />
+        ),
+        filter: { kind: 'number', unit: '%' },
+        sortable: true,
+        align: 'end',
+        nowrap: true,
+        visibility: 'optIn',
+    },
+    {
+        id: 'disk',
+        label: 'Disk',
+        value: diskPercent,
+        cell: (server) => (
+            <Share
+                value={diskPercent(server)}
+                of={server.disk_total_bytes}
+                used={server.disk_used_bytes}
+                limit={DISK_FULL}
+            />
+        ),
+        filter: { kind: 'number', unit: '%' },
+        sortable: true,
+        align: 'end',
+        nowrap: true,
+    },
+    {
+        id: 'cpu',
+        label: 'CPU',
+        value: ({ cpu_percent }) => cpu_percent,
+        cell: ({ cpu_percent }) => (cpu_percent === null ? unknown : `${cpu_percent}%`),
+        filter: { kind: 'number', unit: '%' },
+        sortable: true,
+        align: 'end',
+        nowrap: true,
+        visibility: 'optIn',
+    },
+    {
         id: 'runtime',
         label: 'Runtime',
         value: ({ runtime }) => runtime,
@@ -89,21 +160,22 @@ const columns: Column<ServerRow>[] = [
         searchable: true,
         sortable: true,
         nowrap: true,
+        visibility: 'optIn',
     },
     {
         id: 'checked',
         label: 'Last check',
-        value: ({ checked_at }) => checked_at,
+        value: lastCheck,
         // The reason stands here and not beside the status, which the default grouping hides.
-        cell: ({ checked_at, status_detail }) =>
-            checked_at ? (
+        cell: (server) =>
+            lastCheck(server) ? (
                 <span className="block space-y-1">
                     <span className="block whitespace-nowrap">
-                        <Time value={checked_at} />
+                        <Time value={lastCheck(server)} />
                     </span>
-                    {status_detail && (
-                        <span className="line-clamp-2 max-w-prose text-xs text-danger" title={status_detail}>
-                            <Breakable>{status_detail}</Breakable>
+                    {server.status_detail && (
+                        <span className="line-clamp-2 max-w-prose text-xs text-danger" title={server.status_detail}>
+                            <Breakable>{server.status_detail}</Breakable>
                         </span>
                     )}
                 </span>

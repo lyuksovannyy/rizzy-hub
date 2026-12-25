@@ -2,11 +2,13 @@ import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import CheckList from '@/components/servers/CheckList';
+import HealthCard from '@/components/servers/HealthCard';
 import HostedList from '@/components/servers/HostedList';
 import { runtimeLabel } from '@/components/servers/ServerList';
 import Button from '@/components/ui/Button';
 import Status from '@/components/ui/Status';
 import type { Preflight, Server } from '@/types';
+import type { Figures, Look } from '@/types/health';
 import type { Gateway, HostedRow } from '@/types/inventories';
 
 export interface ServerProxy {
@@ -20,14 +22,16 @@ export default function OverviewTab({
     gateway,
     proxy,
     hosted,
+    looks,
     onEdit,
     wireguard,
 }: {
-    server: Server;
+    server: Server & Figures;
     preflight: Preflight | null;
     gateway: Gateway | null;
     proxy: ServerProxy | null;
     hosted: HostedRow[];
+    looks: Look[] | undefined;
     onEdit: () => void;
     /** Once setup is done and hidden, the network is looked after here. */
     wireguard: ReactNode;
@@ -76,6 +80,9 @@ export default function OverviewTab({
                     </Fact>
                 </dl>
             </section>
+            {server.status !== 'new' && (
+                <HealthCard figures={server} looks={looks} told={server.status === 'unreachable'} />
+            )}
             <HostedList hosted={hosted} />
             {preflight && (
                 <section className="card space-y-3">

@@ -1,3 +1,4 @@
+use hub_ops::host::Usage;
 use hub_ops::{Service, host};
 use laravel::auth::Authenticated;
 use laravel::config::Section;
@@ -8,6 +9,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Bookmark, Database, Deployment, HomeWidget, Panel, Project, Server, Service as HubService, User};
+use crate::support::live_status::LiveStatuses;
 use crate::support::unlock;
 
 /// The startpage: what a New Tab shows after login, before any unlock. Read-only by design.
@@ -109,8 +111,21 @@ async fn servers(addresses: bool) -> laravel::Result<Vec<serde_json::Value>> {
         .get()
         .await?
         .into_iter()
-        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": addresses.then(|| shown_address(&s)), "status": s.status, "checkedAt": s.checked_at, "createdAt": s.created_at }))
+        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": addresses.then(|| shown_address(&s)), "status": s.status, "disk": disk_percent(&s), "checkedAt": s.checked_at, "createdAt": s.created_at }))
         .collect())
+}
+
+/// How full its disk was when the health watch last looked.
+fn disk_percent(server: &Server) -> Option<i64> {
+    let (used_bytes, total_bytes) = (server.disk_used_bytes?, server.disk_total_bytes?);
+
+    Some(
+        Usage {
+            used_bytes,
+            total_bytes,
+        }
+        .percent(),
+    )
 }
 
 /// The address to show for a server. The hub reaches its own machine by a name that only
@@ -130,7 +145,6 @@ fn shown_address(server: &Server) -> String {
 /// The hub's numbers, each one only if a widget that shows it may.
 async fn overview(reveals: &impl Fn(&[&str]) -> bool) -> laravel::Result<serde_json::Value> {
     let services = HubService::query().get().await?;
-    let count = |status: &str| services.iter().filter(|s| s.status == status).count();
     let mut overview = serde_json::Map::new();
 
     if reveals(&["projects", "service_counts", "status", "overview"]) {
@@ -145,8 +159,17 @@ async fn overview(reveals: &impl Fn(&[&str]) -> bool) -> laravel::Result<serde_j
         overview.insert("databases".into(), json!(Database::query().count().await?));
     }
     if reveals(&["status", "overview"]) {
-        overview.insert("running".into(), json!(count("running")));
-        overview.insert("failed".into(), json!(count("failed")));
+        let live = LiveStatuses::load().await?;
+        let shown: Vec<_> = services.iter().map(|service| live.of(service)).collect();
+        let count = |statuses: &[&str]| shown.iter().filter(|s| statuses.contains(&s.status.as_str())).count();
+        overview.insert("running".into(), json!(count(&["running"])));
+        overview.insert(
+            "failed".into(),
+            json!(count(&["failed", "down", "missing", "partial", "unhealthy"])),
+        );
+        // The oldest look these numbers rest on, once it is too old to pass for now.
+        let stale = shown.iter().filter_map(|s| s.seen.as_ref()).filter(|seen| seen.stale);
+        overview.insert("asOf".into(), json!(stale.map(|seen| seen.at).min()));
     }
     if reveals(&["deploys"]) {
         overview.insert("deploysPerDay".into(), json!(deploys_per_day().await?));

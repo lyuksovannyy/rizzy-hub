@@ -13,6 +13,7 @@ import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
+import { DISK_FULL } from '@/lib/figures';
 import { requestUnlock, unlockFirst, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
@@ -49,6 +50,8 @@ export interface ServerRow {
     /** Null while locked when every servers widget hides addresses. */
     host: string | null;
     status: string;
+    /** How full its disk is, in percent. */
+    disk: number | null;
     checkedAt: string | null;
     createdAt: string;
 }
@@ -61,6 +64,8 @@ export interface Overview {
     databases?: number;
     running?: number;
     failed?: number;
+    /** When the oldest look behind these numbers was, once that is too long ago to pass for now. */
+    asOf?: string | null;
     /** Deploys on each of the last 14 days, oldest first. */
     deploysPerDay?: number[];
 }
@@ -1615,7 +1620,17 @@ export function ServersWidget({
                                     {server.host}
                                 </span>
                             )}
-                            <span className="ml-auto shrink-0">
+                            {server.disk !== null && (
+                                <span
+                                    className={cn(
+                                        'ml-auto shrink-0 text-xs tabular-nums',
+                                        server.disk >= DISK_FULL ? 'text-warning' : 'text-fg-muted',
+                                    )}
+                                >
+                                    Disk {server.disk}%
+                                </span>
+                            )}
+                            <span className={cn('shrink-0', server.disk === null && 'ml-auto')}>
                                 <ServerStatus status={server.status} />
                             </span>
                         </li>

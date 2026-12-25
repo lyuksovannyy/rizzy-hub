@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
 
+import SeenNote from '@/components/services/SeenNote';
 import Breakable from '@/components/ui/Breakable';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
@@ -21,12 +22,16 @@ const columns: Column<HostedRow>[] = [
         id: 'status',
         label: 'Status',
         value: ({ status }) => status,
-        cell: ({ status }) => <Status value={status} />,
+        cell: ({ status, seen }) => (
+            <>
+                <Status value={status} />
+                <SeenNote seen={seen} />
+            </>
+        ),
         filter: { kind: 'multi', options: workloadStatusOptions },
         sortable: true,
         sortValue: byUrgency,
         mobile: 'secondary',
-        nowrap: true,
     },
     {
         id: 'project',

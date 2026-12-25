@@ -1,17 +1,22 @@
 use std::collections::HashMap;
 
+use hub_ops::host::Usage;
 use laravel::config::Section;
 use laravel::db::{self, col};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::s3_destinations;
-use crate::models::{Backup, Database, DatabaseBackup, Proxy, S3Destination, Server, Service, ServiceDomain};
+use crate::models::{
+    Backup, Database, DatabaseBackup, Proxy, S3Destination, Server, ServerSample, Service, ServiceDomain,
+};
+use crate::support::live_status::LiveStatuses;
 use crate::support::{network, removals};
 
 #[laravel::input]
@@ -64,6 +69,13 @@ pub async fn index() -> laravel::Result<Page> {
                 "local": server.local,
                 "hosted": hosted.get(&server.placement()).copied().unwrap_or_default(),
                 "proxy": proxies.contains(&server.id),
+                "sampled_at": server.sampled_at,
+                "sample_error": server.sample_error,
+                "cpu_percent": server.cpu_percent,
+                "memory_used_bytes": server.memory_used_bytes,
+                "memory_total_bytes": server.memory_total_bytes,
+                "disk_used_bytes": server.disk_used_bytes,
+                "disk_total_bytes": server.disk_total_bytes,
                 "created_at": server.created_at,
             })
         })
@@ -112,6 +124,7 @@ pub async fn show(server: Server) -> laravel::Result<Page> {
     let proxy = Proxy::query().filter(Proxy::server_id.eq(server.id)).first().await?;
     let proxy = proxy.map(|proxy| json!({ "uuid": proxy.uuid, "status": proxy.status }));
     let hosted = hosted(&server).await?;
+    let looks = looks(&server).await?;
     let destinations: Vec<_> = S3Destination::by_priority()
         .await?
         .iter()
@@ -123,11 +136,41 @@ pub async fn show(server: Server) -> laravel::Result<Page> {
     Ok(inertia::render(
         "Servers/Show",
         props! {
-            server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, restorable, hosted,
+            server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, restorable, hosted, looks,
             destinations, kept
         },
     ))
 }
+
+/// The last day as the health watch saw it, in percent. A look that got no answer has no figures.
+async fn looks(server: &Server) -> laravel::Result<Vec<Value>> {
+    let percent = |used: Option<i64>, total: Option<i64>| {
+        let (used_bytes, total_bytes) = (used?, total?);
+        Some(
+            Usage {
+                used_bytes,
+                total_bytes,
+            }
+            .percent(),
+        )
+    };
+
+    Ok(ServerSample::recent(server.placement(), 24)
+        .await?
+        .into_iter()
+        .map(|sample| {
+            json!({
+                "at": sample.created_at,
+                "cpu": sample.cpu_percent,
+                "memory": percent(sample.memory_used_bytes, sample.memory_total_bytes),
+                "disk": percent(sample.disk_used_bytes, sample.disk_total_bytes),
+            })
+        })
+        .collect())
+}
+
+/// The last two are what its containers are known by and when it last changed.
+type HostedLine = (Uuid, String, String, u64, String, Timestamp);
 
 /// The services and the hub's own databases that run on this server, with their projects.
 async fn hosted(server: &Server) -> laravel::Result<Vec<Value>> {
@@ -142,25 +185,27 @@ async fn hosted(server: &Server) -> laravel::Result<Vec<Value>> {
         Some(id) => col("server_id").eq(id),
         None => col("server_id").is_null(),
     };
-    let services: Vec<(Uuid, String, String, u64)> = db::table("services")
-        .select(["uuid", "name", "status", "project_id"])
+    let live = LiveStatuses::load().await?;
+    let services: Vec<HostedLine> = db::table("services")
+        .select(["uuid", "name", "status", "project_id", "app_name", "updated_at"])
         .filter(here.clone())
         .get()
         .await?;
-    let databases: Vec<(Uuid, String, String, u64)> = db::table("databases")
-        .select(["uuid", "name", "status", "project_id"])
+    let databases: Vec<HostedLine> = db::table("databases")
+        .select(["uuid", "name", "status", "project_id", "container", "updated_at"])
         .filter(here & col("service_id").is_null())
         .get()
         .await?;
 
-    let rows = |kind: &'static str, found: Vec<(Uuid, String, String, u64)>| {
+    let rows = |kind: &'static str, found: Vec<HostedLine>| {
         found
             .into_iter()
-            .map(|(uuid, name, status, project)| {
+            .map(|(uuid, name, status, project, known_as, changed_at)| {
+                let shown = live.shown(server.placement(), &known_as, &status, changed_at);
                 let project = projects
                     .get(&project)
                     .map(|(uuid, name)| json!({ "uuid": uuid, "name": name }));
-                json!({ "kind": kind, "uuid": uuid, "name": name, "status": status, "project": project })
+                json!({ "kind": kind, "uuid": uuid, "name": name, "status": shown.status, "seen": shown.seen, "project": project })
             })
             .collect::<Vec<_>>()
     };

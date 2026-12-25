@@ -47,6 +47,7 @@ import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
+import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
 import { requestUnlock, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
@@ -1122,6 +1123,11 @@ export default function Home(props: Props) {
                                     <>
                                         {' · '}
                                         {running} of {total} services running
+                                        {props.overview.asOf && (
+                                            <>
+                                                , as of <Time value={props.overview.asOf} />
+                                            </>
+                                        )}
                                     </>
                                 )}
                             </p>
