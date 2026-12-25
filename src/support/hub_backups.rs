@@ -129,12 +129,36 @@ pub async fn create(trigger: &str) -> laravel::Result<HubBackup> {
     .await
 }
 
-pub async fn start(trigger: &str, hub: Hub) -> laravel::Result<HubBackup> {
+/// Records a backup if none is under way. Two that are recorded at the same moment, also by two
+/// processes, agree like `backups::claim`: the older one stays.
+pub async fn claim(trigger: &str) -> laravel::Result<Option<HubBackup>> {
+    if busy().await? {
+        return Ok(None);
+    }
+
     let backup = create(trigger).await?;
+    let overtaken = HubBackup::query()
+        .filter(HubBackup::status.is_in(ACTIVE))
+        .filter(HubBackup::id.lt(backup.id))
+        .exists()
+        .await?;
+    if overtaken {
+        backup.delete().await?;
+        return Ok(None);
+    }
+
+    Ok(Some(backup))
+}
+
+/// Starts a backup without waiting for it. `None` when one is under way already.
+pub async fn start(trigger: &str, hub: Hub) -> laravel::Result<Option<HubBackup>> {
+    let Some(backup) = claim(trigger).await? else {
+        return Ok(None);
+    };
     let id = backup.id;
     task::background(async move { run(id, hub).await })?;
 
-    Ok(backup)
+    Ok(Some(backup))
 }
 
 pub async fn run(id: u64, hub: Hub) -> laravel::Result<()> {

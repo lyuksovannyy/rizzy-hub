@@ -111,16 +111,16 @@ pub async fn back_up_due(hub: Section<Hub>) -> laravel::Result<()> {
     }
     let tz = hub.timezone();
 
-    if hub_backups::is_due(&hub).await? && !hub_backups::busy().await? {
-        let backup = hub_backups::create("schedule").await?;
+    if hub_backups::is_due(&hub).await?
+        && let Some(backup) = hub_backups::claim("schedule").await?
+    {
         hub_backups::run(backup.id, Hub::clone(&hub)).await?;
     }
 
     for database in database_backups::due(&tz).await? {
-        if database_backups::busy(&database).await? {
+        let Some(backup) = database_backups::claim(&database, "schedule").await? else {
             continue;
-        }
-        let backup = database_backups::create(&database, "schedule").await?;
+        };
         database_backups::run(backup.id, Hub::clone(&hub)).await?;
     }
 

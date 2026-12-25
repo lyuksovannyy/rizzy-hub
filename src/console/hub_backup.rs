@@ -13,7 +13,10 @@ pub async fn back_up_hub(hub: Section<Hub>, console: &mut Console) -> laravel::R
         return Ok(1);
     }
 
-    let backup = hub_backups::create("manual").await?;
+    let Some(backup) = hub_backups::claim("manual").await? else {
+        console.error("A hub backup is already running.");
+        return Ok(1);
+    };
     console.step("Backing up the hub…");
     hub_backups::run(backup.id, Hub::clone(&hub)).await?;
 

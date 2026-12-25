@@ -47,11 +47,10 @@ pub async fn index(hub: Section<Hub>, asked: ListQuery) -> laravel::Result<Page>
 pub async fn store(hub: Section<Hub>) -> laravel::Result<Redirect> {
     if !hub_backups::is_ready().await? {
         inertia::flash("error", "Create a recovery key and add an S3 destination first.")?;
-    } else if hub_backups::busy().await? {
-        inertia::flash("error", "A hub backup is already running.")?;
-    } else {
-        hub_backups::start("manual", Hub::clone(&hub)).await?;
+    } else if hub_backups::start("manual", Hub::clone(&hub)).await?.is_some() {
         inertia::flash("toast", "Backing up the hub…")?;
+    } else {
+        inertia::flash("error", "A hub backup is already running.")?;
     }
 
     Ok(Redirect::back())
