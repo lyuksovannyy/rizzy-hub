@@ -364,6 +364,26 @@ async fn the_service_page_lists_backups_and_the_server_page_offers_a_restore(app
     Ok(())
 }
 
+#[laravel::test]
+async fn a_destination_that_took_nothing_is_on_record(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("s3.example.com/*", client::failed_connection());
+    destination("near", "http://10.213.7.2:3900", 0).await?;
+    destination("far", "https://s3.example.com", 1).await?;
+    let dump = std::env::temp_dir().join(format!("rizzy-dump-{}.sql", laravel::str::random(6)));
+    tokio::fs::write(&dump, "select 1;").await?;
+
+    let stored = backups::store(&[("main.sql".to_owned(), dump.clone())], &mut String::new()).await;
+    tokio::fs::remove_file(&dump).await?;
+
+    let stored = stored.map_err(laravel::Error::msg)?;
+    assert_eq!(stored.on, ["near"]);
+    let missed = stored.missed().expect("the far one is named");
+    assert_eq!(missed.lines().count(), 1);
+    assert!(missed.contains("far"), "{missed}");
+
+    Ok(())
+}
+
 /// A whole backup and restore against a real S3 server and the local `podman`. Set
 /// `RIZZY_E2E_S3="http://127.0.0.1:3900 <access key> <secret key>"` (a bucket named `backups`)
 /// and run `cargo test --test backups -- --ignored`.
@@ -489,6 +509,9 @@ async fn a_backup_missing_a_copy_is_partial(app: Application) -> laravel::Result
     update!(copies { status: "succeeded" }).await?;
     let copies = BackupCopy::query().filter(BackupCopy::status.eq("queued"));
     update!(copies { status: "failed" }).await?;
+    // Another service's backups are never offered here...
+    let other = self::service(COMPOSE, "running").await?;
+    finished_backup(&other, "succeeded").await?;
 
     for (filter, expected) in [
         ("status=partial", vec![&partial]),
@@ -516,6 +539,7 @@ async fn a_backup_missing_a_copy_is_partial(app: Application) -> laravel::Result
         .with_cookies_from(&session)
         .await
         .assert_inertia()
+        .equals("backups.total", 3)
         .equals("backups.rows.1.status", "partial")
         .missing("backups.rows.1.log");
     app.get(format!("/backups/{}/log", partial.uuid))

@@ -226,9 +226,14 @@ async fn a_dump_that_missed_a_destination_is_partial(app: Application) -> larave
     })
     .await?;
 
+    // Another database's dumps are never offered here...
+    let other = database("other", "running", None).await?;
+    finished(&other, "succeeded").await?;
+
     for (query, expected) in [
         ("f.status=partial", vec![&partial]),
         ("f.status=succeeded", vec![&whole]),
+        ("sort=-created", vec![&partial, &whole]),
         ("f.destinations=near", vec![&partial, &whole]),
         ("f.destinations=far+away", vec![&whole]),
         // A name inside another one is not that destination...

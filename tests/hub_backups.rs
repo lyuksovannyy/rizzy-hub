@@ -193,6 +193,50 @@ async fn a_hub_bundle_holds_the_database_keys_and_app_key_and_opens_with_the_rec
 }
 
 #[laravel::test]
+async fn a_hub_backup_records_the_destination_it_missed(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("s3.example.com/*", client::failed_connection());
+    destination().await?;
+    create!(S3Destination {
+        name: "far",
+        endpoint: "https://s3.example.com",
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK123",
+        secret_key: "secret",
+        path_style: true,
+        priority: 1,
+    })
+    .await?;
+    create!(RecoveryKey {
+        recipient: &bundle::generate_recovery_key().recipient
+    })
+    .await?;
+    let data_dir = scratch("missed-data");
+    let hub = Hub {
+        data_dir: data_dir.display().to_string(),
+        ..app.config().section::<Hub>().clone()
+    };
+    let workdir = scratch("missed-work");
+    std::fs::create_dir_all(workdir.join("stage")).unwrap();
+    std::fs::write(workdir.join("stage/database.sqlite"), "sqlite bytes").unwrap();
+
+    let backup = hub_backups::create("manual").await?;
+    hub_backups::seal_and_store(&backup, &hub, &workdir, "database.sqlite", &mut String::new())
+        .await
+        .unwrap();
+
+    let saved = HubBackup::find_or_fail(backup.id).await?;
+    assert_eq!(saved.stored_on.as_deref(), Some("garage"));
+    let missed = saved.missed.expect("the far one is on record");
+    assert!(missed.contains("far"), "{missed}");
+
+    for dir in [data_dir, workdir] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_restored_app_key_replaces_the_one_in_the_env_file(_app: Application) -> laravel::Result<()> {
     let dir = scratch("env");
     let env = dir.join("hub.env");
