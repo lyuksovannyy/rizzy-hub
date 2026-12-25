@@ -7,7 +7,7 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::config::hub::Hub;
-use crate::support::{agents, backups, database_backups, hub_backups, proxies};
+use crate::support::{agents, authentik_setup, backups, database_backups, hub_backups, proxies};
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
 /// recurring hub work belong here too.
@@ -32,6 +32,18 @@ fn schedule(schedule: &mut Schedule) {
         .name("t3-links")
         .hourly()
         .without_overlapping_for(1.hours());
+
+    // A typed admin password is kept only while a setup runs...
+    schedule
+        .call(settle_authentik_setups)
+        .name("authentik-setups")
+        .every_five_minutes()
+        .without_overlapping_for(10.minutes());
+}
+
+/// Ends Authentik setups that were cut off, which forgets the admin password typed for them.
+pub async fn settle_authentik_setups() -> laravel::Result<()> {
+    authentik_setup::settle_unfinished().await
 }
 
 /// Links T3 Code instances that came up since, and keeps idle links from expiring.

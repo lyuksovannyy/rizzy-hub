@@ -421,6 +421,23 @@ pub async fn settle(authentik: &Service) -> laravel::Result<AuthentikSetup> {
     Ok(setup)
 }
 
+/// Settles every setup that hasn't ended, so one that was cut off loses its typed password even
+/// when nobody opens a page. For the scheduler.
+pub async fn settle_unfinished() -> laravel::Result<()> {
+    let unfinished = AuthentikSetup::query()
+        .filter(AuthentikSetup::state.is_in([SetupState::Installing, SetupState::CreatingAdmin, SetupState::Verifying]))
+        .get()
+        .await?;
+
+    for setup in unfinished {
+        if let Some(authentik) = Service::find(setup.service_id).await? {
+            settle(&authentik).await?;
+        }
+    }
+
+    Ok(())
+}
+
 /// How long the install may take from the setup's row to the first deploy: DNS records and
 /// proxies come in between.
 const DEPLOY_STARTS_WITHIN_MINUTES: i64 = 10;

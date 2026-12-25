@@ -827,6 +827,25 @@ async fn an_install_the_hub_stopped_in_the_middle_of_is_incomplete(app: Applicat
 }
 
 #[laravel::test]
+async fn a_stuck_setup_forgets_the_password_without_anyone_looking(app: Application) -> laravel::Result<()> {
+    let _authentik_itself = fake(&app);
+    let lab = lab().await?;
+    let mut setup = authentik_setup::begin(&lab.authentik, admin("egor")).await?;
+
+    app::console::settle_authentik_setups().await?;
+    setup.refresh().await?;
+    assert!(setup.pending_admin.is_some(), "it may still get to its deploy");
+
+    app.travel(11.minutes());
+    app::console::settle_authentik_setups().await?;
+    setup.refresh().await?;
+    assert_eq!(setup.state, SetupState::Incomplete);
+    assert!(setup.pending_admin.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_admin_password_typed_for_an_earlier_hub_is_forgotten(app: Application) -> laravel::Result<()> {
     let _authentik_itself = fake(&app);
     let session = unlocked(&app).await?;
