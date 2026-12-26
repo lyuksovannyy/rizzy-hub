@@ -38,46 +38,22 @@ const REMOVAL_POLL: Duration = Duration::from_secs(2);
 /// the same instance twice.
 static PAIRING: Mutex<()> = Mutex::const_new(());
 
-/// Puts T3 Code on every server in the WireGuard network that lacks it, with a proxy to serve
-/// the `.internal` names the links go over. Each finished deploy links itself to the main
-/// instance. Returns one line per thing it did or couldn't do.
-pub async fn set_up(hub: &Hub) -> laravel::Result<Vec<String>> {
-    let servers: Vec<Server> = Server::query()
-        .order_by(Server::name.asc())
-        .get()
-        .await?
-        .into_iter()
-        .filter(|server| server.wireguard_ip().is_some())
-        .collect();
-    if servers.is_empty() {
-        return Ok(vec![
-            "No server is in the WireGuard network yet. Connect one on the Servers page first.".into(),
-        ]);
+/// The links go over `.internal` names, which need a proxy somewhere. Installs one on the gateway
+/// when the hub has none, and says how that went.
+pub async fn ensure_proxy(hub: &Hub) -> laravel::Result<Option<String>> {
+    if Proxy::query().exists().await? {
+        return Ok(None);
     }
+    let mut servers = Server::query().order_by(Server::name.asc()).get().await?;
+    servers.retain(|server| server.wireguard_ip().is_some());
+    let Some(server) = servers.iter().find(|server| server.wg_gateway).or(servers.first()) else {
+        return Ok(None);
+    };
 
-    let mut report = Vec::new();
-    if !Proxy::query().exists().await? {
-        let gateway = servers.iter().find(|server| server.wg_gateway).unwrap_or(&servers[0]);
-        report.push(match proxies::install(hub, gateway, None).await? {
-            Ok(_) => format!("Installed a proxy on {} for the .internal names.", gateway.name),
-            Err(error) => error,
-        });
-    }
-    for server in &servers {
-        if AgentInstance::for_server(server).await?.is_some() {
-            continue;
-        }
-        report.push(match install(hub, server).await? {
-            Ok(_) => format!("Installing on {}.", server.name),
-            Err(error) => error,
-        });
-    }
-    if report.is_empty() {
-        report.push("T3 Code is on every server already. Linking them again.".into());
-        pair_later(hub.clone())?;
-    }
-
-    Ok(report)
+    Ok(Some(match proxies::install(hub, server, None).await? {
+        Ok(_) => format!("Installed a proxy on {} for the .internal names.", server.name),
+        Err(error) => error,
+    }))
 }
 
 /// Once T3 Code is set up, a server that joins the network gets it too.

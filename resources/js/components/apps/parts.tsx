@@ -44,6 +44,20 @@ export function installBlocked(app: CatalogApp): string | null {
     return app.hosts.some((host) => !host.reason) ? null : 'No machine can take it right now.';
 }
 
+/** Why the main T3 Code can't be opened now, or null when a pairing link would work. */
+export function openBlocked({ status, url }: AppInstall): string | null {
+    if (status === 'deploying') return 'Opens once the deployment finishes.';
+    if (status !== 'running') return "It isn't running. Deploy it on its service page.";
+
+    return url ? null : 'It has no address yet. Add a domain on its service page.';
+}
+
+/** Why machines without a copy can't take one, a line each. The reasons name the machine. */
+export const refusals = (app: CatalogApp) =>
+    app.hosts
+        .filter((host) => host.reason && !app.installs.some((install) => install.host.key === host.key))
+        .map((host) => host.reason!);
+
 const moving = (install: AppInstall) => ['deploying', 'removing'].includes(install.status);
 
 /** Follows installs that are starting or going away, by asking for the `prop` that holds them. */

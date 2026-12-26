@@ -1,9 +1,13 @@
+import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
+import CodingAgents from '@/components/apps/CodingAgents';
 import InstallDialog from '@/components/apps/InstallDialog';
 import {
     installBlocked,
     MachineName,
+    openBlocked,
+    refusals,
     ruleLabel,
     SignIn,
     signInOf,
@@ -22,7 +26,7 @@ import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import PageHeader, { PAGE_ICON_SIZE } from '@/components/ui/PageHeader';
 import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import type { AppInstall, CatalogApp, ProxyOption } from '@/types/apps';
+import type { AppInstall, CatalogApp, HarnessChoice, ProxyOption } from '@/types/apps';
 
 const columns: Column<AppInstall>[] = [
     {
@@ -73,6 +77,13 @@ const columns: Column<AppInstall>[] = [
         mobile: 'secondary',
     },
     {
+        id: 'link',
+        label: 'Link',
+        value: (install) => install.link,
+        cell: (install) => <span className="line-clamp-2">{install.link}</span>,
+        searchable: true,
+    },
+    {
         id: 'sign_in',
         label: 'Sign-in',
         value: (install) => signInOf(install.sign_in),
@@ -104,6 +115,12 @@ const columns: Column<AppInstall>[] = [
     },
 ];
 
+/** A link that failed says why at length: two lines stay in view, the row opens to all of it. */
+const isLong = ({ link }: AppInstall) => (link?.length ?? 0) > 80;
+const failedLink = columns.map((column) =>
+    column.id === 'link' ? { ...column, mobile: 'secondary' as const } : column,
+);
+
 const groupings: ListGrouping<AppInstall>[] = [
     {
         id: 'origin',
@@ -119,10 +136,13 @@ const groupings: ListGrouping<AppInstall>[] = [
 /** One app of the catalog: the copies there are, and installing it. */
 export default function AppShow({
     app,
+    harnesses,
     proxies,
     username,
 }: {
     app: CatalogApp;
+    /** The coding agents of T3 Code; null for every other app. */
+    harnesses: HarnessChoice[] | null;
     proxies: ProxyOption[];
     username: string;
 }) {
@@ -130,6 +150,10 @@ export default function AppShow({
     const [uninstalling, setUninstalling] = useState<AppInstall | null>(null);
     useFollowInstalls(app.installs, 'app');
     const blocked = installBlocked(app);
+    // Its copies are linked, and only the main one opens, through a pairing link the hub makes.
+    const linked = harnesses !== null;
+    const explained = linked && app.installs.some(isLong);
+    const refused = app.topology === 'per_server' ? refusals(app) : [];
     const mixed = app.installs.some((install) => !install.managed);
     const offered = app.installs.length === 0 || (app.topology === 'per_server' && !blocked);
     const facts: [string, string][] = [
@@ -137,6 +161,22 @@ export default function AppShow({
         ['Single sign-on', signOnLabel[app.sign_on]],
         ['First sign-in', app.first_login],
     ];
+
+    const openMain = (install: AppInstall) => ({
+        label: 'Open',
+        reason: openBlocked(install),
+        onSelect: () => router.post(`/ai/servers/${install.host.server}/sign-in`),
+    });
+
+    const openUrl = (install: AppInstall) =>
+        install.url
+            ? {
+                  label: 'Open',
+                  href: install.url,
+                  external: true,
+                  reason: ['stopped', 'failed', 'new'].includes(install.status) ? "It isn't running." : null,
+              }
+            : null;
 
     return (
         <AppLayout title={app.name} crumbs={[{ label: app.name }]}>
@@ -146,9 +186,13 @@ export default function AppShow({
                 description={app.summary}
                 actions={
                     <>
-                        {app.page && (
-                            <Button variant="ghost" href={app.page}>
-                                Manage on the AI page
+                        {linked && app.installs.length > 1 && (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                onClick={() => router.post('/ai/pairings', {}, { preserveScroll: true })}
+                            >
+                                Link copies now
                             </Button>
                         )}
                         {offered && (
@@ -169,31 +213,37 @@ export default function AppShow({
                 label="Installed copies"
                 noun={['copy', 'copies']}
                 rowId={(install) => install.uuid}
-                // T3 Code opens only through a link its own page makes.
-                columns={app.page ? columns.filter((column) => column.id !== 'address') : columns}
+                columns={explained ? failedLink : linked ? columns : columns.filter((column) => column.id !== 'link')}
+                expand={
+                    explained
+                        ? (install) => (
+                              <p className="max-w-prose text-sm wrap-anywhere text-fg-muted">
+                                  {install.link ?? 'Not linked yet.'}
+                              </p>
+                          )
+                        : undefined
+                }
                 groupings={groupings}
                 initial={{ group: mixed ? 'origin' : null }}
                 source={{ kind: 'client', rows: app.installs }}
                 href={(install) => `/services/${install.uuid}`}
                 actions={(install) => ({
-                    primary: install.url
-                        ? {
-                              label: 'Open',
-                              href: install.url,
-                              external: true,
-                              reason: ['stopped', 'failed', 'new'].includes(install.status)
-                                  ? "It isn't running."
-                                  : null,
-                          }
-                        : null,
+                    primary: linked ? (install.main ? openMain(install) : null) : openUrl(install),
                     menu: [
                         app.sign_on !== 'provider' && {
-                            label: 'Open single sign-on',
+                            label: 'Open SSO',
                             icon: 'sso',
                             hint: install.sign_in.problem ?? undefined,
                             href: '/sso',
                         },
                         { label: 'Open the service', icon: 'services', href: `/services/${install.uuid}` },
+                        install.main === false && {
+                            label: 'Make main',
+                            icon: 'ai',
+                            hint: 'The one you open; it links to the others',
+                            onSelect: () =>
+                                router.put(`/ai/servers/${install.host.server}/main`, {}, { preserveScroll: true }),
+                        },
                         install.main !== null && {
                             label: 'Uninstall',
                             icon: 'delete',
@@ -210,16 +260,48 @@ export default function AppShow({
                 }
             />
 
-            <section className="card">
+            {harnesses && app.installs.length > 0 && <CodingAgents harnesses={harnesses} />}
+
+            <section className="card space-y-4 text-sm">
                 <h2 className="sr-only">About {app.name}</h2>
-                <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+                <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-[auto_minmax(0,1fr)]">
                     {facts.map(([label, value]) => (
                         <div key={label} className="contents">
                             <dt className="text-fg-muted max-sm:-mb-2">{label}</dt>
                             <dd className="min-w-0 max-w-prose wrap-anywhere">{value}</dd>
                         </div>
                     ))}
+                    {refused.length > 0 && (
+                        <div className="contents">
+                            <dt className="text-fg-muted max-sm:-mb-2">Can&apos;t go on</dt>
+                            <dd className="min-w-0 max-w-prose wrap-anywhere">
+                                <ul className="space-y-1">
+                                    {refused.map((reason) => (
+                                        <li key={reason}>{reason}</li>
+                                    ))}
+                                </ul>
+                            </dd>
+                        </div>
+                    )}
                 </dl>
+                {linked && (
+                    <details className="border-t border-line pt-4">
+                        <summary className="tap cursor-pointer font-medium">How the copies work together</summary>
+                        <div className="mt-2 max-w-prose space-y-2 text-fg-muted">
+                            <p>
+                                You open only the main copy, and pick there which server an agent works on. Open signs
+                                this browser in with a one-time link. The other copies listen on WireGuard alone. To
+                                open the main one from a device outside WireGuard, give its service a public or LAN
+                                domain.
+                            </p>
+                            <p>
+                                Each copy is linked to the main one as soon as it starts, and the links are checked
+                                every hour. A server that joins the WireGuard network later gets a copy by itself.
+                            </p>
+                            <p>Every copy needs your own Claude or ChatGPT sign-in. The hub never sees those tokens.</p>
+                        </div>
+                    </details>
+                )}
             </section>
 
             <InstallDialog

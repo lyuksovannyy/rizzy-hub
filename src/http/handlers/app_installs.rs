@@ -65,13 +65,12 @@ async fn install_agents(hub: &Hub, form: &NewInstall) -> laravel::Result<()> {
     if let Err(reason) = agents::install(hub, &server).await? {
         invalid!(server => reason);
     }
-    inertia::flash(
-        "toast",
-        format!(
-            "Installing T3 Code on {}. The first start downloads it and takes a few minutes.",
-            server.name
-        ),
-    )?;
+    let mut report = vec![format!(
+        "Installing T3 Code on {}. The first start downloads it and takes a few minutes.",
+        server.name
+    )];
+    report.extend(agents::ensure_proxy(hub).await?);
+    inertia::flash("toast", report.join("\n"))?;
 
     Ok(())
 }

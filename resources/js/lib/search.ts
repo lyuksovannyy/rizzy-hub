@@ -38,7 +38,7 @@ export const pages: Hit[] = [
     page('Backups', '/backups', 'backups', 'recovery key'),
     page('S3 storage', '/s3', 's3', 'destinations'),
     page('Git', '/git', 'git', 'github forgejo'),
-    page('AI', '/ai', 'ai', 'T3 Code agents'),
+    page('T3 Code', '/apps/t3code', 'ai', 'AI coding agents'),
     page('SSO', '/sso', 'sso', 'single sign-on authentik'),
     page('Notifications', '/notifications', 'bell', 'alerts'),
     page('Settings', '/settings', 'settings', 'password passkeys sessions'),

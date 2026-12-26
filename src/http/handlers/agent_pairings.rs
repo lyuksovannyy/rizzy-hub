@@ -10,7 +10,7 @@ pub async fn store(hub: Section<Hub>) -> laravel::Result<Redirect> {
     agents::pair_later(Hub::clone(&hub))?;
     inertia::flash(
         "toast",
-        "Linking T3 Code instances. Reload in a minute to see how it went.",
+        "Linking the copies of T3 Code. Reload in a minute to see how it went.",
     )?;
 
     Ok(Redirect::back())

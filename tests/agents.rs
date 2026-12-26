@@ -38,9 +38,9 @@ async fn server(name: &str, wg_address: Option<&str>) -> laravel::Result<Server>
 async fn install(app: &Application, session: &TestResponse, server: &Server) {
     app.post(format!("/ai/servers/{}/instance", server.uuid))
         .with_cookies_from(session)
-        .from("/ai")
+        .from("/apps/t3code")
         .await
-        .assert_redirect_to("/ai");
+        .assert_redirect_to("/apps/t3code");
 }
 
 #[laravel::test]
@@ -93,22 +93,37 @@ async fn a_server_outside_wireguard_or_with_t3_code_already_is_refused(app: Appl
 }
 
 #[laravel::test]
-async fn the_page_lists_installed_servers_first(app: Application) -> laravel::Result<()> {
+async fn the_app_page_shows_the_copies_and_the_coding_agents(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     server("alpha", Some("10.213.7.1")).await?;
     let zulu = server("zulu", Some("10.213.7.2")).await?;
     install(&app, &session, &zulu).await;
+    let mut instance = AgentInstance::for_server(&zulu).await?.expect("installed");
+    update!(instance {
+        pairing: Some("Main instance, linked to 0 of 1.")
+    })
+    .await?;
 
     app.get("/ai")
         .with_cookies_from(&session)
         .await
+        .assert_redirect_to("/apps/t3code");
+    app.get("/apps/t3code")
+        .with_cookies_from(&session)
+        .await
         .assert_inertia()
-        .component("Ai")
-        .equals("servers.0.server.name", "zulu")
-        .equals("servers.0.instance.main", true)
-        .equals("servers.1.server.name", "alpha")
-        .equals("servers.1.instance", serde_json::Value::Null)
-        .missing("servers.0.server.id");
+        .component("Apps/Show")
+        .has_count("app.installs", 1)
+        .equals("app.installs.0.host.name", "zulu")
+        .equals("app.installs.0.main", true)
+        .equals("app.installs.0.link", "Main instance, linked to 0 of 1.")
+        .equals("app.installs.0.url", serde_json::Value::Null)
+        .equals("harnesses.0.chosen", true);
+    app.get("/apps/grafana")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("harnesses", serde_json::Value::Null);
 
     Ok(())
 }
@@ -123,9 +138,9 @@ async fn another_instance_can_become_main(app: Application) -> laravel::Result<(
 
     app.put(format!("/ai/servers/{}/main", home.uuid))
         .with_cookies_from(&session)
-        .from("/ai")
+        .from("/apps/t3code")
         .await
-        .assert_redirect_to("/ai");
+        .assert_redirect_to("/apps/t3code");
 
     assert!(!AgentInstance::for_server(&vps).await?.expect("vps").main);
     assert!(AgentInstance::for_server(&home).await?.expect("home").main);
@@ -141,9 +156,9 @@ async fn opening_an_instance_without_an_https_address_explains_why(app: Applicat
 
     app.post(format!("/ai/servers/{}/sign-in", vps.uuid))
         .with_cookies_from(&session)
-        .from("/ai")
+        .from("/apps/t3code")
         .await
-        .assert_redirect_to("/ai");
+        .assert_redirect_to("/apps/t3code");
 
     Ok(())
 }
@@ -184,28 +199,6 @@ async fn t3_code_on_the_hub_machine_stays_off_the_lan(app: Application) -> larav
 }
 
 #[laravel::test]
-async fn setting_up_installs_on_every_server_in_wireguard(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    let vps = server("vps", Some("10.213.7.1")).await?;
-    let home = server("home", Some("10.213.7.2")).await?;
-    let outside = server("laptop", None).await?;
-    install(&app, &session, &vps).await;
-
-    app.post("/ai/setup")
-        .with_cookies_from(&session)
-        .from("/ai")
-        .await
-        .assert_redirect_to("/ai");
-
-    assert!(AgentInstance::for_server(&vps).await?.expect("kept").main);
-    assert!(!AgentInstance::for_server(&home).await?.expect("installed").main);
-    assert!(AgentInstance::for_server(&outside).await?.is_none());
-    app.assert_database_count("agent_instances", 2).await;
-
-    Ok(())
-}
-
-#[laravel::test]
 async fn a_server_joining_the_network_gets_t3_code_once_it_is_set_up(app: Application) -> laravel::Result<()> {
     let hub = app.config().section::<app::config::hub::Hub>().clone();
     let vps = server("vps", Some("10.213.7.1")).await?;
@@ -217,7 +210,9 @@ async fn a_server_joining_the_network_gets_t3_code_once_it_is_set_up(app: Applic
     );
     assert!(AgentInstance::for_server(&vps).await?.is_none());
 
-    app::support::agents::set_up(&hub).await?;
+    for server in [&vps, &home] {
+        assert!(app::support::agents::install(&hub, server).await?.is_ok());
+    }
     let late = server("late", Some("10.213.7.3")).await?;
     assert!(app::support::agents::joined(&hub, &late).await?.is_some());
     assert!(AgentInstance::for_server(&late).await?.is_some());
@@ -237,10 +232,10 @@ async fn only_the_main_instance_opens(app: Application) -> laravel::Result<()> {
     let refused = app
         .post(format!("/ai/servers/{}/sign-in", home.uuid))
         .with_cookies_from(&session)
-        .from("/ai")
+        .from("/apps/t3code")
         .await;
-    refused.assert_redirect_to("/ai");
-    app.get("/ai")
+    refused.assert_redirect_to("/apps/t3code");
+    app.get("/apps/t3code")
         .with_cookies_from(&session)
         .with_cookies_from(&refused)
         .await
@@ -282,10 +277,10 @@ async fn the_chosen_coding_agents_go_to_every_instance_and_new_ones(app: Applica
 
     app.put("/ai/harnesses")
         .with_cookies_from(&session)
-        .from("/ai")
+        .from("/apps/t3code")
         .json(serde_json::json!({ "harnesses": ["oh-my-pi", "codex", "unknown"] }))
         .await
-        .assert_redirect_to("/ai");
+        .assert_redirect_to("/apps/t3code");
     install(&app, &session, &home).await;
 
     for server in [&vps, &home] {
@@ -328,10 +323,10 @@ async fn uninstalling_the_main_instance_leaves_another_one_to_open(app: Applicat
     let uninstall = async |form: &[(&str, &str)]| {
         app.delete(format!("/ai/servers/{}/instance", vps.uuid))
             .with_cookies_from(&session)
-            .from("/ai")
+            .from("/apps/t3code")
             .form(form)
             .await
-            .assert_redirect_to("/ai");
+            .assert_redirect_to("/apps/t3code");
     };
 
     uninstall(&[]).await;
@@ -364,9 +359,9 @@ async fn the_main_role_moves_once_the_main_instance_is_removed(app: Application)
 
     app.delete(format!("/ai/servers/{}/instance", hub.uuid))
         .with_cookies_from(&session)
-        .from("/ai")
+        .from("/apps/t3code")
         .await
-        .assert_redirect_to("/ai");
+        .assert_redirect_to("/apps/t3code");
     for _ in 0..100 {
         if AgentInstance::for_server(&home).await?.expect("left").main {
             break;

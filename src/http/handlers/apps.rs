@@ -10,7 +10,7 @@ use crate::models::{
 use crate::support::catalog::{self, App, Installed, SignOn};
 use crate::support::outposts::is_silent;
 use crate::support::sso_wiring::{self, Connection, State};
-use crate::support::{authentik_setup, deploys, forgejo};
+use crate::support::{agents, authentik_setup, deploys, forgejo, harnesses};
 
 /// An app as its card, its row and its own page show it.
 #[derive(Serialize)]
@@ -37,6 +37,8 @@ struct Install {
     managed: bool,
     /// The T3 Code people open; `None` for apps without a main copy.
     main: Option<bool>,
+    /// What the last linking run said about a T3 Code.
+    link: Option<String>,
     project: String,
     host: Machine,
     url: Option<String>,
@@ -62,6 +64,14 @@ pub struct Host {
     pub machine: Machine,
     /// Why the app can't go here.
     pub reason: Option<String>,
+}
+
+/// A coding agent T3 Code can carry.
+#[derive(Serialize)]
+struct HarnessChoice {
+    key: &'static str,
+    name: &'static str,
+    chosen: bool,
 }
 
 /// How people get in to one copy, as far as the hub's Authentik goes.
@@ -99,12 +109,17 @@ pub async fn show(Params(key): Params<String>, Authenticated(user): Authenticate
     if app.key == "authentik" {
         return Ok(Redirect::to("/sso").into_response());
     }
+    let harnesses = match app.key == catalog::T3_CODE.key {
+        true => Some(harness_choices().await?),
+        false => None,
+    };
     let app = entries(&[app]).await?.remove(0);
 
     Ok(inertia::render(
         "Apps/Show",
         props! {
             app,
+            harnesses,
             proxies => proxies().await?,
             username => forgejo::username_for(&user.email),
         },
@@ -207,14 +222,10 @@ async fn install_row(
         _ if silent => "unreachable",
         _ => &service.status,
     };
-    let main = match AgentInstance::query()
+    let agent = AgentInstance::query()
         .filter(AgentInstance::service_id.eq(service.id))
         .first()
-        .await?
-    {
-        Some(instance) => Some(instance.main),
-        None => None,
-    };
+        .await?;
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
         .filter(ServiceDomain::protocol.eq("http"))
@@ -222,9 +233,8 @@ async fn install_row(
         .order_by(ServiceDomain::hostname.asc())
         .get()
         .await?;
-    // T3 Code opens only with a pairing link, which its own page makes...
     let url = match domains.iter().find(|domain| !domain.managed) {
-        _ if main.is_some() => None,
+        _ if agent.is_some() => agents::browser_address(service).await?,
         Some(domain) => Some(format!("https://{}/", domain.hostname)),
         None => service.variables().remove("ROOT_URL"),
     };
@@ -238,7 +248,8 @@ async fn install_row(
             .and_then(|latest| failure_in(latest.log.as_deref()?)),
         role: install.role(),
         managed: install.record.is_some(),
-        main,
+        main: agent.as_ref().map(|agent| agent.main),
+        link: agent.and_then(|agent| agent.pairing),
         project: project.name,
         host: machine(host.and_then(Option::as_ref)),
         url,
@@ -310,6 +321,19 @@ async fn named(service_id: Option<u64>) -> laravel::Result<Option<String>> {
         Some(id) => Service::find(id).await?.map(|service| service.name),
         None => None,
     })
+}
+
+async fn harness_choices() -> laravel::Result<Vec<HarnessChoice>> {
+    let chosen = agents::chosen_harnesses().await?;
+
+    Ok(harnesses::ALL
+        .iter()
+        .map(|harness| HarnessChoice {
+            key: harness.key,
+            name: harness.name,
+            chosen: chosen.contains(&harness.key),
+        })
+        .collect())
 }
 
 async fn proxies() -> laravel::Result<Vec<Value>> {

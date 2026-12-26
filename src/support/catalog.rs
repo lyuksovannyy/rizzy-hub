@@ -103,12 +103,12 @@ pub const INSTALL_ATTEMPTS: u32 = 3;
 pub const T3_CODE: App = App {
     key: "t3code",
     name: "T3 Code",
-    summary: "Coding agents (Claude Code, Codex, Pi and more) driven from the browser. Linked copies let one agent work on every server.",
+    summary: "Coding agents such as Claude Code and Codex in the browser, on every server through linked copies.",
     first_login: "Sign in to Claude or ChatGPT inside T3 Code with your own account.",
     category: Category::Development,
     topology: Topology::PerServer,
     sign_on: SignOn::Guard,
-    page: Some("/ai"),
+    page: None,
     images: &[],
     compose: include_str!("../../resources/catalog/t3code.yml"),
     releases: &[],
@@ -177,7 +177,7 @@ pub const APPS: [App; 4] = [
     App {
         key: "grafana",
         name: "Grafana",
-        summary: "Dashboards and alerting, with every reverse proxy's access log in its Loki. Embedding is on, so shared panels can go on the startpage.",
+        summary: "Dashboards and alerting, with the proxies' access logs in its Loki and panels you can embed.",
         first_login: "Sign in as admin with ADMIN_PASSWORD from the service's environment.",
         category: Category::Operations,
         topology: Topology::Single,

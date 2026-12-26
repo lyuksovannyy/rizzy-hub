@@ -47,6 +47,8 @@ export interface AppInstall {
     managed: boolean;
     /** Whether it is the T3 Code people open; null for apps without a main copy. */
     main: boolean | null;
+    /** What the last linking run said about a T3 Code. */
+    link: string | null;
     project: string;
     host: Machine;
     url: string | null;
@@ -71,6 +73,13 @@ export interface CatalogApp {
     /** Why no machine can take another copy. */
     blocked: string | null;
     hosts: AppHost[];
+}
+
+/** A coding agent T3 Code can carry. */
+export interface HarnessChoice {
+    key: string;
+    name: string;
+    chosen: boolean;
 }
 
 export interface ProxyOption {

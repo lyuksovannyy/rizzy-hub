@@ -65,7 +65,6 @@ const AI: Area = Area {
     gets: &["/ai"],
     posts: &[
         "/ai/pairings",
-        "/ai/setup",
         "/ai/servers/{server}/instance",
         "/ai/servers/{server}/sign-in",
     ],

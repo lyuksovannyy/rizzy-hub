@@ -5,7 +5,6 @@ pub mod agent_harnesses;
 pub mod agent_instances;
 pub mod agent_mains;
 pub mod agent_pairings;
-pub mod agent_setups;
 pub mod agent_sign_ins;
 pub mod agents;
 pub mod app_installs;
