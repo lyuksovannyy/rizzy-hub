@@ -1105,8 +1105,8 @@ export default function Home(props: Props) {
                 <header className="flex w-full flex-col gap-x-6 gap-y-3 md:flex-row md:items-center md:justify-between">
                     {customizing ? (
                         <div className="min-w-0 flex-1 space-y-1">
-                            <h1 className="text-[28px]/tight font-semibold tracking-tight">Customize start page</h1>
-                            <p className="text-fg-muted">
+                            <h1 className="text-2xl font-semibold tracking-tight">Customize start page</h1>
+                            <p className="max-w-prose text-sm text-fg-muted">
                                 {grid
                                     ? 'Drag a widget from anywhere to move it and pull a corner to resize. Right-click a widget for its options, or an empty spot to add one.'
                                     : 'Use a widget’s menu for its options. On a wider screen you can also move and resize widgets.'}
@@ -1114,10 +1114,10 @@ export default function Home(props: Props) {
                         </div>
                     ) : (
                         <div className="min-w-0 space-y-1">
-                            <h1 className="text-[28px]/tight font-semibold tracking-tight">
+                            <h1 className="text-2xl font-semibold tracking-tight">
                                 Welcome back{auth ? `, ${auth.name.split(' ')[0]}` : ''}
                             </h1>
-                            <p className="text-fg-muted">
+                            <p className="text-sm text-fg-muted">
                                 <ServerTime clock={props.serverTime} />
                                 {running !== undefined && total !== undefined && total > 0 && (
                                     <>

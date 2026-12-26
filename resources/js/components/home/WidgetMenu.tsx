@@ -103,7 +103,7 @@ export default function WidgetMenu({
     );
 }
 
-const labelClass = 'px-2.5 pt-1.5 pb-0.5 text-[11px] font-medium tracking-wider text-fg-muted uppercase';
+const labelClass = 'px-2.5 pt-1.5 pb-0.5 text-xs font-medium text-fg-muted';
 
 function Label({ children }: { children: string }) {
     return <div className={labelClass}>{children}</div>;
@@ -148,7 +148,7 @@ function render(entry: MenuEntry) {
                 >
                     <Icon name={entry.icon} size={14} className="shrink-0 opacity-70" />
                     <span className="min-w-0 truncate">{entry.label}</span>
-                    {entry.hint && <span className="ml-auto shrink-0 text-[11px] text-fg-muted">{entry.hint}</span>}
+                    {entry.hint && <span className="ml-auto shrink-0 text-xs text-fg-muted">{entry.hint}</span>}
                 </Menu.Item>
             );
         case 'check':

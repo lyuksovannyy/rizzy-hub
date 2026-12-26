@@ -2,7 +2,6 @@ import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { ServerStatus, statusLabel } from '@/components/StatusDot';
 import Badge from '@/components/ui/Badge';
 import type { Tone } from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
@@ -11,6 +10,7 @@ import WidgetMenu from '@/components/home/WidgetMenu';
 import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
+import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
 import { DISK_FULL } from '@/lib/figures';
@@ -117,17 +117,15 @@ export function WidgetHeading({ title, children }: { title: string; children?: R
     }
     return (
         <div className="flex min-h-8 shrink-0 items-center justify-between gap-2">
-            <h2 className="truncate text-[15px] font-semibold">{title}</h2>
+            <h2 className="truncate text-base font-medium">{title}</h2>
             {children && <div className="flex shrink-0 items-center gap-0.5">{children}</div>}
         </div>
     );
 }
 
-/** The small caps label stat cards and groups use. */
+/** The small label stat cards and groups use. */
 function Caption({ children, className }: { children: ReactNode; className?: string }) {
-    return (
-        <div className={cn('text-xs font-medium tracking-wider text-fg-muted uppercase', className)}>{children}</div>
-    );
+    return <div className={cn('text-xs font-medium text-fg-muted', className)}>{children}</div>;
 }
 
 /** Quiet icon buttons that show when the card is hovered or focused, as in the design. */
@@ -149,6 +147,10 @@ function HoverButton({ label, icon, onClick }: { label: string; icon: IconName; 
 
 type PanelHit = { title: string; sub: string; href: string; icon: IconName; external: boolean };
 
+/** By its name, and a page of the hub by its address as well: "sso" finds Single sign-on. */
+const found = (hit: { title: string; href: string; sub: string }, text: string) =>
+    hit.title.toLowerCase().includes(text) || (hit.sub === 'Page' && hit.href.startsWith(`/${text}`));
+
 const pages: { title: string; href: string; icon: IconName }[] = [
     { title: 'Home', href: '/', icon: 'home' },
     { title: 'Projects', href: '/projects', icon: 'projects' },
@@ -163,7 +165,7 @@ const pages: { title: string; href: string; icon: IconName }[] = [
     { title: 'S3 storage', href: '/s3', icon: 's3' },
     { title: 'Git', href: '/git', icon: 'git' },
     { title: 'AI', href: '/ai', icon: 'ai' },
-    { title: 'SSO', href: '/sso', icon: 'sso' },
+    { title: 'Single sign-on', href: '/sso', icon: 'sso' },
     { title: 'Settings', href: '/settings', icon: 'settings' },
     { title: 'Appearance', href: '/appearance', icon: 'grid' },
 ];
@@ -250,10 +252,7 @@ export function SearchWidget({
     );
 
     const text = query.trim();
-    const matches =
-        scope === 'web' || !text
-            ? []
-            : index.filter((hit) => hit.title.toLowerCase().includes(text.toLowerCase())).slice(0, 5);
+    const matches = scope === 'web' || !text ? [] : index.filter((hit) => found(hit, text.toLowerCase())).slice(0, 5);
     const webFirst =
         scope === 'web' ||
         (scope === 'both' &&
@@ -389,7 +388,7 @@ export function SearchWidget({
                                 </span>
                             </span>
                             {i === active && (
-                                <kbd className="ml-auto shrink-0 font-code text-[11px] text-fg-muted">Enter</kbd>
+                                <kbd className="ml-auto shrink-0 font-code text-xs text-fg-muted">Enter</kbd>
                             )}
                         </div>
                     ))}
@@ -673,7 +672,7 @@ export function BookmarksWidget({
                                 bookmark={bookmark}
                                 onContextMenu={opens({ bookmark })}
                                 className={cn(
-                                    'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-[13px] text-fg-muted hover:bg-hover hover:text-fg',
+                                    'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-sm text-fg-muted hover:bg-hover hover:text-fg',
                                     bookmark.title ? 'px-2' : 'w-7.5 justify-center',
                                 )}
                             >
@@ -723,9 +722,9 @@ export function BookmarksWidget({
                                 >
                                     <Favicon bookmark={bookmark} />
                                     <span className="min-w-0">
-                                        <b className="block truncate text-[13px] font-medium">{nameOf(bookmark)}</b>
+                                        <b className="block truncate text-sm font-medium">{nameOf(bookmark)}</b>
                                         {bookmark.title && (
-                                            <small className="block truncate font-code text-[11px] text-fg-muted">
+                                            <small className="block truncate font-code text-xs text-fg-muted">
                                                 {shortUrl(bookmark.url)}
                                             </small>
                                         )}
@@ -1012,7 +1011,7 @@ function BookmarkDialog({
                                     setNewGroup(false);
                                     form.setData('category', name);
                                 }}
-                                className="h-7 rounded-full border border-line bg-surface px-3 text-[13px] text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-transparent aria-checked:bg-inverse aria-checked:text-inverse-fg"
+                                className="h-7 rounded-full border border-line bg-surface px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-transparent aria-checked:bg-inverse aria-checked:text-inverse-fg"
                             >
                                 {name}
                             </button>
@@ -1025,7 +1024,7 @@ function BookmarkDialog({
                                 setNewGroup(true);
                                 form.setData('category', '');
                             }}
-                            className="h-7 rounded-full border border-dashed border-line-strong px-3 text-[13px] text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-solid aria-checked:text-fg"
+                            className="h-7 rounded-full border border-dashed border-line-strong px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg aria-checked:border-solid aria-checked:text-fg"
                         >
                             New group
                         </button>
@@ -1130,7 +1129,7 @@ export function HiddenWidget({ title, caption, bar }: { title: string; caption: 
                 <span className="h-1.5 w-full rounded-full bg-surface-2" />
                 <span className="h-1.5 w-3/4 rounded-full bg-surface-2" />
             </div>
-            <p className="flex flex-wrap items-center justify-center gap-x-1.5 text-[13px] text-fg-muted">
+            <p className="flex flex-wrap items-center justify-center gap-x-1.5 text-sm text-fg-muted">
                 <Icon name="lock" size={13} className="text-privilege-ink" />
                 Hidden while locked. {unlock}
             </p>
@@ -1189,7 +1188,7 @@ export function ProjectsWidget({ overview }: { overview: Overview }) {
             >
                 {overview.projects ?? 0}
             </Link>
-            <div className="mt-auto text-[13px] text-fg-muted">
+            <div className="mt-auto text-sm text-fg-muted">
                 {services} {services === 1 ? 'service' : 'services'} in them
             </div>
         </StatCard>
@@ -1211,7 +1210,7 @@ export function ServiceCountsWidget({ overview }: { overview: Overview }) {
                     { value: compose, className: 'bg-fg-subtle' },
                 ]}
             />
-            <div className="mt-auto truncate text-[13px] text-fg-muted" title={summary}>
+            <div className="mt-auto truncate text-sm text-fg-muted" title={summary}>
                 {summary}
             </div>
         </StatCard>
@@ -1244,7 +1243,7 @@ export function DeploysWidget({ overview }: { overview: Overview }) {
                     ))}
                 </div>
             </div>
-            <div className="mt-auto flex items-center gap-2 text-[13px] text-fg-muted">
+            <div className="mt-auto flex items-center gap-2 text-sm text-fg-muted">
                 {change === null ? (
                     <span>{before === 0 && last === 0 ? 'No deploys in two weeks' : 'None the week before'}</span>
                 ) : (
@@ -1276,7 +1275,7 @@ export function StatusWidget({ overview }: { overview: Overview }) {
                 label={rows.map((row) => `${row.value} ${row.label}`).join(', ')}
                 parts={rows.map((row) => ({ value: row.value, className: row.dot }))}
             />
-            <div className="flex flex-col gap-1 text-[13px]">
+            <div className="flex flex-col gap-1 text-sm">
                 {rows.map((row) => (
                     <div key={row.label} className="flex items-center gap-2.5">
                         <span aria-hidden className={cn('size-2 rounded-full', row.dot)} />
@@ -1317,15 +1316,6 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
     );
 }
 
-const deployTones: Record<string, Tone> = {
-    succeeded: 'success',
-    running: 'success',
-    failed: 'danger',
-    deploying: 'info',
-    waiting: 'info',
-    queued: 'info',
-};
-
 export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] }) {
     const titled = useContext(TitleShown);
     const locked = !useUnlocked();
@@ -1336,7 +1326,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                 <p className="text-sm text-fg-muted">Nothing deployed yet.</p>
             ) : (
                 <div className={cn('-mx-4 -mb-4 min-h-0 flex-1 overflow-auto', !titled && '-mt-4 [&_th]:border-t-0')}>
-                    <table className="w-full text-[13px]">
+                    <table aria-label="Recent deployments" className="w-full text-sm">
                         <thead>
                             <tr className="text-left text-xs text-fg-muted">
                                 <th scope="col" className="border-t border-line px-4 py-2 font-medium">
@@ -1353,7 +1343,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                         <tbody>
                             {deployments.map((deployment) => (
                                 <tr key={deployment.id}>
-                                    <td className="max-w-0 border-t border-line px-4 py-2.5">
+                                    <td className="w-full max-w-0 border-t border-line px-4 py-2.5">
                                         <Link
                                             href={`/services/${deployment.service.uuid}?tab=deployments`}
                                             onClick={(event) => unlockFirst(event, locked)}
@@ -1368,10 +1358,8 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                                                 .join(' · ')}
                                         </span>
                                     </td>
-                                    <td className="border-t border-line px-4 py-2.5">
-                                        <Badge tone={deployTones[deployment.status] ?? 'neutral'}>
-                                            {statusLabel(deployment.status)}
-                                        </Badge>
+                                    <td className="border-t border-line px-4 py-2.5 whitespace-nowrap">
+                                        <Status value={deployment.status} kind="job" />
                                     </td>
                                     <td className="border-t border-line px-4 py-2.5 whitespace-nowrap text-fg-muted">
                                         <Time value={deployment.created_at} />
@@ -1495,7 +1483,7 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
                                     key={service.url}
                                     href={service.url}
                                     title={`${service.name}\n${service.url}`}
-                                    className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium hover:bg-hover"
+                                    className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 text-sm font-medium hover:bg-hover"
                                 >
                                     <span
                                         role="img"
@@ -1632,7 +1620,7 @@ export function ServersWidget({
                                 </span>
                             )}
                             <span className={cn('shrink-0', server.disk === null && 'ml-auto')}>
-                                <ServerStatus status={server.status} />
+                                <Status value={server.status} kind="server" />
                             </span>
                         </li>
                     ))}
