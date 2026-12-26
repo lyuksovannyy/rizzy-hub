@@ -1,14 +1,13 @@
-use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::db;
-use laravel::inertia::{self, Page, props};
+use laravel::inertia;
 use laravel::model::{FillValue, create, update};
 use laravel::prelude::*;
 use laravel::validation::{InvalidInput, invalid};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
-use crate::http::handlers::sso_enforcements;
+use crate::http::handlers::{sso_enforcements, sso_identities};
 use crate::models::{ClientSecret, SsoIdentity, SsoProvider, User};
 use crate::support::oidc::{self, Discovery};
 use crate::support::sso_wiring;
@@ -34,9 +33,15 @@ pub struct ProviderForm {
     pub enabled: bool,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
+/// Where the list was before accounts and providers shared a page.
+pub async fn index() -> Redirect {
+    Redirect::to(sso_identities::PAGE)
+}
+
+/// Every provider as the list shows it to `user`, and whether only they open the hub.
+pub async fn overview(user: &User, session: &Session) -> laravel::Result<(Vec<Value>, Value)> {
     let identities = SsoIdentity::query().get().await?;
-    let proven = sso_enforcements::proven(&session, &user).await?;
+    let proven = sso_enforcements::proven(session, user).await?;
     let on: Vec<_> = SsoProvider::query()
         .filter(SsoProvider::enabled.eq(true))
         .pluck(SsoProvider::id)
@@ -75,10 +80,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
         })
         .collect();
 
-    Ok(inertia::render(
-        "Settings/SignIn",
-        props! { providers, enforcement, redirect_uri => oidc::redirect_uri() },
-    ))
+    Ok((providers, enforcement))
 }
 
 /// Saves the provider only after its discovery document has answered once.
@@ -124,7 +126,7 @@ async fn create(request: Request) -> laravel::Result<Redirect> {
         format!("{} added. Link your account to sign in with it.", form.name),
     )?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::to(sso_identities::PAGE))
 }
 
 async fn change(provider: SsoProvider, request: Request) -> laravel::Result<Redirect> {
@@ -155,7 +157,7 @@ async fn change(provider: SsoProvider, request: Request) -> laravel::Result<Redi
     };
     inertia::flash("toast", format!("{} saved.{note}", form.name))?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::to(sso_identities::PAGE))
 }
 
 /// Decides on the row as it is now: it may have been linked, or become the only way in, while its
@@ -231,13 +233,13 @@ pub async fn destroy(hub: Section<Hub>, provider: SsoProvider) -> laravel::Resul
                 provider.name
             ),
         )?;
-        return Ok(redirect!(index));
+        return Ok(Redirect::to(sso_identities::PAGE));
     }
 
     sso_wiring::provider_removed(&hub).await?;
     inertia::flash("toast", format!("{} removed.", provider.name))?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::to(sso_identities::PAGE))
 }
 
 /// While password logins are off, the provider they rest on stays as it was when it was proven:

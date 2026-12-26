@@ -279,7 +279,7 @@ impl View {
             && let Some(id) = row.and_then(|row| row.sso_provider_id)
             && SsoProvider::find(id).await?.is_some_and(|provider| !provider.enabled)
         {
-            line.problem = Some("It is turned off in Settings, Sign-in.".into());
+            line.problem = Some("It is turned off in Settings, Accounts and sign-in.".into());
         }
 
         Ok(line)
@@ -833,7 +833,7 @@ impl Run {
                 if (known.issuer != issuer || lost) && known.required_since.is_some() {
                     return Ok(Err(
                         "Password logins are off and rest on this sign-in, so the hub doesn't change it. Allow \
-                         passwords in Settings, Sign-in, then reconnect it."
+                         passwords in Settings, Accounts and sign-in, then reconnect it."
                             .into(),
                     ));
                 }
@@ -1312,7 +1312,7 @@ async fn link_admin(provider: &SsoProvider, authentik: &ReadyAuthentik) -> larav
     let linked = SsoIdentity::of_subject(provider, subject).await?;
     let Some(user_id) = setup.user_id else {
         return Ok(linked.is_none().then(|| {
-            "The hub doesn't know whose account ran the setup, so it linked nobody. Link yours in Settings, Sign-in."
+            "The hub doesn't know whose account ran the setup, so it linked nobody. Link yours in Settings, Accounts and sign-in."
                 .into()
         }));
     };
@@ -1328,7 +1328,7 @@ async fn link_admin(provider: &SsoProvider, authentik: &ReadyAuthentik) -> larav
     if taken {
         return Ok(Some(
             "The account that ran the setup is linked to someone else in Authentik already. Remove that link in \
-             Settings, Sign-in, then reconnect this."
+             Settings, Accounts and sign-in, then reconnect this."
                 .into(),
         ));
     }
@@ -1409,7 +1409,7 @@ pub async fn disconnect_panel(hub: &Hub, row: &SsoWiring) -> laravel::Result<Res
         {
             if provider.required_since.is_some() {
                 return Ok(Some(
-                    "Password logins are off, so this is the way in. Allow passwords in Settings, Sign-in, first.",
+                    "Password logins are off, so this is the way in. Allow passwords in Settings, Accounts and sign-in, first.",
                 ));
             }
             provider.delete().await?;

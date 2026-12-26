@@ -5,11 +5,11 @@ import { useTabStrip } from '@/lib/useTabStrip';
 import { cn } from '@/lib/utils';
 import { pathOf } from '@/lib/visit';
 
-const tabs = [
+/** The pages of Settings; the breadcrumb names the open one too. */
+export const settingsTabs = [
     { href: '/settings', label: 'Your account' },
-    { href: '/settings/sign-in', label: 'Sign-in' },
-    { href: '/settings/accounts', label: 'Accounts' },
-    { href: '/settings/notifications', label: 'Notifications' },
+    { href: '/settings/accounts', label: 'Accounts and sign-in' },
+    { href: '/git', label: 'Git accounts' },
     { href: '/appearance', label: 'Appearance' },
 ];
 
@@ -19,7 +19,7 @@ export default function SettingsTabs() {
 
     return (
         <nav aria-label="Settings sections" className={tabListClass} ref={row}>
-            {tabs.map((tab) => (
+            {settingsTabs.map((tab) => (
                 <Link
                     key={tab.href}
                     href={tab.href}

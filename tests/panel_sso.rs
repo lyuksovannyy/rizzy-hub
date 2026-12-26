@@ -26,7 +26,7 @@ const CLIENT: &str = "hub-client";
 const SECRET: &str = "s3cret/with+signs";
 const CODE: &str = "one-time-code";
 const SUBJECT: &str = "9f1c-Egor";
-const PAGE: &str = "/settings/sign-in";
+const PAGE: &str = "/settings/accounts";
 /// The same provider answers here, for a discovery document that lists them.
 const LOCAL_KEYS: &str = "https://10.0.0.1/keys";
 const LOCAL_TOKEN: &str = "https://10.0.0.1/token";
@@ -770,7 +770,7 @@ async fn an_unlocked_account_links_itself_and_then_signs_in(app: Application) ->
         .await
         .assert_ok()
         .assert_inertia()
-        .component("Settings/SignIn")
+        .component("Settings/Accounts")
         .equals("providers.0.accounts", 1)
         .equals("providers.0.identity.email", "egor@idp.test")
         .equals("redirect_uri", app::support::oidc::redirect_uri());

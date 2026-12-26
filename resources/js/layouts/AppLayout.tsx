@@ -10,6 +10,7 @@ import NotificationBell from '@/components/NotificationBell';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
 import PanelSearch from '@/components/PanelSearch';
+import { settingsTabs } from '@/components/SettingsTabs';
 import UnlockBadge from '@/components/UnlockBadge';
 import UnlockDialog from '@/components/UnlockDialog';
 import {
@@ -49,11 +50,10 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
     { href: '/servers', label: 'Servers', icon: 'servers' },
     { href: '/hosts', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },
     { href: '/backups', label: 'Backups', icon: 'backups', covers: sections.backups.map((tab) => tab.href) },
-    { href: '/git', label: 'Git', icon: 'git' },
 ];
 
 /** Pages that sit under a sidebar entry without being a tab of it. */
-const settingsCovers = ['/settings', '/appearance'];
+const settingsCovers = ['/settings', '/git', '/appearance'];
 
 function isActive(href: string, path: string, covers: string[] = [href]): boolean {
     return href === '/' ? path === '/' : covers.some((prefix) => path.startsWith(prefix));
@@ -379,20 +379,13 @@ function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[];
         );
     }
     if (settingsCovers.some(active)) {
-        const tab = active('/appearance')
-            ? [{ label: 'Appearance', href: '/appearance' }]
-            : active('/settings/sign-in')
-              ? [{ label: 'Sign-in', href: '/settings/sign-in' }]
-              : active('/settings/accounts')
-                ? [{ label: 'Accounts', href: '/settings/accounts' }]
-                : active('/settings/notifications')
-                  ? [{ label: 'Notifications', href: '/settings/notifications' }]
-                  : [{ label: 'Your account', href: '/settings' }];
+        // The first one is Settings itself, so any other that fits goes before it.
+        const tab = settingsTabs.filter(({ href }) => active(href)).at(-1);
         return (
             <Breadcrumb
                 icon={<Icon name="settings" />}
                 section={{ label: 'Settings', href: '/settings' }}
-                crumbs={[...tab, ...crumbs]}
+                crumbs={tab ? [tab, ...crumbs] : crumbs}
                 path={path}
                 locked={locked}
             />

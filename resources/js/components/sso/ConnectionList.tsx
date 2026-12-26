@@ -135,7 +135,7 @@ export default function ConnectionList({ connections }: { connections: Connectio
                 line.kind === 'panel' && {
                     label: 'Open sign-in settings',
                     icon: 'settings',
-                    href: '/settings/sign-in',
+                    href: '/settings/accounts',
                 },
                 line.service !== null && {
                     label: 'Open the service',

@@ -9,7 +9,7 @@ use crate::models::{SsoIdentity, SsoProvider, User};
 use crate::support::oidc::Person;
 
 /// The settings page linking starts from and comes back to.
-pub const PAGE: &str = "/settings/sign-in";
+pub const PAGE: &str = "/settings/accounts";
 
 /// Sends an unlocked account to the provider, to link whoever signs in there.
 pub async fn store(

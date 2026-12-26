@@ -86,16 +86,7 @@ export default function AccountList({
             noun={['account', 'accounts']}
             rowId={({ uuid }) => uuid}
             columns={columns}
-            groupings={[
-                {
-                    id: 'provider',
-                    label: 'Provider',
-                    key: ({ kind }) => kind,
-                    hides: ['kind'],
-                    groups: kinds.map(({ value, label }) => ({ key: value, label })),
-                },
-            ]}
-            initial={{ group: 'provider', sort: [{ id: 'name', desc: false }] }}
+            initial={{ sort: [{ id: 'name', desc: false }] }}
             source={{ kind: 'client', rows: accounts }}
             pending={({ uuid }) => pending[uuid] ?? null}
             actions={({ uuid, name, services }) => ({

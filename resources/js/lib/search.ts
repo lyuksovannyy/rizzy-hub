@@ -37,13 +37,12 @@ export const pages: Hit[] = [
     page('Local DNS', '/local-dns', 'localDns', 'network'),
     page('Backups', '/backups', 'backups', 'recovery key'),
     page('S3 storage', '/s3', 's3', 'destinations'),
-    page('Git', '/git', 'git', 'github forgejo'),
+    page('Git accounts', '/git', 'git', 'github forgejo settings'),
     page('T3 Code', '/apps/t3code', 'ai', 'AI coding agents'),
     page('Single sign-on', '/sso', 'sso', 'sso authentik connections outposts'),
-    page('Notifications', '/notifications', 'bell', 'alerts'),
+    page('Notifications', '/notifications', 'bell', 'alerts channels ntfy telegram discord webhook'),
     page('Settings', '/settings', 'settings', 'password passkeys sessions'),
-    page('Sign-in', '/settings/sign-in', 'settings', 'oidc'),
-    page('Accounts', '/settings/accounts', 'settings', 'users'),
+    page('Accounts and sign-in', '/settings/accounts', 'settings', 'users providers oidc openid'),
     page('Appearance', '/appearance', 'grid', 'theme'),
 ];
 

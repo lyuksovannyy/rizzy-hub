@@ -79,7 +79,7 @@ export default function Breadcrumb({
     const here = (crumb: Crumb) => !crumb.href || crumb.href === path;
     const follow = (href: string) => (event: MouseEvent<Element>) => unlockFirst(event, locked && href !== '/');
 
-    const up = [section, ...crumbs.slice(0, last)].findLast((crumb) => crumb.href);
+    const up = [section, ...crumbs.slice(0, last)].findLast(({ href }) => href && href !== path);
     /* Only measured: the whole trail on one line, as it would look unfolded. */
     const whole = (
         <ol

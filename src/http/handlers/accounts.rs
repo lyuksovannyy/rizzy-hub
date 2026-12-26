@@ -10,10 +10,10 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 
+use crate::http::handlers::sso_identities::PAGE;
+use crate::http::handlers::sso_providers;
 use crate::models::{SsoIdentity, SsoProvider, User};
-use crate::support::{account_sessions, unlock};
-
-const PAGE: &str = "/settings/accounts";
+use crate::support::{account_sessions, oidc, unlock};
 
 /// Any account may create another. Accounts are equal workspaces, not a security boundary.
 #[laravel::input]
@@ -28,7 +28,8 @@ pub struct NewAccount {
     password: Password,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+/// Who opens the hub, and with what: the accounts, and the providers that sign them in.
+pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
     let seen: Vec<(u64, Timestamp)> = db::table(laravel::config().session.table.as_str())
         .select(["user_id", "last_activity"])
         .filter(!col("user_id").is_null())
@@ -56,16 +57,18 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         })
         .collect();
 
+    let (providers, enforcement) = sso_providers::overview(&user, &session).await?;
+
     Ok(inertia::render(
         "Settings/Accounts",
-        props! { accounts, passwords_off => SsoProvider::is_required().await? },
+        props! { accounts, providers, enforcement, redirect_uri => oidc::redirect_uri() },
     ))
 }
 
 pub async fn store(Valid(form): Valid<NewAccount>) -> laravel::Result<Redirect> {
     // A new account links a provider only after it has signed in, and it couldn't.
     if SsoProvider::is_required().await? {
-        invalid!(email => "Password logins are off, so a new account could never sign in. Allow passwords in Settings › Sign-in first.");
+        invalid!(email => "Password logins are off, so a new account could never sign in. Allow passwords in Settings › Accounts and sign-in first.");
     }
 
     create!(User {
@@ -103,7 +106,7 @@ pub async fn destroy(auth: Auth<User>, session: Session, account: User) -> larav
         }
         if SsoProvider::is_required().await? && !SsoIdentity::opens_for_any(&others).await? {
             return Ok(Some(
-                "Password logins are off and no other account is linked. Allow passwords in Settings › Sign-in first.",
+                "Password logins are off and no other account is linked. Allow passwords in Settings › Accounts and sign-in first.",
             ));
         }
         account_sessions::end(&account, |_| true).await?;

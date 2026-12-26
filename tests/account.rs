@@ -227,7 +227,13 @@ async fn accounts_can_be_deleted_down_to_the_last(app: Application) -> laravel::
         .component("Settings/Accounts")
         .equals("accounts.0.you", true)
         .equals("accounts.1.email", "friend@example.test")
-        .equals("accounts.1.you", false);
+        .equals("accounts.1.you", false)
+        .has_count("providers", 0)
+        .equals("enforcement.on", false);
+    app.get("/settings/sign-in")
+        .with_cookies_from(&here)
+        .await
+        .assert_redirect_to("/settings/accounts");
 
     app.delete(format!("/settings/accounts/{}", friend.uuid))
         .with_cookies_from(&here)

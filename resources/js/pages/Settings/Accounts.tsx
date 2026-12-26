@@ -2,6 +2,9 @@ import { Form, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import type { Enforcement } from '@/components/settings/PasswordLogins';
+import ProviderList from '@/components/settings/ProviderList';
+import type { ProviderRow } from '@/components/settings/ProviderList';
 import SettingsTabs from '@/components/SettingsTabs';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -69,21 +72,32 @@ const columns: Column<Account>[] = [
     },
 ];
 
-export default function Accounts({ accounts, passwords_off }: { accounts: Account[]; passwords_off: boolean }) {
+export default function Accounts({
+    accounts,
+    providers,
+    enforcement,
+    redirect_uri,
+}: {
+    accounts: Account[];
+    providers: ProviderRow[];
+    enforcement: Enforcement;
+    redirect_uri: string;
+}) {
     const [adding, setAdding] = useState(false);
     const close = () => setAdding(false);
+    const passwordsOff = enforcement.on;
 
     return (
-        <AppLayout title="Accounts">
+        <AppLayout title="Accounts and sign-in">
             <PageHeader
                 icon="settings"
-                title="Accounts"
+                title="Accounts and sign-in"
                 description="Every account can do everything here, servers included. Add one only for someone you would hand root to."
                 actions={
                     <Button
                         type="button"
-                        disabled={passwords_off}
-                        aria-describedby={passwords_off ? 'no-new-accounts' : undefined}
+                        disabled={passwordsOff}
+                        aria-describedby={passwordsOff ? 'no-new-accounts' : undefined}
                         onClick={() => setAdding(true)}
                     >
                         Add account
@@ -91,10 +105,10 @@ export default function Accounts({ accounts, passwords_off }: { accounts: Accoun
                 }
             />
             <SettingsTabs />
-            {passwords_off && (
+            {passwordsOff && (
                 <Reason id="no-new-accounts">
-                    Password logins are off, so a new account could never sign in to link a provider. Turn them on under
-                    Sign-in to add one.
+                    Password logins are off, so a new account could never sign in to link a provider. Turn them on below
+                    to add one.
                 </Reason>
             )}
             <DataList
@@ -118,6 +132,7 @@ export default function Accounts({ accounts, passwords_off }: { accounts: Accoun
                 })}
                 empty={<EmptyState icon="user" title="No accounts" />}
             />
+            <ProviderList providers={providers} enforcement={enforcement} redirectUri={redirect_uri} />
 
             <Dialog open={adding} onClose={close} title="Add account">
                 <Form action="/settings/accounts" method="post" onSuccess={close} className="space-y-3">

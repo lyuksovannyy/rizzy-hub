@@ -227,7 +227,7 @@ async fn sign_in(
         let how = if SsoProvider::is_required().await? {
             "Password logins are off, so someone with a linked account has to allow them before you can link yours."
         } else {
-            "Log in with your password, unlock, and link it in Settings › Sign-in."
+            "Log in with your password, unlock, and link it in Settings › Accounts and sign-in."
         };
         return refuse(
             "/login",

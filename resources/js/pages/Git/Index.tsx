@@ -3,6 +3,7 @@ import { useState } from 'react';
 import AccountList from '@/components/git/AccountList';
 import ProviderDialog from '@/components/git/ProviderDialog';
 import type { KindOption } from '@/components/git/ProviderDialog';
+import SettingsTabs from '@/components/SettingsTabs';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import PageHeader from '@/components/ui/PageHeader';
@@ -18,13 +19,14 @@ export default function GitIndex({ providers, kinds }: { providers: GitAccountRo
     );
 
     return (
-        <AppLayout title="Git">
+        <AppLayout title="Git accounts">
             <PageHeader
-                icon="git"
-                title="Git"
+                icon="settings"
+                title="Git accounts"
                 description="Accounts the hub deploys from. A push to a connected repository redeploys its service."
                 actions={providers.length > 0 && connect}
             />
+            <SettingsTabs />
             <AccountList
                 accounts={providers}
                 kinds={kinds}

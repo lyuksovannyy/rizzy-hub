@@ -83,20 +83,26 @@ export default function ProviderForm({
                         autoComplete="off"
                         error={errors.client_secret}
                     />
-                    <Field
-                        label="Scopes (optional)"
-                        name="scopes"
-                        defaultValue={provider?.scopes ?? 'openid email'}
-                        error={errors.scopes}
-                    />
-                    <Field
-                        label="Button label (optional)"
-                        name="button_label"
-                        placeholder="Continue with Authentik"
-                        maxLength={60}
-                        defaultValue={provider?.button_label ?? ''}
-                        error={errors.button_label}
-                    />
+                    {/* What is refused in here must not stay folded away. */}
+                    <details open={errors.scopes || errors.button_label ? true : undefined}>
+                        <summary className="tap cursor-pointer text-sm font-medium">Advanced</summary>
+                        <div className="mt-3 space-y-3">
+                            <Field
+                                label="Scopes (optional)"
+                                name="scopes"
+                                defaultValue={provider?.scopes ?? 'openid email'}
+                                error={errors.scopes}
+                            />
+                            <Field
+                                label="Button label (optional)"
+                                name="button_label"
+                                placeholder="Continue with Authentik"
+                                maxLength={60}
+                                defaultValue={provider?.button_label ?? ''}
+                                error={errors.button_label}
+                            />
+                        </div>
+                    </details>
                     {provider && (
                         <div>
                             <label className="flex items-center gap-2 text-sm">

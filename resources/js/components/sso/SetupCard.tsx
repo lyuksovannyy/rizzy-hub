@@ -155,8 +155,8 @@ function LeftToYou({ provider, passwordsOff }: { provider: Provider; passwordsOf
                     {passwordsOff
                         ? 'Password logins to the hub are off. Allow them again in '
                         : 'Password logins to the hub stay on until you turn them off in '}
-                    <Link href="/settings/sign-in" className="whitespace-nowrap text-accent-ink hover:underline">
-                        Settings, Sign-in
+                    <Link href="/settings/accounts" className="text-accent-ink hover:underline">
+                        Settings, Accounts and sign-in
                     </Link>
                     .
                 </li>
