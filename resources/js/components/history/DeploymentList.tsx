@@ -53,6 +53,7 @@ const details: Column<DeploymentRow>[] = [
         ),
         filter: { kind: 'multi', options: statusOptions(statuses) },
         searchable: (row) => row.reason ?? '',
+        searchLabel: 'error',
         sortable: true,
         mobile: 'secondary',
     },

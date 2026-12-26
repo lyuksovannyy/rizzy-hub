@@ -81,6 +81,7 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
             },
             filter: { kind: 'multi', options: statusOptions(['running', 'queued', 'failed', 'partial', 'succeeded']) },
             searchable: (row) => row.reason ?? '',
+            searchLabel: 'reason',
             mobile: 'secondary',
         },
         {
@@ -93,6 +94,7 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
             },
             filter: { kind: 'multi', options: destinations.map((name) => ({ value: name, label: name })) },
             searchable: true,
+            searchLabel: 'destination',
         },
         {
             id: 'size',
