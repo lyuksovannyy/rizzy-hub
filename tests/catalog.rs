@@ -1,5 +1,6 @@
 use app::models::{
-    AgentInstance, AppInstall, Database, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
+    AgentInstance, AppInstall, Database, Deployment, InstallRole, Project, Proxy, S3Destination, Server, Service,
+    ServiceDomain, User,
 };
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -193,7 +194,7 @@ async fn the_catalog_lists_every_app_with_its_rule_and_where_it_runs(app: Applic
         .assert_ok()
         .assert_inertia()
         .component("Apps/Index")
-        .has_count("catalog", 4)
+        .has_count("catalog", 5)
         .equals("catalog.0.key", "forgejo")
         .equals("catalog.0.topology", "single")
         .equals("catalog.0.blocked", serde_json::Value::Null)
@@ -1211,6 +1212,72 @@ async fn a_deploy_says_that_an_edited_older_grafana_has_no_loki(app: Application
         .expect("a line");
 
     assert!(report.contains("doesn't use LOKI_PORT."), "{report}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn garage_goes_once_on_each_podman_server_that_is_set_up(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut nas = server("nas", Some("10.213.7.2")).await?;
+    let install = |server: String| {
+        app.post("/apps/garage/installs")
+            .with_cookies_from(&session)
+            .from("/apps/garage")
+            .form([
+                ("server", server),
+                ("name", "s3".to_owned()),
+                ("port", "3900".to_owned()),
+                ("bucket", "backups".to_owned()),
+            ])
+    };
+
+    install("local".to_owned())
+        .await
+        .assert_invalid_messages(&[("server", "Add this machine")]);
+    install(nas.uuid.to_string())
+        .await
+        .assert_invalid_messages(&[("server", "isn't set up yet")]);
+    update!(nas { status: "ready" }).await?;
+    // Nothing listens there, so the answer is SSH's refusal at once...
+    install(nas.uuid.to_string())
+        .await
+        .assert_redirect_back_with_errors(&["server"]);
+    update!(nas { runtime: "docker" }).await?;
+    install(nas.uuid.to_string())
+        .await
+        .assert_invalid_messages(&[("server", "nas runs Docker")]);
+    app.assert_database_count("s3_destinations", 0).await;
+
+    update!(nas { runtime: "podman" }).await?;
+    create!(S3Destination {
+        name: "s3 on nas",
+        endpoint: "http://10.213.7.2:3900",
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK1",
+        secret_key: "secret",
+        status: "ok",
+        server_id: Some(nas.id),
+    })
+    .await?;
+    install(nas.uuid.to_string())
+        .await
+        .assert_invalid_messages(&[("server", "Garage is already on nas")]);
+    app.assert_database_count("services", 0).await;
+
+    app.get("/apps/garage")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Apps/Show")
+        .equals("app.topology", "per_server")
+        .has_count("app.installs", 1)
+        .equals("app.installs.0.name", "s3 on nas")
+        .equals("app.installs.0.status", "running")
+        .equals("app.installs.0.page", "/s3")
+        .equals("app.installs.0.host.name", "nas")
+        .equals("app.hosts.1.reason", "Garage is already on it.");
 
     Ok(())
 }

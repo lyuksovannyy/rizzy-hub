@@ -12,7 +12,6 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
-use crate::http::handlers::s3_destinations;
 use crate::models::{
     Backup, Database, DatabaseBackup, Outpost, Proxy, S3Destination, Server, ServerSample, Service, ServiceDomain,
 };
@@ -133,19 +132,17 @@ pub async fn show(server: Server) -> laravel::Result<Page> {
     let proxy = proxy.map(|proxy| json!({ "uuid": proxy.uuid, "status": proxy.status }));
     let hosted = hosted(&server).await?;
     let looks = looks(&server).await?;
-    let destinations: Vec<_> = S3Destination::by_priority()
+    let stores_backups = S3Destination::by_priority()
         .await?
         .iter()
-        .filter(|destination| destination.is_on(Some(&server)))
-        .map(|destination| s3_destinations::row(destination, std::slice::from_ref(&server)))
-        .collect();
+        .any(|destination| destination.is_on(Some(&server)));
     let kept = why_kept(&server).await?;
 
     Ok(inertia::render(
         "Servers/Show",
         props! {
             server, preflight, gateway, bootstrap, bootstrapScript => bootstrap_script, proxy, restorable, hosted, looks,
-            destinations, kept
+            stores_backups, kept
         },
     ))
 }

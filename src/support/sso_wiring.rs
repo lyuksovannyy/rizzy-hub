@@ -898,10 +898,7 @@ impl Run {
             .map_err(said)?
             .ok_or("It was removed meanwhile.")?;
         if service.status != "running" {
-            return Err(format!(
-                "{} isn't running. Deploy it, then reconnect it.",
-                service.name
-            ));
+            return Err(format!("{} isn't running. Deploy it, then reconnect it.", service.name));
         }
 
         let linked = service.authentik_id == Some(authentik.id) && service.variables().contains_key("SSO_CLIENT_ID");

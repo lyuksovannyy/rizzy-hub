@@ -4,9 +4,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::models::{
-    AgentInstance, AppInstall, Deployment, InstallRole, Outpost, Project, Proxy, Server, Service, ServiceDomain, User,
+    AgentInstance, AppInstall, Deployment, InstallRole, Outpost, Project, Proxy, S3Destination, Server, Service,
+    ServiceDomain, User,
 };
-use crate::support::catalog::{self, App, Installed, SignOn};
+use crate::support::catalog::{self, App, GARAGE, Installed, SignOn};
 use crate::support::outposts::is_silent;
 use crate::support::sso_wiring::{self, Connection, State};
 use crate::support::{agents, authentik_setup, deploys, forgejo, harnesses};
@@ -27,9 +28,11 @@ struct Entry {
 #[derive(Serialize)]
 struct Install {
     uuid: laravel::str::Uuid,
+    /// Where it is looked after.
+    page: String,
     name: String,
     status: String,
-    /// The last line of the deploy that failed.
+    /// The last line of the deploy that failed, or why storage doesn't take a file.
     failure: Option<String>,
     role: InstallRole,
     /// The hub installed it; otherwise it only recognised the image.
@@ -38,7 +41,7 @@ struct Install {
     main: Option<bool>,
     /// What the last linking run said about a T3 Code.
     link: Option<String>,
-    project: String,
+    project: Option<String>,
     host: Machine,
     url: Option<String>,
     /// `None` while there is nothing to connect, such as a T3 Code without a public name.
@@ -146,6 +149,9 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
         for install in copies {
             installs.push(install_row(install, &servers, &connections).await?);
         }
+        if app.key == GARAGE.key {
+            installs.extend(catalog::garages().await?.into_iter().map(garage_row));
+        }
         let hosts = servers
             .iter()
             .map(|server| {
@@ -240,6 +246,7 @@ async fn install_row(
 
     Ok(Install {
         uuid: service.uuid,
+        page: format!("/services/{}", service.uuid),
         name: service.name.clone(),
         status: status.to_owned(),
         failure: latest
@@ -249,7 +256,7 @@ async fn install_row(
         managed: install.record.is_some(),
         main: agent.as_ref().map(|agent| agent.main),
         link: agent.and_then(|agent| agent.pairing),
-        project: project.name,
+        project: Some(project.name),
         host: machine(host.and_then(Option::as_ref)),
         url,
         sign_in: sign_in(install, connections).await?,
@@ -258,6 +265,33 @@ async fn install_row(
             .flatten(),
         created_at: service.created_at,
     })
+}
+
+/// A Garage, as the destination the hub added for it stands: its test writes a file and deletes it.
+fn garage_row((destination, server): (S3Destination, Server)) -> Install {
+    let status = match destination.status.as_str() {
+        "ok" => "running",
+        "failed" => "failed",
+        _ => "unknown",
+    };
+
+    Install {
+        uuid: destination.uuid,
+        page: "/s3".to_owned(),
+        name: destination.name,
+        status: status.to_owned(),
+        failure: destination.status_detail,
+        role: InstallRole::Instance,
+        managed: true,
+        main: None,
+        link: None,
+        project: None,
+        host: machine(Some(&server)),
+        url: Some(destination.endpoint),
+        sign_in: None,
+        open_registration: None,
+        created_at: destination.created_at,
+    }
 }
 
 pub fn failure_in(log: &str) -> Option<String> {

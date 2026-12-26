@@ -3,8 +3,7 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    local_servers, s3_installs, server_checks, server_restores, server_setups, server_terminals, servers,
-    terminal_sockets,
+    local_servers, server_checks, server_restores, server_setups, server_terminals, servers, terminal_sockets,
 };
 
 pub fn routes(route: &mut Router) {
@@ -18,6 +17,5 @@ pub fn routes(route: &mut Router) {
     route.post("/servers/{server}/setups", server_setups::store);
     route.get("/servers/{server}/terminal", server_terminals::show);
     route.get("/servers/{server}/terminal/socket", terminal_sockets::show);
-    route.post("/servers/{server}/s3", s3_installs::store);
     route.post("/servers/{server}/restores", server_restores::store);
 }

@@ -7,7 +7,6 @@ import OverviewTab from '@/components/servers/OverviewTab';
 import type { ServerProxy } from '@/components/servers/OverviewTab';
 import SetupTab from '@/components/servers/SetupTab';
 import type { ServerTask } from '@/components/servers/SetupTab';
-import StorageTab from '@/components/servers/StorageTab';
 import WireGuardCard from '@/components/servers/WireGuardCard';
 import Button from '@/components/ui/Button';
 import Menu, { MenuItem } from '@/components/ui/Menu';
@@ -17,9 +16,9 @@ import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import type { Preflight, Server } from '@/types';
 import type { Figures, Look } from '@/types/health';
-import type { DestinationRow, Gateway, HostedRow, ServerRow } from '@/types/inventories';
+import type { Gateway, HostedRow, ServerRow } from '@/types/inventories';
 
-const tabKeys = ['overview', 'setup', 's3', 'danger'] as const;
+const tabKeys = ['overview', 'setup', 'danger'] as const;
 
 export default function ServerShow({
     server,
@@ -31,7 +30,7 @@ export default function ServerShow({
     restorable,
     hosted,
     looks,
-    destinations,
+    stores_backups,
     kept,
 }: {
     server: Server & Figures & Pick<ServerRow, 'status_detail'>;
@@ -43,7 +42,8 @@ export default function ServerShow({
     restorable: string[];
     hosted: HostedRow[];
     looks: Look[];
-    destinations: DestinationRow[];
+    /** A destination for backups is on it. */
+    stores_backups: boolean;
     kept: string | null;
 }) {
     const ready = server.status === 'ready';
@@ -107,6 +107,11 @@ export default function ServerShow({
                                     <MenuItem icon="containers" href={`/containers?server=${server.uuid}`}>
                                         Containers
                                     </MenuItem>
+                                    {stores_backups && (
+                                        <MenuItem icon="s3" href="/s3">
+                                            S3 storage
+                                        </MenuItem>
+                                    )}
                                     <MenuItem icon="note" onSelect={() => setEditing(true)}>
                                         Edit connection
                                     </MenuItem>
@@ -133,7 +138,6 @@ export default function ServerShow({
                 tabs={[
                     { key: 'overview', label: 'Overview', icon: 'servers' },
                     ...(settingUp ? [{ key: 'setup' as const, label: 'Setup', icon: 'settings' as const }] : []),
-                    { key: 's3', label: 'S3', icon: 's3', count: destinations.length },
                     { key: 'danger', label: 'Danger', icon: 'warning' },
                 ]}
                 value={tab}
@@ -164,9 +168,6 @@ export default function ServerShow({
                         />
                     </TabPanel>
                 )}
-                <TabPanel tab="s3">
-                    <StorageTab server={server} destinations={destinations} />
-                </TabPanel>
                 <TabPanel tab="danger">
                     <DangerTab server={server} restorable={restorable} kept={kept} running={running} onRun={run} />
                 </TabPanel>

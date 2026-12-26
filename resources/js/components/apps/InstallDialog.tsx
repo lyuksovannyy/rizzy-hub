@@ -22,7 +22,18 @@ interface Choice {
     hosts: string[];
     hostname: string;
     proxy: string;
+    /** What Garage is asked for. */
+    storage: Storage;
 }
+
+interface Storage {
+    name: string;
+    bucket: string;
+    port: string;
+}
+
+/** Garage is a unit of its own on a server, no service: the hub knows it as an S3 destination. */
+const isStorage = (app: CatalogApp) => app.key === 'garage';
 
 /** Installs an app in three steps: where, a last look, and how it goes on each machine. */
 export default function InstallDialog({
@@ -45,6 +56,7 @@ export default function InstallDialog({
         hosts: !several || free.length === 1 ? free.slice(0, 1).map((host) => host.key) : [],
         hostname: '',
         proxy: proxies[0]?.uuid ?? '',
+        storage: { name: 's3', bucket: 'backups', port: '3900' },
     });
     const [step, setStep] = useState<Step>('where');
     const [choice, setChoice] = useState(fresh);
@@ -91,6 +103,7 @@ export default function InstallDialog({
                         ...(choice.hostname.trim() && !several
                             ? { hostname: choice.hostname.trim(), proxy: choice.proxy }
                             : {}),
+                        ...(isStorage(app) ? choice.storage : {}),
                     },
                     {
                         preserveScroll: true,
@@ -102,7 +115,7 @@ export default function InstallDialog({
                         },
                         onError: (refused) => {
                             answered = true;
-                            if (refused.hostname || refused.proxy) {
+                            if (['hostname', 'proxy', 'name', 'bucket', 'port'].some((field) => refused[field])) {
                                 setErrors(refused);
                                 setAttempts({});
                                 setStep('where');
@@ -151,6 +164,7 @@ export default function InstallDialog({
                 hosts={chosen}
                 domain={several || !choice.hostname.trim() ? null : choice.hostname.trim()}
                 proxy={proxies.find((proxy) => proxy.uuid === choice.proxy)?.server}
+                storage={isStorage(app) ? choice.storage : null}
                 username={username}
                 onBack={() => setStep('where')}
                 onInstall={() => void install(choice.hosts)}
@@ -184,6 +198,12 @@ export default function InstallDialog({
         </Dialog>
     );
 }
+
+const storageFields: { key: keyof Storage; label: string; maxLength?: number; inputMode?: 'numeric' }[] = [
+    { key: 'name', label: 'Name', maxLength: 32 },
+    { key: 'bucket', label: 'Bucket', maxLength: 63 },
+    { key: 'port', label: 'Port', inputMode: 'numeric' },
+];
 
 function Where({
     app,
@@ -264,6 +284,25 @@ function Where({
                 </div>
             )}
 
+            {isStorage(app) && (
+                <div className="grid gap-3 sm:grid-cols-3">
+                    {storageFields.map(({ key, label, ...field }) => (
+                        <Field
+                            key={key}
+                            label={label}
+                            name={key}
+                            autoComplete="off"
+                            {...field}
+                            value={choice.storage[key]}
+                            onChange={(event) =>
+                                onChange({ storage: { ...choice.storage, [key]: event.target.value } })
+                            }
+                            error={errors[key]}
+                        />
+                    ))}
+                </div>
+            )}
+
             <div className="flex justify-end gap-2">
                 <Button type="button" variant="ghost" onClick={onCancel}>
                     Cancel
@@ -334,6 +373,7 @@ function Review({
     hosts,
     domain,
     proxy,
+    storage,
     username,
     onBack,
     onInstall,
@@ -342,6 +382,7 @@ function Review({
     hosts: AppHost[];
     domain: string | null;
     proxy?: string;
+    storage: Storage | null;
     username: string;
     onBack: () => void;
     onInstall: () => void;
@@ -359,7 +400,9 @@ function Review({
         ],
         [
             'Address',
-            domain ? (
+            storage ? (
+                `Port ${storage.port} on the server's WireGuard address, so the hub's own machine must be on WireGuard too`
+            ) : domain ? (
                 <>
                     <span className="font-mono wrap-anywhere">https://{domain}</span>, served by the proxy on {proxy}
                 </>
@@ -370,7 +413,7 @@ function Review({
             ),
         ],
         [
-            'First sign-in',
+            storage ? 'Sign-in' : 'First sign-in',
             app.key === 'forgejo' ? (
                 <>
                     The hub makes the admin <span className="font-mono wrap-anywhere">{username}</span> and puts its
@@ -437,7 +480,9 @@ function Progress({
             </ul>
             {hosts.some((host) => progressOf(app, host, attempts[host.key]).status !== 'failed') && (
                 <p className="text-sm text-fg-muted">
-                    The first start downloads the images and can take a few minutes. It goes on when you close this.
+                    {isStorage(app)
+                        ? 'This can take a minute on each server. Stay on this page until it is done.'
+                        : 'The first start downloads the images and can take a few minutes. It goes on when you close this.'}
                 </p>
             )}
             <div className="flex justify-end">
@@ -480,7 +525,7 @@ function HostProgress({
             return;
         }
         router.post(
-            `/services/${install.uuid}/deployments`,
+            isStorage(app) ? `/s3/${install.uuid}/checks` : `/services/${install.uuid}/deployments`,
             {},
             {
                 preserveScroll: true,
@@ -508,8 +553,12 @@ function HostProgress({
                         </Button>
                     )}
                     {install && (
-                        <Link href={`/services/${install.uuid}`} className="tap text-accent-ink hover:underline">
-                            {status === 'failed' ? 'See the log' : 'Open the service'}
+                        <Link href={install.page} className="tap text-accent-ink hover:underline">
+                            {isStorage(app)
+                                ? 'Open S3 storage'
+                                : status === 'failed'
+                                  ? 'See the log'
+                                  : 'Open the service'}
                         </Link>
                     )}
                 </div>

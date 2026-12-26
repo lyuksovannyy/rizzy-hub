@@ -6,20 +6,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use hub_ops::garage;
 use hub_ops::setup::CheckStatus;
 use laravel::model::update;
 use laravel::str::random;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::models::{AppInstall, InstallRole, Server, Service, ServiceDomain};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Category {
-    Development,
-    Operations,
-}
+use crate::models::{AppInstall, InstallRole, S3Destination, Server, Service, ServiceDomain};
 
 /// How many copies of an app there may be, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -43,6 +37,8 @@ pub enum SignOn {
     Oidc,
     /// It can't, but Authentik can stand guard in front of its domain.
     Guard,
+    /// Nobody signs in to it.
+    None,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -53,7 +49,6 @@ pub struct App {
     /// How to sign in to a new install the first time. For one that is there, see `sign_in_to`.
     #[serde(skip)]
     pub first_login: &'static str,
-    pub category: Category,
     pub topology: Topology,
     pub sign_on: SignOn,
     /// The page that manages it, for an app with one of its own.
@@ -63,6 +58,7 @@ pub struct App {
     /// tells it.
     #[serde(skip)]
     pub images: &'static [&'static str],
+    /// Empty for Garage, which is no service: `handlers::s3_installs` installs it.
     #[serde(skip)]
     pub compose: &'static str,
     /// The `fingerprint` of every Compose file the catalog ever had for it, newest last, which
@@ -105,7 +101,6 @@ pub const T3_CODE: App = App {
     name: "T3 Code",
     summary: "Coding agents such as Claude Code and Codex in the browser, on every server through linked copies.",
     first_login: "Sign in to Claude or ChatGPT inside T3 Code with your own account.",
-    category: Category::Development,
     topology: Topology::PerServer,
     sign_on: SignOn::Guard,
     page: None,
@@ -121,13 +116,34 @@ pub const T3_CODE: App = App {
     database: None,
 };
 
-pub const APPS: [App; 4] = [
+/// The S3 server for backups: a unit of its own on the server, which the hub knows by the
+/// destination it added for it.
+pub const GARAGE: App = App {
+    key: "garage",
+    name: "Garage",
+    summary: "Small S3 server that keeps backups in a bucket on one of your own machines.",
+    first_login: "Nobody signs in to it. The hub makes the bucket and its keys, and adds it as the last destination for backups.",
+    topology: Topology::PerServer,
+    sign_on: SignOn::None,
+    page: None,
+    images: &[],
+    compose: "",
+    releases: &[],
+    web: Port {
+        variable: "PORT",
+        default: 3900,
+    },
+    extra_ports: &[],
+    secrets: &[],
+    database: None,
+};
+
+pub const APPS: [App; 5] = [
     App {
         key: "forgejo",
         name: "Forgejo",
         summary: "Git server with issues, pull requests and packages, on PostgreSQL.",
         first_login: "The hub makes its admin once a new install runs: sign in with ADMIN_USERNAME and ADMIN_PASSWORD from the service's environment. Registration starts closed.",
-        category: Category::Development,
         topology: Topology::Single,
         sign_on: SignOn::Oidc,
         page: None,
@@ -155,7 +171,6 @@ pub const APPS: [App; 4] = [
         name: "Authentik",
         summary: "Single sign-on and identity provider, on PostgreSQL.",
         first_login: "The Single sign-on page shows when its admin account is ready.",
-        category: Category::Operations,
         topology: Topology::CoreWithOutposts,
         sign_on: SignOn::Provider,
         page: Some("/sso"),
@@ -179,7 +194,6 @@ pub const APPS: [App; 4] = [
         name: "Grafana",
         summary: "Dashboards and alerting, with the proxies' access logs in its Loki and panels you can embed.",
         first_login: "Sign in as admin with ADMIN_PASSWORD from the service's environment.",
-        category: Category::Operations,
         topology: Topology::Single,
         sign_on: SignOn::Oidc,
         page: None,
@@ -198,6 +212,7 @@ pub const APPS: [App; 4] = [
         secrets: &["ADMIN_PASSWORD"],
         database: None,
     },
+    GARAGE,
 ];
 
 pub fn find(key: &str) -> Option<&'static App> {
@@ -287,6 +302,21 @@ pub async fn installed() -> laravel::Result<Vec<Installed>> {
     Ok(found)
 }
 
+/// Every Garage on one of the hub's servers, with the server it is on.
+pub async fn garages() -> laravel::Result<Vec<(S3Destination, Server)>> {
+    let servers = Server::query().get().await?;
+
+    Ok(S3Destination::by_priority()
+        .await?
+        .into_iter()
+        .filter(|destination| destination.region == garage::REGION)
+        .filter_map(|destination| {
+            let server = servers.iter().find(|server| destination.is_on(Some(server)))?;
+            Some((destination, server.clone()))
+        })
+        .collect())
+}
+
 /// Why the hub takes no more copies of `app` anywhere, naming the machine the one it has runs on.
 pub async fn taken(app: &App) -> laravel::Result<Option<String>> {
     if app.topology == Topology::PerServer {
@@ -353,6 +383,18 @@ pub fn unfit(app: &App, server: Option<&Server>) -> Option<String> {
             "{} was unreachable when last checked. Check it again on its server page.",
             server.name
         ));
+    }
+
+    if app.key == GARAGE.key {
+        if let Some(refusal) = server.podman_only(app.name) {
+            return Some(refusal);
+        }
+        if server.status == "new" {
+            return Some(format!(
+                "{} isn't set up yet. Finish that on its server page first.",
+                server.name
+            ));
+        }
     }
 
     if let Some(problem) = engine_problem(server) {
@@ -723,7 +765,7 @@ mod tests {
 
     #[test]
     fn every_entry_parses_cleanly_with_its_generated_env() {
-        for app in &APPS {
+        for app in APPS.iter().filter(|app| !app.compose.is_empty()) {
             let mut env = parse_env(&app.env(&placement(app.extra_ports.len())));
             env.extend([
                 ("IMAGE".to_owned(), "docker.io/library/node:22-bookworm".to_owned()),

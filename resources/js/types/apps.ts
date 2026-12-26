@@ -15,8 +15,7 @@ export interface AppHost extends Machine {
 }
 
 export type Topology = 'single' | 'per_server' | 'core_with_outposts';
-export type SignOn = 'provider' | 'oidc' | 'guard';
-export type AppCategory = 'development' | 'operations';
+export type SignOn = 'provider' | 'oidc' | 'guard' | 'none';
 
 /** How people get in to a copy, as far as the hub's Authentik goes. */
 export interface SignInState {
@@ -36,9 +35,11 @@ export interface OpenRegistration {
     place: 'environment' | 'compose';
 }
 
-/** A service that runs a catalog app. */
+/** A service that runs a catalog app, or a Garage, which the hub knows as an S3 destination. */
 export interface AppInstall {
     uuid: string;
+    /** Where it is looked after: its service, or S3 storage. */
+    page: string;
     name: string;
     status: string;
     failure: string | null;
@@ -49,7 +50,7 @@ export interface AppInstall {
     main: boolean | null;
     /** What the last linking run said about a T3 Code. */
     link: string | null;
-    project: string;
+    project: string | null;
     host: Machine;
     url: string | null;
     /** Null while there is nothing to connect: a T3 Code without a public domain, or storage. */
@@ -65,7 +66,6 @@ export interface CatalogApp {
     summary: string;
     /** How to sign in to the copy there is, or the first time to a new one. */
     first_login: string;
-    category: AppCategory;
     topology: Topology;
     sign_on: SignOn;
     /** The page that manages it, for an app with one of its own. */

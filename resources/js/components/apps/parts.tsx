@@ -2,20 +2,9 @@ import { usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
 import Status, { statusLabel } from '@/components/ui/Status';
-import type {
-    AppCategory,
-    AppInstall,
-    CatalogApp,
-    Machine,
-    OpenRegistration,
-    SignInState,
-    SignOn,
-    Topology,
-} from '@/types/apps';
+import type { AppInstall, CatalogApp, Machine, OpenRegistration, SignInState, SignOn, Topology } from '@/types/apps';
 
-export const categoryLabel: Record<AppCategory, string> = { development: 'Development', operations: 'Operations' };
-
-/** The placement rule in plain words. */
+/** How many copies there may be, and where. */
 export const ruleLabel: Record<Topology, string> = {
     single: 'One per hub',
     per_server: 'One per server',
@@ -26,6 +15,7 @@ export const signOnLabel: Record<SignOn, string> = {
     provider: 'Is the sign-in for other apps',
     oidc: 'Can sign in through Authentik',
     guard: 'Can sit behind an Authentik sign-in',
+    none: 'Nobody signs in to it',
 };
 
 export const registrationTitle = (registration: OpenRegistration) =>

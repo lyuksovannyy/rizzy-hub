@@ -377,7 +377,7 @@ export default function Icon({ name, size = 16, className }: { name: IconName; s
 }
 
 /** Products without a logo in the set, drawn with the closest plain icon instead. */
-const brandless: Record<string, IconName> = { t3code: 'ai' };
+const brandless: Record<string, IconName> = { t3code: 'ai', garage: 's3' };
 
 /**
  * A product's own logo (Grafana, PostgreSQL…), in its colours, falling back to a plain icon.

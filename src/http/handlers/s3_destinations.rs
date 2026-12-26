@@ -44,16 +44,12 @@ pub async fn index() -> laravel::Result<Page> {
         .iter()
         .map(|destination| row(destination, &servers))
         .collect();
-    let servers: Vec<_> = servers
-        .iter()
-        .map(|server| json!({ "uuid": server.uuid, "name": server.name, "host": server.host, "runtime": server.runtime, "status": server.status }))
-        .collect();
 
-    Ok(inertia::render("S3/Index", props! { destinations, servers }))
+    Ok(inertia::render("S3/Index", props! { destinations }))
 }
 
-/// A destination as the lists show it, with the machine out of `servers` it runs on.
-pub fn row(destination: &S3Destination, servers: &[Server]) -> Value {
+/// A destination as the list shows it, with the machine out of `servers` it runs on.
+fn row(destination: &S3Destination, servers: &[Server]) -> Value {
     let server = servers.iter().find(|server| destination.is_on(Some(server)));
     let warning = match server {
         Some(server) => Some(format!(

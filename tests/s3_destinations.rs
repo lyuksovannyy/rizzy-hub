@@ -361,10 +361,15 @@ async fn an_install_refuses_names_that_could_escape_the_script(app: Application)
     })
     .await?;
 
-    app.post(format!("/servers/{}/s3", server.uuid))
+    app.post("/apps/garage/installs")
         .with_cookies_from(&session)
-        .from("/s3")
-        .form([("name", "../x"), ("port", "80"), ("bucket", "b'; rm")])
+        .from("/apps/garage")
+        .form([
+            ("server", server.uuid.to_string().as_str()),
+            ("name", "../x"),
+            ("port", "80"),
+            ("bucket", "b'; rm"),
+        ])
         .await
         .assert_redirect_back_with_errors(&["name", "port", "bucket"]);
 

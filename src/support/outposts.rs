@@ -20,7 +20,7 @@ use crate::config::hub::Hub;
 use crate::models::{Outpost, OutpostRemoval, OutpostState, Server, Service, ServiceDomain};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{script, shell};
-use crate::support::catalog::{self, App, Category, Port, SignOn, Topology};
+use crate::support::catalog::{self, App, Port, SignOn, Topology};
 use crate::support::notifications::{self, Kind, Message};
 use crate::support::{authentik, deploys, guards};
 
@@ -30,7 +30,6 @@ pub const OUTPOST: App = App {
     name: "Authentik outpost",
     summary: "",
     first_login: "",
-    category: Category::Operations,
     topology: Topology::PerServer,
     sign_on: SignOn::Provider,
     page: Some("/sso"),

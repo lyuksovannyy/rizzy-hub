@@ -113,18 +113,13 @@ const columns: Column<DestinationRow>[] = [
     },
 ];
 
-/** Every destination in the order backups are written, or the ones of a single server when `id` says so. */
+/** Every destination, in the order backups are written. */
 export default function DestinationList({
-    id = 's3',
     destinations,
-    ordered = false,
     onEdit,
     empty,
 }: {
-    id?: string;
     destinations: DestinationRow[];
-    /** Offers to change the order. Needs the whole list. */
-    ordered?: boolean;
     onEdit: (destination: DestinationRow) => void;
     empty: ReactNode;
 }) {
@@ -132,20 +127,16 @@ export default function DestinationList({
 
     return (
         <DataList
-            id={id}
+            id="s3"
             label="S3 destinations"
             noun={['destination', 'destinations']}
             rowId={({ uuid }) => uuid}
-            columns={ordered ? columns : columns.filter((column) => column.id !== 'place')}
-            order={
-                ordered
-                    ? {
-                          label: 'Priority',
-                          onMove: ({ uuid }, position) =>
-                              router.put(`/s3/${uuid}/priority`, { position }, { preserveScroll: true }),
-                      }
-                    : undefined
-            }
+            columns={columns}
+            order={{
+                label: 'Priority',
+                onMove: ({ uuid }, position) =>
+                    router.put(`/s3/${uuid}/priority`, { position }, { preserveScroll: true }),
+            }}
             source={{ kind: 'client', rows: destinations }}
             pending={({ uuid }) => pending[uuid] ?? null}
             actions={(row) => ({

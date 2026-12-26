@@ -7,10 +7,14 @@ use laravel::validation::invalid;
 use crate::config::hub::Hub;
 use crate::http::handlers::s3_destination_checks;
 use crate::models::{S3Destination, Server};
+use crate::support::catalog::{self, GARAGE};
 
 #[laravel::input]
 #[validate(authenticated)]
-pub struct NewInstall {
+pub struct NewGarage {
+    /// `local`, or a server's UUID.
+    #[validate(required, max_length(36))]
+    pub server: String,
     #[validate(
         required,
         max_length(32),
@@ -31,9 +35,19 @@ pub struct NewInstall {
 /// Installs a single-node Garage S3 on the server and adds it as the last destination. It
 /// listens on the server's WireGuard address only, so it is never exposed on the server's LAN
 /// or the internet.
-pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInstall>) -> laravel::Result<Redirect> {
-    if let Some(refusal) = server.podman_only("The one-click S3") {
-        invalid!(install => refusal);
+pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewGarage>) -> laravel::Result<Redirect> {
+    let server = match form.server.as_str() {
+        "local" => Server::this_machine().await?,
+        uuid => Server::by_uuid(uuid).await?,
+    };
+    if let Some(reason) = catalog::unfit(&GARAGE, server.as_ref()) {
+        invalid!(server => reason);
+    }
+    let Some(server) = server else {
+        invalid!(server => "Pick a server.");
+    };
+    if catalog::garages().await?.iter().any(|(_, on)| on.id == server.id) {
+        invalid!(server => format!("Garage is already on {}.", server.name));
     }
     let port = u16::try_from(form.port).map_err(|_| laravel::abort(422))?;
     let bind = server.wireguard_ip();
@@ -41,7 +55,7 @@ pub async fn store(hub: Section<Hub>, server: Server, Valid(form): Valid<NewInst
         Garage::new(&form.name, port, &form.bucket, bind).map_err(|error| laravel::Error::msg(error.to_string()))?;
 
     if let Err(error) = garage.install(&server.ssh(&hub)).await {
-        invalid!(install => error.to_string());
+        invalid!(server => error.to_string());
     }
 
     let priority = S3Destination::by_priority()

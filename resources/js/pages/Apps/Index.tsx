@@ -4,7 +4,6 @@ import { useState } from 'react';
 import InstallDialog from '@/components/apps/InstallDialog';
 import {
     appSignIn,
-    categoryLabel,
     detailOf,
     homeOf,
     installBlocked,
@@ -23,10 +22,7 @@ import type { Column, ListGrouping, RowAction } from '@/components/ui/list/DataL
 import PageHeader from '@/components/ui/PageHeader';
 import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import type { AppCategory, AppInstall, CatalogApp, ProxyOption, Topology } from '@/types/apps';
-
-const optionsOf = <K extends string>(labels: Record<K, string>) =>
-    (Object.keys(labels) as K[]).map((value) => ({ value, label: labels[value] }));
+import type { AppInstall, CatalogApp, ProxyOption } from '@/types/apps';
 
 /** Beyond this a card links to the app's page instead. */
 const SHOWN_INSTALLS = 4;
@@ -36,12 +32,6 @@ const columns: Column<CatalogApp>[] = [
         id: 'name',
         label: 'App',
         value: (app) => app.name,
-        cell: (app) => (
-            <span className="inline-flex items-center gap-2.5">
-                <BrandIcon name={app.key} size={20} />
-                {app.name}
-            </span>
-        ),
         visibility: 'required',
         searchable: (app) => `${app.name} ${app.summary}`,
         sortable: true,
@@ -50,49 +40,18 @@ const columns: Column<CatalogApp>[] = [
         id: 'servers',
         label: 'Installed on',
         value: (app) => app.installs.map((install) => install.host.name),
-        cell: (app) => <Installs app={app} />,
         filter: { kind: 'multi' },
         searchable: true,
-        mobile: 'secondary',
-    },
-    {
-        id: 'installed',
-        label: 'Installed',
-        value: (app) => app.installs.length > 0,
-        filter: { kind: 'boolean' },
-        visibility: 'optIn',
-    },
-    {
-        id: 'rule',
-        label: 'Placement',
-        value: (app) => app.topology,
-        filter: { kind: 'multi', options: optionsOf<Topology>(ruleLabel) },
-        sortable: true,
     },
     {
         id: 'sso',
         label: 'Sign-in',
         value: (app) => appSignIn(app)?.value,
-        cell: (app) => <SignOnState app={app} />,
         filter: { kind: 'multi', options: signInOptions },
-        sortable: true,
-    },
-    {
-        id: 'category',
-        label: 'Category',
-        value: (app) => app.category,
-        filter: { kind: 'multi', options: optionsOf<AppCategory>(categoryLabel) },
-        visibility: 'optIn',
     },
 ];
 
 const groupings: ListGrouping<CatalogApp>[] = [
-    {
-        id: 'category',
-        label: 'Category',
-        key: (app) => app.category,
-        groups: optionsOf<AppCategory>(categoryLabel).map(({ value, label }) => ({ key: value, label })),
-    },
     {
         id: 'installed',
         label: 'Installed',
@@ -101,12 +60,6 @@ const groupings: ListGrouping<CatalogApp>[] = [
             { key: 'yes', label: 'Installed' },
             { key: 'no', label: 'Not installed' },
         ],
-    },
-    {
-        id: 'rule',
-        label: 'Placement',
-        key: (app) => app.topology,
-        groups: optionsOf<Topology>(ruleLabel).map(({ value, label }) => ({ key: value, label })),
     },
 ];
 
@@ -151,11 +104,7 @@ export default function AppsIndex({
 
     return (
         <AppLayout title="Apps">
-            <PageHeader
-                icon="apps"
-                title="Apps"
-                description="What the hub can install for you, how many copies there can be, and where they run."
-            />
+            <PageHeader icon="apps" title="Apps" description="What the hub can install for you, and where it runs." />
 
             <DataList
                 id="apps"
@@ -164,9 +113,9 @@ export default function AppsIndex({
                 rowId={(app) => app.key}
                 columns={columns}
                 groupings={groupings}
-                initial={{ group: 'category' }}
+                initial={{ group: 'installed' }}
                 source={{ kind: 'client', rows: catalog }}
-                views={['cards', 'table']}
+                views={['cards']}
                 href={detailOf}
                 actions={actionsOf}
                 renderCard={(app) => <AppCard app={app} actions={actionsOf(app)} />}
@@ -257,11 +206,7 @@ function Installs({ app }: { app: CatalogApp }) {
 function InstallLine({ install }: { install: AppInstall }) {
     return (
         <li className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <Link
-                href={`/services/${install.uuid}`}
-                title={install.name}
-                className="relative min-w-0 font-medium hover:underline"
-            >
+            <Link href={install.page} title={install.name} className="relative min-w-0 font-medium hover:underline">
                 <MachineName machine={install.host} />
             </Link>
             <Status value={install.status} />
@@ -278,7 +223,7 @@ function InstallLine({ install }: { install: AppInstall }) {
     );
 }
 
-/** How its copies are wired to Authentik, or what single sign-on could do for it once installed. */
+/** How its copies are connected to Authentik, or what single sign-on could do for it once installed. */
 function SignOnState({ app }: { app: CatalogApp }) {
     const signIn = appSignIn(app);
 

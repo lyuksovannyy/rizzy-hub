@@ -31,7 +31,7 @@ import type { AppInstall, CatalogApp, HarnessChoice, ProxyOption } from '@/types
 const columns: Column<AppInstall>[] = [
     {
         id: 'name',
-        label: 'Service',
+        label: 'Name',
         value: (install) => install.name,
         cell: (install) => (
             <span className="inline-flex flex-wrap items-center gap-2">
@@ -121,6 +121,9 @@ const failedLink = columns.map((column) =>
     column.id === 'link' ? { ...column, mobile: 'secondary' as const } : column,
 );
 
+/** An S3 server is no service: nothing to sign in to, and no project. */
+const notForStorage = ['link', 'sign_in', 'project'];
+
 const groupings: ListGrouping<AppInstall>[] = [
     {
         id: 'origin',
@@ -156,10 +159,11 @@ export default function AppShow({
     const refused = app.topology === 'per_server' ? refusals(app) : [];
     const mixed = app.installs.some((install) => !install.managed);
     const offered = app.installs.length === 0 || (app.topology === 'per_server' && !blocked);
+    const storage = app.sign_on === 'none';
     const facts: [string, string][] = [
-        ['Placement', app.blocked ? `${ruleLabel[app.topology]}. ${app.blocked}` : ruleLabel[app.topology]],
-        ['Single sign-on', signOnLabel[app.sign_on]],
-        ['First sign-in', app.first_login],
+        ['Where it can run', app.blocked ? `${ruleLabel[app.topology]}. ${app.blocked}` : ruleLabel[app.topology]],
+        ...(storage ? [] : [['Single sign-on', signOnLabel[app.sign_on]] as [string, string]]),
+        [storage ? 'Sign-in' : 'First sign-in', app.first_login],
     ];
 
     const openMain = (install: AppInstall) => ({
@@ -213,7 +217,11 @@ export default function AppShow({
                 label="Installed copies"
                 noun={['copy', 'copies']}
                 rowId={(install) => install.uuid}
-                columns={explained ? failedLink : linked ? columns : columns.filter((column) => column.id !== 'link')}
+                columns={
+                    explained
+                        ? failedLink
+                        : columns.filter(({ id }) => !(storage ? notForStorage : linked ? [] : ['link']).includes(id))
+                }
                 expand={
                     explained
                         ? (install) => (
@@ -226,9 +234,9 @@ export default function AppShow({
                 groupings={groupings}
                 initial={{ group: mixed ? 'origin' : null }}
                 source={{ kind: 'client', rows: app.installs }}
-                href={(install) => `/services/${install.uuid}`}
+                href={(install) => install.page}
                 actions={(install) => ({
-                    primary: linked ? (install.main ? openMain(install) : null) : openUrl(install),
+                    primary: linked ? (install.main ? openMain(install) : null) : storage ? null : openUrl(install),
                     menu: [
                         app.sign_on !== 'provider' &&
                             install.sign_in !== null && {
@@ -237,7 +245,9 @@ export default function AppShow({
                                 hint: install.sign_in?.problem ?? undefined,
                                 href: '/sso',
                             },
-                        { label: 'Open the service', icon: 'services', href: `/services/${install.uuid}` },
+                        storage
+                            ? { label: 'Open S3 storage', icon: 's3', href: install.page }
+                            : { label: 'Open the service', icon: 'services', href: install.page },
                         install.main === false && {
                             label: 'Make main',
                             icon: 'ai',
@@ -256,7 +266,10 @@ export default function AppShow({
                 })}
                 empty={
                     <EmptyState icon="apps" title={`${app.name} isn't installed`}>
-                        {blocked ?? 'Install it on a server, and it runs there as a service like any other.'}
+                        {blocked ??
+                            (storage
+                                ? 'Install it on a server, and the hub keeps backups there.'
+                                : 'Install it on a server, and it runs there as a service like any other.')}
                     </EmptyState>
                 }
             />
