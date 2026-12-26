@@ -6,6 +6,7 @@ import Badge from '@/components/ui/Badge';
 import type { Tone } from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
+import WholeRows from '@/components/home/WholeRows';
 import WidgetMenu from '@/components/home/WidgetMenu';
 import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
 import Icon from '@/components/ui/Icon';
@@ -666,7 +667,7 @@ export function BookmarksWidget({
     return (
         <section className="group/card flex h-full min-h-0 flex-col">
             <WidgetHeading title="Bookmarks">{add}</WidgetHeading>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 overflow-y-auto scroll-tail">
                 {groups.length === 0 && (
                     <p className="px-1 py-2 text-sm text-fg-muted">
                         {source === 'panel'
@@ -1300,7 +1301,11 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
             {deployments.length === 0 ? (
                 <p className="text-sm text-fg-muted">Nothing deployed yet.</p>
             ) : (
-                <div className={cn('-mx-4 -mb-4 min-h-0 flex-1 overflow-auto', !titled && '-mt-4 [&_th]:border-t-0')}>
+                <WholeRows
+                    href="/deployments"
+                    className={cn('-mx-4 -mb-4', !titled && '-mt-4 [&_th]:border-t-0')}
+                    moreClassName="border-t border-line px-4"
+                >
                     <table aria-label="Recent deployments" className="w-full text-sm">
                         <thead>
                             <tr className="text-left text-xs text-fg-muted">
@@ -1317,7 +1322,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                         </thead>
                         <tbody>
                             {deployments.map((deployment) => (
-                                <tr key={deployment.id}>
+                                <tr key={deployment.id} data-whole-row>
                                     <td className="w-full max-w-0 border-t border-line px-4 py-2.5">
                                         <Link
                                             href={`/services/${deployment.service.uuid}?tab=deployments`}
@@ -1343,7 +1348,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                             ))}
                         </tbody>
                     </table>
-                </div>
+                </WholeRows>
             )}
         </section>
     );
@@ -1570,36 +1575,42 @@ export function ServersWidget({
             {servers.length === 0 ? (
                 <p className="text-sm text-fg-muted">No remote servers yet. Add them under Servers.</p>
             ) : (
-                <ul className="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
-                    {servers.map((server) => (
-                        <li key={server.uuid} className="flex min-w-0 items-center gap-3 py-2 text-sm">
-                            <span className="truncate font-medium" title={server.name}>
-                                {server.name}
-                            </span>
-                            {addresses && server.host && (
-                                <span
-                                    className="hidden truncate font-code text-xs text-fg-muted sm:inline"
-                                    title={server.host}
-                                >
-                                    {server.host}
+                <WholeRows href="/servers">
+                    <ul className="divide-y divide-line">
+                        {servers.map((server) => (
+                            <li
+                                key={server.uuid}
+                                data-whole-row
+                                className="flex min-w-0 items-center gap-3 py-2 text-sm [&[hidden]]:hidden"
+                            >
+                                <span className="truncate font-medium" title={server.name}>
+                                    {server.name}
                                 </span>
-                            )}
-                            {server.disk !== null && (
-                                <span
-                                    className={cn(
-                                        'ml-auto shrink-0 text-xs tabular-nums',
-                                        server.disk >= DISK_FULL ? 'text-warning' : 'text-fg-muted',
-                                    )}
-                                >
-                                    Disk {server.disk}%
+                                {addresses && server.host && (
+                                    <span
+                                        className="hidden truncate font-code text-xs text-fg-muted sm:inline"
+                                        title={server.host}
+                                    >
+                                        {server.host}
+                                    </span>
+                                )}
+                                {server.disk !== null && (
+                                    <span
+                                        className={cn(
+                                            'ml-auto shrink-0 text-xs tabular-nums',
+                                            server.disk >= DISK_FULL ? 'text-warning' : 'text-fg-muted',
+                                        )}
+                                    >
+                                        Disk {server.disk}%
+                                    </span>
+                                )}
+                                <span className={cn('shrink-0', server.disk === null && 'ml-auto')}>
+                                    <Status value={server.status} kind="server" />
                                 </span>
-                            )}
-                            <span className={cn('shrink-0', server.disk === null && 'ml-auto')}>
-                                <Status value={server.status} kind="server" />
-                            </span>
-                        </li>
-                    ))}
-                </ul>
+                            </li>
+                        ))}
+                    </ul>
+                </WholeRows>
             )}
         </section>
     );

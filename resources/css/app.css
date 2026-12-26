@@ -191,6 +191,21 @@
     }
 }
 
+@property --tail {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0px;
+}
+
+@keyframes tail {
+    from {
+        --tail: 2rem;
+    }
+    95% {
+        --tail: 2rem;
+    }
+}
+
 /* Reduced motion keeps the fades, so state changes still read, and drops every movement. */
 @media (prefers-reduced-motion: reduce) {
     @keyframes enter {
@@ -446,6 +461,13 @@
                 transparent
             );
         }
+    }
+
+    /* A box that scrolls down fades at its end until the end is reached. Follows the scroll itself, so it is no motion. */
+    .scroll-tail {
+        mask-image: linear-gradient(to bottom, #000 calc(100% - var(--tail)), transparent);
+        animation: tail linear both;
+        animation-timeline: scroll(self);
     }
 
     /* Thin scrollbars that fade into any surface. */
