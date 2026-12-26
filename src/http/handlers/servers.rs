@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::config::hub::Hub;
 use crate::http::handlers::s3_destinations;
 use crate::models::{
-    Backup, Database, DatabaseBackup, Proxy, S3Destination, Server, ServerSample, Service, ServiceDomain,
+    Backup, Database, DatabaseBackup, Outpost, Proxy, S3Destination, Server, ServerSample, Service, ServiceDomain,
 };
 use crate::support::live_status::LiveStatuses;
 use crate::support::{network, removals};
@@ -339,7 +339,15 @@ pub async fn destroy(hub: Section<Hub>, server: Server, request: Request) -> lar
 
 /// What stands in the way of removing this server, if anything does.
 async fn why_kept(server: &Server) -> laravel::Result<Option<&'static str>> {
-    Ok(if in_use(server).await? {
+    let has_outpost = Outpost::query()
+        .filter(Outpost::server_id.eq(server.id))
+        .exists()
+        .await?;
+
+    // Services on the hub's own machine don't name its server, so this one is asked by itself.
+    Ok(if has_outpost {
+        Some("An outpost of Authentik runs on this server. Remove it on the Single sign-on page first.")
+    } else if in_use(server).await? {
         Some("Services or databases are deployed on this server. Remove them first.")
     } else if Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await? {
         Some("A reverse proxy runs on this server. Remove it first.")

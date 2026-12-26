@@ -814,6 +814,48 @@ async fn a_guard_is_wired_only_while_people_can_sign_in(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_server_stays_while_it_has_an_outpost(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "local").await?;
+    let hub = create!(Server {
+        name: "hub",
+        host: "127.0.0.1",
+        port: 22,
+        username: "podman",
+        public_key: "",
+        status: "ready",
+        local: true,
+        wg_address: Some("10.213.7.9"),
+    })
+    .await?;
+    // Services on the hub's own machine don't name its server.
+    let service = create!(Service {
+        project_id: lab.authentik.project_id,
+        name: "Outpost on hub",
+        app_name: "outpost-hub-abc123",
+        compose: "services: {}
+",
+    })
+    .await?;
+    create!(Outpost {
+        service: &service,
+        server: &hub,
+        authentik_id: lab.authentik.id,
+        state: OutpostState::Running,
+    })
+    .await?;
+
+    app.delete(format!("/servers/{}", hub.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/servers")
+        .await
+        .assert_redirect_to("/servers");
+    assert!(Server::find(hub.id).await?.is_some());
+    assert_eq!(Outpost::query().count().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_outpost_leaves_authentik_once_that_answers(app: Application) -> laravel::Result<()> {
     let lab = lab(&app, "leftover").await?;
     let (outpost, _) = lab.with_outpost(&app).await?;
