@@ -7,9 +7,10 @@ use std::sync::Arc;
 use app::config::hub::Hub;
 use app::models::{
     AppInstall, AuthentikSetup, Deployment, InstallRole, Notification, Outpost, OutpostState, Project, Proxy, Server,
-    Service, ServiceDomain, SetupState, User,
+    Service, ServiceDomain, SetupState, SsoWiring, User, WiringState,
 };
 use app::support::deploys::{self, Action};
+use app::support::sso_wiring::{self, Connection, State};
 use app::support::{guards, proxies};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -237,6 +238,13 @@ async fn alerts() -> laravel::Result<Vec<String>> {
         .order_by(Notification::id.asc())
         .pluck(Notification::title)
         .await
+}
+
+/// What the SSO page says about a guarded domain.
+async fn connection(domain: &ServiceDomain) -> laravel::Result<Connection> {
+    let target = format!("guard:{}", domain.uuid);
+    let lines = sso_wiring::connections().await?;
+    Ok(lines.into_iter().find(|line| line.target == target).expect("a line"))
 }
 
 fn outpost_at(server: &Server) -> String {
@@ -731,6 +739,76 @@ async fn a_failed_removal_does_not_put_an_outpost_in_use(app: Application) -> la
     assert_eq!(asked(&lab.nas.1), [OUTPOST.to_string()]);
     assert!(!lab.nas.1.routes().contains("servers: []"), "{}", lab.nas.1.routes());
     assert!(alerts().await?.iter().all(|title| !title.contains("doesn't answer")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guard_is_wired_only_while_people_can_sign_in(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "wired").await?;
+    lab.with_outpost(&app).await?;
+    app.tick("reopen-guards").await?;
+    assert_eq!(connection(&lab.photos).await?.state, State::Wired);
+
+    lab.itself.down.lock().unwrap().push("Outpost on nas".into());
+    app.tick("reopen-guards").await?;
+    let line = connection(&lab.photos).await?;
+    assert_eq!(line.state, State::Failed);
+    let problem = line.problem.expect("a problem");
+    assert!(problem.contains("Outpost on nas doesn't answer for it"), "{problem}");
+
+    // Nobody may be led to believe that a guard there would let anyone in.
+    let open = create!(ServiceDomain {
+        proxy: &lab.proxy,
+        hostname: "open.example.com",
+        protocol: "http",
+        scope: "public",
+        port: 8081,
+        public_port: 443,
+        target_host: Some("127.0.0.1"),
+    })
+    .await?;
+    let guard = async || {
+        app.put(format!("/service-domains/{}/guard", open.uuid))
+            .with_cookies_from(&lab.session)
+            .from("/hosts")
+            .form([("authentik", lab.authentik.uuid.to_string())])
+            .await
+    };
+    guard()
+        .await
+        .assert_invalid_messages(&[("authentik", "Outpost on nas doesn't answer")]);
+    assert!(!ServiceDomain::find_or_fail(open.id).await?.is_guarded());
+
+    lab.itself.down.lock().unwrap().clear();
+    app.tick("reopen-guards").await?;
+    app.tick("reopen-guards").await?;
+    assert_eq!(connection(&lab.photos).await?.state, State::Wired);
+
+    // The proxy has the last word, also about a guard that somebody asked for on its page.
+    lab.nas.1.refuses_routes();
+    guard().await.assert_redirect_to("/hosts");
+    let row = async || SsoWiring::of(&format!("guard:{}", open.uuid)).await;
+    for _ in 0..200 {
+        if row().await?.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(row().await?.expect("a row").state, WiringState::Failed);
+    let line = connection(&open).await?;
+    assert_eq!(line.state, State::Failed);
+    let problem = line.problem.expect("a problem");
+    assert!(problem.contains("proxy didn't take the guard"), "{problem}");
+    lab.nas.1.takes_routes();
+    app.tick("reopen-guards").await?;
+    let line = connection(&open).await?;
+    assert_eq!(
+        (line.state, line.problem),
+        (State::Wired, None),
+        "nobody has to ask again"
+    );
+    assert!(line.group.is_some());
 
     Ok(())
 }

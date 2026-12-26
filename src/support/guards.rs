@@ -29,6 +29,7 @@ use laravel::model::update;
 use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
+use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{Asked, AuthentikSetup, Outpost, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
@@ -36,6 +37,7 @@ use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{outpost_container, shell};
 use crate::support::deploys::{self, Action};
 use crate::support::machines::Machine;
+use crate::support::sso_wiring::{self, Subject};
 use crate::support::{authentik, outposts, proxies};
 
 /// Machines and proxies the hub talks to at the same time in `reopen`.
@@ -355,6 +357,70 @@ pub async fn wanted(domain: &ServiceDomain) -> laravel::Result<Wanted> {
     }))
 }
 
+/// How a domain's visitors are met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Open,
+    /// A new guard its Authentik doesn't know yet: still open.
+    Setup,
+    Guarded,
+    /// Nothing can answer for the sign-in, which the proxy turns into a 503.
+    Closed,
+    /// The proxy didn't take its guard yet.
+    Pending,
+}
+
+/// What counts is what the proxy took, not what it should do.
+pub async fn standing(domain: &ServiceDomain, proxy: &Proxy) -> laravel::Result<Standing> {
+    let wanted = match wanted(domain).await? {
+        Wanted::Open => return Ok(Standing::Open),
+        Wanted::SettingUp => return Ok(Standing::Setup),
+        Wanted::Guard(wanted) => wanted,
+    };
+    let guard = match &proxy.guards {
+        // Nobody wrote it down yet: a hub that was just updated does within a minute...
+        None => Some(&wanted),
+        Some(told) => told
+            .settled()
+            .and_then(|taken| taken.iter().find(|guard| guard.domain == domain.uuid)),
+    };
+
+    Ok(match guard.map(|guard| &guard.asks) {
+        Some(Some(_)) => Standing::Guarded,
+        Some(None) => Standing::Closed,
+        None => Standing::Pending,
+    })
+}
+
+/// Why nobody could sign in to `domain` if `authentik` guarded it now: the hub doesn't see that
+/// one, or the outpost that its proxy would ask.
+pub async fn unanswered(hub: &Hub, domain: &ServiceDomain, authentik: &Service) -> laravel::Result<Option<String>> {
+    if verify(hub, authentik).await?.is_none() {
+        return Ok(Some(format!(
+            "The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. Deploy it again.",
+            authentik.name
+        )));
+    }
+    let mut guarded = domain.clone();
+    guarded.authentik_id = Some(authentik.id);
+    let keeper = match keeper_of(&guarded).await? {
+        Some(id) if id != authentik.id => Service::find(id).await?,
+        _ => None,
+    };
+    let Some(outpost) = keeper else {
+        return Ok(None);
+    };
+
+    Ok(match look(hub, &outpost, NoAnswer::ChangesNothing).await? {
+        Some(_) => None,
+        None => Some(format!(
+            "{} doesn't answer, and the proxy of this domain would ask it. Start it, or remove it on the Single sign-on page, then try again.",
+            outpost.name
+        )),
+    })
+}
+
 /// Until when a domain that is guarded from now on may stay open. One that already asked for a
 /// sign-in, or was closed for lack of one, never opens.
 pub fn open_until(domain: &ServiceDomain) -> Option<Timestamp> {
@@ -439,9 +505,17 @@ pub async fn set_up(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuthenti
     let Some(_mine) = SettingUp::begin(domain.uuid) else {
         return Ok(false);
     };
-    let served = match authentik::sync_guard(hub, domain, authentik).await {
-        Ok(_) => serve(hub, domain, authentik).await?,
-        Err(error) => Err(error),
+    let served = match authentik::connect_guard(hub, domain, authentik).await {
+        Ok(group) => {
+            let served = serve(hub, domain, authentik).await?;
+            sso_wiring::record_guard(domain, authentik, group, served.is_ok()).await;
+            served
+        }
+        Err(error) => {
+            let subject = Subject::Guard(Box::new(domain.clone()));
+            sso_wiring::record(&subject, authentik, &Err(error.clone())).await;
+            Err(error)
+        }
     };
     if let Err(error) = &served {
         tracing::warn!(%error, domain = %domain.hostname, "Couldn't set up a guard");

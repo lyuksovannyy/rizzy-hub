@@ -10,7 +10,7 @@ use std::time::Duration;
 /// `<host>.routes` is the last proxy configuration a server took, `<host>.commands` every other
 /// command it ran, `<host>.inspect` what its engine knows about any container and `<host>.ps` the
 /// containers it lists. A server with
-/// `<host>.down` can't be reached. While `<host>.stall` exists, the first proxy push waits right
+/// `<host>.down` can't be reached, and one with `<host>.refuses` takes no proxy configuration. While `<host>.stall` exists, the first proxy push waits right
 /// before writing its routes, and says so with `<host>.stalled`.
 const SSH: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -26,6 +26,7 @@ case "$command" in
         esac
         exit 0 ;;
 esac
+[ -e "$dir/$host.refuses" ] && { echo "the proxy refuses it" >&2; exit 1; }
 if [ -e "$dir/$host.stall" ] && [ ! -e "$dir/$host.stalled" ]; then
     : > "$dir/$host.stalled"
     while [ -e "$dir/$host.stall" ]; do sleep 0.05; done
@@ -87,6 +88,15 @@ impl FakeServer {
 
     pub fn comes_back(&self) {
         std::fs::remove_file(self.file("down")).unwrap();
+    }
+
+    /// Everything on it works but its proxy, until `takes_routes`.
+    pub fn refuses_routes(&self) {
+        std::fs::write(self.file("refuses"), "").unwrap();
+    }
+
+    pub fn takes_routes(&self) {
+        std::fs::remove_file(self.file("refuses")).unwrap();
     }
 
     pub fn has_container(&self, inspected: &serde_json::Value) {

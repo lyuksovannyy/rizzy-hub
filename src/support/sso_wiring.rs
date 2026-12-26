@@ -29,6 +29,7 @@ use crate::models::{
 use crate::support::authentik::{self, AccessGroup, Client};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::catalog::{self, SignOn};
+use crate::support::guards::Standing;
 use crate::support::oidc::{self, Discovery, OwnHost};
 use crate::support::operations::{self, BEAT, runner};
 use crate::support::{certificates, deploys, guards, proxies};
@@ -330,6 +331,11 @@ impl View {
         line.service = service.map(|service| service.uuid);
         line.attached = domain.is_guarded();
         line.blocked = line.blocked.or(blocked);
+        if line.connected && line.state == State::Wired {
+            let (state, problem) = served(domain).await?;
+            line.state = state;
+            line.problem = problem.or(line.problem);
+        }
         if domain.guarded && domain.authentik_id.is_none() && line.state != State::Queued {
             line.state = State::Failed;
             line.problem = Some("Its Authentik is gone, so it stays closed to everyone.".into());
@@ -376,6 +382,8 @@ impl View {
         let state = match row.map(|row| row.state) {
             Some(WiringState::Queued) => State::Queued,
             Some(WiringState::Wiring) => State::Wiring,
+            // A guard that Authentik took: how far its proxy got is asked, not remembered...
+            Some(WiringState::Failed) if connected && row.is_some_and(|row| row.problem.is_none()) => idle,
             Some(WiringState::Failed) if idle != State::WaitingForAuthentik => State::Failed,
             _ => idle,
         };
@@ -429,6 +437,35 @@ impl View {
             subject: Some(subject),
         }
     }
+}
+
+/// How far a guard that Authentik knows really is, whatever its row says: it needs an outpost that
+/// answers and a proxy that asks it.
+async fn served(domain: &ServiceDomain) -> laravel::Result<(State, Option<String>)> {
+    let Some(proxy) = Proxy::find(domain.proxy_id).await? else {
+        return Ok((State::Wired, None));
+    };
+
+    Ok(match guards::standing(domain, &proxy).await? {
+        Standing::Guarded | Standing::Open => (State::Wired, None),
+        Standing::Setup => (State::Wiring, None),
+        Standing::Pending => (
+            State::Failed,
+            Some(
+                "Authentik knows it, but its proxy didn't take the guard yet. The hub tries again every minute.".into(),
+            ),
+        ),
+        Standing::Closed => {
+            let asked = match domain.guarded_by_id {
+                Some(id) => Some(id),
+                None => guards::keeper_of(domain).await?,
+            };
+            let keeper = Service::find(asked.unwrap_or_default()).await?;
+            let keeper = keeper.map_or_else(|| "Its Authentik".to_owned(), |keeper| keeper.name);
+            let problem = format!("Nobody gets in: {keeper} doesn't answer for it. The hub looks again every minute.");
+            (State::Failed, Some(problem))
+        }
+    })
 }
 
 /// Whether the app's latest deploy is over. One that succeeded still tells Authentik about the app
@@ -962,12 +999,8 @@ impl Run {
             let group = authentik::connect_guard(hub, &domain, authentik).await?;
             return serve_guard(hub, authentik, domain, group).await;
         }
-        if guards::verify(hub, authentik).await.map_err(said)?.is_none() {
-            return Err(format!(
-                "The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. \
-                 Deploy it again.",
-                authentik.name
-            ));
+        if let Some(reason) = guards::unanswered(hub, &domain, authentik).await.map_err(said)? {
+            return Err(reason);
         }
 
         let was_guarded = domain.guarded;
@@ -1087,12 +1120,38 @@ async fn claim(
 /// Writes down how connecting an app or a domain went, whoever did it: a run, a deploy or
 /// somebody on its page. One that was disconnected meanwhile keeps its row.
 pub async fn record(subject: &Subject, authentik: &ReadyAuthentik, outcome: &Result<Option<AccessGroup>, String>) {
-    if let Err(error) = try_record(subject, authentik, outcome).await {
+    record_as(WiringState::Wired, subject, authentik, outcome).await;
+}
+
+/// The same for a domain that Authentik took. When its proxy doesn't ask for the sign-in yet, the
+/// row has failed without a `problem`: `guards::standing` knows it, and when it is over.
+pub async fn record_guard(
+    domain: &ServiceDomain,
+    authentik: &ReadyAuthentik,
+    group: Option<AccessGroup>,
+    served: bool,
+) {
+    let state = match served {
+        true => WiringState::Wired,
+        false => WiringState::Failed,
+    };
+    record_as(state, &Subject::Guard(Box::new(domain.clone())), authentik, &Ok(group)).await;
+}
+
+/// `connected` is the state of one that Authentik took.
+async fn record_as(
+    connected: WiringState,
+    subject: &Subject,
+    authentik: &ReadyAuthentik,
+    outcome: &Result<Option<AccessGroup>, String>,
+) {
+    if let Err(error) = try_record(connected, subject, authentik, outcome).await {
         tracing::warn!(%error, what = %subject.target(), "couldn't record a sign-in through Authentik");
     }
 }
 
 async fn try_record(
+    connected: WiringState,
     subject: &Subject,
     authentik: &ReadyAuthentik,
     outcome: &Result<Option<AccessGroup>, String>,
@@ -1105,7 +1164,7 @@ async fn try_record(
         Ok(group) => {
             update!(row {
                 authentik_id: authentik.id,
-                state: WiringState::Wired,
+                state: connected,
                 group_name: group.as_ref().map(|group| group.name.clone()),
                 group_uuid: group.as_ref().map(|group| group.uuid.clone()),
                 limited: row.limited || group.is_some(),
@@ -1189,17 +1248,18 @@ pub async fn turned_off(subject: &Subject) -> laravel::Result<()> {
     .map(drop)
 }
 
-/// Has the proxy ask Authentik once that answers for the domain. Only then is the domain wired.
+/// Has the proxy ask Authentik once that answers for the domain. Only then is the domain wired;
+/// one that isn't served yet is as soon as the hub, which goes on trying, got there.
 async fn serve_guard(
     hub: &Hub,
     authentik: &ReadyAuthentik,
     domain: ServiceDomain,
     group: Option<AccessGroup>,
 ) -> Result<Wired, String> {
-    guards::serve(hub, &domain, authentik).await.map_err(said)??;
-    record(&Subject::Guard(Box::new(domain)), authentik, &Ok(group)).await;
+    let served = guards::serve(hub, &domain, authentik).await.map_err(said)?;
+    record_guard(&domain, authentik, group, served.is_ok()).await;
 
-    Ok(Wired::Recorded)
+    served.map(|()| Wired::Recorded)
 }
 
 /// The issuer and the address people are sent back to, one line each. Both are part of what

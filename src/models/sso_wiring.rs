@@ -38,7 +38,8 @@ pub struct SsoWiring {
     /// The addresses the panel was wired with; others mean it has to be wired again.
     #[serde(skip)]
     pub address: Option<String>,
-    /// Why it failed, or what is left to do although it is wired.
+    /// Why it failed, or what is left to do although it is wired. A guard that failed without one
+    /// is in Authentik, and wired once its proxy asks for the sign-in.
     pub problem: Option<String>,
     pub wired_at: Option<Timestamp>,
     /// The run that has it. Without one, a `Wiring` row waits for the app's own deploy.

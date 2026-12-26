@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::http::handlers::service_git_sources::{self, GitSource};
-use crate::http::handlers::{deployments, dump_backups, hosts, service_backups};
+use crate::http::handlers::{deployments, dump_backups, service_backups};
 use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
@@ -18,7 +18,7 @@ use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
 use crate::support::{
-    agents, authentik, authentik_setup, backups, databases, env_edits, outposts, proxy_logs, sso_wiring,
+    agents, authentik, authentik_setup, backups, databases, env_edits, guards, outposts, proxy_logs, sso_wiring,
 };
 
 #[laravel::input]
@@ -377,7 +377,6 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
     if form.forget {
         proxies::detach(&hub, &service).await?;
         let removed = service.clone();
-        let outpost = Outpost::find_for(&removed).await?;
         sso_wiring::removing(&removed).await?;
         outposts::delete_service(&hub, service).await?;
         // Another T3 Code takes over when that was the main one...
@@ -425,7 +424,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
         };
         rows.push(json!({
             "domain": domain,
-            "guard": hosts::guard(&domain, &proxy).await?,
+            "guard": guards::standing(&domain, &proxy).await?,
             "server": server.name,
             "proxy_status": proxy.status,
             "records": records,

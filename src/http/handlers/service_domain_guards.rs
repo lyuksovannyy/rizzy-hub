@@ -49,9 +49,9 @@ pub async fn update(
         },
     };
     if let Some(authentik) = &authentik
-        && guards::verify(&hub, authentik).await?.is_none()
+        && let Some(reason) = guards::unanswered(&hub, &service_domain, authentik).await?
     {
-        invalid!(authentik => format!("The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. Deploy it again.", authentik.name));
+        invalid!(authentik => reason);
     }
 
     if next.is_none() {
