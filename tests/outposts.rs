@@ -170,9 +170,12 @@ impl Lab {
         panic!("an operation never ended");
     }
 
+    /// Waits until the proxy on `nas` asks there, and until the hub is done telling it: a proxy
+    /// that is being pushed is left alone by the minute's look.
     async fn until_asked(&self, address: &str) {
         for _ in 0..200 {
-            if asked(&self.nas.1) == [address] {
+            let proxy = Proxy::find_or_fail(self.proxy.id).await.unwrap();
+            if asked(&self.nas.1) == [address] && proxy.pusher.is_none() {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -213,19 +216,21 @@ impl Lab {
         self.settled().await
     }
 
-    /// Whether Authentik was told to delete the outpost.
-    async fn forgot(&self, outpost: &Outpost) -> bool {
+    /// Whether Authentik is told to delete the outpost, at the latest by the look every minute: the
+    /// tests of this process take turns at it.
+    async fn forgot(&self, app: &Application, outpost: &Outpost) -> laravel::Result<bool> {
         for _ in 0..40 {
             let scripts = self.itself.scripts();
             if scripts
                 .iter()
                 .any(|script| script.contains("outpost.delete()") && script.contains(&outpost.uuid.to_string()))
             {
-                return true;
+                return Ok(true);
             }
+            app.tick("reopen-guards").await?;
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        false
+        Ok(false)
     }
 
     async fn state(&self) -> laravel::Result<OutpostState> {
@@ -475,19 +480,9 @@ async fn removing_an_outpost_hands_its_domains_back_first(app: Application) -> l
     assert!(Outpost::find(outpost.id).await?.is_none());
     let domain = ServiceDomain::find_or_fail(lab.photos.id).await?;
     assert_eq!(domain.guarded_by_id, Some(lab.authentik.id));
-    let removed = async || {
-        lab.itself
-            .scripts()
-            .iter()
-            .any(|script| script.contains("outpost.delete()") && script.contains(&outpost.uuid.to_string()))
-    };
-    for _ in 0..100 {
-        if removed().await {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("Authentik still has the outpost");
+    assert!(lab.forgot(&app, &outpost).await?, "Authentik still has the outpost");
+
+    Ok(())
 }
 
 #[laravel::test]
@@ -717,7 +712,7 @@ async fn an_outpost_that_was_never_deployed_can_be_removed(app: Application) -> 
     assert_eq!(row["reason"], "Cancelled before it started.");
 
     lab.remove(&app, &outpost).await?;
-    assert!(lab.forgot(&outpost).await);
+    assert!(lab.forgot(&app, &outpost).await?);
     assert!(Outpost::find(outpost.id).await?.is_none());
 
     Ok(())
@@ -875,11 +870,11 @@ async fn an_outpost_leaves_authentik_once_that_answers(app: Application) -> lara
         .form([("forget", "1")])
         .await
         .assert_redirect_to("/sso");
-    assert!(!lab.forgot(&outpost).await);
+    assert!(!lab.forgot(&app, &outpost).await?);
 
     *lab.itself.unreachable.lock().unwrap() = None;
     app.tick("reopen-guards").await?;
-    assert!(lab.forgot(&outpost).await, "its token would go on working");
+    assert!(lab.forgot(&app, &outpost).await?, "its token would go on working");
 
     Ok(())
 }
