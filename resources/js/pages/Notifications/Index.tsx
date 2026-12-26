@@ -13,6 +13,9 @@ import AppLayout from '@/layouts/AppLayout';
 import { dayLabel } from '@/lib/history';
 import type { NotificationRow } from '@/types/notifications';
 
+/** Back to normal: there is no reason to give. */
+const fine = ['connected', 'running', 'valid', 'ok'];
+
 const columns: Column<NotificationRow>[] = [
     {
         id: 'title',
@@ -21,10 +24,20 @@ const columns: Column<NotificationRow>[] = [
         visibility: 'required',
         searchable: (row) => `${row.title} ${row.body ?? ''}`,
         cell: (row) => (
-            <span className={row.unread ? 'font-semibold' : undefined}>
-                {row.title}
-                {row.unread && <span className="sr-only"> (new)</span>}
-            </span>
+            <>
+                <span className={row.unread ? 'font-semibold' : undefined}>
+                    {row.title}
+                    {row.unread && <span className="sr-only"> (new)</span>}
+                </span>
+                {row.body && !fine.includes(row.status) && (
+                    // An inline block, which the underline of the name's link leaves out.
+                    <span className="inline-block w-full align-top text-xs font-normal text-fg-muted">
+                        <span className="line-clamp-1 wrap-anywhere" title={row.body}>
+                            {row.body}
+                        </span>
+                    </span>
+                )}
+            </>
         ),
     },
     {
@@ -38,14 +51,12 @@ const columns: Column<NotificationRow>[] = [
                 'failed',
                 'unreachable',
                 'expired',
+                'needs-attention',
                 'partial',
                 'unhealthy',
                 'expiring',
                 'warn',
-                'connected',
-                'running',
-                'valid',
-                'ok',
+                ...fine,
             ].map((value) => ({ value, label: statusLabel(value) })),
         },
         mobile: 'secondary',
