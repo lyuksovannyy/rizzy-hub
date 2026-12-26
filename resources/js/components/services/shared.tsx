@@ -2,6 +2,10 @@ import Icon from '@/components/ui/Icon';
 import Menu, { MenuItem } from '@/components/ui/Menu';
 import type { Volume } from '@/types';
 
+/** Asked wherever a service can be stopped. */
+export const stopQuestion = (name: string) =>
+    `Stop ${name}? Its containers are kept, and it answers nobody until you deploy it again.`;
+
 export interface StackInfo {
     volumes: Volume[];
     warnings: string[];

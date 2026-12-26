@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import LiveStatus from '@/components/services/LiveStatus';
+import { stopQuestion } from '@/components/services/shared';
 import MachineName, { machineName, THIS_MACHINE } from '@/components/servers/MachineName';
 import Breakable from '@/components/ui/Breakable';
 import DataList from '@/components/ui/list/DataList';
@@ -232,7 +233,7 @@ export default function ServiceList({ services, empty }: { services: ServiceRow[
                         {
                             label: 'Stop',
                             icon: 'close',
-                            confirm: `Stop ${service.name}? Its containers are kept, and it answers nobody until you deploy it again.`,
+                            confirm: stopQuestion(service.name),
                             reason: busy ?? (isOff(service.status) ? 'It is not running.' : null),
                             onSelect: () => run(service, 'stops'),
                         },

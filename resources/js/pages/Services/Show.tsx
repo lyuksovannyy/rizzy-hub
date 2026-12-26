@@ -11,7 +11,7 @@ import DomainsTab from '@/components/services/DomainsTab';
 import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
 import LiveStatus from '@/components/services/LiveStatus';
-import { AddDatabaseMenu } from '@/components/services/shared';
+import { AddDatabaseMenu, stopQuestion } from '@/components/services/shared';
 import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
@@ -21,8 +21,10 @@ import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
+import { confirm } from '@/lib/confirm';
 import { postJson } from '@/lib/http';
 import { useFollow } from '@/lib/useFollow';
+import { isOff } from '@/lib/workload';
 import type { Container, GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
 import type { Seen } from '@/types/health';
 import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/history';
@@ -91,6 +93,10 @@ export default function ServiceShow({
     ]);
 
     const post = (path: string) => router.post(path, {}, { preserveScroll: true });
+    const stop = async () => {
+        if (await confirm(stopQuestion(service.name), { action: 'Stop' })) post(`/services/${service.uuid}/stops`);
+    };
+    const address = bestAddress(domains);
     const [tab, setTab] = useTab(tabKeys, 'overview');
     const [removing, setRemoving] = useState(false);
     const [draft, setDraft] = useState<Draft | null>(null);
@@ -147,6 +153,20 @@ export default function ServiceShow({
                     <>
                         <LiveStatus status={service.status} seen={service.seen} /> on {server?.name ?? 'this machine'} ·{' '}
                         <span className="font-mono text-xs">{service.app_name}</span>
+                        {address && (
+                            <>
+                                {' · '}
+                                <a
+                                    href={`https://${address}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="font-mono text-xs wrap-anywhere text-accent-ink hover:underline"
+                                >
+                                    {address}
+                                    <span className="sr-only"> (opens in a new tab)</span>
+                                </a>
+                            </>
+                        )}
                     </>
                 }
                 actions={
@@ -156,8 +176,8 @@ export default function ServiceShow({
                         </Button>
                         <Button
                             variant="ghost"
-                            reason={busyReason}
-                            onClick={() => post(`/services/${service.uuid}/stops`)}
+                            reason={busyReason ?? (isOff(service.status) ? 'It is not running.' : null)}
+                            onClick={() => void stop()}
                         >
                             Stop
                         </Button>
@@ -293,6 +313,15 @@ export default function ServiceShow({
             </Dialog>
         </AppLayout>
     );
+}
+
+/** Where people most likely open it: on the internet, else at home, else over WireGuard. */
+function bestAddress(domains: DomainRow[]): string | undefined {
+    const reaches = ['public', 'lan', 'internal'];
+    return domains
+        .map(({ domain }) => domain)
+        .filter(({ protocol }) => protocol === 'http')
+        .sort((a, b) => reaches.indexOf(a.scope) - reaches.indexOf(b.scope))[0]?.hostname;
 }
 
 const tabKeys = ['overview', 'compose', 'domains', 'databases', 'backups', 'deployments'] as const;
