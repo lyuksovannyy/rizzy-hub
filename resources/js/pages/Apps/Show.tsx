@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import CodingAgents from '@/components/apps/CodingAgents';
 import InstallDialog from '@/components/apps/InstallDialog';
@@ -150,7 +150,6 @@ export default function AppShow({
     proxies: ProxyOption[];
     username: string;
 }) {
-    const [installing, setInstalling] = useState(false);
     const [uninstalling, setUninstalling] = useState<AppInstall | null>(null);
     useFollowInstalls(app.installs, 'app');
     const blocked = installBlocked(app);
@@ -161,6 +160,17 @@ export default function AppShow({
     const mixed = app.installs.some((install) => !install.managed);
     const offered = app.installs.length === 0 || (app.topology === 'per_server' && !blocked);
     const storage = app.sign_on === 'none';
+    // A page that offers to install the app links here with `?install=1`.
+    const [installing, setInstalling] = useState(
+        () => offered && new URLSearchParams(window.location.search).has('install'),
+    );
+    // Asked for once: a reload or a step back shows the page.
+    useEffect(() => {
+        const url = new URL(window.location.href);
+        if (!url.searchParams.has('install')) return;
+        url.searchParams.delete('install');
+        window.history.replaceState(window.history.state, '', url);
+    }, []);
     const facts: [string, string][] = [
         ['Where it can run', app.blocked ? `${ruleLabel[app.topology]}. ${app.blocked}` : ruleLabel[app.topology]],
         ...(storage ? [] : [['Single sign-on', signOnLabel[app.sign_on]] as [string, string]]),
@@ -201,7 +211,7 @@ export default function AppShow({
                             </Button>
                         )}
                         {offered && (
-                            <Button type="button" icon="add" onClick={() => setInstalling(true)}>
+                            <Button id="install-app" type="button" icon="add" onClick={() => setInstalling(true)}>
                                 {app.installs.length > 0 ? 'Install on more servers' : `Install ${app.name}`}
                             </Button>
                         )}

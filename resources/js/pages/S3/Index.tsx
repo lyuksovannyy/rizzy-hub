@@ -13,7 +13,7 @@ export default function S3Index({ destinations }: { destinations: DestinationRow
     const [editing, setEditing] = useState<DestinationRow | 'new' | null>(null);
     const add = (
         <>
-            <Button variant="ghost" href="/apps/garage">
+            <Button variant="ghost" href="/apps/garage?install=1">
                 Install Garage
             </Button>
             <Button type="button" icon="add" onClick={() => setEditing('new')}>

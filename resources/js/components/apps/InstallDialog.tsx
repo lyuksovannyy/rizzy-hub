@@ -190,7 +190,10 @@ export default function InstallDialog({
             title={`Install ${app.name}`}
             description={`${ruleLabel[app.topology]}.`}
             // The button that opened it may be gone once the app is installed.
-            finalFocus={step === 'progress' ? () => document.getElementById('main') : true}
+            // A link can open it too, so what had the focus before may be nothing.
+            finalFocus={() =>
+                (step === 'progress' ? null : document.getElementById('install-app')) ?? document.getElementById('main')
+            }
         >
             <div ref={body} key={step} tabIndex={-1} className="animate-fade outline-none">
                 {steps[step]}
