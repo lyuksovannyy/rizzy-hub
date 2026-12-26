@@ -700,6 +700,8 @@ struct Progress {
     log: String,
     /// The titles of the steps that took away or started a container.
     changes: Vec<String>,
+    /// Nothing asks any more whether a cancel came, so what fails now has failed.
+    past_cancelling: bool,
     cancelled: bool,
     /// What a cancelled deploy that touched no container leaves.
     left: Option<Left>,
@@ -739,7 +741,7 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
     .await;
     let outcome = match outcome {
         // It would have stopped after that step anyway, and whoever cancelled it expects no alarm...
-        Err(error) if !progress.cancelled && is_cancelled(&deployment).await => {
+        Err(error) if !progress.cancelled && !progress.past_cancelling && is_cancelled(&deployment).await => {
             Err(cancelled_by_failure(&deployment, &mut progress, &error).await?)
         }
         outcome => outcome,
@@ -1213,10 +1215,12 @@ async fn execute(
     };
 
     keep(deployment).await?;
-    for step in steps {
+    let last_question = steps.iter().rposition(|step| !step.finishes);
+    for (place, step) in steps.into_iter().enumerate() {
         if action == Action::Deploy && !step.finishes {
             stop_if_asked(deployment, progress, &format!("\u{201c}{}\u{201d}", step.title)).await?;
         }
+        progress.past_cancelling = last_question.is_none_or(|last| place >= last);
         if step.replaces && progress.changes.is_empty() {
             if let Some(rollback) = &rollback {
                 Box::pin(rollback.save(service, &mut progress.log)).await?;
@@ -1237,6 +1241,7 @@ async fn execute(
         save_log(deployment, &progress.log).await?;
     }
     if let Some(stack) = deployed {
+        progress.past_cancelling = true;
         let log = &mut progress.log;
         log.push_str("▸ Check that the containers stay up\n");
         save_log(deployment, log).await?;

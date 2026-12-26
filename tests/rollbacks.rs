@@ -553,7 +553,7 @@ async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Applica
     assert_eq!(wiki.runs("web"), Some(web));
     assert_eq!(wiki.service().await?.status, "running");
 
-    let log = cancelled("^run .*-web:").await?;
+    let log = cancelled("^run .*-db:").await?;
     assert!(log.contains("Some containers were already replaced"), "{log}");
     assert_eq!(wiki.service().await?.status, "failed");
 
@@ -563,6 +563,53 @@ async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Applica
     until(async || Ok(Notification::query().count().await? > 0)).await?;
     let told = Notification::query().pluck(Notification::title).await?;
     assert_eq!(told, ["Wiki: deploy failed"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_cancel_that_comes_too_late_hides_no_failure(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (_, good) = wiki.release("one").await?;
+    let mut service = wiki.service().await?;
+    update!(service { auto_rollback: true }).await?;
+    // Cancelled while its last container starts, after which nothing asks for a cancel any more.
+    let too_late = async || -> laravel::Result<String> {
+        wiki.put("hold", "^run .*-web:");
+        let before = wiki.calls().len();
+        let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+        let starts_web = |call: &String| call.starts_with("run ") && call.contains("-web:");
+        until(async || Ok(wiki.calls()[before..].iter().any(starts_web))).await?;
+        assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
+        wiki.take("hold");
+        let deployment = wiki.ended(deployment.id).await?;
+
+        let log = deployment.log.unwrap_or_default();
+        assert_eq!(deployment.status, "failed", "{log}");
+        let rollback = wiki.latest().await?;
+        assert!(rollback.restores_id.is_some(), "{log}");
+        assert_eq!(wiki.ended(rollback.id).await?.status, "succeeded");
+        assert_eq!(wiki.runs("web").as_ref(), Some(&good));
+        Ok(log)
+    };
+
+    wiki.save("two").await?;
+    wiki.put("fail", "^run .*-web:");
+    let log = too_late().await?;
+    assert!(log.contains("refused by the test"), "{log}");
+    wiki.take("fail");
+
+    let crashing = wiki.save("three").await?;
+    wiki.put("crashes", &crashing);
+    let log = too_late().await?;
+    assert!(log.contains("web doesn't stay up"), "{log}");
+    let failures = async || {
+        Notification::query()
+            .filter(Notification::title.eq("Wiki: deploy failed"))
+            .count()
+            .await
+    };
+    until(async || Ok(failures().await? == 2)).await?;
 
     Ok(())
 }
