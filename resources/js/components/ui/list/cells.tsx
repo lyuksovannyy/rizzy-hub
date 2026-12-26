@@ -11,6 +11,7 @@ import Time from '@/components/ui/Time';
 import type { Column, RowAction, RowActions } from '@/components/ui/list/types';
 import { confirm } from '@/lib/confirm';
 import { describeFilter } from '@/lib/list';
+import { formatTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
 /** What the list hands to whichever view draws its rows. */
@@ -34,6 +35,7 @@ export interface RowParts<T> {
 /** The row's name in plain text, for labels. */
 export function nameOf<T>(name: Column<T>, row: T): string {
     const value = name.value(row);
+    if (name.filter?.kind === 'date' && typeof value === 'string') return formatTime(value);
     return Array.isArray(value) ? value.join(', ') : String((value as string | number | boolean | null) ?? '');
 }
 
@@ -63,10 +65,10 @@ export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
     return <Breakable>{column.filter ? describeFilter(column.filter, value) : value}</Breakable>;
 }
 
-/** Columns as a list of names and values, for a row's details. */
+/** Columns as a list of names and values, for a row's details. In a table they line up with the details of the page's own. */
 export function Values<T>({ columns, row }: { columns: Column<T>[]; row: T }) {
     return (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm cell-links">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm cell-links sm:grid-cols-[minmax(7rem,auto)_minmax(0,1fr)]">
             {columns.map((column) => (
                 <div key={column.id} className="contents">
                     <dt className="text-fg-muted">{column.label}</dt>

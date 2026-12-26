@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vite-plus/test';
 
 import TableView from './TableView';
-import { ActionCell } from './cells';
+import { ActionCell, nameOf } from './cells';
 import type { RowParts } from './cells';
 
 const name = { id: 'name', label: 'Zone', value: (row: string) => row, filter: { kind: 'text' as const } };
@@ -37,4 +37,10 @@ test('a heading is named by its column alone, and its filter by itself', () => {
     );
     expect(table).toMatch(/<th [^>]*aria-label="Zone"/);
     expect(table).toMatch(/<button [^>]*aria-label="Filter by Zone"/);
+});
+
+test('a row named by its date is not read out as an ISO string', () => {
+    const made = { id: 'created', label: 'Made', value: (row: string) => row, filter: { kind: 'date' as const } };
+    expect(nameOf(made, '2026-12-26T10:00:00Z')).toMatch(/2026/);
+    expect(nameOf(made, '2026-12-26T10:00:00Z')).not.toContain('T10');
 });
