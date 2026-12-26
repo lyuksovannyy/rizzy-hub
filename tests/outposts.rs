@@ -734,3 +734,23 @@ async fn a_failed_removal_does_not_put_an_outpost_in_use(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_outpost_leaves_authentik_once_that_answers(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "leftover").await?;
+    let (outpost, _) = lab.with_outpost(&app).await?;
+    *lab.itself.unreachable.lock().unwrap() = Some("It doesn't answer.".into());
+    app.delete(format!("/outposts/{}", outpost.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/sso")
+        .form([("forget", "1")])
+        .await
+        .assert_redirect_to("/sso");
+    assert!(!lab.forgot(&outpost).await);
+
+    *lab.itself.unreachable.lock().unwrap() = None;
+    app.tick("reopen-guards").await?;
+    assert!(lab.forgot(&outpost).await, "its token would go on working");
+
+    Ok(())
+}

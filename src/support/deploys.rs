@@ -15,7 +15,7 @@ use laravel::time::Timestamp;
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::http::handlers::operation_logs;
-use crate::models::{Deployment, GitProvider, Outpost, Server, Service};
+use crate::models::{Deployment, GitProvider, Server, Service};
 use crate::support::notifications::{self, Kind, Message};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
@@ -773,10 +773,8 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
 
     if succeeded && matches!(action, Action::Remove { .. }) {
         let removed = service.clone();
-        let outpost = Outpost::find_for(&removed).await?;
         sso_wiring::removing(&removed).await?;
-        service.delete().await?;
-        outposts::forget_later(&hub, outpost)?;
+        outposts::delete_service(&hub, service).await?;
         // Another T3 Code takes over when that was the main one...
         agents::main_or_oldest().await?;
         authentik::forget_removed_later(&hub, &removed)?;

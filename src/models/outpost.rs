@@ -95,3 +95,14 @@ impl Outpost {
 }
 
 crate::models::public_id!(Outpost);
+
+/// An outpost that is gone from the hub and still has to be deleted in its Authentik, where its
+/// token works until then. `outpost_uuid` is what it is called there.
+#[model]
+pub struct OutpostRemoval {
+    pub id: u64,
+    pub outpost_uuid: Uuid,
+    pub authentik_id: u64,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}

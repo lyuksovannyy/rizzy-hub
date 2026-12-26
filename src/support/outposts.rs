@@ -10,13 +10,14 @@
 use std::collections::BTreeMap;
 
 use hub_ops::outpost;
-use laravel::model::update;
+use laravel::db;
+use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::Timestamp;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Outpost, OutpostState, Server, Service, ServiceDomain};
+use crate::models::{Outpost, OutpostRemoval, OutpostState, Server, Service, ServiceDomain};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{script, shell};
 use crate::support::catalog::{self, App, Category, Port, SignOn, Topology};
@@ -312,8 +313,8 @@ async fn started(hub: &Hub, service: &Service, outpost: Outpost) -> laravel::Res
     let known = Outpost::query().filter(Outpost::id.eq(outpost.id));
     update!(known {
         version: outpost::version(&image).map(str::to_owned),
-    })
         misses: 0,
+    })
     .await?;
 
     let deadline = tokio::time::Instant::now() + STARTS_WITHIN;
@@ -343,6 +344,7 @@ async fn started(hub: &Hub, service: &Service, outpost: Outpost) -> laravel::Res
 /// Looks at every outpost that answered before or was deployed since, and tells of the ones that
 /// stopped answering, or answer again. The web server runs this every minute.
 pub async fn check(hub: &Hub) -> laravel::Result<()> {
+    forget_later(hub)?;
     let outposts = Outpost::query().order_by(Outpost::id.asc()).get().await?;
     task::map(outposts, AT_ONCE, async |outpost| {
         if let Err(error) = check_one(hub, &outpost).await {
@@ -407,12 +409,12 @@ async fn answered(outpost: &Outpost, service: &Service) -> laravel::Result<()> {
         return Ok(());
     }
     let hosts = guarded_by(service).await?;
-
-    tell_of(
     let title = match outpost.answered_at {
         Some(_) => format!("{} answers again", service.name),
         None => format!("{} answers", service.name),
     };
+
+    tell_of(
         "running",
         title,
         (!hosts.is_empty()).then(|| format!("People can sign in to {} again.", hosts.join(", "))),
@@ -445,11 +447,11 @@ async fn missed(outpost: &Outpost, service: &Service, machine_answers: bool) -> 
         "unreachable",
         format!("{} doesn't answer", service.name),
         Some(match hosts.is_empty() {
-            true => "It guards nothing right now.".to_owned(),
-            false => format!("Until it does, {} answer 503: nobody can sign in.", hosts.join(", ")),
             true if outpost.answered_at.is_none() => {
                 "It never answered since it was deployed. Nothing asks it until it does.".to_owned()
             }
+            true => "It guards nothing right now.".to_owned(),
+            false => format!("Until it does, {} answer 503: nobody can sign in.", hosts.join(", ")),
         }),
     )
     .await
@@ -467,8 +469,6 @@ async fn tell_of(status: &'static str, title: String, body: Option<String>) -> l
     .map(drop)
 }
 
-/// The hostnames whose proxies ask this outpost.
-pub async fn guarded_by(service: &Service) -> laravel::Result<Vec<String>> {
 /// Whether an outpost whose deploy worked doesn't answer. One that never did may still be
 /// starting for a while.
 pub async fn is_silent(outpost: &Outpost, service: &Service) -> laravel::Result<bool> {
@@ -480,6 +480,8 @@ pub async fn is_silent(outpost: &Outpost, service: &Service) -> laravel::Result<
         })
 }
 
+/// The hostnames whose proxies ask this outpost.
+pub async fn guarded_by(service: &Service) -> laravel::Result<Vec<String>> {
     ServiceDomain::query()
         .filter(ServiceDomain::guarded_by_id.eq(service.id))
         .order_by(ServiceDomain::hostname.asc())
@@ -511,28 +513,58 @@ pub async fn hand_back(hub: &Hub, service: &Service) -> Result<(), String> {
     moved
 }
 
-/// Takes an outpost whose service was just removed, or taken out of the hub, out of its Authentik
-/// in the background. Its token ends with that.
-pub fn forget_later(hub: &Hub, outpost: Option<Outpost>) -> laravel::Result<()> {
-    let Some(outpost) = outpost else {
-        return Ok(());
-    };
+/// Deletes a service from the hub. An outpost leaves its Authentik too, and its token ends with
+/// that: right away in the background, or once that Authentik answers.
+pub async fn delete_service(hub: &Hub, service: Service) -> laravel::Result<()> {
+    let outpost = Outpost::find_for(&service).await?;
+    db::transaction(async |_| {
+        if let Some(outpost) = &outpost {
+            create!(OutpostRemoval {
+                outpost_uuid: outpost.uuid,
+                authentik_id: outpost.authentik_id,
+            })
+            .await?;
+        }
+        service.delete().await
+    })
+    .await?;
+
+    match outpost {
+        Some(_) => forget_later(hub),
+        None => Ok(()),
+    }
+}
+
+/// Deletes the outposts that left the hub in their Authentik, in the background. One that can't
+/// be asked now is asked again by the next `check`.
+fn forget_later(hub: &Hub) -> laravel::Result<()> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     let hub = hub.clone();
     task::background(async move {
-        let Some(authentik) = Service::find(outpost.authentik_id).await? else {
+        // An Authentik that doesn't answer is waited for, longer than until the next check.
+        let Ok(_turn) = TURN.try_lock() else {
             return Ok(());
         };
-        let script = script(
-            include_str!("../../resources/authentik/forget_outpost.py"),
-            &json!({ "uuid": outpost.uuid.to_string() }),
-        );
-        let gone = match shell().await {
-            Ok(shell) => shell.run(&hub, &authentik, &script).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = gone {
-            tracing::warn!(%error, outpost = %outpost.uuid, "couldn't remove an outpost from Authentik");
+        for removal in OutpostRemoval::query().order_by(OutpostRemoval::id.asc()).get().await? {
+            let authentik = Service::find(removal.authentik_id).await?;
+            let Some(authentik) = authentik.filter(|authentik| authentik.status == "running") else {
+                continue;
+            };
+            let script = script(
+                include_str!("../../resources/authentik/forget_outpost.py"),
+                &json!({ "uuid": removal.outpost_uuid.to_string() }),
+            );
+            let gone = match shell().await {
+                Ok(shell) => shell.run(&hub, &authentik, &script).await,
+                Err(error) => Err(error),
+            };
+            match gone {
+                Ok(()) => removal.delete().await.map(drop)?,
+                Err(error) => {
+                    tracing::warn!(%error, outpost = %removal.outpost_uuid, "couldn't remove an outpost from Authentik");
+                }
+            }
         }
         Ok(())
     })

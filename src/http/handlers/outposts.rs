@@ -137,8 +137,7 @@ pub async fn destroy(hub: Section<Hub>, outpost: Outpost, Valid(form): Valid<Rem
             return Ok(Redirect::back());
         }
         let name = service.name.clone();
-        service.delete().await?;
-        outposts::forget_later(&hub, Some(outpost))?;
+        outposts::delete_service(&hub, service).await?;
         inertia::flash("toast", format!("{name} is out of the hub."))?;
         return Ok(Redirect::back());
     }
@@ -288,11 +287,11 @@ async fn row(outpost: Outpost) -> laravel::Result<Row> {
 
     Ok(Row {
         status,
+        reason: failure.or_else(|| match status {
             "unreachable" if outpost.answered_at.is_none() => Some(format!(
                 "It never answered since it was deployed. It has to reach Authentik at {}. Nothing asks it until it answers, and the hub looks again every minute.",
                 service.variables().remove("AUTHENTIK_URL").unwrap_or_default()
             )),
-        reason: failure.or_else(|| match status {
             "unreachable" => Some(format!(
                 "It doesn't answer on {}. The hub looks again every minute.",
                 server.name

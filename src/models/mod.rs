@@ -45,7 +45,7 @@ pub use home_widget::HomeWidget;
 pub use managed_dns_record::ManagedDnsRecord;
 pub use notification::{Notification, NotificationDelivery};
 pub use notification_channel::{ChannelKind, ChannelSettings, NotificationChannel};
-pub use outpost::{Outpost, OutpostState};
+pub use outpost::{Outpost, OutpostRemoval, OutpostState};
 pub use panel::Panel;
 pub use passkey::Passkey;
 pub use project::Project;

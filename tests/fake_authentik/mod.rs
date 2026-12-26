@@ -276,6 +276,9 @@ impl AuthentikShell for FakeAuthentik {
     }
 
     fn run<'a>(&'a self, _: &'a Hub, _: &'a Service, script: &'a str) -> Answer<'a, ()> {
+        if let Some(error) = self.unreachable.lock().unwrap().clone() {
+            return answer(Err(error));
+        }
         self.scripts.lock().unwrap().push(script.to_owned());
         answer(Ok(()))
     }
