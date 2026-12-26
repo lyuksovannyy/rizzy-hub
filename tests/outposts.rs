@@ -409,8 +409,17 @@ async fn nothing_else_gets_an_outposts_address(app: Application) -> laravel::Res
     })
     .await?;
     lab.itself.down.lock().unwrap().push(service.name.clone());
-    let (status, log) = lab.run(&service, Action::Stop, "stop").await?;
-    assert_eq!(status, "succeeded", "{log}");
+    nas.refuses_routes();
+    let (status, log) = lab.run(&service, Action::Deploy, "deploy").await?;
+    assert_eq!(status, "failed", "{log}");
+    assert!(log.contains("couldn't be told to stop that first"), "{log}");
+    assert!(!nas.commands().contains("nginx"), "{}", nas.commands());
+
+    nas.takes_routes();
+    // In the background: it waits a minute for an outpost to answer there.
+    deploys::start(&service, Action::Deploy, lab.hub.clone()).await?;
+    lab.settled().await?;
+    assert!(nas.commands().contains("nginx:1.27"), "{}", nas.commands());
     assert!(is_closed(nas));
 
     Ok(())

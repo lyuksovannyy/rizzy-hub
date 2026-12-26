@@ -401,6 +401,9 @@ mod tests {
             assert!(!is_served_by(Kind::Standalone, &outpost(change), OUTPOST), "{change}");
         }
 
+        let nginx = "  outpost:\n    image: docker.io/library/nginx:1.27\n    ports: ['9000:9000']\n";
+        assert!(!is_served_by(Kind::Standalone, &stack(nginx), OUTPOST));
+
         // As Podman describes the real image's container.
         let mut inspected = json!({
             "State": { "Running": true },
