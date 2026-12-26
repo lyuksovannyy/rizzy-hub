@@ -51,6 +51,8 @@
     --hover: color-mix(in oklab, var(--fg) 6%, transparent);
     --line: color-mix(in oklab, var(--fg) 8%, transparent);
     --line-strong: color-mix(in oklab, var(--fg) 14%, transparent);
+    /* The outline that shows where a field or an empty checkbox is: at least 3:1 on the page, a card and a dialog. */
+    --control-edge: color-mix(in oklab, var(--fg) 36%, transparent);
     /* Menus, dialogs and the phone drawer cover content, so they stay nearly opaque under their blur. */
     --popover: color-mix(in oklab, #1c1c1c 97%, transparent);
     --fg-muted: #a1a1a1;
@@ -89,6 +91,7 @@
     --hover: color-mix(in oklab, var(--fg) 5%, transparent);
     --line: color-mix(in oklab, var(--fg) 9%, transparent);
     --line-strong: color-mix(in oklab, var(--fg) 18%, transparent);
+    --control-edge: color-mix(in oklab, var(--fg) 46%, transparent);
     --popover: color-mix(in oklab, #ffffff 98%, transparent);
     --fg-muted: #5c5c5c;
     --fg-subtle: #666666;
@@ -128,6 +131,7 @@
     --color-inverse-fg: var(--inverse-fg);
     --color-line: var(--line);
     --color-line-strong: var(--line-strong);
+    --color-control-edge: var(--control-edge);
     --color-fg: var(--fg);
     --color-fg-muted: var(--fg-muted);
     --color-fg-subtle: var(--fg-subtle);
@@ -172,7 +176,6 @@
 
     --animate-enter: enter var(--motion-base) var(--ease-out-soft) both;
     --animate-fade: fade var(--motion-base) ease-out both;
-    --animate-pop: pop var(--motion-base) var(--ease-out-soft) both;
 }
 
 @keyframes enter {
@@ -188,22 +191,9 @@
     }
 }
 
-@keyframes pop {
-    from {
-        opacity: 0;
-        transform: scale(0.96) translateY(-4px);
-    }
-}
-
 /* Reduced motion keeps the fades, so state changes still read, and drops every movement. */
 @media (prefers-reduced-motion: reduce) {
     @keyframes enter {
-        from {
-            opacity: 0;
-        }
-    }
-
-    @keyframes pop {
         from {
             opacity: 0;
         }
@@ -238,6 +228,14 @@
 }
 
 @layer base {
+    /* What the keyboard moves to is scrolled clear of the sticky top bar, and of a message stuck below it. */
+    html {
+        scroll-padding-top: 5rem;
+    }
+    html:has([data-flash]) {
+        scroll-padding-top: 9rem;
+    }
+
     body {
         @apply bg-bg text-fg antialiased;
     }
@@ -344,15 +342,15 @@
         @apply flex flex-wrap items-center gap-3 border-b border-line px-4 py-3;
     }
 
-    /* Hovered tens of times a day, so it only brightens: no lift, no motion. */
+    /* Hovered tens of times a day, so it only brightens: no lift, no motion. It stays bright while the page its link leads to loads. */
     .card-interactive {
-        @apply hover:border-line-strong hover:bg-hover;
+        @apply hover:border-line-strong hover:bg-hover has-data-loading:border-line-strong has-data-loading:bg-hover;
     }
 
     /* Headless UI's Input, Select and Textarea: a tinted well, a faint edge, an inset focus outline that appears at once. */
     .input {
         transition-property: color, background-color;
-        @apply block w-full rounded-[calc(var(--radius)*1.25)] border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-line-strong ring-inset placeholder:text-fg-subtle focus:ring-2 focus:ring-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
+        @apply block w-full rounded-[calc(var(--radius)*1.25)] border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-control-edge ring-inset placeholder:text-fg-subtle focus:ring-2 focus:ring-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
     }
 
     select.input {
@@ -424,6 +422,27 @@
         }
     }
 
+    /* A row of tabs fades out only at an edge that still hides something (lib/useTabStrip). */
+    .tab-strip {
+        --before: 0px;
+        --after: 0px;
+        &[data-before] {
+            --before: 1.5rem;
+        }
+        &[data-after] {
+            --after: 1.5rem;
+        }
+        &:is([data-before], [data-after]) {
+            mask-image: linear-gradient(
+                to right,
+                transparent,
+                #000 var(--before),
+                #000 calc(100% - var(--after)),
+                transparent
+            );
+        }
+    }
+
     /* Thin scrollbars that fade into any surface. */
     * {
         scrollbar-width: thin;
@@ -437,6 +456,13 @@
     .skip-link {
         @apply fixed top-2 left-2 z-50 -translate-y-16 rounded-full bg-inverse px-4 py-2 text-sm font-medium text-inverse-fg focus:translate-y-0;
     }
+}
+
+/* A new theme is there at once; without this, everything that fades on hover would lag behind the rest. */
+[data-theme-switching] *,
+[data-theme-switching] *::before,
+[data-theme-switching] *::after {
+    transition: none !important;
 }
 
 /*

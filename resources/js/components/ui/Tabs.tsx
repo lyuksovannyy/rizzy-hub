@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Tabs as BaseTabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/base/tabs';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
+import { useTabStrip } from '@/lib/useTabStrip';
 
 export interface TabItem<K extends string> {
     key: K;
@@ -57,6 +58,7 @@ export default function Tabs<K extends string>({
 }) {
     // The panel a page opens with is just there; only a switch fades.
     const [switched, setSwitched] = useState(false);
+    const row = useTabStrip<HTMLDivElement>(value);
 
     return (
         <BaseTabs
@@ -67,20 +69,13 @@ export default function Tabs<K extends string>({
                 onChange(key as K);
             }}
         >
-            <TabsList
-                aria-label={label}
-                ref={(row) =>
-                    row
-                        ?.querySelector('[aria-selected="true"]')
-                        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-                }
-            >
+            <TabsList aria-label={label} ref={row}>
                 {tabs.map((tab) => (
                     <TabsTrigger key={tab.key} value={tab.key}>
                         {tab.icon && <Icon name={tab.icon} size={14} />}
                         {tab.label}
                         {tab.count !== undefined && tab.count > 0 && (
-                            <span className="rounded-full bg-surface-2 px-1.5 text-xs/5 font-medium text-fg-muted tabular-nums">
+                            <span className="rounded-full bg-surface-2 px-1.5 text-xs/5 font-medium text-fg-muted in-data-active:text-fg tabular-nums">
                                 {tab.count}
                             </span>
                         )}

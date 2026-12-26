@@ -95,7 +95,7 @@ export default function Pagination<T>({
         setJump('');
     };
     const button =
-        'tap inline-flex min-w-8 items-center justify-center rounded-md px-2 py-1 text-sm tabular-nums transition-colors duration-[var(--motion-fast)] off:cursor-default off:opacity-40';
+        'tap inline-flex min-w-8 items-center justify-center rounded-md px-2 py-1 text-sm tabular-nums off:cursor-default off:opacity-40';
 
     return (
         <nav

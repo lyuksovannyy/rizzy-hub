@@ -148,7 +148,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
     };
 
     return (
-        <div className="min-h-screen lg:flex lg:gap-2 lg:p-2">
+        <div className="flex min-h-screen flex-col lg:flex-row lg:gap-2 lg:p-2">
             <a href="#main" className="skip-link">
                 Skip to content
             </a>
@@ -267,7 +267,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
                     tabIndex={-1}
                     className={cn(
                         'relative min-h-0 flex-1 overflow-clip focus:outline-none lg:rounded-2xl lg:border lg:border-line',
-                        glass ? 'lg:bg-panel/70 lg:backdrop-blur-xl' : 'lg:bg-panel',
+                        glass ? 'lg:bg-panel/70 lg:backdrop-blur-xl' : 'bg-panel',
                     )}
                 >
                     {/* The accent, once, as a soft light at the top of the page. */}
@@ -456,7 +456,7 @@ function NavLink({
             aria-haspopup={locked ? 'dialog' : undefined}
             aria-current={active ? 'page' : undefined}
             className={cn(
-                'flex min-h-[34px] items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium transition-colors duration-[var(--motion-fast)]',
+                'flex min-h-[34px] items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium active:bg-surface-2 active:duration-(--motion-exit)',
                 active
                     ? 'bg-surface-2 text-fg shadow-inner in-[aside:has([data-loading])]:bg-transparent in-[aside:has([data-loading])]:shadow-none'
                     : 'text-fg-muted hover:bg-hover hover:text-fg',

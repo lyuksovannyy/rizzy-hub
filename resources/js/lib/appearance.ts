@@ -33,7 +33,13 @@ export function resolvedTheme(theme: ThemeMode): 'dark' | 'light' {
 /** Puts an appearance on <html>. Pages call it with the saved one; the editor with a preview. */
 export function applyAppearance(appearance: SharedAppearance): void {
     const root = document.documentElement;
-    root.dataset.theme = resolvedTheme(appearance.theme);
+    const theme = resolvedTheme(appearance.theme);
+    if (root.dataset.theme !== theme) {
+        // The whole page changes at once: nothing that fades on hover may lag behind.
+        root.dataset.themeSwitching = '';
+        requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching));
+    }
+    root.dataset.theme = theme;
     root.dataset.icons = appearance.iconStyle;
 
     const accent = accentColors(appearance.accent);

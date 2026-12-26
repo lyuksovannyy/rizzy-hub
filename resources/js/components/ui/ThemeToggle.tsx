@@ -1,5 +1,4 @@
 import { router, usePage } from '@inertiajs/react';
-import { useEffect } from 'react';
 
 import {
     DropdownMenu,
@@ -32,17 +31,9 @@ export function useTheme(): [ThemeMode, (next: ThemeMode) => void] {
     return [theme, choose];
 }
 
-// Pages mount their own layout, so the button remounts on every visit; module state keeps the pop for real switches only.
-let shownTheme: ThemeMode | undefined;
-
 /** A bare icon button, like the bell beside it, that opens Dark, Light and System. */
 export default function ThemeToggle() {
     const [theme, choose] = useTheme();
-    const changed = shownTheme !== undefined && shownTheme !== theme;
-
-    useEffect(() => {
-        shownTheme = theme;
-    }, [theme]);
 
     return (
         <DropdownMenu>
@@ -51,7 +42,7 @@ export default function ThemeToggle() {
                 aria-label={`Theme: ${theme}`}
                 className="tap justify-center rounded-lg p-2 text-fg-muted hover:text-fg aria-expanded:text-fg"
             >
-                <Icon key={theme} name={theme} className={changed ? 'animate-pop' : undefined} />
+                <Icon name={theme} />
             </DropdownMenuTrigger>
             <DropdownMenuContent aria-label="Theme" className="w-40">
                 {themeModes.map((mode) => (

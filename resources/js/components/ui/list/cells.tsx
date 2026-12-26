@@ -250,7 +250,7 @@ export function OrderCell<T>({ parts, row, index }: { parts: RowParts<T>; row: T
             // Not `disabled`: at the end of the list the button would drop the focus it was just pressed with.
             aria-disabled={disabled || undefined}
             onClick={() => !disabled && order.onMove?.(row, to)}
-            className="tap justify-center rounded-md p-1 text-fg-muted off:cursor-not-allowed off:opacity-35 not-off:hover:bg-hover not-off:hover:text-fg"
+            className="tap justify-center rounded-md p-1.5 text-fg-muted off:cursor-not-allowed off:opacity-35 not-off:hover:bg-hover not-off:hover:text-fg"
         >
             <Icon name={direction === 'up' ? 'up' : 'down'} size={14} />
         </button>

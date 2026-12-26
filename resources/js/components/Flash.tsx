@@ -15,6 +15,7 @@ export default function Flash() {
 
     return (
         <div
+            data-flash
             key={state.message.toast ?? state.message.error}
             className="sticky top-16 z-5 flex animate-fade items-start rounded-lg bg-panel shadow-overlay"
         >

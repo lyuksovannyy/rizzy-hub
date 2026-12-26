@@ -268,7 +268,7 @@ export default function DataList<T>({
     const shared = { label, lines: page.lines, parts, grouping, onFold, fades };
 
     return (
-        <div ref={root} tabIndex={-1} className="scroll-mt-16 space-y-3 outline-none" aria-busy={waiting || undefined}>
+        <div ref={root} tabIndex={-1} className="space-y-3 outline-none" aria-busy={waiting || undefined}>
             {(toolbar || (hasToolbar && !nothing)) && (
                 <div className="flex flex-wrap items-start gap-2">
                     {hasToolbar && !nothing && (
