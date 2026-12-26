@@ -34,7 +34,7 @@ export function whoGetsIn(connections: Connection[]): string {
     const admins = 'Authentik’s admins are admins in the apps too.';
     if (open === 0) return `Each lets only the members of its group sign in. ${admins}`;
 
-    return `${open === 1 ? 'One lets' : `${open} let`} in everyone with an account in Authentik until you wire ${open === 1 ? 'it' : 'them'} again. The others let only the members of their group sign in. ${admins}`;
+    return `${open === 1 ? 'One lets' : `${open} let`} in everyone with an account in Authentik until you wire ${open === 1 ? 'it' : 'them'} again. Anything else you wire lets in only the members of its group. ${admins}`;
 }
 
 /** What to say under a state that needs words: what went wrong, else why it can't be wired, else who took it off. */
