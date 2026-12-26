@@ -11,13 +11,14 @@ interface Props {
     };
 }
 
-const titles: Record<number, string> = {
-    403: 'Not allowed',
-    404: 'Page not found',
-    419: 'Page expired',
-    429: 'Too many tries',
-    500: 'Something went wrong',
-    503: 'The hub is busy',
+/** The protocol's own phrases, in the panel's words. A message of the hub's own is shown as it is. */
+const titles: Record<string, string> = {
+    Forbidden: 'Not allowed',
+    'Not Found': 'Page not found',
+    'Page Expired': 'This page has expired',
+    'Too Many Requests': 'Too many tries',
+    'Internal Server Error': 'Something went wrong',
+    'Service Unavailable': 'The hub is not available',
 };
 
 const explanations: Record<number, string> = {
@@ -28,11 +29,10 @@ const explanations: Record<number, string> = {
 };
 
 export default function Error({ error }: Props) {
-    const explanation =
-        explanations[error.status] ?? 'Something went wrong on the hub. The server log has the details.';
+    const explanation = explanations[error.status] ?? 'The hub could not answer this. The server log has the details.';
 
     const { auth } = usePage<SharedProps>().props;
-    const title = titles[error.status] ?? error.message;
+    const title = titles[error.message] ?? error.message;
     const ways = (
         <div className="flex flex-wrap justify-center gap-2">
             <button type="button" className="btn-ghost" onClick={() => window.history.back()}>

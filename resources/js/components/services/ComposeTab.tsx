@@ -229,9 +229,7 @@ function Source({
                                         : undefined
                                 }
                             />
-                            <button className="btn" disabled={processing}>
-                                {processing ? 'Fetching…' : 'Save source'}
-                            </button>
+                            <Button disabled={processing}>{processing ? 'Fetching…' : 'Save source'}</Button>
                         </>
                     )}
                 </Form>

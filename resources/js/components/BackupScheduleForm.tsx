@@ -1,5 +1,7 @@
 import { Form } from '@inertiajs/react';
 
+import Button from '@/components/ui/Button';
+
 const hours = Array.from({ length: 24 }, (_, hour) => hour);
 
 export default function BackupScheduleForm({
@@ -48,9 +50,9 @@ export default function BackupScheduleForm({
                         <span className="label">Keep</span>
                         <input name="keep" type="number" min={1} max={365} className="input" defaultValue={keep} />
                     </label>
-                    <button className="btn-ghost" disabled={processing}>
+                    <Button variant="ghost" disabled={processing}>
                         Save
-                    </button>
+                    </Button>
                     {(errors.schedule || errors.keep || errors.hour) && (
                         <p className="error">{errors.schedule ?? errors.keep ?? errors.hour}</p>
                     )}

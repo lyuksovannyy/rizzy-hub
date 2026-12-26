@@ -24,9 +24,9 @@ function focusFirstRefused() {
     scope.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
 }
 
-/** The label inside a sentence: "Client ID (optional)" becomes "client ID", and an acronym stays as it is. */
+/** The label inside a sentence: "Client ID (optional)" becomes "client ID", "SSH user, not root" is "SSH user", and an acronym stays as it is. */
 const inSentence = (label: string) => {
-    const name = label.replace(/\s*\(optional\)$/, '');
+    const name = label.replace(/(,.*|\s*\(optional\))$/, '');
     return /^.[A-Z]/.test(name) ? name : name.charAt(0).toLowerCase() + name.slice(1);
 };
 

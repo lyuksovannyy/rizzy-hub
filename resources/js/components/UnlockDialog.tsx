@@ -2,6 +2,7 @@ import { Form, router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import Field from '@/components/Field';
+import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import { passkeysSupported, unlockWithPasskey } from '@/lib/passkeys';
@@ -121,9 +122,9 @@ function UnlockForm({
         <div className="space-y-4">
             {passkeys && passkeysSupported() && (
                 <div className="space-y-2">
-                    <button type="button" className="btn w-full" onClick={usePasskey} disabled={passkeyBusy}>
-                        <Icon name="unlock" /> Use passkey
-                    </button>
+                    <Button type="button" icon="unlock" className="w-full" onClick={usePasskey} disabled={passkeyBusy}>
+                        Use passkey
+                    </Button>
                     {passkeyError && (
                         <p role="alert" className="error">
                             {passkeyError}
@@ -184,9 +185,9 @@ function UnlockForm({
                                 <button type="button" className="btn-ghost" onClick={onCancel}>
                                     Cancel
                                 </button>
-                                <button className={passkeys ? 'btn-ghost' : 'btn'} disabled={processing || passkeyBusy}>
+                                <Button variant={passkeys ? 'ghost' : 'primary'} disabled={processing || passkeyBusy}>
                                     {processing ? 'Unlocking…' : 'Unlock'}
-                                </button>
+                                </Button>
                             </div>
                         </div>
                     </>

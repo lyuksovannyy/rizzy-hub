@@ -9,6 +9,7 @@ test('a missing value is asked for by the name above the field', () => {
         'Type the address, like 192.168.1.20.',
     );
     expect(inWords(missing, 'User', 'Type', 'the account that runs Podman')).toBe('Type the user.');
+    expect(inWords(missing, 'SSH user, not root', 'Type', 'rizzy')).toBe('Type the SSH user, like rizzy.');
     expect(inWords(missing, 'DNS server', 'Choose')).toBe('Choose the DNS server.');
 });
 

@@ -133,9 +133,9 @@ function SignInPanel({ service, signIn }: { service: ProjectService; signIn: Sig
                                             </select>
                                             {errors.authentik && <p className="error">{errors.authentik}</p>}
                                         </label>
-                                        <button className="btn-ghost" disabled={processing}>
+                                        <Button variant="ghost" disabled={processing}>
                                             {linked ? 'Link again' : 'Sign in through Authentik'}
-                                        </button>
+                                        </Button>
                                         {linked && ownLogin}
                                     </>
                                 )}
