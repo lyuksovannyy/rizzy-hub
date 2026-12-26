@@ -1358,6 +1358,25 @@ pub async fn disconnect_panel(hub: &Hub, row: &SsoWiring) -> laravel::Result<Res
     Ok(Ok(()))
 }
 
+/// Takes the hub's own sign-in provider along when `service`, its Authentik, is about to be removed.
+/// The accounts linked to it mean nothing to the next Authentik, not even one at the same address.
+/// One that is on keeps its Authentik from being removed, so this is one that somebody turned off.
+pub async fn removing(service: &Service) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        SsoProvider::take_turn().await?;
+        let row = SsoWiring::of(PANEL).await?.filter(|row| row.authentik_id == service.id);
+        let Some((id, address)) = row.and_then(|row| Some((row.sso_provider_id?, row.address?))) else {
+            return Ok(());
+        };
+        match SsoProvider::find(id).await? {
+            // Unless somebody pointed it elsewhere since.
+            Some(provider) if !provider.enabled && provider.issuer == issuer_in(&address) => provider.delete().await,
+            _ => Ok(()),
+        }
+    })
+    .await
+}
+
 /// A sign-in provider was removed in the settings. If it was the hub's own, Authentik forgets the
 /// hub too.
 pub async fn provider_removed(hub: &Hub) -> laravel::Result<()> {

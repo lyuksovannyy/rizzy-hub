@@ -20,7 +20,9 @@ use crate::support::notifications::{self, Kind, Message};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::rollbacks::{self, Rollback};
-use crate::support::{agents, authentik, backups, catalog, databases, forgejo, guards, outposts, proxies, proxy_logs};
+use crate::support::{
+    agents, authentik, backups, catalog, databases, forgejo, guards, outposts, proxies, proxy_logs, sso_wiring,
+};
 
 const MAX_LOG: usize = 256 * 1024;
 
@@ -770,6 +772,7 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
     if succeeded && matches!(action, Action::Remove { .. }) {
         let removed = service.clone();
         let outpost = Outpost::find_for(&removed).await?;
+        sso_wiring::removing(&removed).await?;
         service.delete().await?;
         outposts::forget_later(&hub, outpost)?;
         // Another T3 Code takes over when that was the main one...

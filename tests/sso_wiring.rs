@@ -225,6 +225,15 @@ impl Lab {
         Ok(())
     }
 
+    /// Takes the sign-in off the domain, on its page.
+    async fn unguard(&self, app: &Application) {
+        app.put(format!("/service-domains/{}/guard", self.code.uuid))
+            .with_cookies_from(&self.session)
+            .form([("authentik", "")])
+            .await
+            .assert_redirect();
+    }
+
     fn app(&self) -> String {
         format!("app:{}", self.grafana.uuid)
     }
@@ -861,6 +870,44 @@ async fn an_admin_taken_back_is_linked_only_to_the_account_that_made_it(app: App
     settled().await;
     let identity = SsoIdentity::query().first_or_fail().await?;
     assert_eq!((identity.user_id, identity.subject.as_str()), (lab.user.id, ADMIN));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_removed_authentik_takes_the_hubs_sign_in_provider_along(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "gone").await?;
+    lab.wire_everything(&app).await?;
+    let mut provider = SsoProvider::query().first_or_fail().await?;
+    update!(provider { enabled: false }).await?;
+    // Another account's provider at another place stays.
+    create!(SsoProvider {
+        name: "Other",
+        issuer: "https://login.example.org/",
+        client_id: "id",
+        client_secret: "secret",
+        scopes: "openid",
+        enabled: true,
+        on_local_network: Some(false),
+    })
+    .await?;
+    let mut grafana = Service::find_or_fail(lab.grafana.id).await?;
+    authentik::unlink(&mut grafana).await?;
+    lab.unguard(&app).await;
+
+    app.delete(format!("/services/{}", lab.authentik.uuid))
+        .with_cookies_from(&lab.session)
+        .form([("forget", "true")])
+        .await
+        .assert_redirect();
+
+    assert!(Service::find(lab.authentik.id).await?.is_none());
+    assert!(
+        SsoProvider::find(provider.id).await?.is_none(),
+        "its accounts are gone too"
+    );
+    assert_eq!(SsoIdentity::query().count().await?, 0);
+    assert_eq!(SsoProvider::query().count().await?, 1);
 
     Ok(())
 }

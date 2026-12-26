@@ -18,7 +18,9 @@ use crate::support::deploys::{self, Action};
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
-use crate::support::{agents, authentik, authentik_setup, backups, databases, env_edits, outposts, proxy_logs};
+use crate::support::{
+    agents, authentik, authentik_setup, backups, databases, env_edits, outposts, proxy_logs, sso_wiring,
+};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -377,6 +379,7 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
         proxies::detach(&hub, &service).await?;
         let removed = service.clone();
         let outpost = Outpost::find_for(&removed).await?;
+        sso_wiring::removing(&removed).await?;
         service.delete().await?;
         outposts::forget_later(&hub, outpost)?;
         // Another T3 Code takes over when that was the main one...
