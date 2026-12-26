@@ -95,15 +95,6 @@ const columns: Column<Proxy>[] = [
         mono: true,
     },
     {
-        id: 'lan',
-        label: 'LAN address',
-        value: (proxy) => proxy.lan_address,
-        cell: ({ lan_address }) => lan_address ?? <span className="font-sans text-fg-muted">Not set</span>,
-        searchable: true,
-        mono: true,
-        nowrap: true,
-    },
-    {
         id: 'hosts',
         label: 'Hosts',
         value: (proxy) => proxy.hosts,
@@ -118,6 +109,15 @@ const columns: Column<Proxy>[] = [
             ),
         sortable: true,
         align: 'end',
+    },
+    {
+        id: 'lan',
+        label: 'LAN address',
+        value: (proxy) => proxy.lan_address,
+        cell: ({ lan_address }) => lan_address ?? <span className="font-sans text-fg-muted">Not set</span>,
+        searchable: true,
+        mono: true,
+        nowrap: true,
     },
     {
         id: 'wireguard',
