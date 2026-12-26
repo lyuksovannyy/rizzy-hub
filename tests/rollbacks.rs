@@ -534,8 +534,9 @@ async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Applica
         wiki.put("fail", held);
         let before = wiki.calls().len();
         let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
-        let held = held.trim_start_matches('^').split(' ').next().unwrap_or_default();
-        until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with(held)))).await?;
+        let (command, of) = held.trim_start_matches('^').split_once(".*").unwrap();
+        let is_held = |call: &String| call.starts_with(command) && call.contains(of);
+        until(async || Ok(wiki.calls()[before..].iter().any(is_held))).await?;
         assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
         wiki.take("hold");
         let deployment = wiki.ended(deployment.id).await?;
