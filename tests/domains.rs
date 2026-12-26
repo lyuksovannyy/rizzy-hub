@@ -164,6 +164,47 @@ async fn the_panel_lists_zones_and_records(app: Application) -> laravel::Result<
 }
 
 #[laravel::test]
+async fn a_zone_that_cannot_be_read_keeps_its_name(app: Application) -> laravel::Result<()> {
+    let unlock = unlocked(&app).await?;
+    let provider = cloudflare().await?;
+    let show = async || {
+        app.get(format!("/domains/{}/zones/{ZONE}", provider.uuid))
+            .with_cookies_from(&unlock)
+            .await
+            .assert_inertia()
+    };
+    let refuses = || {
+        client::fake().with(
+            "api.cloudflare.com/*",
+            client::response()
+                .status(502)
+                .json(json!({ "success": false, "errors": [], "result": null })),
+        )
+    };
+
+    let http = refuses();
+    show()
+        .await
+        .equals("zone", json!(null))
+        .equals("zone_name", json!(null));
+    drop(http);
+
+    let http = fake_cloudflare();
+    let page = app.get("/domains").with_cookies_from(&unlock).await.assert_inertia();
+    page.load_deferred_props().await;
+    drop(http);
+
+    let _http = refuses();
+    show()
+        .await
+        .equals("zone", json!(null))
+        .equals("zone_name", "example.com")
+        .satisfies("error", |error: String| !error.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_account_with_an_error_and_every_certificate_stay_visible(app: Application) -> laravel::Result<()> {
     let unlock = unlocked(&app).await?;
     let provider = cloudflare().await?;

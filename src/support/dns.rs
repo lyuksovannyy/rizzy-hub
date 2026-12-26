@@ -3,7 +3,9 @@
 
 mod cloudflare;
 
+use laravel::cache;
 use laravel::model::create;
+use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{DnsProvider, ManagedDnsRecord};
@@ -118,7 +120,24 @@ pub async fn verify(kind: ProviderKind, token: &str) -> Result<usize, DnsError> 
 }
 
 pub async fn zones(provider: &DnsProvider) -> Result<Vec<Zone>, DnsError> {
-    api_for(provider)?.zones().await
+    let zones = api_for(provider)?.zones().await?;
+    let names = zones
+        .iter()
+        .map(|zone| (name_key(provider, &zone.id), zone.name.as_str()));
+    if let Err(error) = cache::put_many(names, 365.days()).await {
+        tracing::warn!(%error, "Couldn't keep the names of the DNS zones");
+    }
+
+    Ok(zones)
+}
+
+/// What a zone was called when its account was last read, for a page whose provider doesn't answer.
+pub async fn last_name(provider: &DnsProvider, zone_id: &str) -> Option<String> {
+    cache::get(&name_key(provider, zone_id)).await.unwrap_or_default()
+}
+
+fn name_key(provider: &DnsProvider, zone_id: &str) -> String {
+    format!("dns-zone:{}:{zone_id}", provider.id)
 }
 
 pub async fn zone(provider: &DnsProvider, zone_id: &str) -> Result<Zone, DnsError> {

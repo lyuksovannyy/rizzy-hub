@@ -20,6 +20,10 @@ pub async fn show(dns_provider: DnsProvider, Params(params): Params<ZoneParams>)
         },
         Err(error) => (None, Vec::new(), Some(error.to_string())),
     };
+    let zone_name = match &zone {
+        Some(zone) => Some(zone.name.clone()),
+        None => dns::last_name(&dns_provider, &params.zone).await,
+    };
     let mut managed = Vec::new();
     for record in ManagedDnsRecord::query()
         .filter(ManagedDnsRecord::dns_provider_id.eq(dns_provider.id))
@@ -37,6 +41,7 @@ pub async fn show(dns_provider: DnsProvider, Params(params): Params<ZoneParams>)
             provider => json!({ "uuid": dns_provider.uuid, "name": dns_provider.name }),
             zone_id => params.zone,
             zone,
+            zone_name,
             records,
             managed,
             error,

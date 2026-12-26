@@ -5,6 +5,7 @@ import type { FormEvent } from 'react';
 import Field from '@/components/Field';
 import DialogActions from '@/components/network/DialogActions';
 import { fullName, relativeName } from '@/components/network/domains';
+import { Unread } from '@/components/network/useDeferred';
 import { usePending } from '@/components/network/usePending';
 import Badge from '@/components/ui/Badge';
 import { Checkbox } from '@/components/ui/base/checkbox';
@@ -32,6 +33,8 @@ interface Props {
     provider: { uuid: string; name: string };
     zone_id: string;
     zone: DnsZone | null;
+    /** What it was called when its account last answered. */
+    zone_name: string | null;
     records: DnsRecord[];
     managed: Managed[];
     error: string | null;
@@ -195,10 +198,11 @@ const columns: Column<Row>[] = [
 
 export default function DomainsZone(props: Props) {
     const { provider, zone, records, error, editable_types } = props;
-    const zoneName = zone?.name ?? props.zone_id;
+    const zoneName = props.zone_name ?? 'DNS zone';
     const base = `/domains/${provider.uuid}/zones/${props.zone_id}/records`;
     const [editing, setEditing] = useState<DnsRecord | 'new' | null>(null);
     const [pending, during] = usePending();
+    const [asking, setAsking] = useState(false);
 
     const kept = new Map(props.managed.map((managed) => [managed.record_id, managed]));
     const rows = records.map((record): Row => ({
@@ -307,7 +311,18 @@ export default function DomainsZone(props: Props) {
                         ))}
                     </dl>
                 )}
-                error={error && `Could not read ${zone ? 'the records' : 'this zone'} from ${provider.name}: ${error}`}
+                error={
+                    error && (
+                        <Unread
+                            asking={asking}
+                            onRetry={() =>
+                                router.reload({ onStart: () => setAsking(true), onFinish: () => setAsking(false) })
+                            }
+                        >
+                            Could not read {zone ? 'the records' : 'this zone'} from {provider.name}: {error}
+                        </Unread>
+                    )
+                }
                 empty={
                     <EmptyState icon="domains" title="No records yet">
                         <p className="mb-4">Records say where the names of {zoneName} lead.</p>
