@@ -19,7 +19,7 @@ On a Linux server or VM with systemd and at least 2 GB of memory. Installing ins
 | Tier | How you get there | What you get |
 | --- | --- | --- |
 | Startpage | Log in once, with your password or a sign-in provider you linked (the session lasts 30 days) | Search box, bookmarks, services found from container labels, this machine's load, memory and disk, remote server status, the hub's projects, service status and recent deploys (read-only), embedded Grafana panels |
-| Full access | Unlock with your password, an authenticator code, or a passkey | Projects with Compose deploys and rollback, containers, images and volumes of every machine, servers, proxies and domains, apps to install, single sign-on, backups, alerts, your T3 Code AI workspace, settings and accounts |
+| Full access | Unlock with your password, an authenticator code, or a passkey | Projects with Compose deploys and rollback, containers, images and volumes of every machine, servers, proxies and domains, apps to install (your T3 Code AI workspace and single sign-on among them), backups, alerts, settings and accounts |
 
 Full access locks again after **1 hour without activity**, after **12 hours** at most, when you click **Lock now**, or when the browser drops the session-only unlock cookie. Browsers that restore sessions keep that cookie, so the idle timer is the real guarantee. The badge in the top bar shows when you're unlocked and how long is left. A page that refreshes itself doesn't count as activity, and an open terminal or log ends when the hub locks. Signing in through a provider never unlocks.
 
@@ -27,9 +27,13 @@ There is no separate unlock page. Click anything locked (a menu item with a lock
 
 The startpage shows its read-only widgets while locked too, with the hub's real numbers. Any widget that can show something private (notes, status, deploys, servers, bookmarks, panels and the rest, all but search and the clock) can be set to **Hide while locked** from its menu in customize mode; a servers widget can instead hide only its addresses, while locked or always. A hidden widget keeps its frame and title and shows a lock with an **Unlock** link, and the hub leaves its data out of the page entirely while locked. Customizing the startpage needs full access.
 
+### Finding things
+
+While unlocked, **Ctrl+K** (⌘K on a Mac) or the search at the top of the sidebar finds services, projects, databases, servers, hosts, apps and pages by a part of their name, from any page. The startpage's search finds them too.
+
 ### Lists
 
-Every list works the same way: search, filters (also one per column, from its heading), sorting, groups you can fold, paging, and columns you can turn on when you want them. A list that holds several kinds of things starts grouped by kind: hosts by who can reach them, containers by the service they belong to, notifications by day. The search and filters are in the address, so a filtered list can be bookmarked; your columns and page size stay in the browser. AI is the one page that still has its older layout.
+Every list works the same way: search, filters (also one per column, from its heading), sorting, groups you can fold, paging, and columns you can turn on when you want them. A list that holds several kinds of things starts grouped by kind: hosts by who can reach them, containers by the service they belong to, notifications by day. Short lists leave out the tools they don't need: the search and filter bar and the column menu come with 11 rows, and the headings of a shorter table still filter. The search and filters are in the address, so a filtered list can be bookmarked; your columns and page size stay in the browser.
 
 ### Services on the startpage
 
@@ -49,13 +53,13 @@ There is one connection method: SSH, as a non-root user that runs rootless Podma
 4. **Set up** runs `crates/hub-ops/scripts/setup.sh`. It's idempotent and unprivileged: it enables linger, `podman.socket`, `podman-restart.service` and the Quadlet folder for that user. It never installs packages, uses sudo, or touches sshd or firewalls. Anything that needs root comes back as the exact command for you to run.
 5. **Connect WireGuard.** Every server joins the hub's own WireGuard network and keeps its address there for life; apps, proxies and domains use that address, never the machine's real one. One server with an open UDP port is the gateway, the others dial it. The one-time root command it shows installs a small helper, the only thing the hub ever runs as root.
 
-A server's page shows its CPU, memory and disk over the last day, what runs on it, and a terminal.
+A server's page shows its CPU, memory and disk over the last day, what runs on it, and a terminal. Once a server is ready, its setup is under **Setup and restore** in the `⋯` menu, and **Remove server** is last there.
 
 The host key is pinned on first connect (`StrictHostKeyChecking=accept-new`), and a changed key is refused.
 
 **Docker servers.** A remote server can run Docker instead of Podman; pick it under *Container runtime* when you add the server. This is the way onto machines where rootless Podman is awkward, such as a Proxmox LXC guest. The hub runs `docker` as the SSH user and still never uses sudo, so that user has to reach the daemon: put it in the `docker` group (which amounts to root on that machine) or run rootless Docker. Docker 25 or newer is needed; Debian 13 ships 26. The check lists what is missing with the command to fix it.
 
-Deploys, managed databases, backups and restores, logs and the container list work as on Podman. Docker is for your own projects and containers. The hub's own parts (the reverse proxy and its DNS, the one-click S3) run on Podman only, so put those on a Podman server; services on a Docker server get their domains through that proxy. `build` works there too; the Dockerfile has to be inside its build context. Docker publishes ports past `ufw`; the hub binds them to the server's WireGuard address, so they are reachable over WireGuard only. The runtime of a server can be changed while nothing is deployed on it, and the hub's own machine always runs Podman.
+Deploys, managed databases, backups and restores, logs and the container list work as on Podman. Docker is for your own projects and containers. The hub's own parts (the reverse proxy and its DNS, Garage) run on Podman only, so put those on a Podman server; services on a Docker server get their domains through that proxy. `build` works there too; the Dockerfile has to be inside its build context. Docker publishes ports past `ufw`; the hub binds them to the server's WireGuard address, so they are reachable over WireGuard only. The runtime of a server can be changed while nothing is deployed on it, and the hub's own machine always runs Podman.
 
 ### Projects and deploys
 
@@ -73,13 +77,15 @@ Volumes are listed per service: named volumes are the service's data (what backu
 
 A deploy cut off by a hub restart is marked failed within a few minutes, and you are told. A push that arrives while something else runs on the service waits and deploys after it. While a backup runs, Deploy, Stop, Remove and restores are refused, because the backup is copying the volumes.
 
-**Health checks.** A deploy succeeds only once every service with a `healthcheck` in its Compose file reports healthy, checked again at the end even if something already waited for it. A service that turns unhealthy, exits, or isn't healthy within its start period plus every retry (at most 10 minutes, the hub's cap) fails the deploy, and the log names it with the last check's output. Without a `healthcheck`, a deploy counts as succeeded once its containers started, even if one exits right away and keeps restarting; an alert tells you about that a few minutes later. An image's own `HEALTHCHECK` doesn't hold up a deploy unless a `depends_on: {condition: service_healthy}` refers to it; that wait gets the 10-minute cap. Unless you turned on automatic rollback (below), containers already replaced stay as they are, the unhealthy one included, and the error lists them. A `CMD` test runs through the image's `/bin/sh` on both engines (Docker's CLI only takes a shell line, and Podman 5.4 mishandles the list form), so it needs an image with a shell. Rootless Podman runs checks from the user's systemd session; Check server warns when that is missing (`health`), and without it every deploy with a check times out.
+**Health checks.** A deploy succeeds only once every service with a `healthcheck` in its Compose file reports healthy, checked again at the end even if something already waited for it. A service that turns unhealthy, exits, or isn't healthy within its start period plus every retry (at most 10 minutes, the hub's cap) fails the deploy, and the log names it with the last check's output. A container without a `healthcheck` has to stay up instead: 5 seconds without a restart (`HUB_DEPLOY_WATCH_SECONDS`), 15 after one, and all of them within 60, so an app that waits for its database may exit a few times. That makes such a deploy about 5 seconds longer. If one doesn't stay up, the deploy fails and its log ends with that container's last lines. A container with `restart: "no"` or `on-failure` may also finish with exit code 0. One that falls over later doesn't fail the deploy; an alert tells you. An image's own `HEALTHCHECK` doesn't hold up a deploy unless a `depends_on: {condition: service_healthy}` refers to it; that wait gets the 10-minute cap. Unless you turned on automatic rollback (below), containers already replaced stay as they are, the unhealthy one included, and the error lists them. A `CMD` test runs through the image's `/bin/sh` on both engines (Docker's CLI only takes a shell line, and Podman 5.4 mishandles the list form), so it needs an image with a shell. Rootless Podman runs checks from the user's systemd session; Check server warns when that is missing (`health`), and without it every deploy with a check times out.
 
 **Rollback.** Every deploy keeps what it ran: the Compose file, the variables, the commit and the exact images. **Roll back to this** on the Deployments tab starts those images again and puts the Compose file and variables back. Before you confirm, it says what comes back and what doesn't. **Volumes and data are never rolled back**: if the new version changed the database, the old version gets the changed one. The hub keeps the images of the last two good versions of each service on its machine, so older deployments, and ones from before this feature, can't be returned to. A service that deploys from Git gets the branch head again on the next push or Redeploy.
 
-A service can also roll back by itself when a deploy fails after replacing containers. That is off by default; leave it off for apps that change their database when they start. **Load its settings** in a deployment's menu puts its Compose file and variables back into the service without deploying (for a Git service, only the variables).
+**Only bring back the Compose file and variables**, a choice in the same dialog, changes the service without deploying (for a Git service, only the variables count, because the next deploy fetches the file). A deployment you can't roll back to, such as a failed one, offers the same as **Bring back its settings**.
 
-**Cancel.** A waiting deploy is cancelled at once, a running one before its next step. A step that has begun is never cut off.
+A service can also roll back by itself when a deploy fails after replacing containers. That is off by default; leave it off for apps that change their database when they start.
+
+**Cancel.** A waiting deploy is cancelled at once, a running one before its next step. A step that has begun is never cut off, and once the last one runs, the deploy ends as usual.
 
 **Deployments** (from the Projects page) lists the deployments of every service, grouped by day.
 
@@ -91,15 +97,15 @@ A service page has tabs: **Overview** (containers, the last deploy's log, volume
 
 ### Containers, images and volumes
 
-**Containers** lists every container on every machine, grouped by the service, database or Compose project it belongs to. A machine that doesn't answer shows its error and doesn't hold up the others. Start, stop, restart and remove, follow the log live, or open a shell in the browser. The hub's own containers can't be stopped or removed there, and a service's containers are left alone while the hub deploys or backs it up.
+**Containers** lists every container on every machine, grouped by the service, database or Compose project it belongs to. A machine that doesn't answer shows its error and doesn't hold up the others. Start, stop, restart and remove, follow the log live (it starts with the last 2000 lines at most, and you can limit it to a time span), or open a shell in the browser. The hub's own containers can't be stopped or removed there, and a service's containers are left alone while the hub deploys or backs it up.
 
 **Images** shows what takes up the disk. **Clean up** lists the images no container uses, you tick what goes, and each one is deleted by itself. Images a rollback needs are kept. **Volumes** are deleted one at a time, by typing the name. The hub never runs `prune`.
 
 ### Network
 
-- **Hosts**: every name your proxies answer, in one list. It starts grouped by who can reach it (outside routes, the internet, your LAN, WireGuard only), and can be grouped by domain, proxy, project, service or protocol. Each host shows its certificate and whether it asks for a sign-in.
+- **Hosts**: every name your proxies answer, in one list. It starts grouped by who can reach it (outside routes, the internet, your LAN, WireGuard only), and can be grouped by domain, proxy or project. Each host shows its certificate and whether it asks for a sign-in. **Edit** in its menu changes its port, target or proxy while it keeps answering; for another name, add another host.
 - **Proxies**: one Traefik per server that needs one. If a server is gone for good, **Forget** takes its proxy out of the hub; do that only when that machine will never come back.
-- **Domains**: the zones and records of your Cloudflare accounts, and all certificates.
+- **Public DNS**: the zones and records of your Cloudflare accounts, and all certificates.
 - **Local DNS**: the servers that answer your LAN and `.internal` names.
 
 The name decides who can reach a host: `.lan` and `.home` your home network, `.internal` WireGuard only, anything else the internet.
@@ -114,22 +120,25 @@ The name decides who can reach a host: `.lan` and `.home` your home network, `.i
 | Grafana | One per hub; it collects every proxy's access log | Through Authentik |
 | Authentik | One per hub, plus outposts on other servers | It is the sign-in |
 | T3 Code | One per server | Authentik can stand in front of its public name |
+| Garage | One per server, Podman only; an S3 server for your backups | Nobody signs in to it |
 
-**Install** asks for the servers the rule allows and says why the others can't take it. An install is an ordinary service with pinned images and fresh secrets, in the `Apps` project; its database is adopted so the backups dump it. An app you wrote yourself shows up too, recognised by its image. The hub updates the Compose file of an install only while nobody edited it.
+**Install** asks for the servers the rule allows and says why the others can't take it. An install is an ordinary service with pinned images and fresh secrets, in the `Apps` project (T3 Code in `AI`); its database is adopted so the backups dump it. An app you wrote yourself shows up too, recognised by its image. The hub updates the Compose file of an install only while nobody edited it.
 
 A new **Forgejo** starts with registration closed, and the hub makes its admin: sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from the service's environment. One you installed earlier keeps its setting; its page warns when anyone can register.
 
+**Garage** is the exception: it is no service but a unit of its own on the server. Installing it adds its bucket as the last backup destination. **Uninstall** on its page under Apps stops it and drops the destination. Its files stay on the server, in `~/.local/share/rizzy-hub/s3/<name>.removed-<time>`, unless you tick the box that deletes them. If you only remove the destination under **S3 storage**, Garage keeps running and the hub can't uninstall it afterwards.
+
 ### Single sign-on
 
-**SSO** sets up Authentik in one form: where it runs, its domain, and your admin account. Give it a domain: the hub signs in over https only. The setup can't be half done. The hub creates your admin, checks it, and deactivates Authentik's built-in `akadmin`; until that worked, nothing is connected. **The hub can't add or reset an admin later, so keep that password.** An Authentik from before this counts as incomplete: what is connected keeps working, and **Finish setup** is offered while nobody but `akadmin` has an account in it. Otherwise the only way is to start over.
+**Apps > Authentik** opens **Single sign-on**, which sets up Authentik in one form: where it runs, its domain, and your admin account. Give it a domain: the hub signs in over https only. The setup can't be half done. The hub creates your admin, checks it, and deactivates Authentik's built-in `akadmin`; until that worked, nothing is connected. **The hub can't add or reset an admin later, so keep that password.** An Authentik from before this counts as incomplete: what is connected keeps working, and **Finish setup** is offered while nobody but `akadmin` has an account in it. Otherwise the only way is to start over.
 
 When the setup is done, the hub connects itself, Grafana, Forgejo and T3 Code's public names. Apps and T3 Code names you add later follow within five minutes. Anything you disconnect stays off until you ask for it.
 
-- **Who gets in:** every new connection has a group in Authentik with only your admin in it. Add people there. Connections made before groups existed are open to everyone in Authentik until you press **Wire again** on them.
+- **Who gets in:** every new connection has a group in Authentik with only your admin in it. Add people there. Connections made before groups existed are open to everyone in Authentik until you press **Reconnect** on them.
 - **A sign-in in front of any site:** set it on the host. If Authentik can't be asked, the site answers 503 instead of opening. Only while a sign-in is first set up can the site stay open, for three minutes at most.
 - **Outposts:** on a server with its own proxy, an outpost answers for the sign-ins there. With one proxy you don't need any.
 
-**Signing in to the hub itself** is under **Settings > Sign-in**. Your own Authentik is set up there for you; any other OpenID Connect provider works too, but only for the hub, not for your apps. It needs a confidential client, the redirect address the form shows, and an RSA, EC or Ed25519 signing key (in Authentik, pick one, or it signs with HS256, which is refused). Link your account while unlocked, then the login page has a button for it. The hub never makes an account from a sign-in. SAML and SCIM aren't supported.
+**Signing in to the hub itself** is under **Settings > Accounts and sign-in**. Your own Authentik is set up there for you; any other OpenID Connect provider works too, but only for the hub, not for your apps. It needs a confidential client, the redirect address the form shows, and an RSA, EC or Ed25519 signing key (in Authentik, pick one, or it signs with HS256, which is refused). Link your account while unlocked, then the login page has a button for it. The hub never makes an account from a sign-in. SAML and SCIM aren't supported.
 
 You can turn password logins off there. If the provider then stops working, run this on the hub's machine as the user that runs the hub:
 
@@ -141,13 +150,13 @@ podman exec rizzy-hub rizzy-hub hub:sso-off
 
 The hub looks at every machine every five minutes and tells you when a server or its container engine stops answering, a disk is 90% full, a container that should run doesn't, a certificate ends within 14 days, or a deploy or backup fails or misses a destination. It tells you once, after two bad looks, and once more when it is over. Something that keeps coming and going is told once more and then left alone.
 
-Messages show under the bell and on **Notifications** (kept 90 days, 500 at most), and go to the channels you add in **Settings > Notifications**: ntfy, Telegram, Discord or a webhook. Each channel picks what it hears about and has a test button. What can't be delivered is tried again for a day.
+Messages show under the bell and on **Notifications** (kept 90 days, 500 at most), and go to the channels you add in its **Channels** tab: ntfy, Telegram, Discord or a webhook. Each channel picks what it hears about and has a test button. What can't be delivered is tried again for a day.
 
 Service status comes from the same look, so "Running" means its containers run, not that the last deploy worked. Alerts need the scheduler unit to run.
 
-### AI
+### T3 Code
 
-**AI** lists every server with its [T3 Code](https://github.com/pingdotgg/t3code) state, installed ones first. **Install** puts T3 Code (with Claude Code and Codex) on a server as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy on the Proxy page. **Open** signs the browser in with a one-time pairing link. **Uninstall** takes it off a server and keeps its volumes unless you say otherwise. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.
+**Apps > T3 Code** lists the servers that have [T3 Code](https://github.com/pingdotgg/t3code). **Install** puts it (with Claude Code and Codex, or the coding agents you pick there) on one or more servers as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy; if the hub has none, the install puts one on the gateway. **Open** signs the browser in with a one-time pairing link. **Uninstall** takes it off a server and keeps its volumes unless you say otherwise. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.
 
 ## Run it for development
 
@@ -218,7 +227,7 @@ Every named volume a service's Compose file declares is backed up; host paths (b
 2. The archives go to every destination, one after another in priority order. A backup counts once one destination holds it; each copy shows its own status, and a backup that missed a destination is marked Partial.
 3. After a good backup, backups older than the newest *Keep* are deleted from every destination.
 
-The schedule is per service (daily by default, weekly, or off) with an hour of the night (03:00 by default) in the hub's timezone (`HUB_TIMEZONE`, else the machine's; the Quadlet units pass the host's with `Timezone=local`). The scheduler checks every 15 minutes and starts a backup within four hours after that hour; a night the hub was down is skipped, never caught up in the middle of the day. Restore downloads everything first, then removes the service's containers, replaces its volumes and deploys again, on the same or another server. To replace a machine: change the server's real address, authorize the hub's key, check it, connect WireGuard, then use **Restore all** on the server page.
+The schedule is per service (daily by default, weekly, or off) with an hour of the night (03:00 by default) in the hub's timezone (`HUB_TIMEZONE`, else the machine's; the Quadlet units pass the host's with `Timezone=local`). The scheduler checks every 15 minutes and starts a backup within four hours after that hour; a night the hub was down is skipped, never caught up in the middle of the day. Restore downloads everything first, then removes the service's containers, replaces its volumes and deploys again, on the same or another server. To replace a machine: change the server's real address, authorize the hub's key, check it, connect WireGuard, then use **Restore all** under **Setup and restore** on the server page.
 
 ### Managed databases
 
@@ -248,7 +257,7 @@ podman run --rm -it --network rizzy \
 systemctl --user start rizzy-hub rizzy-hub-scheduler
 ```
 
-It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restores `HUB_DATA_DIR`, loads the database and writes the old `APP_KEY` into `hub.env`. Then log in as before and use **Restore all** on each server whose machine was lost too. Without the hub at all, a bundle still opens by hand: `age -d -i recovery-key.txt hub-….tar.gz.age | tar xz`.
+It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restores `HUB_DATA_DIR`, loads the database and writes the old `APP_KEY` into `hub.env`. Then log in as before and use **Restore all** (server page, **Setup and restore**) for each server whose machine was lost too. Without the hub at all, a bundle still opens by hand: `age -d -i recovery-key.txt hub-….tar.gz.age | tar xz`.
 
 ## Settings (`.env`)
 
@@ -264,6 +273,7 @@ It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restore
 | `HUB_ACME_DIRECTORY` | Let's Encrypt | Where wildcard certificates come from. Empty turns them off |
 | `HUB_TRUSTED_PROXIES` | none | Reverse proxies in front of the hub, as addresses or networks separated by commas. `*` and `/0` are refused |
 | `HUB_PODMAN` | `podman` | The program that runs containers on the hub's own machine |
+| `HUB_DEPLOY_WATCH_SECONDS` | `5` | How long a deployed container without a health check has to stay up before its deploy counts as good. One that restarted needs three times as long, and all together get twelve times |
 
 ## Layout
 

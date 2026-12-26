@@ -2,7 +2,7 @@
 
 Read this first if you are an agent picking up the project cold. `AGENTS.md` has the coding rules, `DESIGN.md` the binding design standards, `README.md` explains features to users, and `PRODUCT.md` has the product and design brief. This file covers what those don't: what exists, the contracts to build on, the rules that must not be broken, what is open or was never proven, and the traps that aren't obvious from the code.
 
-Checked against `main` at `1294b70` (26 Dec 2026), the end of the "Dokploy-grade" build (24 to 26 Dec, about 300 commits on top of `124143e`). Where something was only tested with fakes, it says so.
+Checked against `main` at `d0ef970` (26 Dec 2026), the end of the "Dokploy-grade" build (24 to 26 Dec, on top of `124143e`) and of the polish rounds after it. Where something was only tested with fakes, it says so.
 
 ## What the project is
 
@@ -33,7 +33,7 @@ The owner's previous attempt (`rizzy-harness`, archived) died of scope creep. Ke
 - **DNS:** Cloudflare only. Hostinger/Namecheap are disabled placeholders in the picker; don't build them.
 - **Backups** need an S3 destination; without one the option is greyed out. A same-machine S3 is allowed, with a data-loss warning. Multiple destinations run by priority and each gets a copy.
 - **UUIDs, not numeric ids,** in every URL, form value and page prop. Use the ORM, not raw SQL.
-- **One tab for all supported apps** (owner, 24 Dec, reversing a tab per app): `/apps` lists every catalog app with its placement rule. `/ai` (T3 Code) and `/sso` (Authentik) stay as the pages that manage those two. Installs land in an automatic "Apps" / "AI" project.
+- **One tab for all supported apps** (owner, 24 Dec, reversing a tab per app): `/apps` lists every catalog app with where it can run. T3 Code is managed on `/apps/t3code` (`/ai` redirects there), Authentik on `/sso`, which belongs to Apps and is titled Single sign-on. Installs land in an automatic "Apps" / "AI" project; Garage is no service and lands in none.
 - **Every list is a `DataList`** (owner, 24 Dec): one shared generator with search, filters, filters per column, opt-in columns, paging, and a default grouping wherever a list holds more than one kind of thing. See `DESIGN.md` section 5.
 - **Design is judged on every change:** he wants each page rated for looks, usability and motion, and each new thing rated for whether it fits this project at all.
 - **Dropped, don't build or re-propose:** scheduled API token rotation; installing inside a container (Proxmox LXC) is unsupported.
@@ -53,11 +53,18 @@ The lead decided these so the build could go on. The owner has not confirmed the
 | **An SSO sign-in never unlocks** | After signing in he still types his password, a code or a passkey for anything that touches a server | Small in code, but the second tier would then be only as strong as the identity provider's session |
 | **Own list engine, no TanStack** | Nothing visible. No column resizing or virtual rows | Replacing `resources/js/lib/list.ts` behind `DataList`; the pages would not change |
 | **The catalog tab is called "Apps", at `/apps`** | "Service" already means one Compose file | A rename of the route, the sidebar entry and the copy |
+| **The sidebar has seven entries and Settings**: Home, Projects, Apps, Containers, Servers, Network, Backups | AI, SSO and Git lost their entries. T3 Code and Single sign-on are under Apps, Git accounts under Settings, and the search (Ctrl+K) finds all three | One line each in `layouts/AppLayout.tsx`. If he misses T3 Code, the fit audit suggests a tile on Home rather than a second page |
+
+Questions from the fit audit that only he can answer:
+
+- **Hostinger and Namecheap** stand in the DNS account dialog as "not supported yet". He had them kept as placeholders. The audit rates them 0 of 5 for fit: a list with one working choice is no choice. Remove them, or keep them?
+- **The project that catalog installs land in is called "Apps", like the tab.** The audit suggests "Installed apps". Existing hubs would need their project renamed too (`APPS_PROJECT` in `handlers/app_installs.rs`).
+- **SAML and SCIM** (first row above) were part of the Dokploy sign-in features he asked for by name, so tell him plainly that they are missing.
 
 Two things he should know, not decisions but consequences:
 
-- **There are no roles, so any account can delete any other** (Settings > Accounts), sign-in links and startpage included. Only the last account is protected.
-- **"Turn password logins off"** exists (Settings > Sign-in) because Dokploy has it. The build rated it a poor fit: it can shut out every account that isn't linked, and the way back is a command on the hub's machine.
+- **There are no roles, so any account can delete any other** (Settings > Accounts and sign-in), sign-in links and startpage included. Only the last account is protected.
+- **"Turn password logins off"** exists (Settings > Accounts and sign-in) because Dokploy has it. It can shut out every account that isn't linked, and the way back is a command on the hub's machine.
 
 ## How the owner works
 
@@ -84,34 +91,36 @@ Two things he should know, not decisions but consequences:
 - `resources/authentik/*.py`: the scripts the hub runs inside Authentik with `ak shell`, on stdin. `resources/catalog/*.yml`: Compose templates. Both are compiled in with `include_str!`, so the `Containerfile` must copy them.
 - `src/console/mod.rs`: the scheduler, a unit of its own in production. Backups every 15 min, certificate renewal 04:30, T3 links hourly, stuck Authentik setups and unfinished wirings every 5 min, cut-off work and undelivered notifications every minute, health every 5 min. The **web server** has two ticks of its own in `src/app.rs`: `reopen-guards` and `waiting-deploys`, every minute.
 - `resources/js/components/ui/`: shared parts; `ui/list/` is `DataList`, `ui/Status` the one status map. `components/<area>/`: parts of one area's pages. Every `.tsx` under `resources/js/pages/` is an Inertia page, so nothing else goes there.
-- Page chrome (owner, 2026-12-22): every page sits in one column, `max-w-7xl` with the same gutters, set only in `AppLayout`; no page breaks out of it (not the terminal, logs or the DNS table either), and Home's widget grid spans it (cells take the column's width and a square cell's height). The top bar shows a breadcrumb (`components/Breadcrumb.tsx`): `AppLayout` derives the section (sidebar entry, its icon, and the tab inside Network/Backups/Settings) from the URL, and pages pass the rest as `crumbs` (last one without `href` = the current page; `title` stays the document title). More than three nested crumbs, a bar too narrow for the trail, or a phone fold the middle into a "…" menu; on a phone the section icon opens that menu. Page titles show their icon bare at 44px (`PAGE_ICON_SIZE`), its outline held at 1.75px by `.page-icon` in `app.css`, and there are no "back to …" links: the breadcrumb is the way up. The sidebar and top bar (`PanelShell` in `layouts/AppLayout.tsx`) are mounted once and stay across visits.
+- Page chrome (owner, 2026-12-22): every page sits in one column, `max-w-7xl` with the same gutters, set only in `AppLayout`; no page breaks out of it (not the terminal, logs or the DNS table either), and Home's widget grid spans it (cells take the column's width and a square cell's height). The top bar shows a breadcrumb (`components/Breadcrumb.tsx`): `AppLayout` derives the section (sidebar entry, its icon, and the tab inside Containers/Network/Backups/Settings) from the URL, and pages pass the rest as `crumbs` (last one without `href` = the current page; `title` stays the document title). More than three nested crumbs, a bar too narrow for the trail, or a phone fold the middle into a "…" menu; on a phone the section icon opens that menu. Page titles show their icon bare at 44px (`PAGE_ICON_SIZE`), its outline held at 1.75px by `.page-icon` in `app.css`, and there are no "back to …" links: the breadcrumb is the way up. The sidebar and top bar (`PanelShell` in `layouts/AppLayout.tsx`) are mounted once and stay across visits.
 - `deploy/quadlet/` + `install.sh` + `Containerfile`: production install. `Containerfile.dev` + `scripts/`: dev.
 
 ## What exists now, by area
 
-**Lists.** Every list of records is a `DataList` except `/ai`, which is still hand-built cards on `usePagination`. Histories (deployments, service backups, dumps, hub backups) are paged by the server; everything else is filtered in the browser.
+**Navigation.** Sidebar: Home, Projects, Apps, Containers, Servers, Network, Backups, and Settings. Tabs: Containers (Containers, Images, Volumes), Network (Hosts, Proxies, Public DNS at `/domains`, Local DNS), Backups (Backups, S3 storage), Settings (Your account, Accounts and sign-in, Git accounts at `/git`, Appearance), Notifications (the history, and Channels at `?tab=channels`). Old addresses redirect: `/ai`, `/settings/sign-in`, `/settings/notifications`. The search in the sidebar and Ctrl+K find services, projects, databases, servers, hosts, apps and pages by name (`GET /search`, unlocked tier; the browser matches).
 
-**Projects and services** (`/projects`, `/services/{uuid}`, `/deployments`). Compose services with tabs, databases inside services, deploys from Git. `/deployments` is the history of all services, grouped by day. A log is fetched when a row is opened.
+**Lists.** Every list of records is a `DataList`. Histories (deployments, service backups, dumps, hub backups) are paged by the server; everything else is filtered in the browser.
 
-**Deploy snapshots, rollback, cancel** (`rollbacks.rs`). Every deploy keeps its Compose file, variables (encrypted), commit, server and the image ID of each container on its row. A rollback is a deploy that starts those images by ID and pulls nothing. Kept as they are now: the Authentik sign-in, addresses the hub assigns, Forgejo's admin password. Never rolled back: volumes and data, so a database migrated by the new version stays migrated. The images of the last two good versions stay on the machine. Per service, off by default: a deploy that fails after replacing containers rolls back once and says so in a notification. "Load its settings" puts a deployment's Compose file and variables back into the service without deploying. A deploy can be cancelled at once while it waits, and between two steps once it runs.
+**Projects and services** (`/projects`, `/services/{uuid}`, `/deployments`). Compose services with tabs, databases inside services, deploys from Git. `/deployments` is the history of all services, grouped by day; a service's own Deployments tab groups by action, with unfinished work first. A log is fetched when a row is opened. After the last step a deploy watches every container without a health check of its own (`hub_ops::steady`): 5 s without a restart (`HUB_DEPLOY_WATCH_SECONDS`), 15 s after one, 60 s at most for all. One that doesn't stay up fails the deploy, with its last 10 lines in the log.
 
-**Containers** (`/containers`, `/images`, `/volumes`). Every machine answers in a request of its own, 25 s at most. Logs are streamed, a shell opens in the browser. Images go one by one by exact ID from a plan the owner ticks; a volume goes one at a time by typing its name. **The hub never calls any engine's `prune`.** The hub's own containers can't be stopped or removed, and a service's containers are left alone while the hub works on it.
+**Deploy snapshots, rollback, cancel** (`rollbacks.rs`). Every deploy keeps its Compose file, variables (encrypted), commit, server and the image ID of each container on its row. A rollback is a deploy that starts those images by ID and pulls nothing. Kept as they are now: the Authentik sign-in, addresses the hub assigns, Forgejo's admin password. Never rolled back: volumes and data, so a database migrated by the new version stays migrated. The images of the last two good versions stay on the machine. Per service, off by default: a deploy that fails after replacing containers rolls back once and says so in a notification. "Only bring back the Compose file and variables" in the rollback dialog puts those two back into the service without deploying; a deployment that can't be returned to but has settings on record offers it as "Bring back its settings". A deploy can be cancelled at once while it waits, and between two steps once it runs. A cancelled deploy whose running step then fails ends as cancelled, without an alert; what fails after the last point where a cancel counts has failed.
 
-**Servers.** Tabs Overview, Setup, S3 and Danger; CPU, memory and disk over the last day.
+**Containers** (`/containers`, `/images`, `/volumes`). Every machine answers in a request of its own, 25 s at most. Logs are streamed, limited by a time span and to the last 2000 lines at the start; a shell opens in the browser. Images go one by one by exact ID from a plan the owner ticks; a volume goes one at a time by typing its name. **The hub never calls any engine's `prune`.** The hub's own containers can't be stopped or removed, and a service's containers are left alone while the hub works on it.
 
-**Network** (`/hosts`, `/proxies`, `/domains`, `/local-dns`). `/hosts` lists every hostname of every proxy, grouped by reach (outside routes, Internet, LAN, WireGuard folded away), or by domain, proxy, project, service or protocol. It shows the sign-in in front of a host and its certificate. A proxy whose server is gone for good can be forgotten (`DELETE /lost-proxies/{proxy}`): only once something about it failed, with no hosts left and the server not answering. If that server comes back, its Traefik still asks at an address the hub no longer reserves.
+**Servers.** One page with CPU, memory and disk over the last day. While a server isn't ready it has the tabs Overview and Setup; later "Setup and restore" in the header's menu opens Setup, which also holds "Restore all" for a replaced machine. Removing a server is last in that menu.
 
-**Apps and placement rules** (`/apps`, `/apps/{app}`, `catalog.rs`). Forgejo and Grafana: one per hub. T3 Code: one per server. Authentik: one core per hub plus outposts. The unique `app_installs.singleton_key` makes the database refuse the second of two simultaneous installs. Hand-written copies are recognised by image and listed as detected, but not prevented. A new Forgejo starts with registration closed and an admin the hub made (`ADMIN_USERNAME`, `ADMIN_PASSWORD` in its environment); older ones keep their registration setting and the page warns when it is open.
+**Network** (`/hosts`, `/proxies`, `/domains`, `/local-dns`). `/hosts` lists every hostname of every proxy, grouped by reach (outside routes, Internet, LAN, WireGuard folded away), or by domain, proxy or project. It shows the sign-in in front of a host and its certificate. A host can be edited in place (`PUT /service-domains/{service_domain}`, `proxies::change`): port, target, proxy, public port, SRV service and Cloudflare choice, not its name or type. One that moves is served by the new proxy before its DNS follows and the old proxy lets go. A proxy whose server is gone for good can be forgotten (`DELETE /lost-proxies/{proxy}`): only once something about it failed, with no hosts left and the server not answering. If that server comes back, its Traefik still asks at an address the hub no longer reserves.
 
-**Alerts** (`health_watch.rs`, `notifications.rs`, `/notifications`, Settings > Notifications). The scheduler looks at every machine every 5 min: unreachable, engine silent, disk 90% full, a container that should run and doesn't, a certificate within 14 days of its end. Told after two bad looks, over after two good ones; what comes back within an hour is told once more as "again" and then left alone until an hour of good looks. Failed and partial operations are told too. Channels: ntfy, Telegram, Discord, webhook, sent in order, retried for a day. Kept 90 days, 500 at most. The bell and the page need an unlocked session, because messages name servers.
+**Apps and placement rules** (`/apps`, `/apps/{app}`, `catalog.rs`). Forgejo and Grafana: one per hub. T3 Code and Garage: one per server. Authentik: one core per hub plus outposts. Garage is no service: `handlers/s3_installs.rs` installs it, the hub knows it by the S3 destination it added, and "Running" means the last test wrote a file. Uninstall finds it by its access key; files that are kept move to `~/.local/share/rizzy-hub/s3/<name>.removed-<time>` on the server. Removing only the destination leaves Garage running, and the hub can't uninstall it afterwards. The unique `app_installs.singleton_key` makes the database refuse the second of two simultaneous installs. Hand-written copies are recognised by image and listed as detected, but not prevented. A new Forgejo starts with registration closed and an admin the hub made (`ADMIN_USERNAME`, `ADMIN_PASSWORD` in its environment); older ones keep their registration setting and the page warns when it is open.
 
-**Live status.** `services.status` is only what the last deploy left. `LiveStatuses` corrects it from the last health look (down, missing, partial, unhealthy) on Home, projects, services, databases and server pages. `/apps` and `/ai` still show the stored status.
+**Alerts** (`health_watch.rs`, `notifications.rs`, `/notifications` with its Channels tab). The scheduler looks at every machine every 5 min: unreachable, engine silent, disk 90% full, a container that should run and doesn't, a certificate within 14 days of its end. Told after two bad looks, over after two good ones; what comes back within an hour is told once more as "again" and then left alone until an hour of good looks. Failed and partial operations are told too. Channels: ntfy, Telegram, Discord, webhook, sent in order, retried for a day. Kept 90 days, 500 at most. The bell and the page need an unlocked session, because messages name servers.
 
-**Panel sign-in** (`oidc.rs`, Settings > Sign-in). OIDC providers added at runtime. An account links itself while unlocked; a sign-in matches by provider and subject only, never by email, and never creates an account. Password logins can be turned off from a session a provider opened; `hub:sso-off` turns them on again. The same settings list sessions, change the password and delete accounts.
+**Live status.** `services.status` is only what the last deploy left. `LiveStatuses` corrects it from the last health look (down, missing, partial, unhealthy) on Home, projects, services, databases and server pages. `/apps` still shows the stored status.
+
+**Panel sign-in** (`oidc.rs`, Settings > Accounts and sign-in). OIDC providers added at runtime. An account links itself while unlocked; a sign-in matches by provider and subject only, never by email, and never creates an account. Password logins can be turned off from a session a provider opened; `hub:sso-off` turns them on again. The same tab lists and deletes accounts; Your account lists sessions and changes the password.
 
 **Authentik setup** (`authentik_setup.rs`, `/sso`). `installing → creating_admin → verifying → ready`; anything short of that is `incomplete`, and a ready one whose admin is no longer as proven is `suspended`. The hub makes the admin once, reads it back, deactivates `akadmin`, and leaves a completion mark inside Authentik so a hub restored from an older backup can't redo it.
 
-**Automatic wiring** (`sso_wiring.rs`). Once ready, the hub makes itself a client, links the account that ran the setup, then connects Grafana and Forgejo and puts a guard in front of T3 Code's public names. Apps and names added later follow within five minutes. Each new connection gets a group in Authentik with only the admin in it; people are added there. What somebody disconnected stays off until asked for. Setups finished before 26 Dec don't know who ran them, so they connect nothing by themselves: press "Wire everything". Connections from before groups stay open to everyone in Authentik until wired again one by one. The hub signs in over https only, so Authentik needs a domain.
+**Automatic connections** (`sso_wiring.rs`; the code says wiring, the interface says connect). `/sso` is the only place to connect or reconnect an app. Once ready, the hub makes itself a client, links the account that ran the setup, then connects Grafana and Forgejo and puts a guard in front of T3 Code's public names; a T3 Code without one isn't listed. Apps and names added later follow within five minutes. Each new connection gets a group in Authentik with only the admin in it; people are added there. What somebody disconnected stays off until asked for. Setups finished before 26 Dec don't know who ran them, so they connect nothing by themselves: press "Connect everything". Connections from before groups stay open to everyone in Authentik until "Reconnect" is pressed on each. The hub signs in over https only, so Authentik needs a domain.
 
 **Guards and outposts** (`guards.rs`, `outposts.rs`). Any HTTP host can ask for an Authentik sign-in. The proxy asks the outpost on its own server if there is one, else Authentik itself. An outpost is an ordinary service, one per server, that follows Authentik's version.
 
@@ -179,13 +188,14 @@ Two things he should know, not decisions but consequences:
 
 - Before the build: the three-machine WireGuard network, `.internal` names through both proxies, Traefik with Let's Encrypt wildcard certificates, T3 Code on two machines, proxy logs arriving in Loki, scheduled backups to S3, a hand-signed push deploying.
 - 24 Dec, the build's first wave (`94c59d4`): the update, the scheduler taking a backup by itself, finishing an old Authentik's setup, real browser sign-ins to Grafana, Forgejo and a guarded domain, signing in to the panel through Authentik, a stranger refused.
-- 26 Dec, `1294b70`, the end of the build:
+- 26 Dec, `1294b70`, the first live round after the build:
   - The update with 22 migrations on MariaDB; every page opened without an error; the public sites unchanged throughout.
   - Lists against the real data, placement refusals, containers of all three machines read over SSH, the hub's own containers refusing to stop.
-  - "Wire everything" for the hub, Grafana and Forgejo with a sign-in through each; somebody outside the groups refused at all three.
+  - Connecting everything at once for the hub, Grafana and Forgejo with a sign-in through each; somebody outside the groups refused at all three.
   - A guard and an outpost on the VPS: stopped, the site answered 500 for seconds, then 503, never the page. It recovered, and removal handed the host back.
   - One notification for a stopped container, one when it ran again, and one for the stopped outpost.
   - A rollback by image ID and a cancelled deploy, both on the hub's own machine.
+- 26 Dec, `d0ef970`, the second live round. When this was written it had only got as far as the update: the hub's own backup, the new image, no new migration, both units up, the public sites unchanged. It had not yet looked at the fixes of the first round's defects.
 
 **Against real software on a development machine:** the suites in the table above, on Podman; most of the `hub-ops` ones on Docker too.
 
@@ -195,7 +205,8 @@ Two things he should know, not decisions but consequences:
 - Deleting images and volumes on a remote server, and anything on a live Docker server.
 - An unreachable server or a full disk noticed for real, and any message to a real ntfy, Telegram or Discord.
 - The refusal to import into an Authentik that isn't ready (that one was ready the whole time), and a fresh Authentik set up from `/sso` on the fleet.
-- A successful app install from `/apps`, and uninstalling a real T3 Code.
+- A successful app install from `/apps`, and uninstalling a real T3 Code or Garage.
+- Editing a host on a live proxy, moving it to another one included.
 - The race handling on MariaDB; its tests ran on SQLite.
 - An OIDC provider on a LAN or WireGuard address. A whole run of today's `install.sh`.
 - `build:` rootless over SSH, a webhook sent by a real GitHub, restoring the hub on a new machine.
@@ -206,29 +217,26 @@ Two things he should know, not decisions but consequences:
 Nothing is in progress. In rough priority:
 
 1. **Prove the rest on real machines** (the list above).
-2. **Known defects.** The first six were found on the real fleet on 26 Dec:
-   - "Add outpost" is refused on an updated hub until some domain is guarded or Authentik is deployed again, and the message blames the network. `guards::reopen` looks only at the Authentiks of guarded domains, so nobody notes where this one is.
-   - A deploy whose container exits at once and keeps restarting ends as Succeeded and Current, unless the Compose file has a `healthcheck`. Automatic rollback doesn't help there either. The health watch tells of it later.
-   - A deploy cancelled during a step that then fails ends as Failed, with an alert, not as Cancelled.
-   - `/deployments` offers "Deploy" and "Restore" twice in its Action filter.
-   - A container stopped by hand on the Containers page shows as Failed with its exit code.
-   - Removing an outpost gives visitors a 500 for about a second.
+2. **Known defects.** The six found on the real fleet on 26 Dec are fixed in the code (`ec7ac68`, `ae86bf6`, `5df2dc1` with `7faa931`, `7077d65`, `f33524f`, `6b072a9`); what is left:
+   - A container that falls over after the deploy's watch ended (5 s for one that never restarted) isn't noticed by its deploy, so nothing rolls back. The health watch tells of it later.
+   - A Docker container with restart policy `no` or `on-failure` that was stopped by hand and exits non-zero still shows as failed: Docker doesn't say who stopped it.
    - A file with a required database variable (`${DB_X:?}`) that only the hub supplies fails service backups, and "remove with volumes" silently keeps its volumes: `service.stack()` doesn't know database variables (`backups.rs`, `Action::Remove` in `deploys.rs`).
    - Removing a service deletes its deployment history (`deployments.service_id` cascades). Keeping it needs a nullable key and the names on the row.
    - A deploy or rollback that fails before touching a container still marks the service failed, although the old version runs.
-   - `service_sign_ins.rs` links an app before it claims the deploy; `sso_wiring.rs` does it the right way round.
-   - An edit saved between a failed deploy and its automatic rollback is overwritten. A cancel during the last step does nothing and the page doesn't say so.
+   - `service_sign_ins.rs` (Disconnect) unlinks an app before it claims the deploy; `sso_wiring.rs` does it the right way round.
+   - An edit saved between a failed deploy and its automatic rollback is overwritten.
    - A service made only of one-shot jobs gets one "is down" alert.
    - Changing a server's address keeps the old machine's samples in its chart.
-   - Focus falls to the page body after some rows are removed (seen on `/proxies` and notification channels).
-3. **Interface:** `/ai` is the last page in the old style. The Danger tab of a server contradicts `DESIGN.md` section 1 (removal belongs in the header's menu); decide which one gives. Git accounts can't be edited. Closing an old Forgejo's registration is a manual edit. SSH errors are shown raw. The design audit from before the build is outdated: audit again instead of working through its list.
+3. **Interface.** One reviewer scored it at `05b5abf` against the state before the build (`124143e`): looks 6.0 to 8.1, usability 5.0 to 8.3, motion 5.5 to 8.7, with no high, 3 medium and 11 low defects.
+   Commits after that address all 14, but nobody has scored the result yet. That reviewer never saw a finished Authentik setup, a rollback preview with data, a live deploy, a connected shell, a screen reader or a real phone.
+   Also open: Git accounts can't be edited. Closing an old Forgejo's registration is a manual edit. Most SSH errors are shown as `ssh` words them. From the fit audit: taking something out of the hub without touching its server has several names ("Forget", "Take out of the hub", "Only take it out of the hub"), and installing on one server still has a review step that mostly repeats the form.
 4. **Limits to know:**
-   - Deploys: a Git service gets the branch head again on its next push. Deployments from before 26 Dec have no snapshot. A step under way is never cut off. Ownership is checked just before a step, so one already begun still finishes.
+   - Deploys: a Git service gets the branch head again on its next push. Deployments from before 26 Dec have no snapshot. A step under way is never cut off. The look at whether containers stay up makes every deploy with a container that has no health check about 5 s longer. Ownership is checked just before a step, so one already begun still finishes.
    - Docker servers: the proxy, its DNS and the one-click S3 stay Podman-only on purpose, so an outpost on a Docker server guards nothing. `build:` works there, but a dockerfile outside its context is refused.
    - Images: a deploy removes what it replaced except the last two good versions. Everything older waits for the cleanup dialog on `/images`.
    - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; databases adopted from a Compose file restore only via the service volume; restoring to another server leaves old containers behind.
    - Secrets: `podman inspect` shows a container's environment to whoever may use that engine; mongodump gets its password as an argument inside the container.
-   - Guards: a host answers 500 when its outpost dies until the hub has looked (at most a minute), then 503. While Authentik's machine is away the hub logs a warning every minute. "Forget" on a proxy takes any SSH failure for a dead server.
+   - Guards: stopping or removing an outpost waits up to 4 s, until Traefik has read its new routes. A host answers 500 when its outpost dies until the hub has looked (at most a minute), then 503. While Authentik's machine is away the hub logs a warning every minute. "Forget" on a proxy takes any SSH failure for a dead server.
    - Sign-in: the hub trusts only public certificates, except for its own Authentik. An issuer that resolves to 127.0.0.1 through `/etc/hosts` is refused, and so is a hub that reaches the internet only through an HTTP proxy. Move a provider onto a LAN: save it again. Removing somebody at the provider doesn't end their open hub session.
    - Somebody who keeps guessing can hold an account's password login at its limit; open sessions and SSO still work.
    - Proxy: no PROXY protocol on raw TCP (backends see the proxy's IP); IPv4 targets only; firewalld and ip6tables not handled. Servers don't resolve `.internal` names themselves. LAN-to-LAN traffic between two nodes at one site goes through the gateway.
