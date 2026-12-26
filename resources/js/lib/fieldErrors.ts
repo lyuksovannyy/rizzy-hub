@@ -43,8 +43,7 @@ const exampleIn = (placeholder = '') => {
 export function inWords(error: string, label: string, verb: 'Type' | 'Choose', placeholder?: string): string {
     const [, rule] = /^The .+? field (.+)$/.exec(error) ?? [];
     if (!rule) return error;
-    if (rule !== 'is required.')
-        return `${label.replace(/\s*\(optional\)$/, '')} ${rule}`;
+    if (rule !== 'is required.') return `${label.replace(/\s*\(optional\)$/, '')} ${rule}`;
     const example = exampleIn(placeholder);
     return `${verb} the ${inSentence(label)}${example && `, like ${example}`}.`;
 }
