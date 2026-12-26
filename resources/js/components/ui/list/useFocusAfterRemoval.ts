@@ -47,18 +47,22 @@ export function useFocusAfterRemoval(root: RefObject<HTMLElement | null>) {
         held.current = null;
         const heir = successor(lost, before, order.current);
         const until = performance.now() + 1000;
+        /** Frames in a row that the focus stood where it belongs, with nothing left that could move it. */
+        let still = 0;
+        // The row can go before the question about it has closed. The question then finds nothing to give the
+        // focus back to and drops it on the page or on the list, even after it was handed on: so this waits
+        // until the question is gone, and stops as soon as the reader has gone elsewhere.
         const hand = () => {
             const active = document.activeElement;
-            // The row can go before the question about it has closed, which then finds nothing to give the focus back to.
-            if (active?.closest(overlay)) {
-                if (performance.now() < until) requestAnimationFrame(hand);
-                return;
-            }
-            if (active && active !== document.body) return;
+            const asking = !!active?.closest(overlay);
             const row = rowsIn(list).find((candidate) => candidate.dataset.row === heir);
             const target =
-                row?.querySelector<HTMLElement>('[data-slot=dropdown-menu-trigger]') ?? row?.querySelector('a');
-            (target ?? list).focus();
+                row?.querySelector<HTMLElement>('[data-slot=dropdown-menu-trigger]') ?? row?.querySelector('a') ?? list;
+            const dropped = !active || active === document.body || active === list;
+            if (!asking && !dropped && active !== target) return;
+            if (!asking && active !== target) target.focus();
+            still = document.querySelector(overlay) ? 0 : still + 1;
+            if (still < 3 && performance.now() < until) requestAnimationFrame(hand);
         };
         hand();
     });
