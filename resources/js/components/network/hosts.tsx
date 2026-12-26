@@ -227,21 +227,12 @@ const columns = {
                     {host.scope === 'public' ? 'Kept by you' : 'Answered by the hub’s DNS'}
                 </span>
             ),
-        filter: {
-            kind: 'multi',
-            options: [
-                { value: 'hub', label: 'Kept by the hub' },
-                { value: 'you', label: 'Kept by you' },
-                { value: 'local', label: 'Answered by the hub’s DNS' },
-            ],
-        },
         visibility: 'optIn',
     },
     managed: {
         id: 'managed',
         label: 'Kept by the hub',
         value: (host) => host.managed,
-        filter: { kind: 'boolean' },
         visibility: 'optIn',
         nowrap: true,
     },
@@ -249,7 +240,6 @@ const columns = {
         id: 'cloudflare',
         label: 'Through Cloudflare',
         value: (host) => host.proxied,
-        filter: { kind: 'boolean' },
         visibility: 'optIn',
     },
     publicPort: {
@@ -271,7 +261,6 @@ const columns = {
         id: 'added',
         label: 'Added',
         value: (host) => host.created_at,
-        filter: { kind: 'date' },
         sortable: true,
         visibility: 'optIn',
         nowrap: true,
@@ -350,11 +339,10 @@ export const reachGrouping: ListGrouping<Host> = {
 /** `unread` are the DNS accounts whose zones could not be read. */
 export function hostGroupings(hosts: Host[], zones: string[] | undefined, unread: string[]): ListGrouping<Host>[] {
     const names = new Map<string | null, string>();
-    for (const { service, project, server } of hosts) {
-        for (const named of [service, project, server]) if (named) names.set(named.uuid, named.name);
+    for (const { project, server } of hosts) {
+        for (const named of [project, server]) if (named) names.set(named.uuid, named.name);
     }
     const format = (key: string) => names.get(key) ?? key;
-    const outside = [{ key: OUTSIDE, label: 'Outside the hub' }];
     const domains = [...new Set(hosts.map(({ hostname }) => domainOf(hostname, zones)))];
     const other = unread.length > 0 ? `Could not read the zones of ${unread.join(' and ')}` : null;
 
@@ -377,13 +365,12 @@ export function hostGroupings(hosts: Host[], zones: string[] | undefined, unread
             detail: ({ key }) => key === OTHER && other,
         },
         { id: 'proxy', label: 'Proxy', key: (host) => host.server.uuid ?? host.server.name, format },
-        { id: 'project', label: 'Project', key: (host) => host.project?.uuid ?? OUTSIDE, groups: outside, format },
-        { id: 'service', label: 'Service', key: (host) => host.service?.uuid ?? OUTSIDE, groups: outside, format },
         {
-            id: 'protocol',
-            label: 'Protocol',
-            key: (host) => host.protocol,
-            groups: protocols.map((key) => ({ key, label: protocolLabel[key] })),
+            id: 'project',
+            label: 'Project',
+            key: (host) => host.project?.uuid ?? OUTSIDE,
+            groups: [{ key: OUTSIDE, label: 'Outside the hub' }],
+            format,
         },
     ];
 }

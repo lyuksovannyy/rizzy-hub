@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { hostColumns } from './hosts';
+import { hostColumns, hostGroupings } from './hosts';
 import type { Host } from './hosts';
 
 describe('hostColumns', () => {
@@ -10,5 +10,20 @@ describe('hostColumns', () => {
         const { searchable } = proxy ?? {};
 
         expect(typeof searchable === 'function' && searchable(host)).toBe('vps-fra');
+    });
+
+    test('filters and groups only by what people look for a host by', () => {
+        const filtered = hostColumns([], []).filter(({ filter }) => filter);
+
+        expect(filtered.map(({ label }) => label)).toEqual([
+            'Reach',
+            'Protocol',
+            'Sign-in',
+            'Certificate',
+            'Proxy',
+            'Domain',
+            'Project',
+        ]);
+        expect(hostGroupings([], [], []).map(({ label }) => label)).toEqual(['Reach', 'Domain', 'Proxy', 'Project']);
     });
 });
