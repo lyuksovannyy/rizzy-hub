@@ -5,7 +5,6 @@ import BackupScheduleForm from '@/components/BackupScheduleForm';
 import { backupColumns, byDay, isRestorable } from '@/components/history/cells';
 import OperationLog from '@/components/history/OperationLog';
 import { notReady } from '@/components/servers/readiness';
-import SectionHead from '@/components/services/SectionHead';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -14,6 +13,7 @@ import DataList from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
 import Status from '@/components/ui/Status';
+import SectionHeader from '@/components/ui/SectionHeader';
 import { useLast } from '@/lib/last';
 import { formatTime } from '@/lib/time';
 import type { ProjectService, Server } from '@/types';
@@ -81,9 +81,9 @@ export default function BackupsTab({
             </section>
 
             <section className="space-y-3">
-                <SectionHead
+                <SectionHeader
                     title="Backups"
-                    action={
+                    actions={
                         <Button
                             variant="ghost"
                             icon="backups"

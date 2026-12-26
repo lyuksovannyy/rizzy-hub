@@ -4,7 +4,6 @@ import { useState } from 'react';
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
 import LiveStatus from '@/components/services/LiveStatus';
-import SectionHead from '@/components/services/SectionHead';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
@@ -17,6 +16,7 @@ import Reason from '@/components/ui/Reason';
 import Segmented from '@/components/ui/Segmented';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import SectionHeader from '@/components/ui/SectionHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -221,9 +221,9 @@ export default function DatabaseShow({
 
             {!service && (
                 <section className="space-y-3">
-                    <SectionHead
+                    <SectionHeader
                         title="Backups"
-                        action={
+                        actions={
                             <Button
                                 variant="ghost"
                                 icon="backups"

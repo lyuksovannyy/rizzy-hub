@@ -1,10 +1,10 @@
 import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
-import SectionHead from '@/components/services/SectionHead';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
+import SectionHeader from '@/components/ui/SectionHeader';
 import type { ProjectService } from '@/types';
 
 export interface DetectedDatabase {
@@ -50,10 +50,10 @@ export default function DatabasesTab({
 }) {
     return (
         <section className="space-y-3">
-            <SectionHead
+            <SectionHeader
                 title="Databases in this file"
-                note="Once the file is saved, backups dump these instead of copying their raw files."
-                action={detected.length > 0 && addDatabaseMenu}
+                description="Once the file is saved, backups dump these instead of copying their raw files."
+                actions={detected.length > 0 && addDatabaseMenu}
             />
             <DataList
                 id="service-detected"

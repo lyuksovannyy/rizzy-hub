@@ -7,12 +7,12 @@ import { useHostActions } from '@/components/network/HostList';
 import { reachGrouping, serviceHostColumns } from '@/components/network/hosts';
 import type { Guard, Host } from '@/components/network/hosts';
 import type { ProxyChoice } from '@/components/network/ProxyField';
-import SectionHead from '@/components/services/SectionHead';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
+import SectionHeader from '@/components/ui/SectionHeader';
 import { confirm } from '@/lib/confirm';
 import { useFollow } from '@/lib/useFollow';
 import type { ProjectService } from '@/types';
@@ -178,11 +178,11 @@ function Domains({
 
     return (
         <section className="space-y-3">
-            <SectionHead
+            <SectionHeader
                 title="Domains"
                 titleHidden
-                note={domains.length > 0 && 'The addresses this service answers on, by who can reach them.'}
-                action={proxies.length > 0 && domains.length > 0 && add}
+                description={domains.length > 0 && 'The addresses this service answers on, by who can reach them.'}
+                actions={proxies.length > 0 && domains.length > 0 && add}
             />
             <DataList
                 {...list}
