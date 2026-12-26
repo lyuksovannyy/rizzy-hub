@@ -149,7 +149,7 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 - Say the real thing: the command, the port, the scope, the risk.
 - Errors: what failed, why, what to do. "Could not reach nas over SSH: connection timed out. Check that it is on, then check again."
 - Terms are fixed by `PRODUCT.md`: project, service, container, server, machine, app, unlock.
-- Times are relative with the exact time on hover (`ui/Time`). Never a raw ISO string.
+- Times are relative with the exact time on hover (`ui/Time`). Never a raw ISO string. Where the time is a history row's name, it is the exact one, with the relative one on the line under it (`Moment` in `history/cells`): "2 weeks ago" names five rows at once. Exact times are in the hub's time zone.
 
 ## 12. Icons and accessibility
 
