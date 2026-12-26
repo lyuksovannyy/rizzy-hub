@@ -137,9 +137,11 @@ pub async fn busy_message(service: &Service) -> laravel::Result<&'static str> {
 /// Whether the hub still sets something up in the service after its last deploy ended, so what
 /// that leaves in the environment is yet to come.
 pub async fn finishing(service: &Service) -> laravel::Result<bool> {
-    if !forgejo::awaits_admin(service) {
-        return Ok(false);
-    }
+    Ok(forgejo::awaits_admin(service) && follows_up(service).await?)
+}
+
+/// Whether the service's last deploy worked and the hub may still be at what comes after it.
+pub(crate) async fn follows_up(service: &Service) -> laravel::Result<bool> {
     let latest = Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
         .order_by(Deployment::id.desc())

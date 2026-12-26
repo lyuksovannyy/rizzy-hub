@@ -35,7 +35,7 @@ pub struct Removal {
 }
 
 /// Adds an outpost of this Authentik to each of the servers, as an ordinary service in the Apps
-/// project. Its first deploy makes it known to Authentik. All of them or none.
+/// project. Its first deploy makes it known to Authentik. A server that can't take one refuses all.
 pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewOutposts>) -> laravel::Result<Redirect> {
     if !authentik::is_authentik(&service) {
         laravel::abort!(404);
@@ -63,14 +63,15 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewOu
     let mut created = Vec::new();
     for server in &servers {
         match create(&service, server).await {
-            Ok(outpost) => created.push(outpost),
+            // At once: whatever goes wrong with the next server, this one isn't left without a deploy.
+            Ok(outpost) => {
+                deploys::start(&outpost, Action::Deploy, Hub::clone(&hub)).await?;
+                created.push(outpost);
+            }
             // Another request put one there since the check above...
             Err(error) if db::is_unique_violation(&error) => {}
             Err(error) => return Err(error),
         }
-    }
-    for outpost in &created {
-        deploys::start(outpost, Action::Deploy, Hub::clone(&hub)).await?;
     }
     inertia::flash(
         "toast",
@@ -245,7 +246,14 @@ async fn row(outpost: Outpost) -> laravel::Result<Row> {
     let active = latest.as_ref().filter(|latest| latest.is_active());
     let status = match (outpost.state, active.map(|latest| latest.action.as_str())) {
         (_, Some("remove")) | (OutpostState::Removing, _) => "removing",
-        (OutpostState::Installing, None) if service.status == "failed" => "failed",
+        (OutpostState::Installing, None) => match service.status.as_str() {
+            "failed" => "failed",
+            // Its deploy was cancelled, or the hub stopped before starting one.
+            "new" => "new",
+            "stopped" => "stopped",
+            _ if outposts::is_silent(&outpost, &service).await? => "unreachable",
+            _ => "installing",
+        },
         (OutpostState::Installing, _) => "installing",
         (_, Some("deploy")) => "deploying",
         (OutpostState::Running, _) => "running",
@@ -254,7 +262,11 @@ async fn row(outpost: Outpost) -> laravel::Result<Row> {
     };
     // Also after a removal that failed: the reason stays until the next operation.
     let failure = latest
-        .filter(|latest| latest.status == "failed" && status != "removing")
+        .filter(|latest| match latest.status.as_str() {
+            "failed" => status != "removing",
+            "cancelled" => ["new", "failed"].contains(&status),
+            _ => false,
+        })
         .and_then(|latest| apps::failure_in(latest.log.as_deref()?));
     let guards = outposts::guarded_by(&service).await?;
     let mut expects = Vec::new();
@@ -276,6 +288,10 @@ async fn row(outpost: Outpost) -> laravel::Result<Row> {
 
     Ok(Row {
         status,
+            "unreachable" if outpost.answered_at.is_none() => Some(format!(
+                "It never answered since it was deployed. It has to reach Authentik at {}. Nothing asks it until it answers, and the hub looks again every minute.",
+                service.variables().remove("AUTHENTIK_URL").unwrap_or_default()
+            )),
         reason: failure.or_else(|| match status {
             "unreachable" => Some(format!(
                 "It doesn't answer on {}. The hub looks again every minute.",

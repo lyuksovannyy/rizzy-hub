@@ -197,9 +197,46 @@ impl Lab {
         })
     }
 
+    /// The only outpost as the SSO page lists it.
+    async fn listed(&self, app: &Application) -> serde_json::Value {
+        let page = app.get("/sso").with_cookies_from(&self.session).await;
+        page.assert_inertia().page().props["outposts"]["rows"][0].clone()
+    }
+
+    async fn remove(&self, app: &Application, outpost: &Outpost) -> laravel::Result<()> {
+        app.delete(format!("/outposts/{}", outpost.uuid))
+            .with_cookies_from(&self.session)
+            .from("/sso")
+            .await
+            .assert_redirect_to("/sso");
+        self.settled().await
+    }
+
+    /// Whether Authentik was told to delete the outpost.
+    async fn forgot(&self, outpost: &Outpost) -> bool {
+        for _ in 0..40 {
+            let scripts = self.itself.scripts();
+            if scripts
+                .iter()
+                .any(|script| script.contains("outpost.delete()") && script.contains(&outpost.uuid.to_string()))
+            {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
     async fn state(&self) -> laravel::Result<OutpostState> {
         Ok(Outpost::query().first_or_fail().await?.state)
     }
+}
+
+async fn alerts() -> laravel::Result<Vec<String>> {
+    Notification::query()
+        .order_by(Notification::id.asc())
+        .pluck(Notification::title)
+        .await
 }
 
 fn outpost_at(server: &Server) -> String {
@@ -576,6 +613,124 @@ async fn an_outpost_on_a_dead_server_can_be_forgotten(app: Application) -> larav
     lab.until_asked(&OUTPOST.to_string()).await;
     proxies::sync(&lab.hub, &mut lab.proxy.clone()).await?.unwrap();
     assert_eq!(asked(&lab.nas.1), [OUTPOST.to_string()]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outpost_that_never_answers_is_told_of(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "silent").await?;
+    lab.itself.down.lock().unwrap().push("Outpost on nas".into());
+    lab.add(&app, &[&lab.nas.0.uuid.to_string()]).await;
+    lab.settled().await?;
+    assert_eq!(
+        lab.listed(&app).await["status"],
+        "installing",
+        "it may still be starting"
+    );
+
+    for _ in 0..3 {
+        app.tick("reopen-guards").await?;
+    }
+    let row = lab.listed(&app).await;
+    assert_eq!(row["status"], "unreachable");
+    let reason = row["reason"].as_str().expect("a reason");
+    assert!(
+        reason.contains("never answered") && reason.contains("http://10.213.7.2:9000"),
+        "{reason}"
+    );
+    assert_eq!(alerts().await?, ["Outpost on nas doesn't answer"]);
+    let page = app.get("/apps").with_cookies_from(&lab.session).await;
+    let page = serde_json::json!(page.assert_inertia().page()).to_string();
+    assert!(page.contains(r#""status":"unreachable""#), "the Apps page says so too");
+    assert_eq!(asked(&lab.nas.1), [OUTPOST.to_string()], "nothing asks it");
+
+    lab.itself.down.lock().unwrap().clear();
+    app.tick("reopen-guards").await?;
+    lab.until_asked(&outpost_at(&lab.nas.0)).await;
+    assert_eq!(lab.listed(&app).await["status"], "running");
+    assert_eq!(
+        alerts().await?,
+        ["Outpost on nas doesn't answer", "Outpost on nas answers"]
+    );
+
+    Ok(())
+}
+
+/// One whose first deploy fails, because Authentik turned out to be another one.
+async fn failed(app: &Application, lab: &Lab) -> laravel::Result<(Outpost, Service)> {
+    *lab.itself.replaced.lock().unwrap() = Some("Its admin is gone.".into());
+    lab.add(app, &[&lab.nas.0.uuid.to_string()]).await;
+    lab.settled().await?;
+    // It suspended the setup as well.
+    *lab.itself.replaced.lock().unwrap() = None;
+    let mut setup = AuthentikSetup::of(&lab.authentik).await?;
+    update!(setup {
+        state: SetupState::Ready
+    })
+    .await?;
+    let outpost = Outpost::query().first_or_fail().await?;
+    let service = Service::find_or_fail(outpost.service_id).await?;
+
+    Ok((outpost, service))
+}
+
+#[laravel::test]
+async fn an_outpost_that_was_never_deployed_can_be_removed(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "cancelled").await?;
+    let (outpost, mut service) = failed(&app, &lab).await?;
+    assert_eq!(lab.listed(&app).await["status"], "failed");
+
+    // As after a hub that stopped between adding it and deploying it.
+    Deployment::query().delete().await?;
+    update!(service { status: "new" }).await?;
+    let row = lab.listed(&app).await;
+    assert_eq!((&row["status"], row["reason"].is_null()), (&"new".into(), true));
+
+    let mut queued = create!(Deployment {
+        service: &service,
+        action: "deploy",
+        status: "queued",
+    })
+    .await?;
+    assert_eq!(lab.listed(&app).await["status"], "installing");
+    deploys::cancel(&mut queued).await?;
+    let row = lab.listed(&app).await;
+    assert_eq!(row["status"], "new");
+    assert_eq!(row["reason"], "Cancelled before it started.");
+
+    lab.remove(&app, &outpost).await?;
+    assert!(lab.forgot(&outpost).await);
+    assert!(Outpost::find(outpost.id).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_removal_does_not_put_an_outpost_in_use(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "never-worked").await?;
+    let (outpost, _) = failed(&app, &lab).await?;
+    lab.nas.1.goes_down();
+    lab.remove(&app, &outpost).await?;
+    app.tick("reopen-guards").await?;
+    assert_eq!(lab.state().await?, OutpostState::Installing);
+    assert_eq!(lab.listed(&app).await["status"], "failed");
+
+    lab.nas.1.comes_back();
+    let mut new = guarded(&lab.proxy, "new.example.com", &lab.authentik).await?;
+    for _ in 0..100 {
+        app.tick("reopen-guards").await?;
+        new.refresh().await?;
+        if new.guarded_by_id.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(new.guarded_by_id, Some(lab.authentik.id));
+    app.tick("reopen-guards").await?;
+    assert_eq!(asked(&lab.nas.1), [OUTPOST.to_string()]);
+    assert!(!lab.nas.1.routes().contains("servers: []"), "{}", lab.nas.1.routes());
+    assert!(alerts().await?.iter().all(|title| !title.contains("doesn't answer")));
 
     Ok(())
 }

@@ -19,6 +19,7 @@ import type { OutpostOverview, OutpostRow } from '@/types/outposts';
 const statuses: OutpostRow['status'][] = [
     'unreachable',
     'failed',
+    'new',
     'stopped',
     'installing',
     'deploying',
@@ -106,6 +107,14 @@ const groupings: ListGrouping<OutpostRow>[] = [
     },
 ];
 
+/** What brings one back that doesn't run. One that answered before may just be out of reach. */
+function deployLabel({ status, answered_at }: OutpostRow): string | null {
+    if (status === 'new') return 'Deploy';
+    if (status === 'stopped') return 'Start';
+
+    return status === 'failed' || (status === 'unreachable' && !answered_at) ? 'Deploy again' : null;
+}
+
 const SHOWN_HOSTS = 3;
 
 function Hosts({ row: { guards, expects } }: { row: OutpostRow }) {
@@ -157,9 +166,12 @@ function forgetting({ server, guards }: OutpostRow): string {
 export default function Outposts({ outposts }: { outposts: OutpostOverview | null }) {
     const [adding, setAdding] = useState(false);
     const [pending, during] = usePending();
-    useFollow(outposts?.rows.some((row) => moving.includes(row.status) || row.expects.length > 0) ?? false, [
-        'outposts',
-    ]);
+    useFollow(
+        outposts?.rows.some(
+            (row) => moving.includes(row.status) || (row.status === 'running' && row.expects.length > 0),
+        ) ?? false,
+        ['outposts'],
+    );
 
     // Before Authentik's setup is ready its own card says what to do.
     if (!outposts || (outposts.blocked && outposts.rows.length === 0)) return null;
@@ -173,10 +185,12 @@ export default function Outposts({ outposts }: { outposts: OutpostOverview | nul
     const actionsOf = (row: OutpostRow): RowActions => {
         const busy = moving.includes(row.status) ? 'Wait for the running operation to finish.' : null;
 
+        const deploy = deployLabel(row);
+
         return {
-            primary: ['failed', 'stopped'].includes(row.status)
+            primary: deploy
                 ? {
-                      label: row.status === 'failed' ? 'Try again' : 'Start',
+                      label: deploy,
                       onSelect: () =>
                           router.post(`/services/${row.service}/deployments`, {}, during(row.uuid, 'deploying')),
                   }
@@ -191,7 +205,7 @@ export default function Outposts({ outposts }: { outposts: OutpostOverview | nul
                     reason: busy,
                     onSelect: () => router.delete(`/outposts/${row.uuid}`, during(row.uuid, 'removing')),
                 },
-                row.status === 'unreachable' && {
+                ['unreachable', 'failed'].includes(row.status) && {
                     label: 'Take out of the hub',
                     icon: 'delete',
                     danger: true,

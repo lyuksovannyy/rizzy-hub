@@ -289,7 +289,10 @@ pub async fn deployed(hub: &Hub, service: &Service) -> laravel::Result<Option<St
         ]
         .iter()
         .all(|(name, value)| has.get(*name) == Some(*value));
-        if !is_current && its_service.status != "stopped" && outpost.state != OutpostState::Removing {
+        if !is_current
+            && !["new", "stopped"].contains(&its_service.status.as_str())
+            && outpost.state != OutpostState::Removing
+        {
             deploys::start_by(
                 deploys::Trigger::Hub,
                 &its_service,
@@ -310,6 +313,7 @@ async fn started(hub: &Hub, service: &Service, outpost: Outpost) -> laravel::Res
     update!(known {
         version: outpost::version(&image).map(str::to_owned),
     })
+        misses: 0,
     .await?;
 
     let deadline = tokio::time::Instant::now() + STARTS_WITHIN;
@@ -361,7 +365,7 @@ async fn check_one(hub: &Hub, outpost: &Outpost) -> laravel::Result<()> {
         // Its removal failed or was cut off, so it does its work again.
         let removing = as_is(outpost);
         return update!(removing {
-            state: OutpostState::Unreachable
+            state: outpost.when_silent()
         })
         .await
         .map(drop);
@@ -405,17 +409,18 @@ async fn answered(outpost: &Outpost, service: &Service) -> laravel::Result<()> {
     let hosts = guarded_by(service).await?;
 
     tell_of(
+    let title = match outpost.answered_at {
+        Some(_) => format!("{} answers again", service.name),
+        None => format!("{} answers", service.name),
+    };
         "running",
-        format!("{} answers again", service.name),
+        title,
         (!hosts.is_empty()).then(|| format!("People can sign in to {} again.", hosts.join(", "))),
     )
     .await
 }
 
 async fn missed(outpost: &Outpost, service: &Service, machine_answers: bool) -> laravel::Result<()> {
-    if outpost.state == OutpostState::Installing {
-        return Ok(());
-    }
     // A machine that can't be asked is told of by the health watch, and one that somebody
     // stopped is no news.
     let is_news = machine_answers && service.status != "stopped";
@@ -423,7 +428,7 @@ async fn missed(outpost: &Outpost, service: &Service, machine_answers: bool) -> 
     let alerts = is_news && misses >= MISSES && outpost.alerted_at.is_none();
     let as_seen = as_is(outpost);
     let kept = update!(as_seen {
-        state: OutpostState::Unreachable,
+        state: outpost.when_silent(),
         misses,
         alerted_at: match alerts {
             true => Some(laravel::now().timestamp()),
@@ -442,6 +447,9 @@ async fn missed(outpost: &Outpost, service: &Service, machine_answers: bool) -> 
         Some(match hosts.is_empty() {
             true => "It guards nothing right now.".to_owned(),
             false => format!("Until it does, {} answer 503: nobody can sign in.", hosts.join(", ")),
+            true if outpost.answered_at.is_none() => {
+                "It never answered since it was deployed. Nothing asks it until it does.".to_owned()
+            }
         }),
     )
     .await
@@ -461,6 +469,17 @@ async fn tell_of(status: &'static str, title: String, body: Option<String>) -> l
 
 /// The hostnames whose proxies ask this outpost.
 pub async fn guarded_by(service: &Service) -> laravel::Result<Vec<String>> {
+/// Whether an outpost whose deploy worked doesn't answer. One that never did may still be
+/// starting for a while.
+pub async fn is_silent(outpost: &Outpost, service: &Service) -> laravel::Result<bool> {
+    Ok(service.status == "running"
+        && match outpost.state {
+            OutpostState::Unreachable => true,
+            OutpostState::Installing => outpost.misses >= MISSES || !deploys::follows_up(service).await?,
+            OutpostState::Running | OutpostState::Removing => false,
+        })
+}
+
     ServiceDomain::query()
         .filter(ServiceDomain::guarded_by_id.eq(service.id))
         .order_by(ServiceDomain::hostname.asc())
@@ -485,11 +504,8 @@ pub async fn hand_back(hub: &Hub, service: &Service) -> Result<(), String> {
     let moved = guards::move_home(hub, service, &authentik).await;
     if moved.is_err() {
         // The next look says how it really is.
-        update!(outpost {
-            state: OutpostState::Unreachable
-        })
-        .await
-        .map_err(text)?;
+        let state = outpost.when_silent();
+        update!(outpost { state }).await.map_err(text)?;
     }
 
     moved

@@ -79,6 +79,15 @@ impl Outpost {
             .await
     }
 
+    /// What it is while it doesn't answer, or after its removal failed. One that never answered
+    /// isn't in use.
+    pub fn when_silent(&self) -> OutpostState {
+        match self.answered_at {
+            Some(_) => OutpostState::Unreachable,
+            None => OutpostState::Installing,
+        }
+    }
+
     /// Whether the proxy on its server is to ask it.
     pub fn is_in_use(&self) -> bool {
         matches!(self.state, OutpostState::Running | OutpostState::Unreachable)

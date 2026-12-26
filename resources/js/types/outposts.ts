@@ -3,8 +3,8 @@ import type { AppHost, Machine } from '@/types/apps';
 /** An outpost of Authentik on one server, as `/sso` lists it. */
 export interface OutpostRow {
     uuid: string;
-    /** `failed` when its first deploy did, `stopped` when somebody stopped it. */
-    status: 'installing' | 'failed' | 'deploying' | 'running' | 'stopped' | 'unreachable' | 'removing';
+    /** `new` when it was never deployed, `failed` when its first deploy did, `stopped` when somebody stopped it. */
+    status: 'new' | 'installing' | 'failed' | 'deploying' | 'running' | 'stopped' | 'unreachable' | 'removing';
     /** Why it isn't running, or why its last operation failed. */
     reason: string | null;
     service: string;

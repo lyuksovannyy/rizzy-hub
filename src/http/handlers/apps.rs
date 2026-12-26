@@ -3,12 +3,12 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::http::handlers::outposts;
+use crate::http::handlers::outposts::overview;
 use crate::models::{
-    AgentInstance, AppInstall, Deployment, InstallRole, Outpost, OutpostState, Project, Proxy, Server, Service,
-    ServiceDomain, User,
+    AgentInstance, AppInstall, Deployment, InstallRole, Outpost, Project, Proxy, Server, Service, ServiceDomain, User,
 };
 use crate::support::catalog::{self, App, Installed, SignOn};
+use crate::support::outposts::is_silent;
 use crate::support::sso_wiring::{self, Connection, State};
 use crate::support::{authentik_setup, deploys, forgejo};
 
@@ -85,7 +85,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         props! {
             catalog => entries,
             proxies => proxies().await?,
-            outposts => outposts::overview().await?,
+            outposts => overview().await?,
             username => forgejo::username_for(&user.email),
         },
     ))
@@ -196,17 +196,15 @@ async fn install_row(
         .order_by(Deployment::id.desc())
         .first()
         .await?;
+    let silent = match Outpost::find_for(service).await? {
+        Some(outpost) => is_silent(&outpost, service).await?,
+        None => false,
+    };
     let status = match &latest {
         Some(latest) if latest.is_active() && latest.action == "remove" => "removing",
         Some(latest) if latest.is_active() => "deploying",
         // Its container may run and still not answer the proxy...
-        _ if service.status == "running"
-            && Outpost::find_for(service)
-                .await?
-                .is_some_and(|outpost| outpost.state == OutpostState::Unreachable) =>
-        {
-            "unreachable"
-        }
+        _ if silent => "unreachable",
         _ => &service.status,
     };
     let main = match AgentInstance::query()
