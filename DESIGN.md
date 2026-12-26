@@ -83,11 +83,11 @@ Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostna
 - Editing a row opens the same dialog, filled in.
 - Settings that are the page's content (one form, always visible) stay on the page in a card.
 
-**Forms.** Label above the control, always visible. A placeholder is an example, never the label. One line of help under the field; longer explanations go behind a "Learn more" disclosure. Mark optional fields "(optional)". Keep submit enabled and validate on submit; the error appears under its field, in words that say what to type. Entered values survive an error. A disabled control says why with `Reason`, visibly.
+**Forms.** Label above the control, always visible. A placeholder is an example, never the label. One line of help under the field; longer explanations go behind a "Learn more" disclosure. Mark optional fields "(optional)". Keep submit enabled and validate on submit; the error appears under its field, in words that say what to type ("Type the address, like 192.168.1.20."), the keyboard goes to the first field with one, and changing the field takes it away. `Field` and `SelectField` do all of this and reword the framework's own messages; the browser's bubbles stay off. Entered values survive an error. A disabled control says why with `Reason`, visibly.
 
-**Dialogs.** Title is the verb and the object ("Add a proxy"). Buttons sit right, in the order Cancel, then the action, and the action repeats the verb. Focus starts on the first field and returns to the trigger. Never a dialog over a dialog, except `confirm()`.
+**Dialogs.** Title is the verb and the object ("Add a proxy"). Buttons sit right, in the order Cancel, then the action, and the action repeats the verb. Focus starts on the first field and returns to the trigger. Escape or a click outside asks "Discard what you typed?" when something was typed; Cancel and the close button do not. Never a dialog over a dialog, except `confirm()`.
 
-**Destructive.** `confirm()` from `lib/confirm` or `ConfirmForm`, never `window.confirm`. The question names the object and what is lost ("Remove grafana.example.com? The site stops answering at once."). The button repeats the verb. Verbs: *Remove* takes something out of the hub, *Delete* destroys data, *Disconnect* ends a link to another account.
+**Destructive.** `confirm()` from `lib/confirm` or `ConfirmForm`, never `window.confirm`. The dialog's title is the text up to its first question mark, and what follows is what it costs. The question names the object and what is lost ("Remove grafana.example.com? The site stops answering at once."). The button repeats the verb. Verbs: *Remove* takes something out of the hub, *Delete* destroys data, *Disconnect* ends a link to another account.
 
 ## 7. States
 
@@ -100,6 +100,7 @@ Every list and every loaded region handles all five:
 | Loading | `Skeleton` in the final shape, after 300ms, only when there is nothing to show yet. A refresh keeps the old rows |
 | Error | What failed, the real reason, what to do next, inline. Never only in a toast. Old rows stay |
 | Answer to an action | The flash message `AppLayout` shows, which stays in view however far the page is scrolled, until it is closed, replaced by a newer one or the reader goes to another page. Polling never takes it away |
+| Hub did not answer | `PanelShell` says so once for every action and page, in the flash message and in an open dialog. A failed poll says nothing. A list says it itself, with "Try again" |
 | Busy control | Same width, its label says what is happening ("Installing…"), a second click does nothing |
 
 ## 8. Motion
@@ -150,6 +151,7 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 ## 12. Icons and accessibility
 
 - Icons come from `ui/Icon` by name. One icon means one thing. An icon-only button has an `aria-label`.
+- A page opened from a link inside a page is named in a live region and gets the focus at its start. A sidebar entry keeps it.
 - When the focused thing disappears, focus goes to what took its place. `DataList` does this for removed rows: the next row, else the one before, else the list.
 - Everything works from the keyboard with a visible focus ring, clear of the sticky top bar (`scroll-padding-top`). Escape closes the topmost layer and returns focus.
 - Changes the user caused but cannot see (a result count, a finished save) are announced in a polite live region. Polling is not announced.

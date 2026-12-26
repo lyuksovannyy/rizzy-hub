@@ -1,6 +1,8 @@
 import { useId } from 'react';
 import type { ReactNode, SelectHTMLAttributes } from 'react';
 
+import { answersItself, inWords, useFieldError } from '@/lib/fieldErrors';
+
 export interface SelectOption {
     value: string;
     label: string;
@@ -12,7 +14,7 @@ export default function SelectField({
     label,
     options,
     hint,
-    error,
+    error: given,
     ...select
 }: Omit<SelectHTMLAttributes<HTMLSelectElement>, 'children' | 'className'> & {
     label: string;
@@ -22,6 +24,7 @@ export default function SelectField({
     error?: string;
 }) {
     const id = useId();
+    const [error, changed] = useFieldError(given);
     const described = [error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(' ');
 
     return (
@@ -34,7 +37,12 @@ export default function SelectField({
                 className="input"
                 aria-invalid={error ? true : undefined}
                 aria-describedby={described || undefined}
+                ref={answersItself}
                 {...select}
+                onChange={(event) => {
+                    changed();
+                    select.onChange?.(event);
+                }}
             >
                 {options.map((option) => (
                     <option key={option.value} value={option.value} disabled={option.disabled}>
@@ -44,7 +52,7 @@ export default function SelectField({
             </select>
             {error && (
                 <p id={`${id}-error`} role="alert" className="error">
-                    {error}
+                    {inWords(error, label, 'Choose')}
                 </p>
             )}
             {hint && (
