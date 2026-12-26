@@ -15,6 +15,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
+import { useLast } from '@/lib/last';
 
 interface Props {
     uuid: string;
@@ -27,6 +28,7 @@ interface Props {
 
 export default function Settings({ uuid, sessions, passkeys, hasTotp, pendingTotp, searchUrl }: Props) {
     const [changing, setChanging] = useState(false);
+    const [addingCodes, setAddingCodes] = useState(false);
     const close = () => setChanging(false);
     const deleteAccount = async () => {
         const question =
@@ -83,11 +85,19 @@ export default function Settings({ uuid, sessions, passkeys, hasTotp, pendingTot
                             </ConfirmForm>
                         </>
                     ) : (
-                        pendingTotp && <TotpSetup {...pendingTotp} />
+                        <>
+                            <p className="text-sm text-fg-muted">
+                                Unlock with a 6-digit code from an app on your phone instead of your password.
+                            </p>
+                            <Button variant="ghost" type="button" onClick={() => setAddingCodes(true)}>
+                                Turn on codes
+                            </Button>
+                        </>
                     )}
                 </section>
             </div>
 
+            <TotpDialog totp={pendingTotp} open={addingCodes} onClose={() => setAddingCodes(false)} />
             <PasskeyList passkeys={passkeys} />
             <SessionList sessions={sessions} />
 
@@ -166,35 +176,57 @@ export default function Settings({ uuid, sessions, passkeys, hasTotp, pendingTot
     );
 }
 
-function TotpSetup({ secret, qr }: { secret: string; qr: string }) {
+type Totp = NonNullable<Props['pendingTotp']>;
+
+/** The code to scan is a secret, so it is on screen only while codes are being turned on. */
+function TotpDialog({ totp, open, onClose }: { totp: Totp | null; open: boolean; onClose: () => void }) {
+    const shown = useLast(totp);
+
     return (
-        <Form action="/settings/totp" method="post" options={{ preserveScroll: true }} className="space-y-3">
-            {({ errors, processing }) => (
-                <>
-                    <p className="text-sm text-fg-muted">
-                        To unlock with a code, scan this in your authenticator app and enter the code it shows.
-                    </p>
-                    {qr && (
-                        <img
-                            src={`data:image/png;base64,${qr}`}
-                            alt="QR code for the authenticator app"
-                            className="size-40 rounded-lg bg-white p-2"
-                        />
+        <Dialog
+            open={open && totp !== null}
+            onClose={onClose}
+            title="Turn on authenticator codes"
+            description="Scan this in your authenticator app, then enter the code it shows."
+        >
+            {shown && (
+                <Form
+                    action="/settings/totp"
+                    method="post"
+                    options={{ preserveScroll: true }}
+                    onSuccess={onClose}
+                    className="space-y-3"
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            {shown.qr && (
+                                <img
+                                    src={`data:image/png;base64,${shown.qr}`}
+                                    alt="QR code for the authenticator app"
+                                    className="size-40 rounded-lg bg-white p-2"
+                                />
+                            )}
+                            <p className="text-xs text-fg-muted">
+                                Or type this key into it: <code className="break-all">{shown.secret}</code>
+                            </p>
+                            <Field
+                                label="Code"
+                                name="code"
+                                inputMode="numeric"
+                                placeholder="123456"
+                                autoComplete="one-time-code"
+                                error={errors.code}
+                            />
+                            <div className="flex justify-end gap-2">
+                                <Button type="button" variant="ghost" onClick={onClose}>
+                                    Cancel
+                                </Button>
+                                <Button disabled={processing}>{processing ? 'Turning on…' : 'Turn on codes'}</Button>
+                            </div>
+                        </>
                     )}
-                    <code className="block text-xs break-all text-fg-muted">{secret}</code>
-                    <Field
-                        label="Code"
-                        name="code"
-                        inputMode="numeric"
-                        placeholder="123456"
-                        autoComplete="one-time-code"
-                        error={errors.code}
-                    />
-                    <Button variant="ghost" disabled={processing}>
-                        {processing ? 'Turning on…' : 'Turn on codes'}
-                    </Button>
-                </>
+                </Form>
             )}
-        </Form>
+        </Dialog>
     );
 }
