@@ -7,7 +7,7 @@ import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
-import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
+import type { Column, RowActions } from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
@@ -67,15 +67,6 @@ const columns: Column<OutpostRow>[] = [
         mobile: 'secondary',
     },
     {
-        id: 'version',
-        label: 'Version',
-        value: ({ version }) => version,
-        filter: { kind: 'multi' },
-        mono: true,
-        nowrap: true,
-        sortable: true,
-    },
-    {
         id: 'answered',
         label: 'Last answer',
         value: ({ answered_at }) => answered_at,
@@ -93,17 +84,6 @@ const columns: Column<OutpostRow>[] = [
         nowrap: true,
         sortable: true,
         visibility: 'optIn',
-    },
-];
-
-const groupings: ListGrouping<OutpostRow>[] = [
-    {
-        id: 'state',
-        label: 'State',
-        key: ({ status }) => status,
-        groups: statuses.map((key) => ({ key, label: statusLabel(key) })),
-        // The column also says why.
-        hides: [],
     },
 ];
 
@@ -245,8 +225,8 @@ export default function Outposts({ outposts }: { outposts: OutpostOverview | nul
                 noun={['outpost', 'outposts']}
                 rowId={({ uuid }) => uuid}
                 columns={columns}
-                groupings={groupings}
-                initial={{ group: 'state', sort: [{ id: 'server', desc: false }] }}
+                // What needs a look first.
+                initial={{ sort: [{ id: 'state', desc: false }] }}
                 source={{ kind: 'client', rows: outposts.rows }}
                 href={(row) => `/services/${row.service}`}
                 pending={({ uuid }) => pending[uuid] ?? null}

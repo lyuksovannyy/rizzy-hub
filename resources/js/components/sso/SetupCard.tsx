@@ -110,9 +110,35 @@ export default function SetupCard({
 
 /** What the hub doesn't do by itself, once everything else is done. */
 function LeftToYou({ provider, passwordsOff }: { provider: Provider; passwordsOff: boolean }) {
+    const key = `rizzy:left-to-you:${provider.uuid}`;
+    const [read, setRead] = useState(() => {
+        try {
+            return window.localStorage.getItem(key) !== null;
+        } catch {
+            return false;
+        }
+    });
+    if (read) return null;
+
+    const dismiss = () => {
+        setRead(true);
+        // The button goes with the notes.
+        document.getElementById('main')?.focus({ preventScroll: true });
+        try {
+            window.localStorage.setItem(key, 'read');
+        } catch {
+            // Private windows and full storage: they come back on the next visit.
+        }
+    };
+
     return (
         <div className="space-y-2 border-t border-line pt-4 text-sm">
-            <h3 className="font-medium">Left to you</h3>
+            <div className="flex items-center justify-between gap-3">
+                <h3 className="font-medium">Left to you</h3>
+                <Button type="button" variant="ghost" size="sm" onClick={dismiss}>
+                    Dismiss
+                </Button>
+            </div>
             <ul className="max-w-prose list-disc space-y-1.5 pl-5 text-fg-muted marker:text-fg-subtle">
                 <li>
                     <span className="text-fg">Let others in.</span> Each new connection gets a group in Authentik that

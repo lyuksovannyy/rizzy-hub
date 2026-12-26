@@ -83,7 +83,7 @@ const columns: Column<Connection>[] = [
     },
     {
         id: 'wired',
-        label: 'Connected',
+        label: 'Last connected',
         value: (line) => line.wired_at,
         filter: { kind: 'date' },
         sortable: true,
@@ -100,27 +100,9 @@ const columns: Column<Connection>[] = [
         searchable: true,
         mobile: 'secondary',
     },
-    {
-        id: 'server',
-        label: 'Server',
-        value: (line) => line.server ?? 'This machine',
-        filter: { kind: 'multi' },
-        searchable: true,
-        sortable: true,
-        visibility: 'optIn',
-    },
 ];
 
-const groupings: ListGrouping<Connection>[] = [
-    { id: 'kind', label: 'Kind', key: (line) => line.kind, groups: kinds },
-    {
-        id: 'state',
-        label: 'State',
-        key: shownState,
-        groups: shownStates.map((key) => ({ key, label: statusLabel(key) })),
-    },
-    { id: 'server', label: 'Server', key: (line) => line.server ?? 'This machine' },
-];
+const groupings: ListGrouping<Connection>[] = [{ id: 'kind', label: 'Kind', key: (line) => line.kind, groups: kinds }];
 
 /** Everything that signs in through Authentik, or could. */
 export default function ConnectionList({ connections }: { connections: Connection[] }) {
@@ -132,7 +114,7 @@ export default function ConnectionList({ connections }: { connections: Connectio
 
         return {
             primary: {
-                label: line.connected || line.state === 'failed' || isMoving(line) ? 'Connect again' : 'Connect',
+                label: line.connected || line.state === 'failed' || isMoving(line) ? 'Reconnect' : 'Connect',
                 reason: busy ?? line.blocked,
                 confirm: limitQuestion(line),
                 onSelect: () =>

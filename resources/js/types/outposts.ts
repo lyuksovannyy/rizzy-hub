@@ -9,7 +9,6 @@ export interface OutpostRow {
     reason: string | null;
     service: string;
     name: string;
-    version: string | null;
     server: Machine;
     /** Hostnames whose visitors it asks to sign in. */
     guards: string[];

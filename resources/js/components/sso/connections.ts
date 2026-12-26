@@ -22,7 +22,7 @@ export const isMoving = ({ state }: Connection) => state === 'queued' || state =
 /** Whether everyone with an account in Authentik gets in: it was connected before the hub made groups. */
 export const isOpen = (line: Connection) => line.state === 'wired' && !line.group;
 
-/** Asked before wiring something that has no group yet: people who use it now may lose their way in. */
+/** Asked before connecting something that has no group yet: people who use it now may lose their way in. */
 export const limitQuestion = (line: Connection): string | undefined =>
     line.connected && !line.group && !isMoving(line)
         ? `Limit ${line.name} to a group? Only Authentik's admin gets in until you add people to that group.`
@@ -34,10 +34,10 @@ export function whoGetsIn(connections: Connection[]): string {
     const admins = 'Authentik’s admins are admins in the apps too.';
     if (open === 0) return `Each lets only the members of its group sign in. ${admins}`;
 
-    return `${open === 1 ? 'One lets' : `${open} let`} in everyone with an account in Authentik until you connect ${open === 1 ? 'it' : 'them'} again. Anything else you connect lets in only the members of its group. ${admins}`;
+    return `${open === 1 ? 'One lets' : `${open} let`} in everyone with an account in Authentik until you reconnect ${open === 1 ? 'it' : 'them'}. Anything else you connect lets in only the members of its group. ${admins}`;
 }
 
-/** What to say under a state that needs words: what went wrong, else why it can't be wired, else who took it off. */
+/** What to say under a state that needs words: what went wrong, else why it can't be connected, else who took it off. */
 export function noteOf(line: Connection): string | null {
     if (isMoving(line)) return null;
     if (line.problem) return line.problem;

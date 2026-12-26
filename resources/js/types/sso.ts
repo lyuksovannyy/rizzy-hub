@@ -37,8 +37,6 @@ export interface Connection {
     /** The catalog app it is, or the one behind the domain. */
     app: string | null;
     service: string | null;
-    /** Null for the hub's own machine. */
-    server: string | null;
     state: WiringState;
     /** Connected right now, whatever the last attempt came to. */
     connected: boolean;
@@ -53,7 +51,7 @@ export interface Connection {
     wired_at: string | null;
     /** Why it failed, or what is left to do. */
     problem: string | null;
-    /** Why it can't be wired now. */
+    /** Why it can't be connected now. */
     blocked: string | null;
     wiring: string | null;
 }
