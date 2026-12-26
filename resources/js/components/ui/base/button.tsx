@@ -18,7 +18,7 @@ const buttonVariants = cva('', {
         },
         size: {
             default: '',
-            sm: 'min-h-7 gap-1.5 px-3 py-1 text-[13px]/5',
+            sm: 'min-h-7 gap-1.5 px-3 py-1 text-[0.8125rem]/5',
         },
     },
     defaultVariants: { variant: 'default', size: 'default' },

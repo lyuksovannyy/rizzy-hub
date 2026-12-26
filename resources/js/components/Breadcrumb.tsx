@@ -19,10 +19,13 @@ export type Crumb = { label: string; href?: string };
 /** More nested pages than this, and the ones between the section and the page fold into a menu. */
 const MAX_NESTED = 3;
 
+/** The page's own name keeps this much of its width, in rem; before it loses more, the steps before it go. */
+const NAME = 10;
+
 /**
  * The top bar's trail: the section's icon and name, then each page under it. A long trail or a
- * narrow bar folds the middle into a "…" menu before the last label truncates. A phone has room
- * for the page's own name and one step up.
+ * narrow bar folds the middle into a "…" menu before the last label truncates. A phone, and a bar
+ * filled by large text, has room for the page's own name and one step up.
  */
 export default function Breadcrumb({
     icon,
@@ -40,7 +43,7 @@ export default function Breadcrumb({
 }) {
     const list = useRef<HTMLOListElement>(null);
     const ruler = useRef<HTMLOListElement>(null);
-    const [squeezed, setSqueezed] = useState(false);
+    const [fit, setFit] = useState<'full' | 'folded' | 'name'>('full');
     const phone = useMedia(phoneQuery);
     const labels = [section.label, ...crumbs.map((crumb) => crumb.label)].join('\n');
 
@@ -51,17 +54,25 @@ export default function Breadcrumb({
         if (!room || !full) {
             return;
         }
-        const measure = () => setSqueezed(full.scrollWidth > room.clientWidth);
+        const measure = () => {
+            const steps = [...full.children].map((step) => step.getBoundingClientRect().width);
+            const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+            const name = Math.min(steps.at(-1)!, NAME * rem);
+            // The section, the "…" menu when it hides something, and the name.
+            const least = steps[0] + (steps.length > 2 ? 4 * rem : 0) + name;
+            const width = room.clientWidth;
+            setFit(full.scrollWidth <= width ? 'full' : least <= width || steps.length < 2 ? 'folded' : 'name');
+        };
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(room);
         // Also the ruler: a web font that loads late changes the trail's width, not the bar's.
         observer.observe(full);
         return () => observer.disconnect();
-    }, [labels, phone]);
+    }, [labels, phone, fit]);
 
     const last = crumbs.length - 1;
-    const fold = crumbs.length > MAX_NESTED || (squeezed && crumbs.length > 1);
+    const fold = crumbs.length > MAX_NESTED || (fit !== 'full' && crumbs.length > 1);
     const hidden = fold ? crumbs.slice(0, last) : [];
     const shown = fold ? crumbs.slice(last) : crumbs;
     // A locked page's trail stops at its section, which is then a way out rather than the page itself.
@@ -69,10 +80,35 @@ export default function Breadcrumb({
     const follow = (href: string) => (event: MouseEvent<Element>) => unlockFirst(event, locked && href !== '/');
 
     const up = [section, ...crumbs.slice(0, last)].findLast((crumb) => crumb.href);
-    if (phone && last >= 0) {
+    /* Only measured: the whole trail on one line, as it would look unfolded. */
+    const whole = (
+        <ol
+            ref={ruler}
+            aria-hidden
+            inert
+            className="invisible absolute top-1 left-1 flex w-max items-center gap-1.5 text-sm whitespace-nowrap"
+        >
+            <li className="flex items-center gap-2 px-1.5">
+                <span className="size-4" />
+                {section.label}
+            </li>
+            {crumbs.map((crumb, index) => (
+                <li key={index} className="flex items-center gap-1.5">
+                    <Icon name="chevronRight" size={14} />
+                    <span className={cn('px-1.5', index < crumbs.length - 1 ? 'max-w-48 truncate' : 'font-medium')}>
+                        {crumb.label}
+                    </span>
+                </li>
+            ))}
+        </ol>
+    );
+    // The padding, taken back by the margin, leaves room for focus rings inside the clipped area.
+    const frame = 'relative -m-1 min-w-0 flex-1 overflow-hidden p-1';
+
+    if ((phone || fit === 'name') && last >= 0) {
         return (
-            <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
-                <ol className="flex min-w-0 items-center text-sm">
+            <nav aria-label="Breadcrumb" className={frame}>
+                <ol ref={list} className="flex min-w-0 items-center text-sm">
                     {up?.href && (
                         <li className="shrink-0">
                             <Link
@@ -89,13 +125,13 @@ export default function Breadcrumb({
                         <CrumbLink crumb={crumbs[last]} current={here(crumbs[last])} onClick={follow} />
                     </li>
                 </ol>
+                {whole}
             </nav>
         );
     }
 
     return (
-        // The padding, taken back by the margin, leaves room for focus rings inside the clipped area.
-        <nav aria-label="Breadcrumb" className="relative -m-1 min-w-0 flex-1 overflow-hidden p-1">
+        <nav aria-label="Breadcrumb" className={frame}>
             <ol ref={list} className="flex min-w-0 items-center gap-1.5 text-sm">
                 <Step last={crumbs.length === 0} first>
                     <SectionCrumb
@@ -119,26 +155,7 @@ export default function Breadcrumb({
                     );
                 })}
             </ol>
-            {/* Only measured: the whole trail on one line, as it would look unfolded. */}
-            <ol
-                ref={ruler}
-                aria-hidden
-                inert
-                className="invisible absolute top-1 left-1 flex w-max items-center gap-1.5 text-sm whitespace-nowrap"
-            >
-                <li className="flex items-center gap-2 px-1.5">
-                    <span className="size-4" />
-                    {section.label}
-                </li>
-                {crumbs.map((crumb, index) => (
-                    <li key={index} className="flex items-center gap-1.5">
-                        <Icon name="chevronRight" size={14} />
-                        <span className={cn('px-1.5', index < crumbs.length - 1 ? 'max-w-48 truncate' : 'font-medium')}>
-                            {crumb.label}
-                        </span>
-                    </li>
-                ))}
-            </ol>
+            {whole}
         </nav>
     );
 }

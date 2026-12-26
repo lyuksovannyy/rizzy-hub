@@ -22,7 +22,7 @@ function ToggleGroupItem({ className, ...props }: TogglePrimitive.Props) {
         <TogglePrimitive
             data-slot="toggle-group-item"
             className={cn(
-                'inline-flex items-center gap-2 rounded-md px-3 py-1 text-[13px]/6 font-medium text-fg-muted hover:text-fg active:bg-surface-2 active:duration-(--motion-exit) data-pressed:bg-surface-2 data-pressed:text-fg data-pressed:shadow-inner',
+                'inline-flex items-center gap-2 rounded-md px-3 py-1 text-[0.8125rem]/6 font-medium text-fg-muted hover:text-fg active:bg-surface-2 active:duration-(--motion-exit) data-pressed:bg-surface-2 data-pressed:text-fg data-pressed:shadow-inner',
                 className,
             )}
             {...props}

@@ -33,8 +33,8 @@ function changed<T>(filters: Query['filters'], column: Column<T>, value: unknown
     return clean === null ? others : { ...others, [column.id]: clean };
 }
 
-const clearClass = 'btn-ghost min-h-8 px-3 py-1 text-[13px]/5';
-const doneClass = 'btn min-h-8 px-3 py-1 text-[13px]/5';
+const clearClass = 'btn-ghost min-h-8 px-3 py-1 text-[0.8125rem]/5';
+const doneClass = 'btn min-h-8 px-3 py-1 text-[0.8125rem]/5';
 
 /**
  * Every filterable column in one panel beside its button, or in a sheet on a phone. Changes apply at

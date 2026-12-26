@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { CSSProperties } from 'react';
 import {
     Activity,
     CircleUser,
@@ -362,6 +363,9 @@ function subscribe(onChange: () => void): () => void {
     return () => window.removeEventListener(appearanceEvent, onChange);
 }
 
+/** Sizes are given in pixels and drawn in rem, so an icon grows with the text beside it. */
+const inRem = (size: number) => `${size / 16}rem`;
+
 const currentStyle = () => (document.documentElement.dataset.icons ?? 'normal') as Style;
 
 export default function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
@@ -370,7 +374,11 @@ export default function Icon({ name, size = 16, className }: { name: IconName; s
     const Glyph = variants[style] ?? icons[name].normal;
 
     return (
-        <span aria-hidden className={`rune-icon inline-flex shrink-0 ${className ?? ''}`}>
+        <span
+            aria-hidden
+            className={`rune-icon inline-flex shrink-0 ${className ?? ''}`}
+            style={{ '--icon': inRem(size) } as CSSProperties}
+        >
             <Glyph size={size} />
         </span>
     );
@@ -402,8 +410,8 @@ export function BrandIcon({
     return (
         <svg
             aria-hidden
-            width={size}
-            height={size}
+            width={inRem(size)}
+            height={inRem(size)}
             viewBox={brand.viewBox}
             className={`shrink-0 ${className ?? ''}`}
             // Bundled CC0 markup from the icon package, never user input.

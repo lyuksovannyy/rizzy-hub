@@ -286,7 +286,7 @@ export function SearchWidget({
                     aria-expanded={showList}
                     aria-controls={list}
                     aria-activedescendant={showList && rows.length > 0 ? `${list}-${active}` : undefined}
-                    className="min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-none placeholder:text-fg-muted"
+                    className="min-w-0 flex-1 bg-transparent text-[0.9375rem] text-fg outline-none placeholder:text-fg-muted"
                     placeholder={placeholder}
                     autoFocus={autoFocus && !preview}
                     disabled={preview}
@@ -424,7 +424,7 @@ function Favicon({ bookmark, small = false }: { bookmark: Pick<Bookmark, 'title'
                 'flex shrink-0 items-center justify-center overflow-hidden font-semibold text-fg',
                 // A nameless bookmark is only its icon, so it gets no tile behind it.
                 !bare && 'border border-line bg-surface-2',
-                small ? 'size-4.5 rounded-[5px] text-[10px]' : 'size-7 rounded-lg text-xs',
+                small ? 'size-4.5 rounded-[5px] text-[0.625rem]' : 'size-7 rounded-lg text-xs',
             )}
         >
             {src ? (
@@ -1132,7 +1132,7 @@ function StatCard({ caption, children }: { caption: string; children: ReactNode 
     );
 }
 
-const big = 'text-[28px]/[1.1] font-semibold tracking-tight tabular-nums';
+const big = 'text-[1.75rem]/[1.1] font-semibold tracking-tight tabular-nums';
 
 /** A thin split bar; colours carry meaning only together with the words under it. */
 function Split({ parts, label }: { parts: { value: number; className: string }[]; label: string }) {

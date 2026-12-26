@@ -28,7 +28,7 @@ function SheetContent({ className, ...props }: DialogPrimitive.Popup.Props) {
 }
 
 function SheetTitle({ className, ...props }: DialogPrimitive.Title.Props) {
-    return <DialogPrimitive.Title className={cn('text-[15px]/6 font-semibold text-fg', className)} {...props} />;
+    return <DialogPrimitive.Title className={cn('text-[0.9375rem]/6 font-semibold text-fg', className)} {...props} />;
 }
 
 function SheetClose(props: DialogPrimitive.Close.Props) {

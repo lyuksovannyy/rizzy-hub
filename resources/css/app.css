@@ -328,6 +328,12 @@
 }
 
 @layer components {
+    /* The icons' own size is in pixels; this one grows with the text (`ui/Icon`). */
+    .rune-icon > svg {
+        width: var(--icon);
+        height: var(--icon);
+    }
+
     /* Rune Icons' duotone and fill styles ship fixed greys; map them onto the text colour. */
     .rune-icon :is([stroke='#DDDDDD'], [stroke='#F3F3F3'], [stroke='white']) {
         stroke: currentColor;

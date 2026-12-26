@@ -85,7 +85,7 @@ export default function WidgetMenu({
                     <Menu.Popup
                         aria-label={title}
                         aria-describedby={about ? aboutId : undefined}
-                        className="popover max-h-[min(40rem,var(--available-height))] w-56 overflow-y-auto overscroll-contain rounded-xl p-1 text-[13px]/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0"
+                        className="popover max-h-[min(40rem,var(--available-height))] w-56 overflow-y-auto overscroll-contain rounded-xl p-1 text-[0.8125rem]/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0"
                     >
                         <div className={cn('truncate px-2.5 pt-1.5 font-semibold', !about && 'pb-1')}>{title}</div>
                         {about && (
