@@ -426,6 +426,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
             "domain": domain,
             "guard": guards::standing(&domain, &proxy).await?,
             "server": server.name,
+            "proxy": proxy.uuid,
             "proxy_status": proxy.status,
             "records": records,
             "authentik": authentik,

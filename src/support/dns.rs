@@ -172,6 +172,24 @@ pub async fn claim(
     .await
 }
 
+/// Changes a record the hub keeps, or makes it again when somebody removed it at the provider.
+pub async fn renew(
+    managed: ManagedDnsRecord,
+    provider: &DnsProvider,
+    zone: &Zone,
+    input: &RecordInput,
+) -> laravel::Result<()> {
+    let Err(error) = update_record(provider, zone, &managed.record_id, input).await else {
+        return Ok(());
+    };
+    if !provider_lost_it(provider, &managed).await {
+        return Err(error.into());
+    }
+    claim(provider, zone, input, &managed.owner).await?;
+
+    managed.delete().await
+}
+
 /// Deletes a hub-owned record at the provider, then forgets it. Already gone is fine.
 pub async fn release(managed: ManagedDnsRecord) -> laravel::Result<()> {
     if let Some(provider) = DnsProvider::find(managed.dns_provider_id).await?

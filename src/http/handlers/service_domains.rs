@@ -5,10 +5,11 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
+use crate::http::handlers::proxy_routes::parse_target;
 use crate::models::{Proxy, Service, ServiceDomain};
 use crate::support::authentik;
 use crate::support::dns;
-use crate::support::proxies::{self, Attachment, Target};
+use crate::support::proxies::{self, Attachment, Change, Target};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -66,6 +67,64 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     };
     let (report, failed) = proxies::attach(&hub, Target::Service(&service), proxy, route).await?;
     inertia::flash(if failed { "error" } else { "toast" }, report)?;
+
+    Ok(Redirect::back())
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct DomainEdit {
+    #[validate(required, max_length(36))]
+    pub proxy: String,
+    /// The port the service publishes on its server. An outside route has a `target` instead.
+    #[validate(min_value(1), max_value(65535))]
+    pub port: Option<i64>,
+    #[validate(max_length(261))]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub target_https: bool,
+    #[validate(min_value(1), max_value(65535))]
+    pub public_port: Option<i64>,
+    #[validate(max_length(32), regex("^[a-z0-9][a-z0-9-]*$"))]
+    pub srv_service: Option<String>,
+    #[serde(default)]
+    pub proxied: bool,
+}
+
+/// Changes where a domain leads and which proxy serves it, without taking it down. Its name and
+/// protocol stay.
+pub async fn update(
+    hub: Section<Hub>,
+    service_domain: ServiceDomain,
+    Valid(form): Valid<DomainEdit>,
+) -> laravel::Result<Redirect> {
+    let Some(proxy) = Proxy::by_uuid(&form.proxy).await? else {
+        invalid!(proxy => "Pick a proxy.");
+    };
+    let hostname = service_domain.hostname.clone();
+    let (address, port) = if service_domain.service_id.is_some() {
+        let Some(port) = form.port else {
+            invalid!(port => "Enter the port the service publishes on its server.");
+        };
+        (None, port)
+    } else {
+        let protocol = Protocol::parse(&service_domain.protocol).unwrap_or(Protocol::Http);
+        let target = form.target.as_deref().unwrap_or_default();
+        let (address, port) = parse_target(target, protocol, form.target_https)?;
+        (Some(address), port)
+    };
+    let change = Change {
+        proxy,
+        outside: address.map(|address| (address, form.target_https)),
+        port,
+        public_port: form.public_port,
+        srv_service: form.srv_service,
+        proxied: form.proxied,
+    };
+    match proxies::change(&hub, service_domain, change).await? {
+        Some((report, failed)) => inertia::flash(if failed { "error" } else { "toast" }, report)?,
+        None => inertia::flash("toast", format!("{hostname} already was as you set it."))?,
+    }
 
     Ok(Redirect::back())
 }

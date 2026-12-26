@@ -5,8 +5,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::guards;
-use crate::support::{authentik, authentik_setup, dns};
+use crate::support::{authentik, authentik_setup, dns, guards, proxies};
 
 /// Every hostname of every proxy in one flat list. The DNS zones they are sorted under are read
 /// live, so they follow once the page is there.
@@ -58,6 +57,7 @@ pub async fn index() -> laravel::Result<Page> {
             "service": service.map(|s| json!({ "uuid": s.uuid, "name": s.name })),
             "project": project.map(|p| json!({ "uuid": p.uuid, "name": p.name })),
             "server": { "uuid": server.uuid, "name": server.name },
+            "proxy": proxy.uuid,
             "proxy_status": proxy.status,
         }));
     }
@@ -65,7 +65,12 @@ pub async fn index() -> laravel::Result<Page> {
         .iter()
         .filter_map(|proxy| {
             let server = servers.get(&proxy.server_id)?;
-            Some(json!({ "uuid": proxy.uuid, "server": server.name, "lan_address": proxy.lan_address }))
+            Some(json!({
+                "uuid": proxy.uuid,
+                "server": server.name,
+                "address": proxies::public_address(server),
+                "lan_address": proxy.lan_address,
+            }))
         })
         .collect();
     let installs = installs(&services, &projects).await?;

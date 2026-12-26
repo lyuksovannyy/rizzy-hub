@@ -2,20 +2,16 @@ import { Form } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
+import CloudflareField from '@/components/network/CloudflareField';
 import DialogActions from '@/components/network/DialogActions';
-import { protocolLabel } from '@/components/network/hosts';
-import type { Protocol } from '@/components/network/hosts';
+import { protocolLabel, targetOf } from '@/components/network/hosts';
+import type { Host, Protocol } from '@/components/network/hosts';
+import ProxyField from '@/components/network/ProxyField';
+import type { ProxyChoice } from '@/components/network/ProxyField';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Dialog from '@/components/ui/Dialog';
 import SelectField from '@/components/ui/SelectField';
 import { reachFor, reachLabel } from '@/lib/reach';
-
-export interface ProxyChoice {
-    uuid: string;
-    /** The machine it runs on. */
-    server: string;
-    lan_address: string | null;
-}
 
 /** Routes a name to something the hub didn't deploy, through one of `proxies`. */
 export default function OutsideRouteDialog({
@@ -41,92 +37,86 @@ export default function OutsideRouteDialog({
     );
 }
 
-/** Mounted with its dialog, so every opening starts empty. */
-function OutsideRouteForm({ proxies, onClose }: { proxies: ProxyChoice[]; onClose: () => void }) {
-    const [protocol, setProtocol] = useState<Protocol>('http');
+/** Adds an outside route, or changes `host`. Mounted with its dialog, so every opening starts afresh. */
+export function OutsideRouteForm({
+    host,
+    proxies,
+    onClose,
+}: {
+    host?: Host;
+    proxies: ProxyChoice[];
+    onClose: () => void;
+}) {
+    const [protocol, setProtocol] = useState<Protocol>(host?.protocol ?? 'http');
     const [hostname, setHostname] = useState('');
-    const [chosen, setChosen] = useState(proxies[0]?.uuid ?? '');
-    const proxy = proxies.find(({ uuid }) => uuid === chosen);
-    const reach = reachFor(hostname);
+    const [chosen, setChosen] = useState(host?.proxy ?? proxies[0]?.uuid ?? '');
+    const reach = host?.scope ?? reachFor(hostname);
     const raw = protocol !== 'http';
 
     return (
         <Form
-            action={`/proxies/${chosen}/routes`}
-            method="post"
+            action={host ? `/service-domains/${host.uuid}` : `/proxies/${chosen}/routes`}
+            method={host ? 'put' : 'post'}
             options={{ preserveScroll: true }}
             onSuccess={onClose}
             className="space-y-4"
         >
             {({ errors, processing }) => (
                 <>
-                    <div>
-                        <Field
-                            label="Hostname"
-                            name="hostname"
-                            placeholder="nas.lan"
-                            value={hostname}
-                            onChange={(event) => setHostname(event.target.value)}
-                            autoComplete="off"
-                            autoCapitalize="none"
-                            spellCheck={false}
-                            required
-                            error={errors.hostname}
-                        />
-                        <p className="mt-1.5 text-xs text-fg-muted">
-                            {reach
-                                ? `Reach: ${reachLabel[reach]}`
-                                : '.lan and .home stay on your home network, .internal on WireGuard; the rest is on the internet.'}
-                        </p>
-                    </div>
-                    {proxies.length > 1 && (
-                        <SelectField
-                            label="Proxy"
-                            value={chosen}
-                            onChange={(event) => setChosen(event.target.value)}
-                            options={proxies.map(({ uuid, server }) => ({ value: uuid, label: server }))}
-                        />
-                    )}
-                    {errors.proxy ? (
-                        <p role="alert" className="error">
-                            {errors.proxy}
-                        </p>
-                    ) : (
-                        reach === 'lan' &&
-                        proxy &&
-                        !proxy.lan_address && (
-                            <p className="text-xs text-fg-muted">
-                                {proxy.server} has no LAN address yet. Set it on the Proxies tab first.
-                            </p>
-                        )
-                    )}
-                    <div className="grid gap-4 sm:grid-cols-2">
-                        <SelectField
-                            label="Type"
-                            name="protocol"
-                            value={protocol}
-                            onChange={(event) => setProtocol(event.target.value as Protocol)}
-                            options={(['http', 'tcp', 'udp'] as const).map((value) => ({
-                                value,
-                                label: protocolLabel[value],
-                            }))}
-                            error={errors.protocol}
-                        />
-                        {raw && (
+                    {!host && (
+                        <div>
                             <Field
-                                label="Public port (optional)"
-                                name="public_port"
-                                type="number"
-                                min={1}
-                                max={65535}
-                                placeholder="same as the target"
-                                error={errors.public_port}
+                                label="Hostname"
+                                name="hostname"
+                                placeholder="nas.lan"
+                                value={hostname}
+                                onChange={(event) => setHostname(event.target.value)}
+                                autoComplete="off"
+                                autoCapitalize="none"
+                                spellCheck={false}
+                                required
+                                error={errors.hostname}
                             />
-                        )}
-                    </div>
+                            <p className="mt-1.5 text-xs text-fg-muted">
+                                {reach
+                                    ? `Reach: ${reachLabel[reach]}`
+                                    : '.lan and .home stay on your home network, .internal on WireGuard; the rest is on the internet.'}
+                            </p>
+                        </div>
+                    )}
+                    {(!host || raw) && (
+                        <div className="grid gap-4 sm:grid-cols-2">
+                            {!host && (
+                                <SelectField
+                                    label="Type"
+                                    name="protocol"
+                                    value={protocol}
+                                    onChange={(event) => setProtocol(event.target.value as Protocol)}
+                                    options={(['http', 'tcp', 'udp'] as const).map((value) => ({
+                                        value,
+                                        label: protocolLabel[value],
+                                    }))}
+                                    error={errors.protocol}
+                                />
+                            )}
+                            {raw && (
+                                <Field
+                                    label="Public port (optional)"
+                                    name="public_port"
+                                    type="number"
+                                    min={1}
+                                    max={65535}
+                                    defaultValue={host?.public_port}
+                                    placeholder="same as the target"
+                                    error={errors.public_port}
+                                />
+                            )}
+                        </div>
+                    )}
                     <Field
                         label="Target"
                         name="target"
+                        defaultValue={host && `${targetOf(host, false)}:${host.port}`}
                         placeholder={raw ? '127.0.0.1:25565' : '127.0.0.1:8443'}
                         autoComplete="off"
                         autoCapitalize="none"
@@ -136,9 +126,24 @@ function OutsideRouteForm({ proxies, onClose }: { proxies: ProxyChoice[]; onClos
                     />
                     {!raw && (
                         <label className="tap-line flex items-center gap-2 text-sm">
-                            <Checkbox name="target_https" value="1" /> Target speaks HTTPS (not verified)
+                            <Checkbox name="target_https" value="1" defaultChecked={host?.target_https} /> Target speaks
+                            HTTPS (not verified)
                         </label>
                     )}
+                    {/* The only proxy still has something to say when it can't serve the name. */}
+                    {proxies.length > 1 || (reach === 'lan' && !proxies[0]?.lan_address) || errors.proxy ? (
+                        <ProxyField
+                            proxies={proxies}
+                            value={chosen}
+                            onChange={setChosen}
+                            reach={reach}
+                            host={host}
+                            error={errors.proxy ?? (host && errors.hostname)}
+                        />
+                    ) : (
+                        <input type="hidden" name="proxy" value={chosen} />
+                    )}
+                    {!raw && reach === 'public' && <CloudflareField host={host} />}
                     <details>
                         <summary className="tap cursor-pointer text-sm font-medium">Targets and ports</summary>
                         <p className="mt-2 text-xs text-fg-muted">
@@ -150,7 +155,12 @@ function OutsideRouteForm({ proxies, onClose }: { proxies: ProxyChoice[]; onClos
                             proxy.
                         </p>
                     </details>
-                    <DialogActions onClose={onClose} processing={processing} label="Add route" busyLabel="Adding…" />
+                    <DialogActions
+                        onClose={onClose}
+                        processing={processing}
+                        label={host ? 'Save changes' : 'Add route'}
+                        busyLabel={host ? 'Saving…' : 'Adding…'}
+                    />
                 </>
             )}
         </Form>

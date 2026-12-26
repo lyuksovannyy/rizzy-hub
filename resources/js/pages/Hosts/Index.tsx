@@ -5,7 +5,7 @@ import HostList from '@/components/network/HostList';
 import type { DnsZones } from '@/components/network/HostList';
 import type { Host } from '@/components/network/hosts';
 import OutsideRouteDialog from '@/components/network/OutsideRouteDialog';
-import type { ProxyChoice } from '@/components/network/OutsideRouteDialog';
+import type { ProxyChoice } from '@/components/network/ProxyField';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import PageHeader from '@/components/ui/PageHeader';
@@ -43,6 +43,7 @@ export default function HostsIndex({
                 hosts={hosts}
                 zones={zones}
                 installs={installs}
+                proxies={proxies}
                 empty={
                     proxies.length === 0 ? (
                         <EmptyState icon="hosts" title="No hosts yet">

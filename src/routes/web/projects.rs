@@ -31,6 +31,7 @@ pub fn routes(route: &mut Router) {
     route.delete("/services/{service}/git-source", service_git_sources::destroy);
     route.post("/services/{service}/stops", service_stops::store);
     route.post("/services/{service}/domains", service_domains::store);
+    route.put("/service-domains/{service_domain}", service_domains::update);
     route.delete("/service-domains/{service_domain}", service_domains::destroy);
     route.post("/services/{service}/databases", service_databases::store);
     route.post("/services/{service}/database-drafts", service_database_drafts::store);

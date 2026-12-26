@@ -191,6 +191,7 @@ const PROJECTS: Area = Area {
         "/services/{service}",
         "/services/{service}/git-source",
         "/services/{service}/auto-rollback",
+        "/service-domains/{service_domain}",
     ],
     deletes: &[
         "/projects/{project}",

@@ -48,6 +48,8 @@ export interface Host {
     project: Named | null;
     /** The machine its proxy runs on; the service page only knows its name. */
     server: { uuid: string | null; name: string };
+    /** The proxy itself. */
+    proxy: string;
     proxy_status: string;
 }
 
@@ -73,10 +75,11 @@ export const addressOf = (host: Host) =>
 
 export const urlOf = (host: Host) => (host.protocol === 'http' ? `https://${host.hostname}` : null);
 
-function targetOf({ service, target_host, target_https }: Host): string {
+/** `scheme` says too whether an outside target speaks HTTPS. */
+export function targetOf({ service, target_host, target_https }: Host, scheme = true): string {
     if (service) return service.name;
     const host = target_host ?? '';
-    return `${target_https ? 'https://' : ''}${host.includes(':') ? `[${host}]` : host}`;
+    return `${scheme && target_https ? 'https://' : ''}${host.includes(':') ? `[${host}]` : host}`;
 }
 
 const isAddress = (target: string | null) => /^[\d.]+$/.test(target ?? '');
@@ -98,7 +101,7 @@ const columns = {
     target: {
         id: 'target',
         label: 'Target',
-        value: targetOf,
+        value: (host) => targetOf(host),
         cell: (host) => (
             <span>
                 {host.service ? (

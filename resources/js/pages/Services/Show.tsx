@@ -1,13 +1,14 @@
 import { Form, router } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 
+import type { ProxyChoice } from '@/components/network/ProxyField';
 import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
 import DatabasesTab from '@/components/services/DatabasesTab';
 import type { DetectedDatabase } from '@/components/services/DatabasesTab';
 import DeploymentsTab from '@/components/services/DeploymentsTab';
 import DomainsTab from '@/components/services/DomainsTab';
-import type { DomainRow, ProxyChoice, SignIn } from '@/components/services/DomainsTab';
+import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
 import LiveStatus from '@/components/services/LiveStatus';
 import { AddDatabaseMenu } from '@/components/services/shared';

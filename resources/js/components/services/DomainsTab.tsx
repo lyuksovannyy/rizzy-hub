@@ -1,30 +1,28 @@
 import { Form, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
-import Field from '@/components/Field';
-import DialogActions from '@/components/network/DialogActions';
+import { DomainForm } from '@/components/network/DomainForm';
 import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { useHostActions } from '@/components/network/HostList';
-import { protocolLabel, reachGrouping, serviceHostColumns } from '@/components/network/hosts';
-import type { Guard, Host, Protocol } from '@/components/network/hosts';
-import { Checkbox } from '@/components/ui/base/checkbox';
+import { reachGrouping, serviceHostColumns } from '@/components/network/hosts';
+import type { Guard, Host } from '@/components/network/hosts';
+import type { ProxyChoice } from '@/components/network/ProxyField';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
-import SelectField from '@/components/ui/SelectField';
-import { reachFor, reachLabel } from '@/lib/reach';
 import { useFollow } from '@/lib/useFollow';
 import type { ProjectService } from '@/types';
 
 export interface DomainRow {
     domain: Omit<
         Host,
-        'guard' | 'authentik' | 'certificate' | 'records' | 'service' | 'project' | 'server' | 'proxy_status'
+        'guard' | 'authentik' | 'certificate' | 'records' | 'service' | 'project' | 'server' | 'proxy' | 'proxy_status'
     >;
     guard: Guard;
     server: string;
+    proxy: string;
     proxy_status: string;
     records: string[];
     authentik: string | null;
@@ -36,13 +34,6 @@ export interface SignIn {
     /** Still set up for an Authentik that is gone. */
     stranded: boolean;
     installs: AuthentikInstall[];
-}
-
-export interface ProxyChoice {
-    uuid: string;
-    server: string;
-    address: string | null;
-    lan_address: string | null;
 }
 
 export default function DomainsTab({
@@ -160,7 +151,7 @@ function Domains({
     installs: AuthentikInstall[];
 }) {
     const [adding, setAdding] = useState(false);
-    const { list, dialog } = useHostActions(installs, true);
+    const { list, dialog } = useHostActions(installs, proxies, true);
     const hosts = domains.map((row) => hostOf(row, service));
     useFollow(
         domains.some((row) => row.guard === 'setup'),
@@ -227,7 +218,10 @@ const openReachGrouping = {
     groups: reachGrouping.groups?.map((group) => ({ ...group, collapsed: false })),
 };
 
-function hostOf({ domain, guard, server, proxy_status, records, authentik }: DomainRow, service: ProjectService): Host {
+function hostOf(
+    { domain, guard, server, proxy, proxy_status, records, authentik }: DomainRow,
+    service: ProjectService,
+): Host {
     return {
         ...domain,
         guard,
@@ -236,160 +230,7 @@ function hostOf({ domain, guard, server, proxy_status, records, authentik }: Dom
         service: { uuid: service.uuid, name: service.name },
         project: null,
         server: { uuid: null, name: server },
+        proxy,
         proxy_status,
     };
-}
-
-/** Mounted with its dialog, so every opening starts empty. */
-function DomainForm({
-    service,
-    proxies,
-    onClose,
-}: {
-    service: ProjectService;
-    proxies: ProxyChoice[];
-    onClose: () => void;
-}) {
-    const [protocol, setProtocol] = useState<Protocol>('http');
-    const [wireguardOnly, setWireguardOnly] = useState(false);
-    const [hostname, setHostname] = useState('');
-    const reach = wireguardOnly ? 'internal' : reachFor(hostname);
-    const local = reach === 'lan' || reach === 'internal';
-    const raw = protocol !== 'http';
-
-    return (
-        <Form
-            action={`/services/${service.uuid}/domains`}
-            method="post"
-            options={{ preserveScroll: true }}
-            onSuccess={onClose}
-            className="space-y-4"
-        >
-            {({ errors, processing }) => (
-                <>
-                    <div>
-                        {wireguardOnly ? (
-                            <Field
-                                key="internal"
-                                label="Hostname"
-                                value={service.internal_host ?? 'chosen by the hub'}
-                                readOnly
-                                error={errors.hostname}
-                            />
-                        ) : (
-                            <Field
-                                key="typed"
-                                label="Hostname"
-                                name="hostname"
-                                placeholder="web.example.com"
-                                value={hostname}
-                                onChange={(event) => setHostname(event.target.value)}
-                                autoComplete="off"
-                                autoCapitalize="none"
-                                spellCheck={false}
-                                required
-                                error={errors.hostname}
-                            />
-                        )}
-                        <p className="mt-1.5 text-xs text-fg-muted">
-                            {reach
-                                ? `Reach: ${reachLabel[reach]}`
-                                : 'Names ending in .lan or .home stay on your home network; the rest is on the internet.'}
-                        </p>
-                    </div>
-                    <label className="tap-line flex items-center gap-2 text-sm">
-                        <Checkbox
-                            name="wireguard_only"
-                            value="1"
-                            checked={wireguardOnly}
-                            onCheckedChange={(checked) => {
-                                setWireguardOnly(checked);
-                                if (checked && protocol === 'udp') setProtocol('tcp');
-                            }}
-                        />
-                        WireGuard only, under the service&apos;s .internal name
-                    </label>
-                    <div className="grid gap-4 sm:grid-cols-2">
-                        <SelectField
-                            label="Type"
-                            name="protocol"
-                            value={protocol}
-                            onChange={(event) => setProtocol(event.target.value as Protocol)}
-                            options={(['http', 'tcp', 'udp'] as const).map((value) => ({
-                                value,
-                                label:
-                                    wireguardOnly && value === 'udp'
-                                        ? `${protocolLabel.udp}, not over WireGuard`
-                                        : protocolLabel[value],
-                                disabled: wireguardOnly && value === 'udp',
-                            }))}
-                            error={errors.protocol}
-                        />
-                        <div>
-                            <Field
-                                label="Service port"
-                                name="port"
-                                type="number"
-                                min={1}
-                                max={65535}
-                                required
-                                error={errors.port}
-                            />
-                            <p className="mt-1.5 text-xs text-fg-muted">
-                                Published on its server: 8080 for &quot;8080:80&quot;.
-                            </p>
-                        </div>
-                        {raw && (
-                            <Field
-                                label="Public port (optional)"
-                                name="public_port"
-                                type="number"
-                                min={1}
-                                max={65535}
-                                placeholder="same as the service port"
-                                error={errors.public_port}
-                            />
-                        )}
-                        {raw && !local && (
-                            <Field
-                                label="SRV service (optional)"
-                                name="srv_service"
-                                placeholder="minecraft"
-                                autoCapitalize="none"
-                                spellCheck={false}
-                                error={errors.srv_service}
-                            />
-                        )}
-                    </div>
-                    <SelectField
-                        label="Proxy"
-                        name="proxy"
-                        options={proxies.map((proxy) => {
-                            const address = reach === 'lan' ? (proxy.lan_address ?? 'no LAN address') : proxy.address;
-                            return {
-                                value: proxy.uuid,
-                                label: address ? `${proxy.server} (${address})` : proxy.server,
-                            };
-                        })}
-                        error={errors.proxy}
-                    />
-                    {!raw && !local && (
-                        <label className="tap-line flex items-center gap-2 text-sm">
-                            <Checkbox name="proxied" value="1" /> Proxy through Cloudflare (set SSL to Full (strict))
-                        </label>
-                    )}
-                    <p className="text-xs text-fg-muted">
-                        {raw
-                            ? local
-                                ? 'The port only listens on the proxy’s LAN or WireGuard address.'
-                                : 'Raw ports skip TLS and never go through Cloudflare.'
-                            : local
-                              ? 'Signed by the hub’s own authority: install it once per device from the Domains tab in Network.'
-                              : 'Names in a connected DNS account get a wildcard certificate from the hub, others one from the proxy.'}
-                    </p>
-                    <DialogActions onClose={onClose} processing={processing} label="Add domain" busyLabel="Adding…" />
-                </>
-            )}
-        </Form>
-    );
 }

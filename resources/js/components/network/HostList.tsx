@@ -2,10 +2,12 @@ import { router } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import EditHostDialog from '@/components/network/EditHostDialog';
 import GuardDialog, { guardReason } from '@/components/network/GuardDialog';
 import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { addressOf, hostColumns, hostGroupings, urlOf } from '@/components/network/hosts';
 import type { Host } from '@/components/network/hosts';
+import type { ProxyChoice } from '@/components/network/ProxyField';
 import { useDeferred } from '@/components/network/useDeferred';
 import { usePending } from '@/components/network/usePending';
 import DataList from '@/components/ui/list/DataList';
@@ -19,8 +21,10 @@ export interface DnsZones {
 }
 
 /** What can be done to a host, for every list that shows some. Render `dialog` next to the list. */
-export function useHostActions(installs: AuthentikInstall[], onServicePage = false) {
+export function useHostActions(installs: AuthentikInstall[], proxies: ProxyChoice[], onServicePage = false) {
     const [guarding, setGuarding] = useState<Host | null>(null);
+    const [edited, setEdited] = useState<Host | null>(null);
+    const [editing, setEditing] = useState(false);
     const [pending, during] = usePending();
 
     const actions = (host: Host): RowActions => ({
@@ -31,6 +35,14 @@ export function useHostActions(installs: AuthentikInstall[], onServicePage = fal
                     icon: 'projects',
                     href: `/services/${host.service.uuid}?tab=domains`,
                 },
+            {
+                label: 'Edit',
+                icon: 'note',
+                onSelect: () => {
+                    setEdited(host);
+                    setEditing(true);
+                },
+            },
             {
                 label: 'Change the sign-in',
                 icon: 'sso',
@@ -59,7 +71,12 @@ export function useHostActions(installs: AuthentikInstall[], onServicePage = fal
     return {
         /** Spread into the DataList. */
         list,
-        dialog: <GuardDialog host={guarding} installs={installs} onClose={() => setGuarding(null)} />,
+        dialog: (
+            <>
+                <EditHostDialog host={edited} open={editing} proxies={proxies} onClose={() => setEditing(false)} />
+                <GuardDialog host={guarding} installs={installs} onClose={() => setGuarding(null)} />
+            </>
+        ),
     };
 }
 
@@ -68,12 +85,14 @@ export default function HostList({
     hosts,
     zones,
     installs,
+    proxies,
     empty,
 }: {
     hosts: Host[];
     /** Read live from the DNS accounts, so missing at first. */
     zones?: DnsZones;
     installs: AuthentikInstall[];
+    proxies: ProxyChoice[];
     empty: ReactNode;
 }) {
     const { known, error } = useDeferred('zones', zones, 'the DNS zones, so hosts are not sorted by domain');
@@ -83,7 +102,7 @@ export default function HostList({
         () => hostGroupings(hosts, known?.names ?? (failed ? [] : undefined), known?.unread ?? []),
         [hosts, known, failed],
     );
-    const { list, dialog } = useHostActions(installs);
+    const { list, dialog } = useHostActions(installs, proxies);
     useFollow(
         hosts.some((host) => host.guard === 'setup'),
         ['hosts'],

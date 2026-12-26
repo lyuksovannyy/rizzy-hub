@@ -32,21 +32,12 @@ pub struct NewRoute {
 /// Docker container or a system service on the proxy's server.
 pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>) -> laravel::Result<Redirect> {
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
-    let Some((address, port)) = proxy_ops::parse_target(&form.target) else {
-        invalid!(target => "Use an address with its port, such as 127.0.0.1:8443 or [fd00::5]:8443, or a name such as nas.lan.");
-    };
-    let port = match (port, &address, protocol) {
-        (Some(port), ..) => port,
-        (None, Upstream::Name(_), Protocol::Http) if form.target_https => 443,
-        (None, Upstream::Name(_), Protocol::Http) => 80,
-        (None, Upstream::Ip(_), _) => invalid!(target => "Add the port to the address, such as 127.0.0.1:8443."),
-        (None, Upstream::Name(_), _) => invalid!(target => "Raw routes need the port, such as nas.lan:25565."),
-    };
+    let (address, port) = parse_target(&form.target, protocol, form.target_https)?;
     let route = Attachment {
         hostname: &form.hostname,
         protocol,
         scope: proxies::scope_for(&form.hostname),
-        port: i64::from(port),
+        port,
         public_port: form.public_port,
         srv_service: None,
         proxied: form.proxied,
@@ -60,4 +51,20 @@ pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>
     inertia::flash(if failed { "error" } else { "toast" }, report)?;
 
     Ok(Redirect::back())
+}
+
+/// Where an outside route leads, with the port an HTTPS route may leave out.
+pub(super) fn parse_target(target: &str, protocol: Protocol, https: bool) -> laravel::Result<(Upstream, i64)> {
+    let Some((address, port)) = proxy_ops::parse_target(target) else {
+        invalid!(target => "Use an address with its port, such as 127.0.0.1:8443 or [fd00::5]:8443, or a name such as nas.lan.");
+    };
+    let port = match (port, &address, protocol) {
+        (Some(port), ..) => port,
+        (None, Upstream::Name(_), Protocol::Http) if https => 443,
+        (None, Upstream::Name(_), Protocol::Http) => 80,
+        (None, Upstream::Ip(_), _) => invalid!(target => "Add the port to the address, such as 127.0.0.1:8443."),
+        (None, Upstream::Name(_), _) => invalid!(target => "Raw routes need the port, such as nas.lan:25565."),
+    };
+
+    Ok((address, i64::from(port)))
 }

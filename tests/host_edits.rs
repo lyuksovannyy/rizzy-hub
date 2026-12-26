@@ -1,0 +1,283 @@
+//! Changing a host while it goes on answering, against a stand-in for `ssh`.
+
+use app::models::{DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, User};
+use laravel::http::Method;
+use laravel::http::client::{self, Request};
+use laravel::model::create;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+mod fake_ssh;
+
+use fake_ssh::FakeServer;
+
+const ZONE: &str = "023e105f4ecef8ad9ca31a8372d0c353";
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+async fn proxy_on(name: &str, host: &str, public: &str) -> laravel::Result<(Proxy, FakeServer)> {
+    let server = create!(Server {
+        name,
+        host,
+        port: 22,
+        username: "podman",
+        public_key: "",
+        wg_address: Some(format!("10.213.7.{}", public.rsplit('.').next().unwrap_or("9"))),
+        wg_endpoint: Some(public),
+    })
+    .await?;
+
+    Ok((create!(Proxy { server: &server }).await?, FakeServer::new(host)))
+}
+
+async fn host(proxy: &Proxy, hostname: &str, protocol: &str) -> laravel::Result<ServiceDomain> {
+    create!(ServiceDomain {
+        proxy: proxy,
+        hostname,
+        protocol,
+        scope: proxies_scope(hostname),
+        port: 8080,
+        public_port: if protocol == "http" { 443 } else { 8080 },
+        target_host: Some("127.0.0.1"),
+    })
+    .await
+}
+
+fn proxies_scope(hostname: &str) -> &'static str {
+    app::support::proxies::scope_for(hostname).slug()
+}
+
+/// The hub keeps one address record for `domain`.
+async fn kept_record(domain: &ServiceDomain) -> laravel::Result<()> {
+    let provider = create!(DnsProvider {
+        name: "Main",
+        kind: "cloudflare",
+        token: "cf-token"
+    })
+    .await?;
+    create!(ManagedDnsRecord {
+        dns_provider: &provider,
+        zone_id: ZONE,
+        record_id: "aaaa",
+        name: &domain.hostname,
+        record_type: "A",
+        owner: domain.dns_owner(),
+    })
+    .await
+    .map(drop)
+}
+
+fn fake_cloudflare(takes_changes: bool) -> client::HttpFake {
+    client::fake()
+        .prevent_stray_requests()
+        .with("api.cloudflare.com/*", move |request: &Request| {
+            let result = match *request.method() {
+                Method::GET if request.url().to_string().contains("dns_records") => {
+                    json!({ "id": "aaaa", "name": "x", "type": "A", "ttl": 1 })
+                }
+                Method::GET => json!({ "id": ZONE, "name": "example.com", "status": "active" }),
+                _ if !takes_changes => {
+                    return json!({ "success": false, "errors": [{ "code": 9109, "message": "No edit permission" }] });
+                }
+                _ => {
+                    let body: serde_json::Value = request.json().unwrap();
+                    json!({ "id": "aaaa", "name": body["name"], "type": body["type"], "ttl": 1 })
+                }
+            };
+            json!({ "success": true, "errors": [], "result": result })
+        })
+}
+
+async fn edit(
+    app: &Application,
+    session: &TestResponse,
+    domain: &ServiceDomain,
+    proxy: &Proxy,
+    form: &[(&str, &str)],
+) -> TestResponse {
+    let mut fields: Vec<(&str, String)> = form.iter().map(|(name, value)| (*name, (*value).to_owned())).collect();
+    fields.push(("proxy", proxy.uuid.to_string()));
+
+    app.put(format!("/service-domains/{}", domain.uuid))
+        .with_cookies_from(session)
+        .from("/hosts")
+        .form(fields)
+        .await
+}
+
+#[laravel::test]
+async fn a_target_changes_in_place(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (proxy, server) = proxy_on("one", "target.test", "203.0.113.11").await?;
+    let nas = host(&proxy, "nas.internal", "http").await?;
+
+    edit(&app, &session, &nas, &proxy, &[("target", "127.0.0.1")])
+        .await
+        .assert_redirect_back_with_errors(&["target"]);
+    edit(
+        &app,
+        &session,
+        &nas,
+        &proxy,
+        &[("target", "192.168.1.20:5001"), ("target_https", "1")],
+    )
+    .await
+    .assert_redirect();
+
+    let now = ServiceDomain::find_or_fail(nas.id).await?;
+    assert_eq!((now.uuid, now.port, now.target_https), (nas.uuid, 5001, true));
+    let routes = server.routes();
+    assert!(routes.contains("https://192.168.1.20:5001"), "{routes}");
+    assert!(!routes.contains("127.0.0.1:8080"), "{routes}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_service_keeps_its_name_when_its_port_changes(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (proxy, _) = proxy_on("one", "port.test", "203.0.113.12").await?;
+    let project = create!(Project { name: "Home lab" }).await?;
+    let service = create!(Service {
+        project: &project,
+        server_id: Some(proxy.server_id),
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: "services: {}\n",
+    })
+    .await?;
+    let blog = create!(ServiceDomain {
+        service: &service,
+        proxy: &proxy,
+        hostname: "home-lab-blog-a1b2c3.internal",
+        protocol: "http",
+        scope: "internal",
+        port: 8080,
+        public_port: 443,
+        managed: true,
+    })
+    .await?;
+
+    edit(&app, &session, &blog, &proxy, &[])
+        .await
+        .assert_redirect_back_with_errors(&["port"]);
+    // A target is an outside route's; a service's domain never leaves its service.
+    edit(
+        &app,
+        &session,
+        &blog,
+        &proxy,
+        &[("port", "9090"), ("target", "10.0.0.1:1")],
+    )
+    .await
+    .assert_redirect();
+
+    let now = ServiceDomain::find_or_fail(blog.id).await?;
+    assert_eq!((now.port, now.target_host, now.managed), (9090, None, true));
+    assert_eq!(now.hostname, blog.hostname);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_host_moves_to_another_proxy_and_its_dns_follows(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (old, left) = proxy_on("old", "old.move.test", "203.0.113.13").await?;
+    let (new, serves) = proxy_on("new", "new.move.test", "203.0.113.14").await?;
+    let web = host(&old, "web.example.com", "http").await?;
+    kept_record(&web).await?;
+    let http = fake_cloudflare(true);
+
+    edit(&app, &session, &web, &new, &[("target", "127.0.0.1:8080")])
+        .await
+        .assert_redirect();
+
+    assert_eq!(ServiceDomain::find_or_fail(web.id).await?.proxy_id, new.id);
+    assert!(serves.routes().contains("web.example.com"));
+    assert!(!left.routes().contains("web.example.com"));
+    http.assert_sent(|request| *request.method() == Method::PATCH && request.data()["content"] == "203.0.113.14");
+    assert_eq!(ManagedDnsRecord::query().count().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_host_stays_where_it_was_when_the_other_proxy_or_dns_refuses_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (old, _) = proxy_on("old", "old.stay.test", "203.0.113.15").await?;
+    let (new, refuses) = proxy_on("new", "new.stay.test", "203.0.113.16").await?;
+    let web = host(&old, "web.example.com", "http").await?;
+    kept_record(&web).await?;
+    let _http = fake_cloudflare(false);
+
+    refuses.refuses_routes();
+    edit(&app, &session, &web, &new, &[("target", "127.0.0.1:9999")])
+        .await
+        .assert_redirect();
+    let now = ServiceDomain::find_or_fail(web.id).await?;
+    assert_eq!((now.proxy_id, now.port), (old.id, 8080));
+
+    refuses.takes_routes();
+    edit(&app, &session, &web, &new, &[("target", "127.0.0.1:9999")])
+        .await
+        .assert_redirect();
+    let now = ServiceDomain::find_or_fail(web.id).await?;
+    assert_eq!((now.proxy_id, now.port), (old.id, 8080));
+    assert!(!refuses.routes().contains("web.example.com"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_host_cannot_take_what_another_one_has(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (one, _) = proxy_on("one", "one.taken.test", "203.0.113.17").await?;
+    let (two, _) = proxy_on("two", "two.taken.test", "203.0.113.18").await?;
+    let web = host(&one, "web.example.com", "http").await?;
+    host(&two, "web.example.com", "http").await?;
+    let game = host(&one, "play.internal", "tcp").await?;
+    let other = host(&one, "play.internal", "udp").await?;
+    let nas = host(&one, "nas.lan", "http").await?;
+
+    edit(&app, &session, &web, &two, &[("target", "127.0.0.1:8080")])
+        .await
+        .assert_redirect_back_with_errors(&["hostname"]);
+    edit(&app, &session, &nas, &two, &[("target", "127.0.0.1:8080")])
+        .await
+        .assert_redirect_back_with_errors(&["proxy"]);
+    // One .internal name can't lead to two proxies.
+    edit(&app, &session, &game, &two, &[("target", "127.0.0.1:8080")])
+        .await
+        .assert_redirect_back_with_errors(&["proxy"]);
+    edit(
+        &app,
+        &session,
+        &game,
+        &one,
+        &[("target", "127.0.0.1:8080"), ("public_port", "443")],
+    )
+    .await
+    .assert_redirect_back_with_errors(&["public_port"]);
+
+    assert_eq!(ServiceDomain::find_or_fail(game.id).await?.public_port, 8080);
+    assert_eq!(ServiceDomain::find_or_fail(other.id).await?.proxy_id, one.id);
+
+    Ok(())
+}

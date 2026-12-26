@@ -15,7 +15,9 @@ use laravel::validation::invalid;
 use tokio::sync::Notify;
 
 use crate::config::hub::Hub;
-use crate::models::{DnsProvider, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
+use crate::models::{
+    DnsProvider, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards,
+};
 use crate::support::dns::{self, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::operations::{self, BEAT};
@@ -590,25 +592,9 @@ pub async fn attach(
         _ => route.public_port.unwrap_or(route.port),
     };
 
-    let taken = ServiceDomain::query().filter(ServiceDomain::proxy_id.eq(proxy.id));
-    if protocol != Protocol::Http {
-        if proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
-            invalid!(public_port => "Pick a port other than 22, 53, 80, 443 and 51820.");
-        }
-        if taken
-            .filter(ServiceDomain::protocol.eq(protocol.slug()))
-            .filter(ServiceDomain::public_port.eq(public_port))
-            .exists()
-            .await?
-        {
-            invalid!(public_port => "This proxy already uses that port.");
-        }
-    }
-
     let proxy_server = Server::find_or_fail(proxy.server_id).await?;
     if protocol != Protocol::Http {
-        let port = u16::try_from(public_port).unwrap_or_default();
-        ensure_port_free(hub, &proxy, &proxy_server, protocol, scope, port).await?;
+        check_public_port(hub, &proxy, &proxy_server, protocol, scope, public_port).await?;
     }
 
     let (service_id, target_host, target_https) = match target {
@@ -661,14 +647,197 @@ pub async fn attach(
             .push("Asking Let's Encrypt for a wildcard certificate; it replaces the per-name one in a minute.".into());
     }
     if public && protocol != Protocol::Http {
-        report.push(format!(
-            "Open {} port {public_port} in {}'s cloud firewall if it has one.",
-            protocol.slug().to_uppercase(),
-            proxy_server.name
-        ));
+        report.push(open_firewall(protocol, public_port, &proxy_server));
     }
 
     Ok((report.join("\n"), failed))
+}
+
+fn open_firewall(protocol: Protocol, public_port: i64, proxy_server: &Server) -> String {
+    format!(
+        "Open {} port {public_port} in {}'s cloud firewall if it has one.",
+        protocol.slug().to_uppercase(),
+        proxy_server.name
+    )
+}
+
+/// What can change about a domain while it goes on answering. Another name or protocol is another
+/// domain: it is added next to this one, which is then removed.
+pub struct Change {
+    pub proxy: Proxy,
+    /// Where an outside route leads; nothing for a service's domain.
+    pub outside: Option<(Upstream, bool)>,
+    pub port: i64,
+    /// Raw domains only; defaults to `port`.
+    pub public_port: Option<i64>,
+    pub srv_service: Option<String>,
+    pub proxied: bool,
+}
+
+/// Changes a domain in place. One that moves to another proxy is served there before its DNS
+/// follows, and only then taken off the old one; if the new one or the DNS doesn't take it, it
+/// stays where it was. Returns what happened like `attach`, or `None` when nothing is different.
+pub async fn change(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Result<Option<(String, bool)>> {
+    let hub = hub.clone();
+
+    // A task of its own, so someone leaving the page doesn't leave it halfway between two proxies.
+    task::spawn(async move { change_now(&hub, domain, to).await }).await?
+}
+
+async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel::Result<Option<(String, bool)>> {
+    let before = domain.clone();
+    let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
+    let scope = domain.scope_kind();
+    let public = scope == Scope::Public;
+    let raw = protocol != Protocol::Http;
+    let moves = to.proxy.id != before.proxy_id;
+    let public_port = if raw { to.public_port.unwrap_or(to.port) } else { 443 };
+    let server = Server::find_or_fail(to.proxy.server_id).await?;
+
+    // The proxy that serves it has checked its name already, and holds its port itself.
+    if moves {
+        let others = ServiceDomain::query()
+            .filter(ServiceDomain::hostname.eq(domain.hostname.as_str()))
+            .filter(ServiceDomain::id.ne(domain.id))
+            .filter(ServiceDomain::proxy_id.ne(to.proxy.id));
+        if scope == Scope::Internal && others.exists().await? {
+            invalid!(proxy => "This .internal name has more routes on its proxy, and one name can't lead to two proxies.");
+        }
+        check_name(&to.proxy, &domain.hostname, protocol, scope).await?;
+    }
+    if raw && (moves || public_port != before.public_port) {
+        check_public_port(hub, &to.proxy, &server, protocol, scope, public_port).await?;
+    }
+
+    domain.proxy_id = to.proxy.id;
+    domain.port = to.port;
+    domain.public_port = public_port;
+    domain.srv_service = to.srv_service.filter(|name| public && raw && !name.is_empty());
+    domain.proxied = public && !raw && to.proxied;
+    if let Some((address, https)) = to.outside {
+        domain.target_host = Some(address.host());
+        domain.target_https = https && !raw;
+    }
+    let settings = |domain: &ServiceDomain| {
+        (
+            (domain.proxy_id, domain.port, domain.public_port),
+            (domain.srv_service.clone(), domain.proxied),
+            (domain.target_host.clone(), domain.target_https),
+        )
+    };
+    if settings(&domain) == settings(&before) {
+        return Ok(None);
+    }
+    let dns_differs = public
+        && (moves
+            || domain.proxied != before.proxied
+            || domain.srv_service != before.srv_service
+            || (domain.srv_service.is_some() && public_port != before.public_port));
+    let hostname = &before.hostname;
+    let refused = |error: String| format!("Nothing was changed: {hostname} stays as it was.\n{error}");
+    let zone = if dns_differs {
+        kept_zone(&before).await?
+    } else {
+        Ok(None)
+    };
+    let zone = match zone {
+        Ok(zone) => zone,
+        Err(error) => return Ok(Some((refused(format!("DNS: {error}")), true))),
+    };
+    write(&domain).await?;
+
+    let (mut report, mut failed) = (Vec::new(), false);
+    if moves {
+        let mut proxy = to.proxy;
+        if let Err(error) = sync(hub, &mut proxy).await? {
+            write(&before).await?;
+            return Ok(Some((refused(format!("The proxy on {}: {error}", server.name)), true)));
+        }
+        if let Some(zone) = &zone
+            && let Err(error) = repoint_dns(&domain, &server, zone).await?
+        {
+            write(&before).await?;
+            let old_server = Server::find_or_fail(Proxy::find_or_fail(before.proxy_id).await?.server_id).await?;
+            let _ = repoint_dns(&before, &old_server, zone).await?;
+            let _ = sync_affected(hub, proxy.id).await?;
+            return Ok(Some((refused(format!("DNS: {error}")), true)));
+        }
+        report.push(format!("{} now routes {hostname}.", server.name));
+        if let Err(error) = sync_affected(hub, before.proxy_id).await? {
+            failed = true;
+            report.push(format!(
+                "The proxy it left didn't update and may still serve it: {error}"
+            ));
+        }
+    } else {
+        match sync_affected(hub, before.proxy_id).await? {
+            Ok(_) => report.push(format!("{} routes {hostname} as you set it.", server.name)),
+            Err(error) => {
+                failed = true;
+                report.push(format!("Saved, but the proxy didn't take it: {error}"));
+            }
+        }
+        if let Some(zone) = &zone
+            && let Err(error) = repoint_dns(&domain, &server, zone).await?
+        {
+            failed = true;
+            report.push(format!("DNS: {error}"));
+        }
+    }
+    if public && moves && zone.is_none() {
+        report.push(format!(
+            "The hub doesn't keep its DNS records; point it at {} yourself.",
+            public_address(&server).unwrap_or_else(|| server.host.clone())
+        ));
+    }
+    if public && raw && (moves || public_port != before.public_port) {
+        report.push(open_firewall(protocol, public_port, &server));
+    }
+
+    Ok(Some((report.join("\n"), failed)))
+}
+
+/// Saves what `change` may touch and nothing else: a guard may be set up meanwhile.
+async fn write(domain: &ServiceDomain) -> laravel::Result<()> {
+    let row = ServiceDomain::query().filter(ServiceDomain::id.eq(domain.id));
+
+    update!(row {
+        proxy_id: domain.proxy_id,
+        port: domain.port,
+        public_port: domain.public_port,
+        srv_service: domain.srv_service.clone(),
+        proxied: domain.proxied,
+        target_host: domain.target_host.clone(),
+        target_https: domain.target_https,
+    })
+    .await
+    .map(drop)
+}
+
+/// Refuses a raw port that `proxy` can't open.
+async fn check_public_port(
+    hub: &Hub,
+    proxy: &Proxy,
+    server: &Server,
+    protocol: Protocol,
+    scope: Scope,
+    public_port: i64,
+) -> laravel::Result<()> {
+    if proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
+        invalid!(public_port => "Pick a port other than 22, 53, 80, 443 and 51820.");
+    }
+    if ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::protocol.eq(protocol.slug()))
+        .filter(ServiceDomain::public_port.eq(public_port))
+        .exists()
+        .await?
+    {
+        invalid!(public_port => "This proxy already uses that port.");
+    }
+    let port = u16::try_from(public_port).unwrap_or_default();
+
+    ensure_port_free(hub, proxy, server, protocol, scope, port).await
 }
 
 /// Refuses a raw port another program on the proxy's server already holds, such as a mail
@@ -988,6 +1157,84 @@ pub async fn publish_dns(
         return Ok(Ok(None));
     };
 
+    let mut created = Vec::new();
+    for record in &wanted_records(domain, address) {
+        match dns::claim(&provider, &zone, record, &domain.dns_owner()).await {
+            Ok(managed) => created.push(format!("{} {}", managed.record_type, managed.name)),
+            Err(error) => return Ok(Err(error.to_string())),
+        }
+    }
+
+    Ok(Ok(Some(created.join(", "))))
+}
+
+/// The account and zone with the records the hub keeps for a domain, or `None` when it keeps
+/// none: then they are the person's own and stay as they are.
+async fn kept_zone(domain: &ServiceDomain) -> laravel::Result<Result<Option<(DnsProvider, Zone)>, String>> {
+    let Some(kept) = ManagedDnsRecord::query()
+        .filter(ManagedDnsRecord::owner.eq(domain.dns_owner()))
+        .first()
+        .await?
+    else {
+        return Ok(Ok(None));
+    };
+    let provider = DnsProvider::find_or_fail(kept.dns_provider_id).await?;
+
+    Ok(match dns::zone(&provider, &kept.zone_id).await {
+        Ok(zone) => Ok(Some((provider, zone))),
+        Err(error) => Err(error.to_string()),
+    })
+}
+
+/// Makes the records the hub keeps for a domain say what they should now. They are changed in
+/// place where that is possible, so the name goes on resolving.
+async fn repoint_dns(
+    domain: &ServiceDomain,
+    proxy_server: &Server,
+    (provider, zone): &(DnsProvider, Zone),
+) -> laravel::Result<Result<(), String>> {
+    let Some(address) = public_address(proxy_server) else {
+        return Ok(Err(format!(
+            "{} has no public address; set its public endpoint so DNS can point at it",
+            proxy_server.name
+        )));
+    };
+    let owner = domain.dns_owner();
+    let mut kept = ManagedDnsRecord::query()
+        .filter(ManagedDnsRecord::owner.eq(owner.as_str()))
+        .get()
+        .await?;
+    let wanted: Vec<_> = wanted_records(domain, address)
+        .into_iter()
+        .map(|record| {
+            let at = kept
+                .iter()
+                .position(|old| old.record_type == record.record_type && old.name == record.name);
+            (at.map(|at| kept.swap_remove(at)), record)
+        })
+        .collect();
+
+    // What is left goes first: a CNAME can't stand beside an address of the same name.
+    for old in kept {
+        if let Err(error) = dns::release(old).await {
+            return Ok(Err(error.to_string()));
+        }
+    }
+    for (old, record) in wanted {
+        let written = match old {
+            Some(old) => dns::renew(old, provider, zone, &record).await,
+            None => dns::claim(provider, zone, &record, &owner).await.map(drop),
+        };
+        if let Err(error) = written {
+            return Ok(Err(error.to_string()));
+        }
+    }
+
+    Ok(Ok(()))
+}
+
+/// The hostname pointing at `address`, and an SRV record for a raw service that names one.
+fn wanted_records(domain: &ServiceDomain, address: String) -> Vec<RecordInput> {
     let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
     let record_type = match address.parse::<IpAddr>() {
         Ok(IpAddr::V4(_)) => "A",
@@ -1022,15 +1269,7 @@ pub async fn publish_dns(
         });
     }
 
-    let mut created = Vec::new();
-    for record in &records {
-        match dns::claim(&provider, &zone, record, &domain.dns_owner()).await {
-            Ok(managed) => created.push(format!("{} {}", managed.record_type, managed.name)),
-            Err(error) => return Ok(Err(error.to_string())),
-        }
-    }
-
-    Ok(Ok(Some(created.join(", "))))
+    records
 }
 
 /// The connected zone with the longest name the hostname falls under.
