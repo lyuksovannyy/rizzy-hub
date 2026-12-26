@@ -2,7 +2,7 @@ import { engineLabel, engineOptions } from '@/components/projects/ServiceList';
 import LiveStatus from '@/components/services/LiveStatus';
 import MachineName, { machineName } from '@/components/servers/MachineName';
 import DataList from '@/components/ui/list/DataList';
-import type { Column } from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
 import type { DatabaseRow } from '@/types/inventories';
@@ -79,6 +79,17 @@ const columns: Column<DatabaseRow>[] = [
     },
 ];
 
+const groupings: ListGrouping<DatabaseRow>[] = [
+    {
+        id: 'engine',
+        label: 'Engine',
+        key: ({ engine }) => engine,
+        groups: engineOptions.map(({ value, label }) => ({ key: value, label })),
+        // The column has the version too.
+        hides: [],
+    },
+];
+
 /** The databases the hub runs on their own in a project, outside any Compose file. */
 export default function DatabaseList({ databases }: { databases: DatabaseRow[] }) {
     return (
@@ -99,6 +110,7 @@ export default function DatabaseList({ databases }: { databases: DatabaseRow[] }
                 noun={['database', 'databases']}
                 rowId={({ uuid }) => uuid}
                 columns={columns}
+                groupings={groupings}
                 initial={{ sort: [{ id: 'name', desc: false }] }}
                 source={{ kind: 'client', rows: databases }}
                 href={({ uuid }) => `/databases/${uuid}`}

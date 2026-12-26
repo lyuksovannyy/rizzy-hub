@@ -321,6 +321,8 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
             Some(json!({
                 "service": service.name,
                 "engine": engine.label(),
+                "image": service.image,
+                "container": container,
                 "database": database.map(|d| d.uuid),
             }))
         })

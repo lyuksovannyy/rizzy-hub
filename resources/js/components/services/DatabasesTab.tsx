@@ -3,13 +3,15 @@ import type { ReactNode } from 'react';
 
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
-import type { Column } from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
 import type { ProjectService } from '@/types';
 
 export interface DetectedDatabase {
     service: string;
     engine: string;
+    image: string;
+    container: string;
     database: string | null;
 }
 
@@ -20,9 +22,18 @@ const columns: Column<DetectedDatabase>[] = [
         value: (row) => row.service,
         visibility: 'required',
         mono: true,
+        searchable: true,
         sortable: true,
     },
-    { id: 'engine', label: 'Engine', value: (row) => row.engine, mobile: 'secondary', sortable: true },
+    {
+        id: 'engine',
+        label: 'Engine',
+        value: (row) => row.engine,
+        filter: { kind: 'multi' },
+        searchable: true,
+        sortable: true,
+        mobile: 'secondary',
+    },
     {
         id: 'managed',
         label: 'Backups',
@@ -33,9 +44,30 @@ const columns: Column<DetectedDatabase>[] = [
             ) : (
                 <span className="text-warning">Raw files only, not managed</span>
             ),
+        filter: { kind: 'boolean', yes: 'Dumped with the service', no: 'Raw files only' },
+        sortable: true,
         mobile: 'secondary',
     },
+    {
+        id: 'image',
+        label: 'Image',
+        value: (row) => row.image,
+        filter: { kind: 'text' },
+        searchable: true,
+        mono: true,
+        visibility: 'optIn',
+    },
+    {
+        id: 'container',
+        label: 'Container',
+        value: (row) => row.container,
+        searchable: true,
+        mono: true,
+        visibility: 'optIn',
+    },
 ];
+
+const groupings: ListGrouping<DetectedDatabase>[] = [{ id: 'engine', label: 'Engine', key: (row) => row.engine }];
 
 export default function DatabasesTab({
     service,
@@ -61,6 +93,8 @@ export default function DatabasesTab({
                 noun={['database', 'databases']}
                 rowId={(row) => row.service}
                 columns={columns}
+                groupings={groupings}
+                initial={{ sort: [{ id: 'service', desc: false }] }}
                 source={{ kind: 'client', rows: detected }}
                 error={draftError}
                 href={(row) => row.database && `/databases/${row.database}`}

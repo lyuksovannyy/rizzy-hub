@@ -5,22 +5,27 @@ import type { StackInfo } from '@/components/services/shared';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
-import type { Column } from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import LogView from '@/components/ui/LogView';
-import Status from '@/components/ui/Status';
+import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { isActive, operationLabel } from '@/lib/history';
 import type { Container, Volume, VolumeKind } from '@/types';
 import type { LatestDeployment } from '@/types/history';
 
-const volumeNote: Record<VolumeKind, string> = {
-    named: 'Backed up',
-    external: 'Shared with other services, not backed up',
-    bind: 'Host path, not backed up',
-};
+/** Worst first. */
+const containerStates = ['dead', 'restarting', 'exited', 'paused', 'created', 'running'];
 
 const containerColumns: Column<Container>[] = [
-    { id: 'name', label: 'Container', value: (row) => row.name, visibility: 'required', mono: true, sortable: true },
+    {
+        id: 'name',
+        label: 'Container',
+        value: (row) => row.name,
+        visibility: 'required',
+        mono: true,
+        searchable: true,
+        sortable: true,
+    },
     {
         id: 'state',
         label: 'Status',
@@ -31,36 +36,106 @@ const containerColumns: Column<Container>[] = [
                 <span className="block text-xs text-fg-muted">{row.status}</span>
             </span>
         ),
-        mobile: 'secondary',
+        filter: { kind: 'multi', options: containerStates.map((value) => ({ value, label: statusLabel(value) })) },
         sortable: true,
+        sortValue: (row) => containerStates.indexOf(row.state),
+        mobile: 'secondary',
     },
     {
         id: 'image',
         label: 'Image',
         value: (row) => row.image,
+        filter: { kind: 'text' },
+        searchable: true,
+        sortable: true,
         mono: true,
     },
-    { id: 'ports', label: 'Ports', value: (row) => row.ports.join(', '), mono: true },
+    {
+        id: 'ports',
+        label: 'Ports',
+        value: (row) => row.ports.join(', '),
+        filter: { kind: 'text' },
+        searchable: true,
+        mono: true,
+    },
+    {
+        id: 'id',
+        label: 'ID',
+        value: (row) => row.id.slice(0, 12),
+        searchable: (row) => row.id,
+        mono: true,
+        visibility: 'optIn',
+    },
 ];
 
-const volumeColumns: Column<Volume>[] = [
-    { id: 'source', label: 'Volume', value: (row) => row.source, visibility: 'required', mono: true, sortable: true },
+/** What a volume is, and what that means for its data. */
+const volumeKinds: Record<VolumeKind, { label: string; backups: string }> = {
+    named: { label: 'Named', backups: 'Backed up' },
+    external: { label: 'Shared with other services', backups: 'Not backed up' },
+    bind: { label: 'Host path', backups: 'Not backed up' },
+};
+const kinds = Object.keys(volumeKinds) as VolumeKind[];
+
+export const volumeColumns: Column<Volume>[] = [
+    {
+        id: 'source',
+        label: 'Volume',
+        value: (row) => row.source,
+        visibility: 'required',
+        mono: true,
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'service',
+        label: 'Used by',
+        value: (row) => row.service,
+        filter: { kind: 'multi' },
+        searchable: true,
+        sortable: true,
+        mono: true,
+    },
     {
         id: 'mount',
-        label: 'Mounted in',
-        value: (row) => `${row.service}:${row.target}`,
+        label: 'Mounted at',
+        value: (row) => row.target,
+        filter: { kind: 'text' },
+        searchable: true,
+        sortable: true,
         mono: true,
         mobile: 'secondary',
     },
     {
         id: 'kind',
+        label: 'Kind',
+        value: (row) => row.kind,
+        filter: { kind: 'multi', options: kinds.map((value) => ({ value, label: volumeKinds[value].label })) },
+        sortable: true,
+        visibility: 'optIn',
+    },
+    {
+        id: 'backups',
         label: 'Backups',
-        value: (row) => volumeNote[row.kind],
+        value: (row) => row.kind === 'named',
         cell: (row) => (
-            <span className={row.kind === 'named' ? 'text-fg-muted' : 'text-warning'}>{volumeNote[row.kind]}</span>
+            <span className={row.kind === 'named' ? 'text-fg-muted' : 'text-warning'}>
+                {volumeKinds[row.kind].backups}
+            </span>
         ),
+        filter: { kind: 'boolean', yes: 'Backed up', no: 'Not backed up' },
+        nowrap: true,
         mobile: 'secondary',
     },
+];
+
+export const volumeGroupings: ListGrouping<Volume>[] = [
+    {
+        id: 'kind',
+        label: 'Kind',
+        key: (row) => row.kind,
+        groups: kinds.map((key) => ({ key, label: volumeKinds[key].label })),
+    },
+    { id: 'service', label: 'Used by', key: (row) => row.service },
 ];
 
 export default function OverviewTab({
@@ -91,6 +166,7 @@ export default function OverviewTab({
                     noun={['container', 'containers']}
                     rowId={(container) => container.id}
                     columns={containerColumns}
+                    initial={{ sort: [{ id: 'name', desc: false }] }}
                     source={{ kind: 'client', rows: containers.list }}
                     actions={(container) => ({
                         primary: { label: 'Logs', href: `/containers/${target}/${container.name}/logs` },
@@ -164,6 +240,8 @@ export default function OverviewTab({
                     noun={['volume', 'volumes']}
                     rowId={(volume) => `${volume.service}:${volume.target}`}
                     columns={volumeColumns}
+                    groupings={volumeGroupings}
+                    initial={{ group: 'kind', sort: [{ id: 'source', desc: false }] }}
                     source={{ kind: 'client', rows: stack.volumes }}
                     empty={<p className="text-sm text-fg-muted">This service keeps no data.</p>}
                 />

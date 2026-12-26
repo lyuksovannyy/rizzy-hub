@@ -185,7 +185,15 @@ async fn a_database_in_a_compose_file_can_be_adopted_without_changing_it(app: Ap
     let service = service(&project, None).await?;
     let path = format!("/services/{}", service.uuid);
 
-    app.get(&path).with_cookies_from(&session).await.assert_ok();
+    app.get(&path)
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("detected", 1)
+        .equals("detected.0.image", "docker.io/library/postgres:16")
+        .equals("detected.0.container", "blog-abc123-db")
+        .equals("detected.0.database", Option::<String>::None);
 
     app.post(format!("{path}/databases"))
         .with_cookies_from(&session)
