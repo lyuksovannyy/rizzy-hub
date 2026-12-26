@@ -84,7 +84,7 @@ export default function ComposeTab({
                             </div>
                             {draftError && <p className="text-sm text-danger">{draftError}</p>}
                             {draft && (
-                                <div className="flex animate-enter flex-wrap items-center gap-2 rounded-lg border border-accent-ink/40 bg-surface-2 px-3 py-2 text-sm">
+                                <div className="flex animate-fade flex-wrap items-center gap-2 rounded-lg border border-accent-ink/40 bg-surface-2 px-3 py-2 text-sm">
                                     <Icon name="info" className="text-accent-ink" />
                                     <span className="min-w-0 flex-1">
                                         Added a {draft.engine} service <code>{draft.service}</code>
