@@ -27,7 +27,7 @@ import ThemeToggle, { themeModes, useTheme } from '@/components/ui/ThemeToggle';
 import { desktopQuery, phoneQuery, useMedia } from '@/lib/media';
 import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
-import { opensPage } from '@/lib/visit';
+import { opensPage, pathOf } from '@/lib/visit';
 import type { SharedProps } from '@/types';
 
 const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] = [
@@ -60,6 +60,39 @@ function isActive(href: string, path: string, covers: string[] = [href]): boolea
 }
 
 const sidebarKey = 'rizzy:sidebar';
+
+/**
+ * Folding the sidebar lays the page out once, in its new place; then the sidebar and the page slide
+ * there from where they were. Measured each time, so a second press turns a running slide around.
+ */
+function useSlide(moved: boolean) {
+    const aside = useRef<HTMLElement>(null);
+    const page = useRef<HTMLDivElement>(null);
+    const from = useRef<number | null>(null);
+    const slides = useRef<Animation[]>([]);
+
+    useLayoutEffect(() => {
+        if (from.current === null || !aside.current) return;
+        slides.current.forEach((slide) => slide.cancel());
+        const away = from.current - aside.current.getBoundingClientRect().left;
+        from.current = null;
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const style = getComputedStyle(document.documentElement);
+        const time = style.getPropertyValue('--motion-base');
+        slides.current = [aside.current, page.current!].map((part) =>
+            part.animate([{ translate: `${away}px` }, { translate: '0px' }], {
+                duration: parseFloat(time) * (time.endsWith('ms') ? 1 : 1000),
+                easing: style.getPropertyValue('--ease-drawer'),
+            }),
+        );
+    }, [moved]);
+
+    const start = () => {
+        from.current = aside.current?.getBoundingClientRect().left ?? null;
+    };
+    return { aside, page, start };
+}
+
 /** What the open page tells the shell around it. */
 interface PageInfo {
     title?: string;
@@ -98,7 +131,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
     const { auth, appearance } = usePage<SharedProps>().props;
     const locked = !useUnlocked();
     useReloadWhenLocked();
-    const path = usePage().url.split('?')[0];
+    const path = pathOf(usePage().url);
     const [navOpen, setNavOpen] = useState(false);
     const desktop = useMedia(desktopQuery, true);
     const phone = useMedia(phoneQuery);
@@ -108,6 +141,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
     const [folded, setFolded] = useState(
         () => typeof window !== 'undefined' && localStorage.getItem(sidebarKey) === 'folded',
     );
+    const slide = useSlide(folded);
     const glass = appearance.background !== null;
     const arrived = useArrival(path, title);
 
@@ -142,14 +176,13 @@ export function PanelShell({ children }: { children: ReactNode }) {
             setNavOpen(true);
             return;
         }
-        setFolded((was) => {
-            localStorage.setItem(sidebarKey, was ? 'open' : 'folded');
-            return !was;
-        });
+        slide.start();
+        localStorage.setItem(sidebarKey, folded ? 'open' : 'folded');
+        setFolded(!folded);
     };
 
     return (
-        <div className="flex min-h-screen flex-col lg:flex-row lg:gap-2 lg:p-2">
+        <div className="flex min-h-screen flex-col overflow-x-clip lg:flex-row lg:gap-2 lg:p-2">
             <a href="#main" className="skip-link">
                 Skip to content
             </a>
@@ -162,6 +195,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
             <UnlockDialog />
 
             <aside
+                ref={slide.aside}
                 inert={desktop ? folded : !navOpen}
                 aria-modal={!desktop && navOpen ? true : undefined}
                 role={!desktop && navOpen ? 'dialog' : undefined}
@@ -172,8 +206,8 @@ export function PanelShell({ children }: { children: ReactNode }) {
                     'lg:sticky lg:top-2 lg:left-auto lg:h-[calc(100vh-1rem)] lg:translate-x-0 lg:rounded-2xl lg:border lg:shadow-raised',
                     glass ? 'lg:bg-sidebar/75 lg:backdrop-blur-xl' : 'lg:bg-sidebar lg:backdrop-blur-none',
                     navOpen ? 'translate-x-0' : '-translate-x-full',
-                    // Folding pulls the sidebar out to the left and lets the page widen into its place.
-                    'lg:transition-[margin,opacity,visibility] lg:duration-(--motion-base) lg:motion-reduce:transition-none',
+                    // Folded, it stands past the left edge; `useSlide` moves it there.
+                    'lg:transition-[opacity,visibility] lg:duration-(--motion-base) lg:motion-reduce:transition-none',
                     folded && 'lg:invisible lg:-ml-66 lg:opacity-0',
                 )}
             >
@@ -239,7 +273,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
                 onClick={() => setNavOpen(false)}
             />
 
-            <div className="flex min-w-0 flex-1 flex-col lg:gap-2" inert={!desktop && navOpen}>
+            <div ref={slide.page} className="flex min-w-0 flex-1 flex-col lg:gap-2" inert={!desktop && navOpen}>
                 {/* Sticky and backed at every width, so whether full access is unlocked (and Lock now) stays readable and never scrolls away, even over a background image. */}
                 <div
                     className={cn(
@@ -353,7 +387,7 @@ function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[];
                 ? [{ label: 'Accounts', href: '/settings/accounts' }]
                 : active('/settings/notifications')
                   ? [{ label: 'Notifications', href: '/settings/notifications' }]
-                  : [];
+                  : [{ label: 'Your account', href: '/settings' }];
         return (
             <Breadcrumb
                 icon={<Icon name="settings" />}
@@ -388,7 +422,7 @@ function PanelMark() {
     return (
         <span
             aria-hidden
-            className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line-strong bg-surface-2 text-[13px] font-semibold uppercase"
+            className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line-strong bg-surface-2 text-[0.8125rem] font-semibold uppercase"
         >
             {appearance.favicon ? (
                 <img src={appearance.favicon} alt="" className="size-full object-cover" />
@@ -489,7 +523,7 @@ function NavLink({
             aria-haspopup={locked ? 'dialog' : undefined}
             aria-current={active ? 'page' : undefined}
             className={cn(
-                'flex min-h-[34px] pointer-coarse:min-h-11 items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium active:bg-surface-2 active:duration-(--motion-exit)',
+                'flex min-h-8.5 pointer-coarse:min-h-11 items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium active:bg-surface-2 active:duration-(--motion-exit)',
                 active
                     ? 'bg-surface-2 text-fg shadow-inner in-[aside:has([data-loading])]:bg-transparent in-[aside:has([data-loading])]:shadow-none'
                     : 'text-fg-muted hover:bg-hover hover:text-fg',
