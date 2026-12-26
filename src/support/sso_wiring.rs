@@ -272,7 +272,7 @@ impl View {
             && panel_address(through).await?.ok() != row.address
         {
             line.state = State::Failed;
-            line.problem = Some("The hub's address or Authentik's changed since. Connect it again.".into());
+            line.problem = Some("The hub's address or Authentik's changed since. Reconnect it.".into());
             line.moved = true;
         }
         if line.state == State::Wired
@@ -303,7 +303,7 @@ impl View {
         // Connecting it waits for a deploy of its own, which may have ended without getting there.
         if line.state == State::Wiring && row.is_some_and(|row| row.runner.is_none()) && deploy_ended(&service).await? {
             line.state = State::Failed;
-            line.problem = Some("Its last deploy ended before it was connected. Connect it again.".into());
+            line.problem = Some("Its last deploy ended before it was connected. Reconnect it.".into());
         }
 
         Ok(line)
@@ -368,7 +368,7 @@ impl View {
             .map(|(uuid, root)| format!("{root}if/admin/#/identity/groups/{uuid}"));
         let problem = match (state, row) {
             (State::Wired, _) if group.is_none() => {
-                Some("Every account in Authentik gets in. Connect it again to limit that.".to_owned())
+                Some("Every account in Authentik gets in. Reconnect it to limit that.".to_owned())
             }
             (State::Wired | State::Failed, Some(row)) => row.problem.clone(),
             _ => None,
@@ -833,7 +833,7 @@ impl Run {
                 if (known.issuer != issuer || lost) && known.required_since.is_some() {
                     return Ok(Err(
                         "Password logins are off and rest on this sign-in, so the hub doesn't change it. Allow \
-                         passwords in Settings, Sign-in, then connect it again."
+                         passwords in Settings, Sign-in, then reconnect it."
                             .into(),
                     ));
                 }
@@ -889,7 +889,7 @@ impl Run {
         let deadline = tokio::time::Instant::now() + DEPLOY_PATIENCE;
         while deploys::busy(service).await.map_err(said)? {
             if tokio::time::Instant::now() >= deadline {
-                return Err("Something else kept it busy for half an hour. Connect it again.".into());
+                return Err("Something else kept it busy for half an hour. Reconnect it.".into());
             }
             task::sleep(DEPLOY_POLL).await;
         }
@@ -899,7 +899,7 @@ impl Run {
             .ok_or("It was removed meanwhile.")?;
         if service.status != "running" {
             return Err(format!(
-                "{} isn't running. Deploy it, then connect it again.",
+                "{} isn't running. Deploy it, then reconnect it.",
                 service.name
             ));
         }
@@ -920,7 +920,7 @@ impl Run {
                 break claimed;
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("Something else kept it busy for half an hour. Connect it again.".into());
+                return Err("Something else kept it busy for half an hour. Reconnect it.".into());
             }
             task::sleep(DEPLOY_POLL).await;
         };
@@ -1234,7 +1234,7 @@ async fn panel_address(authentik: &Service) -> laravel::Result<Result<String, St
     let Some(root) = sign_in_address(authentik).await? else {
         return Ok(Err(format!(
             "The hub signs in over https only, and {} has no https address. Give it a domain on its service page, \
-             deploy it, then connect this again.",
+             deploy it, then reconnect this.",
             authentik.name
         )));
     };
@@ -1331,7 +1331,7 @@ async fn link_admin(provider: &SsoProvider, authentik: &ReadyAuthentik) -> larav
     if taken {
         return Ok(Some(
             "The account that ran the setup is linked to someone else in Authentik already. Remove that link in \
-             Settings, Sign-in, then connect this again."
+             Settings, Sign-in, then reconnect this."
                 .into(),
         ));
     }

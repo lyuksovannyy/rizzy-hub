@@ -208,7 +208,7 @@ pub async fn link(hub: &Hub, client: &mut Service, authentik: &ReadyAuthentik) -
                     return Err(format!(
                         "The Compose file of {} was edited, so the hub leaves it alone, and it has no sign-in \
                          settings. Give its Grafana the GF_AUTH_GENERIC_OAUTH_* variables, with its client ID \
-                         from ${{SSO_CLIENT_ID}}, then connect it again.",
+                         from ${{SSO_CLIENT_ID}}, then reconnect it.",
                         client.name
                     ));
                 }
@@ -518,7 +518,7 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik
             authentik.name, group.name
         ),
         None => format!(
-            "signs in through {}, for everyone with an account there. Connect it again on Single sign-on to limit that.",
+            "signs in through {}, for everyone with an account there. Reconnect it on Single sign-on to limit that.",
             authentik.name
         ),
     })
@@ -708,7 +708,7 @@ pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuth
             authentik.name, group.name
         ),
         None => format!(
-            "{} asks everyone to sign in first, and lets everyone with an account there in. Connect it again on Single \
+            "{} asks everyone to sign in first, and lets everyone with an account there in. Reconnect it on Single \
              sign-on to limit that.",
             authentik.name
         ),
