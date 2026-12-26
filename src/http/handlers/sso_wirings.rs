@@ -29,8 +29,8 @@ pub async fn store(hub: Section<Hub>, authentik: Service, Valid(form): Valid<New
 
     match sso_wiring::start(&hub, &authentik, &targets).await? {
         Err(reason) => inertia::flash("error", reason)?,
-        Ok(0) if targets.is_empty() => inertia::flash("toast", "Everything that can be is wired already.")?,
-        Ok(0) => inertia::flash("error", "It is being wired already, or it is gone.")?,
+        Ok(0) if targets.is_empty() => inertia::flash("toast", "Everything that can be is connected already.")?,
+        Ok(0) => inertia::flash("error", "It is being connected already, or it is gone.")?,
         // The list says what happens from here on.
         Ok(_) => {}
     }

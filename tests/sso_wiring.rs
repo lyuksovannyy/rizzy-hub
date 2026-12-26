@@ -506,7 +506,7 @@ async fn a_guard_is_wired_once_its_proxy_took_it(app: Application) -> laravel::R
     settled().await;
     let guard = line(&lab.guard()).await?;
     assert_eq!(guard.state, State::Failed, "{guard:?}");
-    assert!(guard.problem.unwrap().contains("its proxy didn't take the guard"));
+    assert!(guard.problem.unwrap().contains("proxy has not applied the sign-in"));
 
     lab.machine.comes_back();
     lab.wire(&app, Some(&lab.guard())).await;
@@ -730,7 +730,7 @@ async fn what_was_open_to_everybody_is_limited_only_when_somebody_asks(app: Appl
         for target in [lab.app(), lab.guard()] {
             let line = line(&target).await?;
             assert_eq!((line.state, &line.group), (State::Wired, &None), "{when}: {line:?}");
-            assert!(line.problem.unwrap().contains("Anyone with an account"), "{when}");
+            assert!(line.problem.unwrap().contains("Every account in Authentik"), "{when}");
         }
         assert_eq!(lab.itself.open.lock().unwrap().len(), 2, "{when}");
         Ok::<_, laravel::Error>(())

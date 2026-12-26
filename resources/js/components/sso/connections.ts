@@ -34,7 +34,7 @@ export function whoGetsIn(connections: Connection[]): string {
     const admins = 'Authentik’s admins are admins in the apps too.';
     if (open === 0) return `Each lets only the members of its group sign in. ${admins}`;
 
-    return `${open === 1 ? 'One lets' : `${open} let`} in everyone with an account in Authentik until you wire ${open === 1 ? 'it' : 'them'} again. Anything else you wire lets in only the members of its group. ${admins}`;
+    return `${open === 1 ? 'One lets' : `${open} let`} in everyone with an account in Authentik until you connect ${open === 1 ? 'it' : 'them'} again. Anything else you connect lets in only the members of its group. ${admins}`;
 }
 
 /** What to say under a state that needs words: what went wrong, else why it can't be wired, else who took it off. */
@@ -45,10 +45,10 @@ export function noteOf(line: Connection): string | null {
     if (line.state === 'waiting_for_authentik') return null;
     if (line.blocked) return line.blocked;
 
-    return line.off && line.state === 'not_wired' ? 'You disconnected it. It stays so until you wire it.' : null;
+    return line.off && line.state === 'not_wired' ? 'You disconnected it. It stays so until you connect it.' : null;
 }
 
-/** Whether "Wire everything" would do something to it. */
+/** Whether "Connect everything" would do something to it. */
 export const isWireable = (line: Connection) =>
     !line.blocked && !line.off && (line.state === 'failed' || line.state === 'not_wired');
 

@@ -275,7 +275,7 @@ impl View {
             && panel_address(through).await?.ok() != row.address
         {
             line.state = State::Failed;
-            line.problem = Some("The hub's address or Authentik's changed since. Wire it again.".into());
+            line.problem = Some("The hub's address or Authentik's changed since. Connect it again.".into());
             line.moved = true;
         }
         if line.state == State::Wired
@@ -307,7 +307,7 @@ impl View {
         // Connecting it waits for a deploy of its own, which may have ended without getting there.
         if line.state == State::Wiring && row.is_some_and(|row| row.runner.is_none()) && deploy_ended(&service).await? {
             line.state = State::Failed;
-            line.problem = Some("Its last deploy ended before it was connected. Wire it again.".into());
+            line.problem = Some("Its last deploy ended before it was connected. Connect it again.".into());
         }
 
         Ok(line)
@@ -360,9 +360,7 @@ impl View {
             group_url: None,
             wired_at: None,
             problem: None,
-            blocked: Some(
-                "Only a public domain can be guarded, and it has none. Linked copies use its .internal name.".into(),
-            ),
+            blocked: Some("It needs a public domain first. Linked copies use its .internal name.".into()),
             wiring: None,
             subject: None,
             moved: false,
@@ -399,7 +397,7 @@ impl View {
             .map(|(uuid, root)| format!("{root}if/admin/#/identity/groups/{uuid}"));
         let problem = match (state, row) {
             (State::Wired, _) if group.is_none() => {
-                Some("Anyone with an account in Authentik gets in. Wire it again to limit that to a group.".to_owned())
+                Some("Every account in Authentik gets in. Connect it again to limit that.".to_owned())
             }
             (State::Wired | State::Failed, Some(row)) => row.problem.clone(),
             _ => None,
@@ -451,9 +449,7 @@ async fn served(domain: &ServiceDomain) -> laravel::Result<(State, Option<String
         Standing::Setup => (State::Wiring, None),
         Standing::Pending => (
             State::Failed,
-            Some(
-                "Authentik knows it, but its proxy didn't take the guard yet. The hub tries again every minute.".into(),
-            ),
+            Some("The proxy has not applied the sign-in yet. The hub tries again every minute.".into()),
         ),
         Standing::Closed => {
             let asked = match domain.guarded_by_id {
@@ -867,7 +863,7 @@ impl Run {
                 if (known.issuer != issuer || lost) && known.required_since.is_some() {
                     return Ok(Err(
                         "Password logins are off and rest on this sign-in, so the hub doesn't change it. Allow \
-                         passwords in Settings, Sign-in, then wire it again."
+                         passwords in Settings, Sign-in, then connect it again."
                             .into(),
                     ));
                 }
@@ -923,7 +919,7 @@ impl Run {
         let deadline = tokio::time::Instant::now() + DEPLOY_PATIENCE;
         while deploys::busy(service).await.map_err(said)? {
             if tokio::time::Instant::now() >= deadline {
-                return Err("Something else kept it busy for half an hour. Wire it again.".into());
+                return Err("Something else kept it busy for half an hour. Connect it again.".into());
             }
             task::sleep(DEPLOY_POLL).await;
         }
@@ -933,7 +929,7 @@ impl Run {
             .ok_or("It was removed meanwhile.")?;
         if service.status != "running" {
             return Err(format!(
-                "{} isn't running. Deploy it, then wire it again.",
+                "{} isn't running. Deploy it, then connect it again.",
                 service.name
             ));
         }
@@ -954,7 +950,7 @@ impl Run {
                 break claimed;
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("Something else kept it busy for half an hour. Wire it again.".into());
+                return Err("Something else kept it busy for half an hour. Connect it again.".into());
             }
             task::sleep(DEPLOY_POLL).await;
         };
@@ -1268,7 +1264,7 @@ async fn panel_address(authentik: &Service) -> laravel::Result<Result<String, St
     let Some(root) = sign_in_address(authentik).await? else {
         return Ok(Err(format!(
             "The hub signs in over https only, and {} has no https address. Give it a domain on its service page, \
-             deploy it, then wire this again.",
+             deploy it, then connect this again.",
             authentik.name
         )));
     };
@@ -1365,7 +1361,7 @@ async fn link_admin(provider: &SsoProvider, authentik: &ReadyAuthentik) -> larav
     if taken {
         return Ok(Some(
             "The account that ran the setup is linked to someone else in Authentik already. Remove that link in \
-             Settings, Sign-in, then wire this again."
+             Settings, Sign-in, then connect this again."
                 .into(),
         ));
     }
@@ -1437,7 +1433,9 @@ pub async fn disconnect_panel(hub: &Hub, row: &SsoWiring) -> laravel::Result<Res
             return Ok(None);
         };
         if now.is_running() {
-            return Ok(Some("The hub is being wired right now. Try again when that's done."));
+            return Ok(Some(
+                "The hub is being connected right now. Try again when that's done.",
+            ));
         }
         if let Some(id) = now.sso_provider_id
             && let Some(provider) = SsoProvider::find(id).await?

@@ -824,7 +824,7 @@ async fn a_guard_is_wired_only_while_people_can_sign_in(app: Application) -> lar
     let line = connection(&open).await?;
     assert_eq!(line.state, State::Failed);
     let problem = line.problem.expect("a problem");
-    assert!(problem.contains("proxy didn't take the guard"), "{problem}");
+    assert!(problem.contains("proxy has not applied the sign-in"), "{problem}");
     lab.nas.1.takes_routes();
     app.tick("reopen-guards").await?;
     let line = connection(&open).await?;

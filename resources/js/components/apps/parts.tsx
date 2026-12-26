@@ -25,7 +25,7 @@ export const ruleLabel: Record<Topology, string> = {
 export const signOnLabel: Record<SignOn, string> = {
     provider: 'Is the sign-in for other apps',
     oidc: 'Can sign in through Authentik',
-    guard: 'Authentik can guard its domain',
+    guard: 'Can sit behind an Authentik sign-in',
 };
 
 export const registrationTitle = (registration: OpenRegistration) =>
@@ -97,7 +97,7 @@ export function SignIn({ signIn }: { signIn: SignInState }) {
 }
 
 /** The sign-in of all copies as one status: their own when they agree, else the worst that needs
- * somebody, or partial, with how many are wired. */
+ * somebody, or partial, with how many are connected. */
 export function appSignIn(app: CatalogApp): { value: string; detail?: string } | null {
     // An outpost is a part of Authentik, which nobody signs in to.
     const states = app.installs
@@ -108,5 +108,5 @@ export function appSignIn(app: CatalogApp): { value: string; detail?: string } |
     const troubled = signInStates.slice(0, 2).find((state) => states.includes(state));
     const wired = app.installs.filter((install) => install.sign_in.state === 'wired').length;
 
-    return { value: troubled ?? 'partial', detail: `${wired} of ${states.length} wired` };
+    return { value: troubled ?? 'partial', detail: `${wired} of ${states.length} connected` };
 }

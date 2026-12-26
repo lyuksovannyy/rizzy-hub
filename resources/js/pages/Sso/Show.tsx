@@ -69,7 +69,7 @@ export default function SsoShow({
                     !wiring_runs &&
                     wireable.length > 0 && (
                         <Button type="button" icon="sso" disabled={starting} onClick={wireAll}>
-                            {starting ? 'Starting…' : 'Wire everything'}
+                            {starting ? 'Starting…' : 'Connect everything'}
                         </Button>
                     )
                 }
@@ -120,7 +120,7 @@ export default function SsoShow({
                     </h2>
                     <p className="max-w-prose text-sm text-fg-muted" role="status">
                         {wiring_runs
-                            ? `${moving.length > 0 ? `${moving.length} left to wire` : 'About to wire everything'}, one after the other. It goes on when you leave this page.`
+                            ? `${moving.length > 0 ? `${moving.length} left to connect` : 'About to connect everything'}, one after the other. It goes on when you leave this page.`
                             : ready
                               ? whoGetsIn(connections)
                               : 'These are connected once Authentik’s setup is ready.'}

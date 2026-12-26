@@ -488,7 +488,7 @@ async fn authentik_deployed(hub: &Hub, service: &Service) -> laravel::Result<Opt
     // Its port may have changed, or it was something else for a while...
     if let Err(error) = proxies::sync_guarded_by(hub, service).await? {
         report.push(format!(
-            "! The proxy of a guarded domain didn't take the change: {error}"
+            "! The proxy of a domain behind a sign-in did not apply the change: {error}"
         ));
     }
     // The links follow a proven Authentik to its new address; their own deploy does the rest.
@@ -525,7 +525,7 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik
             authentik.name, group.name
         ),
         None => format!(
-            "signs in through {}, for everyone with an account there. Wire it again on Single sign-on to limit that.",
+            "signs in through {}, for everyone with an account there. Connect it again on Single sign-on to limit that.",
             authentik.name
         ),
     })
@@ -715,7 +715,7 @@ pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuth
             authentik.name, group.name
         ),
         None => format!(
-            "{} asks everyone to sign in first, and lets everyone with an account there in. Wire it again on Single \
+            "{} asks everyone to sign in first, and lets everyone with an account there in. Connect it again on Single \
              sign-on to limit that.",
             authentik.name
         ),

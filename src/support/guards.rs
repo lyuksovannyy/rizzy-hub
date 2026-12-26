@@ -571,9 +571,7 @@ pub async fn serve(
         let guarded = now.guarded_by_id == keeper_of(&now).await?;
         if guarded || Instant::now() >= deadline {
             if let Err(error) = proxies::sync_affected(hub, domain.proxy_id).await? {
-                return Ok(Err(format!(
-                    "Authentik knows it, but its proxy didn't take the guard yet: {error}"
-                )));
+                return Ok(Err(format!("The proxy has not applied the sign-in yet: {error}")));
             }
             if !guarded {
                 return Ok(Err(format!(

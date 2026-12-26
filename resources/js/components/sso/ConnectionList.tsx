@@ -83,7 +83,7 @@ const columns: Column<Connection>[] = [
     },
     {
         id: 'wired',
-        label: 'Last wired',
+        label: 'Connected',
         value: (line) => line.wired_at,
         filter: { kind: 'date' },
         sortable: true,
@@ -128,11 +128,11 @@ export default function ConnectionList({ connections }: { connections: Connectio
 
     const actions = (line: Connection): RowActions => {
         const disconnect = disconnectRequest(line);
-        const busy = isMoving(line) ? 'It is being wired right now.' : null;
+        const busy = isMoving(line) ? 'It is being connected right now.' : null;
 
         return {
             primary: {
-                label: line.connected || line.state === 'failed' || isMoving(line) ? 'Wire again' : 'Wire',
+                label: line.connected || line.state === 'failed' || isMoving(line) ? 'Connect again' : 'Connect',
                 reason: busy ?? line.blocked,
                 confirm: limitQuestion(line),
                 onSelect: () =>
