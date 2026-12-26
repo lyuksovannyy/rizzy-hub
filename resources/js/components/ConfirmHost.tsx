@@ -1,16 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import Dialog from '@/components/ui/Dialog';
-import { onConfirmRequest } from '@/lib/confirm';
+import { onConfirmRequest, splitQuestion } from '@/lib/confirm';
 import type { ConfirmRequest } from '@/lib/confirm';
 
 export default function ConfirmHost() {
     const [request, setRequest] = useState<ConfirmRequest | null>(null);
+    // The words stay while the dialog fades out.
+    const last = useRef<ConfirmRequest | null>(null);
+    if (request) last.current = request;
+    const { message = '', action, danger } = last.current ?? {};
+    const [question, consequence] = splitQuestion(message);
 
     useEffect(() => {
         onConfirmRequest(setRequest);
 
-        return () => onConfirmRequest(null);
+        return () => {
+            onConfirmRequest(null);
+            // The page went away with its question unanswered.
+            last.current?.resolve(false);
+        };
     }, []);
 
     const answer = (confirmed: boolean) => {
@@ -19,13 +28,12 @@ export default function ConfirmHost() {
     };
 
     return (
-        <Dialog open={request !== null} onClose={() => answer(false)} title="Are you sure?">
-            <p className="text-sm text-fg-muted">{request?.message}</p>
+        <Dialog open={request !== null} onClose={() => answer(false)} title={question} description={consequence} alert>
             <div className="flex justify-end gap-2">
                 {/* Enter on a destructive question must not confirm it, so focus starts on Cancel. */}
                 <button
                     type="button"
-                    data-autofocus={request?.danger || undefined}
+                    data-autofocus={danger || undefined}
                     className="btn-ghost"
                     onClick={() => answer(false)}
                 >
@@ -33,11 +41,11 @@ export default function ConfirmHost() {
                 </button>
                 <button
                     type="button"
-                    data-autofocus={request?.danger ? undefined : true}
-                    className={request?.danger ? 'btn-danger' : 'btn'}
+                    data-autofocus={danger ? undefined : true}
+                    className={danger ? 'btn-danger' : 'btn'}
                     onClick={() => answer(true)}
                 >
-                    {request?.action}
+                    {action}
                 </button>
             </div>
         </Dialog>

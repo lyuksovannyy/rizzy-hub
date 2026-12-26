@@ -7,6 +7,17 @@ export interface ConfirmRequest {
 
 let show: ((request: ConfirmRequest) => void) | null = null;
 let approved = false;
+let asking = false;
+
+/** Whether a question is open. What is behind it, such as the dialog that asked, must not answer to Escape. */
+export const isAsking = () => asking;
+
+/** "Remove blog? It stops answering." as the question and what it costs. */
+export function splitQuestion(message: string): [string, string | null] {
+    const end = message.search(/\?(\s|$)/);
+    if (end < 0) return ['Are you sure?', message];
+    return [message.slice(0, end + 1), message.slice(end + 1).trim() || null];
+}
 
 /** Registers the one dialog that answers confirm(); AppLayout mounts it. */
 export function onConfirmRequest(listener: ((request: ConfirmRequest) => void) | null) {
@@ -20,7 +31,19 @@ export function confirm(message: string, { action = 'Confirm', danger = true } =
     }
     const listener = show;
 
-    return new Promise((resolve) => listener({ message, action, danger, resolve }));
+    asking = true;
+
+    return new Promise((resolve) =>
+        listener({
+            message,
+            action,
+            danger,
+            resolve: (confirmed) => {
+                asking = false;
+                resolve(confirmed);
+            },
+        }),
+    );
 }
 
 /**
