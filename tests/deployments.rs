@@ -192,6 +192,48 @@ async fn a_rollback_is_filtered_by_its_own_name(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn a_service_groups_its_deployments_by_what_they_did(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let wiki = service("Lab", "Wiki").await?;
+    for (action, trigger) in [("deploy", "push"), ("stop", "manual"), ("deploy", "rollback")] {
+        let mut done = deployment(&wiki, "succeeded", "").await?;
+        update!(done {
+            action,
+            trigger: Some(trigger.to_owned())
+        })
+        .await?;
+    }
+    create!(Deployment {
+        service: &wiki,
+        action: "restore",
+        status: "running",
+        runner: deploys::runner(),
+        heartbeat_at: laravel::now(),
+    })
+    .await?;
+
+    app.get(format!("/services/{}", wiki.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        // What runs now leads, not at the end with its kind.
+        .equals(
+            "deployments.groups",
+            json!([
+                { "key": "active", "count": 1 },
+                { "key": "deploy", "count": 1 },
+                { "key": "rollback", "count": 1 },
+                { "key": "stop", "count": 1 },
+            ]),
+        )
+        .equals("deployments.rows.0.action", "restore")
+        .equals("deployments.rows.2.trigger", "rollback");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_log_is_fetched_on_its_own(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let wiki = service("Lab", "Wiki").await?;

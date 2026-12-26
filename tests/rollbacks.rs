@@ -339,7 +339,7 @@ async fn a_rollback_runs_the_old_images_and_brings_their_settings_back(app: Appl
     assert!(service.compose.starts_with("# one"));
     assert_eq!(service.variables()["PASSWORD"], "secret-of-one");
     assert_eq!(service.status, "running");
-    app.get(format!("/services/{}", service.uuid))
+    app.get(format!("/services/{}?service-deployments.group=none", service.uuid))
         .with_cookies_from(&session)
         .await
         .assert_ok()
@@ -628,12 +628,15 @@ async fn a_rollback_that_touched_no_container_leaves_the_settings(app: Applicati
     let rollback = started.expect("nothing else is going on");
     untouched(wiki.ended(rollback.id).await?, "failed").await?;
     wiki.take("fail");
-    app.get(format!("/services/{}", wiki.service.uuid))
-        .with_cookies_from(&session)
-        .await
-        .assert_ok()
-        .assert_inertia()
-        .equals("deployments.rows.2.current", true);
+    app.get(format!(
+        "/services/{}?service-deployments.group=none",
+        wiki.service.uuid
+    ))
+    .with_cookies_from(&session)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .equals("deployments.rows.2.current", true);
 
     Ok(())
 }

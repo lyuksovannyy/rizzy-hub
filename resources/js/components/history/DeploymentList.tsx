@@ -4,18 +4,29 @@ import type { ReactNode } from 'react';
 
 import DeployedSnapshot from '@/components/history/DeployedSnapshot';
 import OperationLog from '@/components/history/OperationLog';
-import RollbackDialog from '@/components/history/RollbackDialog';
+import RollbackDialog, { canReturnTo } from '@/components/history/RollbackDialog';
 import { byDay, JobStatus, statusOptions, timing } from '@/components/history/cells';
 import Badge from '@/components/ui/Badge';
 import DataList from '@/components/ui/list/DataList';
-import type { Column, ListGrouping, RowAction, RowActions } from '@/components/ui/list/DataList';
+import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
+import Time from '@/components/ui/Time';
 import { actionLabels, isActive, operationLabel, operationOf, optionsOf, triggerLabels } from '@/lib/history';
 import { formatTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { DeploymentRow, Paged, ProjectChoice } from '@/types/history';
 
 const statuses = ['running', 'queued', 'waiting', 'failed', 'cancelled', 'succeeded'];
+
+function Restored({ row }: { row: DeploymentRow }) {
+    return (
+        row.restores && (
+            <span className="block text-xs font-normal text-fg-muted">
+                to the one of {formatTime(row.restores.created_at)}
+            </span>
+        )
+    );
+}
 
 const actionColumn = (labels: Record<string, string>): Column<DeploymentRow> => ({
     id: 'action',
@@ -27,11 +38,7 @@ const actionColumn = (labels: Record<string, string>): Column<DeploymentRow> => 
                 {operationLabel(row, labels)}
                 {row.current && <Badge tone="success">Current</Badge>}
             </span>
-            {row.restores && (
-                <span className="block text-xs font-normal text-fg-muted">
-                    to the one of {formatTime(row.restores.created_at)}
-                </span>
-            )}
+            <Restored row={row} />
         </span>
     ),
     filter: { kind: 'multi', options: optionsOf(labels) },
@@ -39,6 +46,8 @@ const actionColumn = (labels: Record<string, string>): Column<DeploymentRow> => 
     nowrap: true,
     mobile: 'secondary',
 });
+
+const [started, took] = timing<DeploymentRow>('Started');
 
 const details: Column<DeploymentRow>[] = [
     {
@@ -64,7 +73,8 @@ const details: Column<DeploymentRow>[] = [
         filter: { kind: 'multi', options: optionsOf(triggerLabels, ['manual', 'push', 'hub', 'rollback']) },
         nowrap: true,
     },
-    ...timing<DeploymentRow>('Started'),
+    started,
+    took,
     {
         id: 'commit',
         label: 'Commit',
@@ -76,7 +86,11 @@ const details: Column<DeploymentRow>[] = [
     },
 ];
 
-function actionsOf(row: DeploymentRow, busy: string | null, onRollBack: (row: DeploymentRow) => void): RowActions {
+export function actionsOf(
+    row: DeploymentRow,
+    busy: string | null,
+    onRollBack: (row: DeploymentRow) => void,
+): RowActions {
     if (isActive(row.status)) {
         if (row.action !== 'deploy') return {};
         return {
@@ -88,23 +102,13 @@ function actionsOf(row: DeploymentRow, busy: string | null, onRollBack: (row: De
             },
         };
     }
-    const menu: RowAction[] = row.has_snapshot
-        ? [
-              {
-                  label: 'Load its settings',
-                  hint: 'Its Compose file and variables, for the next deploy',
-                  reason: busy,
-                  confirm: `Load the settings ${row.service.name} was deployed with on ${formatTime(row.created_at)}? They replace its variables, and its Compose file unless that comes from Git. Settings that were never deployed are lost. Nothing changes in the containers until you deploy.`,
-                  onSelect: () => router.post(`/deployments/${row.uuid}/settings`, {}, { preserveScroll: true }),
-              },
-          ]
-        : [];
-    if (!row.rollback) return { menu };
+    const open = { reason: busy, onSelect: () => onRollBack(row) };
+    if (canReturnTo(row)) return { primary: { ...open, label: 'Roll back to this' } };
 
-    const { reason } = row.rollback;
-    const action = { label: 'Roll back to this', reason: reason ?? busy, onSelect: () => onRollBack(row) };
-    // Old rows can hardly ever be returned to: they say why in their menu, not with a dead button each.
-    return reason ? { menu: [action, ...menu] } : { primary: action, menu };
+    // The dialog says why it can't be returned to. Without a snapshot there is nothing to offer at all.
+    return row.has_snapshot
+        ? { menu: [{ ...open, label: 'Bring back its settings', hint: 'Its Compose file and variables' }] }
+        : {};
 }
 
 const byStatus: ListGrouping<DeploymentRow> = {
@@ -114,12 +118,45 @@ const byStatus: ListGrouping<DeploymentRow> = {
     format: (key) => statusLabel(key, 'job'),
 };
 
+/** What goes on now leads, whatever it is: grouped with its kind it could be pages away. */
+const byAction: ListGrouping<DeploymentRow> = {
+    id: 'action',
+    label: 'Action',
+    key: (row) => (isActive(row.status) ? 'active' : operationOf(row)),
+    groups: [
+        { key: 'active', label: 'In progress' },
+        { key: 'deploy', label: 'Deploys' },
+        { key: 'rollback', label: 'Rollbacks' },
+        { key: 'restore', label: 'Restores' },
+        { key: 'stop', label: 'Stops' },
+        { key: 'remove', label: 'Removals' },
+    ],
+};
+
 export const ofService = {
     columns: [
-        { ...actionColumn(actionLabels), visibility: 'required', mobile: 'primary' } satisfies Column<DeploymentRow>,
-        ...details,
+        // It names the row, because the default grouping already says what was done.
+        {
+            ...started,
+            cell: (row) => (
+                <span className="block">
+                    <span className="flex items-center gap-x-2">
+                        <span>
+                            {isActive(row.status) && `${operationLabel(row)}, `}
+                            <Time value={row.created_at} />
+                        </span>
+                        {row.current && <Badge tone="success">Current</Badge>}
+                    </span>
+                    <Restored row={row} />
+                </span>
+            ),
+            visibility: 'required',
+            mobile: 'primary',
+        } satisfies Column<DeploymentRow>,
+        { ...actionColumn(actionLabels), cell: (row) => operationLabel(row) } satisfies Column<DeploymentRow>,
+        ...details.filter((column) => column !== started),
     ],
-    groupings: [byDay<DeploymentRow>(), byStatus],
+    groupings: [byAction, byDay<DeploymentRow>(), byStatus],
 };
 
 export const ofEveryService = (projects: ProjectChoice[]) => ({
@@ -189,7 +226,7 @@ export default function DeploymentList({
                 rowId={(row) => row.uuid}
                 columns={columns}
                 groupings={groupings}
-                initial={{ sort: [{ id: 'created', desc: true }], group: projects ? 'day' : null }}
+                initial={{ sort: [{ id: 'created', desc: true }], group: projects ? 'day' : 'action' }}
                 source={{ kind: 'server', only: ['deployments'], ...deployments }}
                 href={projects ? (row) => `/services/${row.service.uuid}?tab=deployments` : undefined}
                 actions={(row) => actionsOf(row, busy, setReturningTo)}

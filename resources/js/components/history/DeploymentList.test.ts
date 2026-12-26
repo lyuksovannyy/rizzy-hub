@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { ofEveryService, ofService } from '@/components/history/DeploymentList';
+import { actionsOf, ofEveryService, ofService } from '@/components/history/DeploymentList';
 import { optionsFor } from '@/lib/list';
 import type { DeploymentRow } from '@/types/history';
 
@@ -32,4 +32,25 @@ test('no filter offers the same choice twice', () => {
             expect(new Set(labels).size, `${column.label}: ${labels.join(', ')}`).toBe(labels.length);
         }
     }
+});
+
+test('a deployment is offered only what can still be brought back', () => {
+    const labels = (change: Partial<DeploymentRow>) => {
+        const { primary, menu = [] } = actionsOf({ ...row('deploy', 'manual'), ...change }, null, () => {});
+        return [primary, ...menu].flatMap((action) => (action ? [action.label] : []));
+    };
+
+    expect(labels({ has_snapshot: true, rollback: { reason: null } })).toEqual(['Roll back to this']);
+    expect(labels({ has_snapshot: true, rollback: { reason: 'Its images are gone.' } })).toEqual([
+        'Bring back its settings',
+    ]);
+    expect(labels({ has_snapshot: true, status: 'failed' })).toEqual(['Bring back its settings']);
+    // From before the hub kept what a rollback needs: no menu that opens on a dead entry.
+    expect(labels({ rollback: { reason: 'It is from before.' } })).toEqual([]);
+});
+
+test('what runs now leads a service, whatever it is', () => {
+    const byAction = ofService.groupings[0];
+    expect(byAction.key({ ...row('stop', 'manual'), status: 'running' })).toBe(byAction.groups?.[0].key);
+    expect(byAction.key(row('deploy', 'rollback'))).toBe('rollback');
 });

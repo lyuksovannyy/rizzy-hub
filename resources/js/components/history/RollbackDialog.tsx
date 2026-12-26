@@ -12,7 +12,13 @@ import { getJson } from '@/lib/http';
 import { formatTime } from '@/lib/time';
 import type { DeploymentRow, RollbackPreview } from '@/types/history';
 
-/** Asks before returning a service to an earlier deployment, once its server said the images are still there. */
+/** Whether the service can go back to it, as far as the hub knows without asking the server. */
+export const canReturnTo = ({ rollback }: DeploymentRow) => rollback !== null && rollback.reason === null;
+
+/**
+ * Asks before bringing an earlier deployment back: all of it, once its server said the images are still
+ * there, or only its settings.
+ */
 export default function RollbackDialog({
     to,
     busy,
@@ -33,8 +39,12 @@ export default function RollbackDialog({
         <Dialog
             open={to !== null}
             onClose={onClose}
-            title={`Roll back ${shown?.service.name ?? ''}`}
-            description={shown && `To the deployment of ${formatTime(shown.created_at)}`}
+            title={
+                shown && !canReturnTo(shown)
+                    ? `Bring back settings of ${shown.service.name}`
+                    : `Roll back ${shown?.service.name ?? ''}`
+            }
+            description={shown && `From the deployment of ${formatTime(shown.created_at)}`}
         >
             {shown && <Question key={shown.uuid} to={shown} busy={busy} onClose={onClose} />}
         </Dialog>
@@ -42,6 +52,8 @@ export default function RollbackDialog({
 }
 
 function Question({ to, busy, onClose }: { to: DeploymentRow; busy?: string | null; onClose: () => void }) {
+    const whole = canReturnTo(to);
+    const [onlySettings, setOnlySettings] = useState(!whole);
     const [preview, setPreview] = useState<RollbackPreview | null>(null);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
@@ -59,7 +71,7 @@ function Question({ to, busy, onClose }: { to: DeploymentRow; busy?: string | nu
 
     const start = () =>
         router.post(
-            `/deployments/${to.uuid}/rollbacks`,
+            `/deployments/${to.uuid}/${onlySettings ? 'settings' : 'rollbacks'}`,
             {},
             {
                 preserveScroll: true,
@@ -68,10 +80,30 @@ function Question({ to, busy, onClose }: { to: DeploymentRow; busy?: string | nu
                 onFinish: () => setSending(false),
             },
         );
+    const refused = !onlySettings && !!preview?.reason;
 
     return (
         <div className="space-y-4">
-            {preview ? (
+            {whole ? (
+                <fieldset className="space-y-1">
+                    <legend className="sr-only">What to bring back</legend>
+                    <Choice checked={!onlySettings} onPick={() => setOnlySettings(false)}>
+                        Return to this deployment
+                    </Choice>
+                    <Choice checked={onlySettings} onPick={() => setOnlySettings(true)}>
+                        Only bring back the Compose file and variables
+                    </Choice>
+                </fieldset>
+            ) : (
+                <p className="text-sm">
+                    {to.current
+                        ? 'The service runs this deployment already.'
+                        : `The service can't be rolled back to it. ${to.rollback?.reason ?? 'Only a deploy that succeeded can be returned to.'}`}
+                </p>
+            )}
+            {onlySettings ? (
+                <Settings preview={preview} />
+            ) : preview ? (
                 <Returns preview={preview} />
             ) : failed ? (
                 <p role="alert" className="flex flex-wrap items-center gap-3 text-sm text-danger">
@@ -93,18 +125,66 @@ function Question({ to, busy, onClose }: { to: DeploymentRow; busy?: string | nu
                     <Skeleton className="h-32" />
                 </div>
             )}
-            {!preview?.reason && <Reason>{busy}</Reason>}
+            {!refused && <Reason>{busy}</Reason>}
             <div className="flex justify-end gap-2">
                 <Button type="button" variant="ghost" data-autofocus onClick={onClose}>
-                    {preview?.reason ? 'Close' : 'Cancel'}
+                    {refused ? 'Close' : 'Cancel'}
                 </Button>
-                {!preview?.reason && (
-                    <Button type="button" variant="danger" disabled={!preview || sending} reason={busy} onClick={start}>
-                        {sending ? 'Rolling back…' : 'Roll back'}
+                {onlySettings ? (
+                    <Button type="button" disabled={sending} reason={busy} onClick={start}>
+                        {sending ? 'Bringing back…' : 'Bring back settings'}
                     </Button>
+                ) : (
+                    !refused && (
+                        <Button
+                            type="button"
+                            variant="danger"
+                            disabled={!preview || sending}
+                            reason={busy}
+                            onClick={start}
+                        >
+                            {sending ? 'Rolling back…' : 'Roll back'}
+                        </Button>
+                    )
                 )}
             </div>
         </div>
+    );
+}
+
+function Choice({ checked, onPick, children }: { checked: boolean; onPick: () => void; children: ReactNode }) {
+    return (
+        <label className="flex min-h-9 cursor-pointer items-center gap-3 text-sm pointer-coarse:min-h-11">
+            <input
+                type="radio"
+                name="bring-back"
+                checked={checked}
+                onChange={onPick}
+                className="size-5 shrink-0 accent-inverse pointer-coarse:size-6"
+            />
+            {children}
+        </label>
+    );
+}
+
+/** The preview is about a rollback and may take a while; what it knows about the settings is added once it is in. */
+function Settings({ preview }: { preview: RollbackPreview | null }) {
+    return (
+        <>
+            <p className="max-w-prose text-sm text-fg-muted">
+                Its variables replace the ones the service has now, and so does its Compose file unless that comes from
+                Git. Nothing changes in the containers until you deploy.
+            </p>
+            {preview?.undeployed !== false && (
+                <ul className="text-sm">
+                    <Warning>
+                        {preview
+                            ? 'The Compose file and variables as they are now were never deployed. What is replaced is kept nowhere.'
+                            : 'What was changed since the last deploy is lost.'}
+                    </Warning>
+                </ul>
+            )}
+        </>
     );
 }
 
@@ -173,8 +253,7 @@ function Returns({ preview }: { preview: RollbackPreview }) {
                     (preview.variables.length > 0 || (preview.compose_differs && !preview.branch)) && (
                         <p className="text-sm text-fg-muted">
                             The {preview.branch ? 'variables' : 'Compose file and variables'} it has now stay with the
-                            deployment that had them. &ldquo;Load its settings&rdquo; in that row&apos;s menu brings
-                            them back.
+                            deployment that had them, and can be brought back from there.
                         </p>
                     )}
             </section>

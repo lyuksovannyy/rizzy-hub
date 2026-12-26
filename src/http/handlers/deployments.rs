@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use laravel::config::Section;
-use laravel::db::{self, Builder, IntoSelections};
+use laravel::db::{self, Builder, IntoSelections, Raw};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::Json;
 use laravel::str::Uuid;
@@ -17,6 +17,8 @@ use crate::support::lists::{ListQuery, Paged, alphabetical, day_of};
 use crate::support::rollbacks::{self, Snapshot};
 
 const STATUSES: [&str; 6] = ["running", "queued", "waiting", "failed", "cancelled", "succeeded"];
+/// `active` holds whatever is unfinished, so it leads the list.
+const ACTIONS: [&str; 6] = ["active", "deploy", "rollback", "restore", "stop", "remove"];
 
 #[derive(db::FromRow)]
 struct Row {
@@ -97,7 +99,6 @@ pub async fn page(
                 | failed_with("deployments", word)
         })
         .multi("status", |status| Some(Deployment::status.eq(status)))
-        // A rollback is a deploy by its trigger, and the list calls it by its own name.
         .multi("action", |action| {
             let rollback = Deployment::trigger.eq("rollback");
             Some(match action {
@@ -116,13 +117,14 @@ pub async fn page(
         .date("created", Deployment::created_at, tz)
         .sortable_text("service", "services.name")
         .sortable_text("project", "projects.name")
-        .sortable("action", Deployment::action)
+        .sortable("action", operation())
         .sortable("status", Deployment::status)
         .sortable("created", Deployment::created_at)
         .group_by_day("day", Deployment::created_at, tz)
         .group_by_named::<Uuid>("project", Project::uuid, "projects.name")
         .group_by_named::<Uuid>("service", Service::uuid, "services.name")
         .group_by::<String>("status", Deployment::status, STATUSES)
+        .group_by::<String>("action", operation_group(), ACTIONS)
         .initially("-created", group)
         .rows::<Row>(Deployment::id, columns())
         .await?;
@@ -149,6 +151,19 @@ pub async fn page(
             "project": { "uuid": row.project_uuid, "name": row.project_name },
         })
     }))
+}
+
+/// What a deployment was: a rollback is a deploy by its action, and the list calls it by its own name.
+fn operation() -> Raw {
+    db::raw!("case when deployments.trigger = 'rollback' then 'rollback' else deployments.action end")
+}
+
+/// The groups of `ACTIONS`.
+fn operation_group() -> Raw {
+    db::raw!(
+        "case when deployments.status in ('waiting', 'queued', 'running') then 'active' \
+         when deployments.trigger = 'rollback' then 'rollback' else deployments.action end"
+    )
 }
 
 /// Two parts, because a tuple of columns only goes so far.

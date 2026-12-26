@@ -239,7 +239,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             latest_deployment => latest_deployment(deployed.id).await?,
             deployments => inertia::lazy(async move || {
                 let rows = Deployment::query().filter(Deployment::service_id.eq(deployed.id));
-                deployments::page(&deployments_asked, "service-deployments", rows, None, &days).await
+                deployments::page(&deployments_asked, "service-deployments", rows, Some("action"), &days).await
             }),
             backups => inertia::lazy(async move || service_backups::page(&asked, &backed_up, &tz).await),
             destinations,

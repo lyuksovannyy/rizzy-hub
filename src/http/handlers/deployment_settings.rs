@@ -16,13 +16,13 @@ pub async fn store(deployment: Deployment) -> laravel::Result<Redirect> {
     match rollbacks::load_settings(&mut service, &deployment).await? {
         Ok(()) if service.source().is_some() => inertia::flash(
             "toast",
-            "Variables loaded. They take effect with the next deploy, which fetches the Compose file from Git.",
+            "Variables brought back. They take effect with the next deploy, which fetches the Compose file from Git.",
         )?,
         Ok(()) => inertia::flash(
             "toast",
-            "Compose file and variables loaded. They take effect with the next deploy.",
+            "Compose file and variables brought back. They take effect with the next deploy.",
         )?,
-        Err(reason) => inertia::flash("error", format!("Not loaded. {reason}"))?,
+        Err(reason) => inertia::flash("error", format!("Not brought back. {reason}"))?,
     }
 
     Ok(Redirect::back())
