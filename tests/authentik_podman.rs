@@ -1,6 +1,7 @@
 //! Sets up a real Authentik the way the hub does, and connects a real Forgejo to it. Needs
 //! rootless Podman, curl, about 2 GB of memory and a few minutes, so it only runs on request:
-//! `cargo test --test authentik_podman -- --ignored --nocapture`. Everything it starts is
+//! `RUST_MIN_STACK=8388608 cargo test --test authentik_podman -- --ignored --nocapture` (unoptimized,
+//! it outgrows a test thread's stack). Everything it starts is
 //! called `rizzy-probe-ak-…`, listens on loopback only and is removed again;
 //! `RIZZY_TEST_KEEP=1` leaves it running to look at.
 
@@ -12,7 +13,7 @@ use app::models::{
     AuthentikSetup, Deployment, PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoIdentity,
     SsoProvider, User,
 };
-use app::support::authentik_shell::{Identity, script, shell};
+use app::support::authentik_shell::{Completion, Identity, ProvenAdmin, script, shell};
 use app::support::deploys::{self, Action};
 use app::support::sso_wiring::{self, Connection, State};
 use app::support::{authentik, authentik_setup};
@@ -140,6 +141,32 @@ async fn check(hub: &Hub, service: &Service, condition: &str) {
     );
     let answer = shell().await.unwrap().run(hub, service, &script).await;
     assert!(answer.is_ok(), "{condition}: {answer:?}");
+}
+
+/// An application from before groups stays open until somebody asks for the limit; a new one never
+/// is.
+async fn only_what_was_open_stays_open(hub: &Hub, authentik: &Service, admin: &str) {
+    let put_in = async |slug: &str, access: bool, limit: bool| {
+        let script = script(
+            include_str!("../resources/authentik/apply.py"),
+            &json!({
+                "admin": admin,
+                "access": access.then_some(slug),
+                "limit": limit,
+                "forget": null,
+                "outpost": null,
+                "blueprint": format!("version: 1\nmetadata: {{name: {slug}}}\nentries:\n  - model: authentik_core.application\n    identifiers: {{slug: {slug}}}\n    attrs: {{name: {slug}}}\n"),
+            }),
+        );
+        shell().await.unwrap().apply(hub, authentik, &script).await.unwrap()
+    };
+    assert_eq!(put_in("older", false, false).await, None);
+    assert_eq!(put_in("older", true, false).await, None);
+    check(hub, authentik, "not Group.objects.filter(name='older').exists()").await;
+    let group = put_in("older", true, true).await;
+    assert!(group.is_some());
+    assert_eq!(put_in("older", true, false).await, group, "it stays limited");
+    assert!(put_in("newer", true, false).await.is_some());
 }
 
 /// Whether Authentik lets this account into an application, by its own rules.
@@ -283,6 +310,19 @@ async fn a_real_authentik_is_set_up_and_connected(app: Application) -> laravel::
         check(&hub, &authentik, "not Application.objects.filter(slug='late').exists()").await;
         assert_eq!(run(back).await, Identity::Same, "{back}");
     }
+
+    only_what_was_open_stays_open(&hub, &authentik, &uuid).await;
+
+    // It knows which hub account made its admin.
+    let completed = shell().await.unwrap().completed(&hub, &authentik, &setup.nonce).await;
+    assert_eq!(
+        completed,
+        Ok(Completion::By(ProvenAdmin {
+            uuid: uuid.clone(),
+            username: "egor".into(),
+            made_by: Some(owner.uuid.to_string()),
+        }))
+    );
 
     // A hub restored from before the setup ended takes the same admin over again, whatever is
     // typed, and can't make or change one.

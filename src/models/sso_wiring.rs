@@ -30,6 +30,11 @@ pub struct SsoWiring {
     /// The group in Authentik whose members may sign in to it, and Authentik's id of that group.
     pub group_name: Option<String>,
     pub group_uuid: Option<String>,
+    /// Only members of a group may sign in to it, or are to once Authentik knows it. `false` for what
+    /// was connected before the hub made groups, until somebody wires it again.
+    #[default]
+    #[serde(skip)]
+    pub limited: bool,
     /// The addresses the panel was wired with; others mean it has to be wired again.
     #[serde(skip)]
     pub address: Option<String>,

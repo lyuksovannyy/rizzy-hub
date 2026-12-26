@@ -43,6 +43,8 @@ pub struct FakeAuthentik {
     pub refuses_import: Mutex<Option<String>>,
     /// Who may sign in to each application, by its slug.
     pub groups: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Slugs of applications from before the hub made groups, which let everybody in.
+    pub open: Mutex<Vec<String>>,
 }
 
 /// What the hub gave one of its scripts.
@@ -80,6 +82,7 @@ impl Default for FakeAuthentik {
             down: Mutex::default(),
             refuses_import: Mutex::default(),
             groups: Mutex::default(),
+            open: Mutex::default(),
         }
     }
 }
@@ -213,7 +216,12 @@ impl AuthentikShell for FakeAuthentik {
         {
             embedded.push(provider.to_owned());
         }
-        let group = asked["access"].as_str().map(|slug| {
+        let mut open = self.open.lock().unwrap();
+        let limited = asked["access"]
+            .as_str()
+            .filter(|slug| asked["limit"] != false || groups.contains_key(*slug) || !open.iter().any(|o| o == slug));
+        let group = limited.map(|slug| {
+            open.retain(|other| other != slug);
             // As `apply.py` does: only the admin, and only when the group is new.
             let admin = asked["admin"].as_str().expect("an admin").to_owned();
             groups.entry(slug.to_owned()).or_insert_with(|| vec![admin]);

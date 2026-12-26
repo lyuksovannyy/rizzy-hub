@@ -489,12 +489,13 @@ async fn begin_due(authentik: &ReadyAuthentik) -> laravel::Result<Option<Run>> {
             _ if line.blocked.is_some() || line.off => false,
             // Its address changed. Anything else that failed waits for somebody to ask.
             _ if line.moved => true,
+            // One without a group is told to Authentik again, and stays open to whom it was.
             _ if setup.wiring_due => line.state != State::Wired || line.group.is_none(),
             _ => line.is_newer_than(&setup),
         })
         .filter_map(|line| line.subject)
         .collect();
-    let run = Run::claim(authentik, chosen).await?;
+    let run = Run::claim(authentik, chosen, false).await?;
     if setup.wiring_due {
         // Only now: a hub that stopped before this finds the setup still waiting for it.
         update!(AuthentikSetup::query().filter(AuthentikSetup::id.eq(setup.id)) {
@@ -507,7 +508,8 @@ async fn begin_due(authentik: &ReadyAuthentik) -> laravel::Result<Option<Run>> {
 }
 
 /// Wires the `targets` somebody asked for, or with none everything that isn't wired and wasn't
-/// disconnected. Answers how many it started; `Err` says why one of them can't be.
+/// disconnected. Only asking for it by name limits something that everybody could sign in to.
+/// Answers how many it started; `Err` says why one of them can't be.
 pub async fn start(
     hub: &Hub,
     authentik: &ReadyAuthentik,
@@ -516,7 +518,7 @@ pub async fn start(
     let mut chosen = Vec::new();
     for line in connections().await? {
         let asked = match targets.is_empty() {
-            true => !line.off && (line.state != State::Wired || line.group.is_none()),
+            true => !line.off && line.state != State::Wired,
             false => targets.contains(&line.target),
         };
         if !asked {
@@ -529,7 +531,7 @@ pub async fn start(
         }
     }
 
-    Ok(Ok(match Run::claim(authentik, chosen).await? {
+    Ok(Ok(match Run::claim(authentik, chosen, !targets.is_empty()).await? {
         Some(run) => run.start(hub)?,
         None => 0,
     }))
@@ -568,7 +570,7 @@ pub async fn resume(hub: &Hub) -> laravel::Result<()> {
                         .filter(|line| targets.contains(&line.target))
                         .filter_map(|line| line.subject)
                         .collect();
-                    if let Some(run) = Run::claim(&ready, subjects).await? {
+                    if let Some(run) = Run::claim(&ready, subjects, false).await? {
                         run.work(hub).await?;
                     }
                     continue;
@@ -619,12 +621,14 @@ struct Run {
 }
 
 impl Run {
-    /// Takes those of `subjects` nobody is wiring. `None` when that leaves none.
-    async fn claim(authentik: &ReadyAuthentik, subjects: Vec<Subject>) -> laravel::Result<Option<Self>> {
+    /// Takes those of `subjects` nobody is wiring. `None` when that leaves none. `limit` is for what
+    /// is connected already, and may be open to everybody.
+    async fn claim(authentik: &ReadyAuthentik, subjects: Vec<Subject>, limit: bool) -> laravel::Result<Option<Self>> {
         let runner = runner();
         let mut claimed = Vec::new();
         for subject in subjects {
-            if let Some(before) = claim(&subject, authentik, &runner).await? {
+            let limited = limit || subject.connected_to().await?.is_none();
+            if let Some(before) = claim(&subject, authentik, &runner, limited).await? {
                 claimed.push((subject, before));
             }
         }
@@ -696,7 +700,7 @@ impl Run {
                         update!(row() {
                             state: WiringState::Wired,
                             group_name: Some(group.name),
-                            group_uuid: group.uuid,
+                            group_uuid: Some(group.uuid),
                             address: Some(address),
                             problem: left,
                             wired_at: laravel::now(),
@@ -1036,7 +1040,12 @@ fn said(error: laravel::Error) -> String {
 }
 
 /// Claims one target. Answers with the state it had, or `None` when somebody else is wiring it.
-async fn claim(subject: &Subject, authentik: &Service, runner: &str) -> laravel::Result<Option<Option<WiringState>>> {
+async fn claim(
+    subject: &Subject,
+    authentik: &Service,
+    runner: &str,
+    limited: bool,
+) -> laravel::Result<Option<Option<WiringState>>> {
     let target = subject.target();
     let row = match SsoWiring::of(&target).await? {
         Some(row) => row,
@@ -1047,6 +1056,7 @@ async fn claim(subject: &Subject, authentik: &Service, runner: &str) -> laravel:
                 service_id: subject.service_id(),
                 service_domain_id: subject.domain_id(),
                 state: WiringState::Queued,
+                limited,
                 runner: Some(runner),
                 heartbeat_at: laravel::now(),
             })
@@ -1065,6 +1075,7 @@ async fn claim(subject: &Subject, authentik: &Service, runner: &str) -> laravel:
     let taken = update!(as_seen(&row) {
         authentik_id: authentik.id,
         state: WiringState::Queued,
+        limited: row.limited || limited,
         runner: Some(runner),
         heartbeat_at: laravel::now(),
     })
@@ -1075,7 +1086,7 @@ async fn claim(subject: &Subject, authentik: &Service, runner: &str) -> laravel:
 
 /// Writes down how connecting an app or a domain went, whoever did it: a run, a deploy or
 /// somebody on its page. One that was disconnected meanwhile keeps its row.
-pub async fn record(subject: &Subject, authentik: &ReadyAuthentik, outcome: &Result<AccessGroup, String>) {
+pub async fn record(subject: &Subject, authentik: &ReadyAuthentik, outcome: &Result<Option<AccessGroup>, String>) {
     if let Err(error) = try_record(subject, authentik, outcome).await {
         tracing::warn!(%error, what = %subject.target(), "couldn't record a sign-in through Authentik");
     }
@@ -1084,7 +1095,7 @@ pub async fn record(subject: &Subject, authentik: &ReadyAuthentik, outcome: &Res
 async fn try_record(
     subject: &Subject,
     authentik: &ReadyAuthentik,
-    outcome: &Result<AccessGroup, String>,
+    outcome: &Result<Option<AccessGroup>, String>,
 ) -> laravel::Result<()> {
     if subject.connected_to().await? != Some(authentik.id) {
         return Ok(());
@@ -1095,8 +1106,9 @@ async fn try_record(
             update!(row {
                 authentik_id: authentik.id,
                 state: WiringState::Wired,
-                group_name: Some(group.name.clone()),
-                group_uuid: group.uuid.clone(),
+                group_name: group.as_ref().map(|group| group.name.clone()),
+                group_uuid: group.as_ref().map(|group| group.uuid.clone()),
+                limited: row.limited || group.is_some(),
                 problem: None,
                 wired_at: laravel::now(),
                 runner: None,
@@ -1115,6 +1127,14 @@ async fn try_record(
             .await
         }
     }
+}
+
+/// Whether only a group may sign in to it, or is to from now on. What was connected before the hub
+/// made groups stays open to everybody until somebody asks for the limit: they'd be shut out.
+pub async fn is_limited(subject: &Subject) -> laravel::Result<bool> {
+    Ok(SsoWiring::of(&subject.target())
+        .await?
+        .is_some_and(|row| row.limited || row.group_name.is_some()))
 }
 
 /// The subject's row, made if there is none.
@@ -1148,6 +1168,7 @@ pub async fn waits_for_deploy(client: &Service, authentik: &ReadyAuthentik) -> l
     update!(row {
         authentik_id: authentik.id,
         state: WiringState::Wiring,
+        limited: true,
         problem: None,
         runner: None,
         heartbeat_at: None,
@@ -1173,7 +1194,7 @@ async fn serve_guard(
     hub: &Hub,
     authentik: &ReadyAuthentik,
     domain: ServiceDomain,
-    group: AccessGroup,
+    group: Option<AccessGroup>,
 ) -> Result<Wired, String> {
     guards::serve(hub, &domain, authentik).await.map_err(said)??;
     record(&Subject::Guard(Box::new(domain)), authentik, &Ok(group)).await;

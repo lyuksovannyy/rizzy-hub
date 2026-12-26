@@ -6,6 +6,10 @@ from django.db import transaction
 ACCESS = "rizzy-hub-access"
 
 
+def made_by_hub_for(slug):
+    return Group.objects.filter(name=slug, attributes__contains={ACCESS: slug})
+
+
 def only_members(slug, admin):
     """Lets only one group sign in to the application `slug`: an application without one is open to
     everybody who has an account here."""
@@ -33,13 +37,16 @@ with transaction.atomic():
         if admin is None or not admin.is_active or not admin.is_superuser:
             refuse("The admin made during its setup is no longer its admin, so nothing was put into it.")
 
+    slug = ARGS["access"]
+    known = slug and Application.objects.filter(slug=slug).exists()
     apply(ARGS["blueprint"])
 
     # In the same transaction, so nobody else gets in between.
-    if ARGS["access"]:
-        group = only_members(ARGS["access"], admin)
+    # One that was here without a group lets everybody in until somebody asks for the limit.
+    if slug and (ARGS["limit"] or not known or made_by_hub_for(slug).exists()):
+        group = only_members(slug, admin)
     if ARGS["forget"]:
-        Group.objects.filter(name=ARGS["forget"], attributes__contains={ACCESS: ARGS["forget"]}).delete()
+        made_by_hub_for(ARGS["forget"]).delete()
 
     if ARGS["outpost"]:
         # A guard: the embedded outpost answers for it, and sends people to Authentik's own URL.

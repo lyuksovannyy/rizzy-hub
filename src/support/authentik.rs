@@ -155,7 +155,7 @@ fn plain_slug(name: &str) -> String {
 pub struct AccessGroup {
     pub name: String,
     /// Authentik's id of it.
-    pub uuid: Option<String>,
+    pub uuid: String,
 }
 
 /// What a new guard for `hostname` is called in Authentik.
@@ -519,15 +519,23 @@ pub async fn sync_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik
     let outcome = connect_client(hub, client, authentik).await;
     sso_wiring::record(&Subject::App(Box::new(client.clone())), authentik, &outcome).await;
 
-    outcome.map(|group| {
-        format!(
+    outcome.map(|group| match group {
+        Some(group) => format!(
             "signs in through {}, for members of the group {}.",
             authentik.name, group.name
-        )
+        ),
+        None => format!(
+            "signs in through {}, for everyone with an account there. Wire it again on Single sign-on to limit that.",
+            authentik.name
+        ),
     })
 }
 
-async fn connect_client(hub: &Hub, client: &Service, authentik: &ReadyAuthentik) -> Result<AccessGroup, String> {
+async fn connect_client(
+    hub: &Hub,
+    client: &Service,
+    authentik: &ReadyAuthentik,
+) -> Result<Option<AccessGroup>, String> {
     let slug = client.variables().remove("SSO_SLUG").unwrap_or_default();
     let provider = turn(&provider_turn(authentik, &slug)).await;
     let linked = still_linked(client, authentik).await?;
@@ -590,7 +598,7 @@ async fn push_provider(
     hub: &Hub,
     client: &Service,
     authentik: &ReadyAuthentik,
-) -> Result<(Client, AccessGroup), String> {
+) -> Result<(Client, Option<AccessGroup>), String> {
     let kind = Client::of(client).ok_or("not an app that signs in through Authentik")?;
     let vars = client.variables();
     let (Some(id), Some(secret), Some(slug)) =
@@ -609,7 +617,8 @@ async fn push_provider(
         launch_url: &root,
         sub_mode: None,
     });
-    let group = import(hub, authentik, &blueprint, slug, None).await?;
+    let limit = is_limited(&Subject::App(Box::new(client.clone()))).await?;
+    let group = import(hub, authentik, &blueprint, slug, limit, None).await?;
 
     Ok((kind, group))
 }
@@ -637,7 +646,9 @@ pub async fn push_panel(
         sub_mode: Some("user_uuid"),
     });
 
-    import(hub, authentik, &blueprint, PANEL_SLUG, None).await
+    import(hub, authentik, &blueprint, PANEL_SLUG, true, None)
+        .await?
+        .ok_or_else(|| "Authentik didn't say which group may sign in to the hub.".into())
 }
 
 /// Takes the hub out of Authentik, unless it signs in there after all: password logins may be off.
@@ -698,11 +709,16 @@ pub async fn sync_guard(hub: &Hub, domain: &ServiceDomain, authentik: &ReadyAuth
     let outcome = connect_guard(hub, domain, authentik).await;
     sso_wiring::record(&Subject::Guard(Box::new(domain.clone())), authentik, &outcome).await;
 
-    outcome.map(|group| {
-        format!(
+    outcome.map(|group| match group {
+        Some(group) => format!(
             "{} asks everyone to sign in first, and lets members of the group {} in.",
             authentik.name, group.name
-        )
+        ),
+        None => format!(
+            "{} asks everyone to sign in first, and lets everyone with an account there in. Wire it again on Single \
+             sign-on to limit that.",
+            authentik.name
+        ),
     })
 }
 
@@ -711,7 +727,7 @@ pub async fn connect_guard(
     hub: &Hub,
     domain: &ServiceDomain,
     authentik: &ReadyAuthentik,
-) -> Result<AccessGroup, String> {
+) -> Result<Option<AccessGroup>, String> {
     let url = root_url(authentik).ok_or("Authentik has no ROOT_URL")?;
     let slug = own_slug(domain).await.map_err(|e| e.to_string())?;
     let _provider = turn(&provider_turn(authentik, &slug)).await;
@@ -721,7 +737,9 @@ pub async fn connect_guard(
     }
     let blueprint = guard_blueprint(&slug, &domain.hostname);
 
-    import(hub, authentik, &blueprint, &slug, Some(&url)).await
+    let limit = is_limited(&Subject::Guard(Box::new(domain.clone()))).await?;
+
+    import(hub, authentik, &blueprint, &slug, limit, Some(&url)).await
 }
 
 /// The slug of the domain's guard, renamed first if another domain's guard has the same one.
@@ -820,14 +838,16 @@ pub fn forget_removed_later(hub: &Hub, removed: &Service) -> laravel::Result<()>
 /// Pushes something new into Authentik, once Authentik itself confirmed it is still the one the
 /// hub set up. The script asks that again as it writes: this can retry for minutes, long enough
 /// for another Authentik to take its place. `slug` names the application in the blueprint, which
-/// only its own group may use, and `outpost` is Authentik's URL when it is a guard.
+/// only its own group may use, and `outpost` is Authentik's URL when it is a guard. Without `limit`
+/// an application Authentik already has without a group stays open to everybody, and `None` says so.
 async fn import(
     hub: &Hub,
     authentik: &ReadyAuthentik,
     blueprint: &str,
     slug: &str,
+    limit: bool,
     outpost: Option<&str>,
-) -> Result<AccessGroup, String> {
+) -> Result<Option<AccessGroup>, String> {
     authentik_setup::confirm(hub, authentik).await?;
     let script = script(
         APPLY,
@@ -835,16 +855,21 @@ async fn import(
             "blueprint": blueprint,
             "admin": authentik.admin_uuid(),
             "access": slug,
+            "limit": limit,
             "forget": null,
             "outpost": outpost.map(|url| json!({ "provider": slug, "url": url })),
         }),
     );
     let uuid = shell().await?.apply(hub, authentik, &script).await?;
 
-    Ok(AccessGroup {
+    Ok(uuid.map(|uuid| AccessGroup {
         name: slug.to_owned(),
         uuid,
-    })
+    }))
+}
+
+async fn is_limited(subject: &Subject) -> Result<bool, String> {
+    sso_wiring::is_limited(subject).await.map_err(|e| e.to_string())
 }
 
 /// Adds, updates (`Some`) or deletes (`None`) Forgejo's Authentik login source. Authentik's

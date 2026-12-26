@@ -706,6 +706,74 @@ async fn an_app_disconnected_while_it_is_wired_is_not_linked_again(app: Applicat
     Ok(())
 }
 
+/// Grafana and the domain are connected as a hub from before groups left them.
+#[laravel::test]
+async fn what_was_open_to_everybody_is_limited_only_when_somebody_asks(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "open").await?;
+    lab.ready().await?;
+    let (mut grafana, mut code) = (lab.grafana.clone(), lab.code.clone());
+    update!(grafana {
+        env: Some("ROOT_URL=https://grafana.example.com/\nSSO_CLIENT_ID=id\nSSO_CLIENT_SECRET=secret\nSSO_URL=https://auth.example.com/\nSSO_SLUG=rizzy-grafana-abc123\n"),
+        authentik_id: Some(lab.authentik.id),
+    })
+    .await?;
+    let guard = authentik::guard_slug(&code.hostname);
+    update!(code {
+        authentik_id: Some(lab.authentik.id),
+        guarded: true,
+        guard_slug: Some(guard.clone()),
+        guarded_by_id: Some(lab.authentik.id),
+    })
+    .await?;
+    *lab.itself.open.lock().unwrap() = vec!["rizzy-grafana-abc123".into(), guard];
+    let is_open = async |when: &str| {
+        for target in [lab.app(), lab.guard()] {
+            let line = line(&target).await?;
+            assert_eq!((line.state, &line.group), (State::Wired, &None), "{when}: {line:?}");
+            assert!(line.problem.unwrap().contains("Anyone with an account"), "{when}");
+        }
+        assert_eq!(lab.itself.open.lock().unwrap().len(), 2, "{when}");
+        Ok::<_, laravel::Error>(())
+    };
+
+    for _ in 0..2 {
+        let report = authentik::deployed(&lab.hub, &lab.authentik).await?.expect("a report");
+        assert!(
+            report.contains("Grafana: signs in through Authentik, for everyone"),
+            "{report}"
+        );
+        is_open("Authentik was deployed").await?;
+    }
+    authentik::deployed(&lab.hub, &grafana).await?;
+    is_open("the app was deployed").await?;
+    lab.wire(&app, None).await;
+    settled().await;
+    assert_eq!(line("panel").await?.state, State::Wired);
+    is_open("everything was wired").await?;
+
+    // Its last push failed, and wiring everything makes up for that without the limit.
+    *lab.itself.unreachable.lock().unwrap() = Some(format!("{REFUSED} no route to it"));
+    authentik::deployed(&lab.hub, &grafana).await?;
+    assert_eq!(line(&lab.app()).await?.state, State::Failed);
+    *lab.itself.unreachable.lock().unwrap() = None;
+    lab.wire(&app, None).await;
+    settled().await;
+    is_open("a failed one was wired with everything").await?;
+
+    for target in [lab.app(), lab.guard()] {
+        lab.wire(&app, Some(&target)).await;
+        settled().await;
+        let line = line(&target).await?;
+        assert_eq!(line.state, State::Wired, "{line:?}");
+        assert!(line.group.is_some() && line.problem.is_none(), "{line:?}");
+    }
+    assert!(lab.itself.open.lock().unwrap().is_empty());
+    authentik::deployed(&lab.hub, &lab.authentik).await?;
+    assert!(line(&lab.app()).await?.group.is_some(), "it stays limited");
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn people_added_to_a_group_stay_in_it(app: Application) -> laravel::Result<()> {
     let lab = lab(&app, "group").await?;
