@@ -14,7 +14,8 @@ const PENDING_TOTP: &str = "totp.pending";
 #[laravel::input]
 #[validate(authenticated)]
 pub struct Preferences {
-    #[validate(max_length(500), contains("{query}"))]
+    // Not `contains`, which looks for an item in a list.
+    #[validate(max_length(500), regex(r"\{query\}").message("Put {query} where the words go, like https://duckduckgo.com/?q={query}."))]
     pub search_url: Option<String>,
 }
 

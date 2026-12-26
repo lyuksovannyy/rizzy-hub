@@ -347,3 +347,32 @@ fn the_whole_internet_is_never_a_trusted_proxy() {
     assert_eq!(trusting("0.0.0.0/0").trusted_proxies(), Err("0.0.0.0/0"));
     assert_eq!(trusting("").trusted_proxies(), Ok(Vec::new()));
 }
+
+#[laravel::test(app = crate::hub)]
+async fn a_search_url_is_kept_when_it_says_where_the_words_go(app: Application) -> laravel::Result<()> {
+    account("egor@example.test").await?;
+    let session = unlocked(&app, "egor@example.test").await;
+    let save = async |url: &str| {
+        app.put("/settings")
+            .from("/settings")
+            .with_cookies_from(&session)
+            .form([("search_url", url)])
+            .await
+    };
+
+    save("https://search.example.test/?q=")
+        .await
+        .assert_redirect_to("/settings");
+    let kept = async || {
+        User::query()
+            .first()
+            .await
+            .map(|user| user.and_then(|user| user.search_url))
+    };
+    assert_eq!(kept().await?, None);
+
+    save("https://search.example.test/?q={query}").await;
+    assert_eq!(kept().await?.as_deref(), Some("https://search.example.test/?q={query}"));
+
+    Ok(())
+}
