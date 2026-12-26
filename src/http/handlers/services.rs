@@ -18,7 +18,8 @@ use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
 use crate::support::{
-    agents, authentik, authentik_setup, backups, databases, env_edits, guards, outposts, proxy_logs, sso_wiring,
+    agents, authentik, authentik_setup, backups, databases, env_edits, guards, machines, outposts, proxy_logs,
+    sso_wiring,
 };
 
 #[laravel::input]
@@ -251,7 +252,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             git_providers => inertia::lazy(async || GitProvider::query().order_by(GitProvider::name.asc()).get().await),
             containers => inertia::lazy(async move || {
                 let listed = match deploys::containers(&lookup, &hub).await {
-                    Ok(containers) => containers.stack_containers(&app_name).await.map_err(|e| e.to_string()),
+                    Ok(containers) => machines::answer(containers.stack_containers(&app_name)).await,
                     Err(error) => Err(error.to_string()),
                 };
                 match listed {

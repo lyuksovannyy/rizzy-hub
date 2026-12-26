@@ -196,6 +196,7 @@ export default function ServiceShow({
                 {tab === 'overview' && (
                     <TabPanel tab="overview">
                         <OverviewTab
+                            machine={server?.name ?? 'this machine'}
                             target={target}
                             containers={containers}
                             latest={latest_deployment}

@@ -148,11 +148,22 @@ pub async fn answer<T>(work: impl Future<Output = hub_ops::Result<T>>) -> Result
 fn cause(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().filter(|line| !line.starts_with("Warning: ")).collect();
 
-    if lines.is_empty() {
-        stderr.to_owned()
-    } else {
-        lines.join("\n")
+    match lines[..] {
+        [] => stderr.to_owned(),
+        [line] => unresolved(line).unwrap_or_else(|| line.to_owned()),
+        _ => lines.join("\n"),
     }
+}
+
+/// `ssh`'s most common complaint in words that say what to do.
+fn unresolved(line: &str) -> Option<String> {
+    let (host, _) = line
+        .strip_prefix("ssh: Could not resolve hostname ")?
+        .rsplit_once(": ")?;
+
+    Some(format!(
+        "Its address {host} does not resolve. Check the address on the server's page."
+    ))
 }
 
 /// What a container, image or volume is part of.
@@ -315,5 +326,24 @@ fn removed(name: &str) -> Owner {
         key: name.to_owned(),
         name: name.to_owned(),
         href: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cause;
+
+    #[test]
+    fn a_cause_leaves_out_the_warnings_before_it() {
+        let unresolved = "Warning: Identity file key not accessible\nssh: Could not resolve hostname nas.example.test: Name or service not known";
+        assert_eq!(
+            cause(unresolved),
+            "Its address nas.example.test does not resolve. Check the address on the server's page."
+        );
+        assert_eq!(
+            cause("Warning: old\nssh: connect to host nas port 22: Connection refused"),
+            "ssh: connect to host nas port 22: Connection refused"
+        );
+        assert_eq!(cause("Warning: only this"), "Warning: only this");
     }
 }

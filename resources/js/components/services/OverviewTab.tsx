@@ -1,4 +1,8 @@
+import { router } from '@inertiajs/react';
+import { useState } from 'react';
+
 import type { StackInfo } from '@/components/services/shared';
+import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
@@ -60,18 +64,23 @@ const volumeColumns: Column<Volume>[] = [
 ];
 
 export default function OverviewTab({
+    machine,
     target,
     containers,
     latest,
     stack,
     onAllDeployments,
 }: {
+    /** The name of what it runs on. */
+    machine: string;
     target: string;
     containers: { list: Container[]; error: string | null };
     latest: LatestDeployment | null;
     stack: StackInfo;
     onAllDeployments: () => void;
 }) {
+    const [asking, setAsking] = useState(false);
+
     return (
         <>
             <section className="space-y-3">
@@ -86,7 +95,32 @@ export default function OverviewTab({
                     actions={(container) => ({
                         primary: { label: 'Logs', href: `/containers/${target}/${container.name}/logs` },
                     })}
-                    error={containers.error}
+                    error={
+                        containers.error && (
+                            <div className="flex items-start gap-3">
+                                <p className="min-w-0">
+                                    <span className="font-medium">Could not read the containers on {machine}.</span>{' '}
+                                    <span className="text-fg-muted">{containers.error}</span>
+                                </p>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="-my-1 shrink-0"
+                                    disabled={asking}
+                                    onClick={() =>
+                                        router.reload({
+                                            only: ['containers'],
+                                            onStart: () => setAsking(true),
+                                            onFinish: () => setAsking(false),
+                                        })
+                                    }
+                                >
+                                    {asking ? 'Asking…' : 'Ask again'}
+                                </Button>
+                            </div>
+                        )
+                    }
                     empty={
                         <EmptyState icon="containers" title="Nothing running">
                             Deploy to start the containers.
