@@ -43,6 +43,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             unlockedUntil => deadline,
             // The server's clock, so the page can tell when `unlockedUntil` passes.
             now => laravel::now().timestamp().as_second(),
+            hubTimezone => hub.timezone().iana_name().map(str::to_owned),
             apps => catalog::APPS.iter().map(|app| json!({ "key": app.key, "name": app.name })).collect::<Vec<_>>(),
             status => session.and_then(|session| session.get::<String>("status")),
         })

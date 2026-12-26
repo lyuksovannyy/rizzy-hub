@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vite-plus/test';
 
 import TableView from './TableView';
-import { ActionCell, nameOf } from './cells';
+import { ActionCell, Cell, nameOf } from './cells';
 import type { RowParts } from './cells';
 
 const name = { id: 'name', label: 'Zone', value: (row: string) => row, filter: { kind: 'text' as const } };
@@ -43,4 +43,18 @@ test('a row named by its date is not read out as an ISO string', () => {
     const made = { id: 'created', label: 'Made', value: (row: string) => row, filter: { kind: 'date' as const } };
     expect(nameOf(made, '2026-12-26T10:00:00Z')).toMatch(/2026/);
     expect(nameOf(made, '2026-12-26T10:00:00Z')).not.toContain('T10');
+});
+
+test('a row can say in words what tells it apart', () => {
+    expect(nameOf({ ...name, name: (row: string) => `${row}, by hand` }, 'Today')).toBe('Today, by hand');
+});
+
+test('a date is shown as people read it, with or without a filter', () => {
+    const at = '2026-11-05T14:30:38.439Z';
+    const plain = { id: 'sent', label: 'Last message', value: (row: string) => row };
+    for (const column of [plain, { ...plain, filter: { kind: 'date' as const } }]) {
+        const text = renderToStaticMarkup(<Cell column={column} row={at} />);
+        expect(text).toMatch(/^<time /);
+        expect(text.replace(/<[^>]*>/g, '')).not.toContain('2026-11');
+    }
 });

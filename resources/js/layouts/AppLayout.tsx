@@ -26,6 +26,7 @@ import { sections } from '@/components/ui/SectionNav';
 import { MenuChoice } from '@/components/ui/Menu';
 import ThemeToggle, { themeModes, useTheme } from '@/components/ui/ThemeToggle';
 import { crampedQuery, desktopQuery, phoneQuery, useMedia } from '@/lib/media';
+import { setHubZone } from '@/lib/time';
 import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import { opensPage, pathOf } from '@/lib/visit';
@@ -128,7 +129,9 @@ export default function AppLayout({
  */
 export function PanelShell({ children }: { children: ReactNode }) {
     const [{ title, crumbs }, describe] = useState<PageInfo>({ crumbs: [] });
-    const { auth, appearance } = usePage<SharedProps>().props;
+    const { auth, appearance, hubTimezone } = usePage<SharedProps>().props;
+    // Before the page inside renders a time.
+    setHubZone(hubTimezone);
     const locked = !useUnlocked();
     useReloadWhenLocked();
     const path = pathOf(usePage().url);

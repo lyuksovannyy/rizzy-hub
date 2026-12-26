@@ -26,6 +26,8 @@ export interface SharedProps {
     unlockedUntil: number | null;
     /** The server's clock when the page was sent, in Unix seconds. */
     now: number;
+    /** The time zone the hub keeps its days and schedules in, such as `Europe/Berlin`; null when it has no name. */
+    hubTimezone: string | null;
     /** What the unlock dialog offers; sent only while locked. */
     unlockMethods: { passkeys: boolean; totp: boolean } | null;
     /** Why the unlock dialog opened by itself, after a form was sent while locked. */

@@ -204,6 +204,7 @@ async fn a_locked_page_keeps_its_url_and_shows_nothing_of_the_page(app: Applicat
             "auth",
             "errors",
             "head",
+            "hubTimezone",
             "now",
             "status",
             "unlockMethods",

@@ -8,6 +8,8 @@ export type View = 'table' | 'rows' | 'cards';
 export interface Column<T> extends Field<T> {
     /** How the value looks. By default: text, tags for a list, a relative time for a date, yes or no. */
     cell?: (row: T) => ReactNode;
+    /** On the column that names the row: that name in plain text, where `value` alone doesn't tell rows apart. */
+    name?: (row: T) => string;
     /** `required` can't be hidden, `optIn` starts hidden. The first required column names the row. */
     visibility?: 'required' | 'default' | 'optIn';
     /** On a phone, and in rows and cards: the name, the line under it, behind Details, or left out. Also which columns a narrow table gives up first. */
