@@ -59,11 +59,11 @@ export default function SsoShow({
         );
 
     return (
-        <AppLayout title="SSO">
+        <AppLayout title="Single sign-on" crumbs={[{ label: 'Single sign-on' }]}>
             <PageHeader
                 icon="sso"
-                title="SSO"
-                description="Single sign-on: one account for the hub, your apps and their domains, through Authentik."
+                title="Single sign-on"
+                description="One account for the hub, your apps and their domains, through Authentik."
                 actions={
                     ready &&
                     !wiring_runs &&

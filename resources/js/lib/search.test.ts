@@ -16,6 +16,7 @@ test('a name that starts with the words comes before one that holds them', () =>
 test('what a thing is, where it is and what else it is called find it too', () => {
     expect(titles([hit('web', 'Service · Website'), hit('web', 'Service · Blog')], 'web blog')).toHaveLength(1);
     expect(titles(pages, 't3')).toEqual(['T3 Code']);
-    expect(titles(pages, 'single sign')).toEqual(['SSO']);
+    expect(titles(pages, 'single sign')).toEqual(['Single sign-on']);
+    expect(titles(pages, 'sso')).toEqual(['Single sign-on']);
     expect(titles(pages, '  ')).toEqual([]);
 });

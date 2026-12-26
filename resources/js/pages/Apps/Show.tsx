@@ -231,7 +231,7 @@ export default function AppShow({
                     primary: linked ? (install.main ? openMain(install) : null) : openUrl(install),
                     menu: [
                         app.sign_on !== 'provider' && {
-                            label: 'Open SSO',
+                            label: 'Open Single sign-on',
                             icon: 'sso',
                             hint: install.sign_in.problem ?? undefined,
                             href: '/sso',

@@ -38,7 +38,8 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
         icon: 'projects',
         covers: ['/projects', '/services', '/databases', '/deployments'],
     },
-    { href: '/apps', label: 'Apps', icon: 'apps' },
+    // Single sign-on is Authentik's page, one of the apps.
+    { href: '/apps', label: 'Apps', icon: 'apps', covers: ['/apps', '/sso'] },
     {
         href: '/containers',
         label: 'Containers',
@@ -49,7 +50,6 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
     { href: '/hosts', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },
     { href: '/backups', label: 'Backups', icon: 'backups', covers: sections.backups.map((tab) => tab.href) },
     { href: '/git', label: 'Git', icon: 'git' },
-    { href: '/sso', label: 'SSO', icon: 'sso' },
 ];
 
 /** Pages that sit under a sidebar entry without being a tab of it. */
