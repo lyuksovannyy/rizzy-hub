@@ -142,7 +142,7 @@ pub struct Connection {
     #[serde(skip)]
     moved: bool,
     /// Somebody disconnected it, so only asking for it connects it again.
-    off: bool,
+    pub off: bool,
 }
 
 impl Connection {
@@ -727,8 +727,8 @@ impl Run {
         // Boxed: each of these is a long way through the hub, and together they fill a stack.
         match subject {
             Subject::Panel => Box::pin(self.wire_panel(hub)).await,
-            Subject::App(service) => Box::pin(wire_app(hub, &self.authentik, service, before)).await,
-            Subject::Guard(domain) => Box::pin(wire_guard(hub, &self.authentik, domain)).await,
+            Subject::App(service) => Box::pin(self.wire_app(hub, service, before)).await,
+            Subject::Guard(domain) => Box::pin(self.wire_guard(hub, domain)).await,
         }
     }
 
@@ -860,7 +860,165 @@ impl Run {
 
         Ok(Ok(provider))
     }
+
+    /// Whether the target is still this run's: somebody may have disconnected it. In a transaction
+    /// it stays so until that ends.
+    async fn still_has(&self, subject: &Subject) -> laravel::Result<bool> {
+        let row = SsoWiring::query()
+            .filter(SsoWiring::target.eq(subject.target()))
+            .filter(SsoWiring::runner.eq(Some(self.runner.clone())));
+
+        Ok(update!(row {
+            heartbeat_at: laravel::now()
+        })
+        .await?
+            == 1)
+    }
+
+    /// Links an app the hub installed, with a deploy of its own. One that is linked already is only
+    /// told to Authentik again, unless the last try didn't get that far.
+    async fn wire_app(&self, hub: &Hub, service: &Service, before: Option<WiringState>) -> Result<Wired, String> {
+        let authentik = &self.authentik;
+        let deadline = tokio::time::Instant::now() + DEPLOY_PATIENCE;
+        while deploys::busy(service).await.map_err(said)? {
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Something else kept it busy for half an hour. Wire it again.".into());
+            }
+            task::sleep(DEPLOY_POLL).await;
+        }
+        let mut service = Service::find(service.id)
+            .await
+            .map_err(said)?
+            .ok_or("It was removed meanwhile.")?;
+        if service.status != "running" {
+            return Err(format!(
+                "{} isn't running. Deploy it, then wire it again.",
+                service.name
+            ));
+        }
+
+        let linked = service.authentik_id == Some(authentik.id) && service.variables().contains_key("SSO_CLIENT_ID");
+        if linked && matches!(before, None | Some(WiringState::Wired | WiringState::Off)) {
+            return authentik::sync_client(hub, &service, authentik)
+                .await
+                .map(|_| Wired::Recorded);
+        }
+
+        // Claimed before it is linked, so no rollback or other deploy works with the old variables.
+        let mut deployment = loop {
+            if let Some(claimed) = deploys::claim(&service, "deploy", deploys::Trigger::Hub)
+                .await
+                .map_err(said)?
+            {
+                break claimed;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Something else kept it busy for half an hour. Wire it again.".into());
+            }
+            task::sleep(DEPLOY_POLL).await;
+        };
+        let link = async {
+            service.refresh().await.map_err(said)?;
+            let subject = Subject::App(Box::new(service.clone()));
+            if !self.still_has(&subject).await.map_err(said)? {
+                return Err(DISCONNECTED.into());
+            }
+            authentik::link(hub, &mut service, authentik).await
+        };
+        let linked = operations::alive(deployment.runner.clone(), BEAT, || deploys::beat(&deployment), link).await;
+        if let Err(reason) = linked {
+            deployment.delete().await.map_err(said)?;
+            deploys::run_waiting(service.id, hub.clone()).await.map_err(said)?;
+            return Err(reason);
+        }
+        // This goes on until the deploy's own follow-up has told Authentik about the app.
+        deploys::running(deployment.id, deploys::Action::Deploy, hub.clone())
+            .await
+            .map_err(said)?;
+        deployment.refresh().await.map_err(said)?;
+
+        match deployment.status == "succeeded" {
+            true => Ok(Wired::Recorded),
+            false => Err(format!(
+                "Its deploy failed, so {} doesn't sign in through Authentik yet. The deploy's log says why.",
+                service.name
+            )),
+        }
+    }
+
+    /// Puts a guard in front of a domain that has none, or tells Authentik about the one it has.
+    /// Authentik learns of it before the proxy does, so visitors never meet a guard it doesn't know.
+    async fn wire_guard(&self, hub: &Hub, domain: &ServiceDomain) -> Result<Wired, String> {
+        let authentik = &self.authentik;
+        let mut domain = ServiceDomain::find(domain.id)
+            .await
+            .map_err(said)?
+            .ok_or("It was removed meanwhile.")?;
+        if domain.authentik_id == Some(authentik.id) {
+            let group = authentik::connect_guard(hub, &domain, authentik).await?;
+            return serve_guard(hub, authentik, domain, group).await;
+        }
+        if guards::verify(hub, authentik).await.map_err(said)?.is_none() {
+            return Err(format!(
+                "The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. \
+                 Deploy it again.",
+                authentik.name
+            ));
+        }
+
+        let was_guarded = domain.guarded;
+        let free = ServiceDomain::query()
+            .filter(ServiceDomain::id.eq(domain.id))
+            .filter(ServiceDomain::authentik_id.is_null());
+        let slug = authentik::guard_slug(&domain.hostname);
+        // Together, so a sign-in taken away at this moment is either seen here or takes this away too.
+        let taken = db::transaction(async |_| {
+            if !self.still_has(&Subject::Guard(Box::new(domain.clone()))).await? {
+                return Ok(0);
+            }
+            update!(free {
+                authentik_id: Some(authentik.id),
+                guarded: true,
+                guard_slug: Some(slug.clone()),
+                open_until: guards::open_until(&domain),
+            })
+            .await
+        })
+        .await
+        .map_err(said)?;
+        if taken == 0 {
+            return Err("Its sign-in was changed meanwhile.".into());
+        }
+        domain.refresh().await.map_err(said)?;
+
+        let group = match authentik::connect_guard(hub, &domain, authentik).await {
+            Ok(group) => group,
+            Err(error) => {
+                // It goes back to what it was, which is closed when a guard without an Authentik was.
+                let ours = ServiceDomain::query()
+                    .filter(ServiceDomain::id.eq(domain.id))
+                    .filter(ServiceDomain::authentik_id.eq(Some(authentik.id)));
+                update!(ours {
+                    authentik_id: None,
+                    guarded: was_guarded,
+                    guard_slug: None,
+                    open_until: None::<Timestamp>,
+                })
+                .await
+                .map_err(said)?;
+                proxies::sync_affected(hub, domain.proxy_id)
+                    .await
+                    .map_err(said)?
+                    .map_err(|problem| format!("{error} The proxy may keep the domain closed: {problem}"))?;
+                return Err(error);
+            }
+        };
+
+        serve_guard(hub, authentik, domain, group).await
+    }
 }
+
+const DISCONNECTED: &str = "It was disconnected meanwhile.";
 
 enum Wired {
     /// `record` wrote down how it went.
@@ -1008,140 +1166,6 @@ pub async fn turned_off(subject: &Subject) -> laravel::Result<()> {
     })
     .await
     .map(drop)
-}
-
-/// Links an app the hub installed, with a deploy of its own. One that is linked already is only
-/// told to Authentik again, unless the last try didn't get that far.
-async fn wire_app(
-    hub: &Hub,
-    authentik: &ReadyAuthentik,
-    service: &Service,
-    before: Option<WiringState>,
-) -> Result<Wired, String> {
-    let deadline = tokio::time::Instant::now() + DEPLOY_PATIENCE;
-    while deploys::busy(service).await.map_err(said)? {
-        if tokio::time::Instant::now() >= deadline {
-            return Err("Something else kept it busy for half an hour. Wire it again.".into());
-        }
-        task::sleep(DEPLOY_POLL).await;
-    }
-    let mut service = Service::find(service.id)
-        .await
-        .map_err(said)?
-        .ok_or("It was removed meanwhile.")?;
-    if service.status != "running" {
-        return Err(format!(
-            "{} isn't running. Deploy it, then wire it again.",
-            service.name
-        ));
-    }
-
-    let linked = service.authentik_id == Some(authentik.id) && service.variables().contains_key("SSO_CLIENT_ID");
-    if linked && matches!(before, None | Some(WiringState::Wired | WiringState::Off)) {
-        return authentik::sync_client(hub, &service, authentik)
-            .await
-            .map(|_| Wired::Recorded);
-    }
-
-    // Claimed before it is linked, so no rollback or other deploy works with the old variables.
-    let mut deployment = loop {
-        if let Some(claimed) = deploys::claim(&service, "deploy", deploys::Trigger::Hub)
-            .await
-            .map_err(said)?
-        {
-            break claimed;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err("Something else kept it busy for half an hour. Wire it again.".into());
-        }
-        task::sleep(DEPLOY_POLL).await;
-    };
-    let link = async {
-        service.refresh().await.map_err(said)?;
-        authentik::link(hub, &mut service, authentik).await
-    };
-    let linked = operations::alive(deployment.runner.clone(), BEAT, || deploys::beat(&deployment), link).await;
-    if let Err(reason) = linked {
-        deployment.delete().await.map_err(said)?;
-        deploys::run_waiting(service.id, hub.clone()).await.map_err(said)?;
-        return Err(reason);
-    }
-    // This goes on until the deploy's own follow-up has told Authentik about the app.
-    deploys::running(deployment.id, deploys::Action::Deploy, hub.clone())
-        .await
-        .map_err(said)?;
-    deployment.refresh().await.map_err(said)?;
-
-    match deployment.status == "succeeded" {
-        true => Ok(Wired::Recorded),
-        false => Err(format!(
-            "Its deploy failed, so {} doesn't sign in through Authentik yet. The deploy's log says why.",
-            service.name
-        )),
-    }
-}
-
-/// Puts a guard in front of a domain that has none, or tells Authentik about the one it has.
-/// Authentik learns of it before the proxy does, so visitors never meet a guard it doesn't know.
-async fn wire_guard(hub: &Hub, authentik: &ReadyAuthentik, domain: &ServiceDomain) -> Result<Wired, String> {
-    let mut domain = ServiceDomain::find(domain.id)
-        .await
-        .map_err(said)?
-        .ok_or("It was removed meanwhile.")?;
-    if domain.authentik_id == Some(authentik.id) {
-        let group = authentik::connect_guard(hub, &domain, authentik).await?;
-        return serve_guard(hub, authentik, domain, group).await;
-    }
-    if guards::verify(hub, authentik).await.map_err(said)?.is_none() {
-        return Err(format!(
-            "The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. \
-             Deploy it again.",
-            authentik.name
-        ));
-    }
-
-    let was_guarded = domain.guarded;
-    let free = ServiceDomain::query()
-        .filter(ServiceDomain::id.eq(domain.id))
-        .filter(ServiceDomain::authentik_id.is_null());
-    let slug = authentik::guard_slug(&domain.hostname);
-    let taken = update!(free {
-        authentik_id: Some(authentik.id),
-        guarded: true,
-        guard_slug: Some(slug.clone()),
-        open_until: guards::open_until(&domain),
-    })
-    .await
-    .map_err(said)?;
-    if taken == 0 {
-        return Err("Its sign-in was changed meanwhile.".into());
-    }
-    domain.refresh().await.map_err(said)?;
-
-    let group = match authentik::connect_guard(hub, &domain, authentik).await {
-        Ok(group) => group,
-        Err(error) => {
-            // It goes back to what it was, which is closed when a guard without an Authentik was.
-            let ours = ServiceDomain::query()
-                .filter(ServiceDomain::id.eq(domain.id))
-                .filter(ServiceDomain::authentik_id.eq(Some(authentik.id)));
-            update!(ours {
-                authentik_id: None,
-                guarded: was_guarded,
-                guard_slug: None,
-                open_until: None::<Timestamp>,
-            })
-            .await
-            .map_err(said)?;
-            proxies::sync_affected(hub, domain.proxy_id)
-                .await
-                .map_err(said)?
-                .map_err(|problem| format!("{error} The proxy may keep the domain closed: {problem}"))?;
-            return Err(error);
-        }
-    };
-
-    serve_guard(hub, authentik, domain, group).await
 }
 
 /// Has the proxy ask Authentik once that answers for the domain. Only then is the domain wired.

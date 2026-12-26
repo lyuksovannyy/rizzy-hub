@@ -624,6 +624,89 @@ async fn what_was_disconnected_stays_so_until_it_is_asked_for(app: Application) 
 }
 
 #[laravel::test]
+async fn what_was_disconnected_while_it_waited_or_had_failed_stays_so(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "off-early").await?;
+    lab.wire_everything(&app).await?;
+    let ready = lab.ready().await?;
+    let guard = [lab.guard()];
+    let is_off = async |when: &str| {
+        settled().await;
+        let line = line(&lab.guard()).await?;
+        assert_eq!((line.state, line.off), (State::NotWired, true), "{when}: {line:?}");
+        assert!(
+            !ServiceDomain::find_or_fail(lab.code.id).await?.is_guarded(),
+            "{when}: guarded again"
+        );
+        Ok::<_, laravel::Error>(())
+    };
+
+    // The run is busy with the hub, and the domain waits for its turn.
+    let pause = Arc::new(tokio::sync::Barrier::new(2));
+    *lab.itself.pauses_at.lock().unwrap() = Some(("apply", Arc::clone(&pause)));
+    let both = ["panel".to_owned(), lab.guard()];
+    assert_eq!(sso_wiring::start(&lab.hub, &ready, &both).await?, Ok(2));
+    pause.wait().await;
+    *lab.itself.pauses_at.lock().unwrap() = None;
+    assert_eq!(line(&lab.guard()).await?.state, State::Queued);
+    lab.unguard(&app).await;
+    pause.wait().await;
+    is_off("queued").await?;
+
+    // The run has it already, and asks Authentik who it is.
+    assert_eq!(sso_wiring::start(&lab.hub, &ready, &guard).await?, Ok(1));
+    settled().await;
+    *lab.itself.pauses_at.lock().unwrap() = Some(("identify", Arc::clone(&pause)));
+    assert_eq!(sso_wiring::start(&lab.hub, &ready, &guard).await?, Ok(1));
+    pause.wait().await;
+    *lab.itself.pauses_at.lock().unwrap() = None;
+    lab.unguard(&app).await;
+    pause.wait().await;
+    is_off("being wired").await?;
+
+    // Its last wiring failed, and it stayed guarded.
+    assert_eq!(sso_wiring::start(&lab.hub, &ready, &guard).await?, Ok(1));
+    settled().await;
+    *lab.itself.unreachable.lock().unwrap() = Some(format!("{REFUSED} no route to it"));
+    assert_eq!(sso_wiring::start(&lab.hub, &ready, &guard).await?, Ok(1));
+    settled().await;
+    assert_eq!(line(&lab.guard()).await?.state, State::Failed);
+    lab.unguard(&app).await;
+    *lab.itself.unreachable.lock().unwrap() = None;
+    is_off("failed").await?;
+    lab.wire(&app, None).await;
+    is_off("everything was wired").await?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_disconnected_while_it_is_wired_is_not_linked_again(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "off-app").await?;
+    lab.wire_everything(&app).await?;
+    let ready = lab.ready().await?;
+
+    let pause = Arc::new(tokio::sync::Barrier::new(2));
+    *lab.itself.pauses_at.lock().unwrap() = Some(("identify", Arc::clone(&pause)));
+    assert_eq!(sso_wiring::start(&lab.hub, &ready, &[lab.app()]).await?, Ok(1));
+    pause.wait().await;
+    *lab.itself.pauses_at.lock().unwrap() = None;
+    app.delete(format!("/services/{}/sign-in", lab.grafana.uuid))
+        .with_cookies_from(&lab.session)
+        .await
+        .assert_redirect();
+    pause.wait().await;
+    // The run waits for the deploy that takes the sign-in out, and looks again three seconds later.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    settled().await;
+
+    assert_eq!(Service::find_or_fail(lab.grafana.id).await?.authentik_id, None);
+    let line = line(&lab.app()).await?;
+    assert_eq!((line.state, line.off), (State::NotWired, true), "{line:?}");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn people_added_to_a_group_stay_in_it(app: Application) -> laravel::Result<()> {
     let lab = lab(&app, "group").await?;
     lab.wire_everything(&app).await?;

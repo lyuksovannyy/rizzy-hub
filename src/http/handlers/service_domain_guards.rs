@@ -7,6 +7,7 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Service, ServiceDomain};
+use crate::support::sso_wiring::{self, Subject};
 use crate::support::{authentik, authentik_setup, guards, proxies};
 
 #[laravel::input]
@@ -53,6 +54,10 @@ pub async fn update(
         invalid!(authentik => format!("The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. Deploy it again.", authentik.name));
     }
 
+    if next.is_none() {
+        // First: a run that waits to wire it looks at this right before it guards the domain.
+        sso_wiring::turned_off(&Subject::Guard(Box::new(service_domain.clone()))).await?;
+    }
     update!(service_domain {
         authentik_id: next,
         guarded: next.is_some(),

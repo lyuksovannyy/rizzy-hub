@@ -173,10 +173,15 @@ impl AuthentikShell for FakeAuthentik {
         if let Some(error) = self.unreachable.lock().unwrap().clone() {
             return answer(Err(error));
         }
-        answer(Ok(match self.replaced.lock().unwrap().clone() {
+        let identity = match self.replaced.lock().unwrap().clone() {
             Some(reason) => Identity::Different(reason),
             None => Identity::Same,
-        }))
+        };
+        let pause = self.pause("identify");
+        Box::pin(async move {
+            pause.await;
+            Ok(identity)
+        })
     }
 
     fn outpost<'a>(&'a self, _: &'a Hub, service: &'a Service, kind: Kind) -> Answer<'a, Option<SocketAddrV4>> {
