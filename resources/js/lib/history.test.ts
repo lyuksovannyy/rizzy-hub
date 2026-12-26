@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { dayLabel, duration, humanSize, operationLabel, secondsBetween, shortCause } from '@/lib/history';
+import { dayLabel, duration, humanSize, operationLabel, secondsBetween, shortCause, versionOf } from '@/lib/history';
 
 describe('duration', () => {
     test('names the two largest units', () => {
@@ -33,6 +33,15 @@ describe('shortCause', () => {
     test('leaves a short reason alone and cuts one without words', () => {
         expect(shortCause('podman failed: no such image')).toBe('podman failed: no such image');
         expect(shortCause('x'.repeat(200))).toBe(`${'x'.repeat(120)}…`);
+    });
+});
+
+describe('versionOf', () => {
+    test('names the commit, else the images', () => {
+        expect(versionOf({ commit: '0123456789abcdef', images: ['web:1'] })).toBe('0123456789ab');
+        expect(versionOf({ commit: null, images: ['web:1', 'postgres:17'] })).toBe('web:1, postgres:17');
+        expect(versionOf({ commit: null, images: ['a:1', 'b:1', 'c:1', 'd:1'] })).toBe('a:1, b:1 and 2 more');
+        expect(versionOf({ commit: null, images: [] })).toBeNull();
     });
 });
 

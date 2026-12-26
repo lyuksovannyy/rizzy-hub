@@ -5,13 +5,20 @@ import type { ReactNode } from 'react';
 import DeployedSnapshot from '@/components/history/DeployedSnapshot';
 import OperationLog from '@/components/history/OperationLog';
 import RollbackDialog, { canReturnTo } from '@/components/history/RollbackDialog';
-import { byDay, JobStatus, statusOptions, timing } from '@/components/history/cells';
+import { byDay, JobStatus, Moment, statusOptions, timing } from '@/components/history/cells';
 import Badge from '@/components/ui/Badge';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
-import Time from '@/components/ui/Time';
-import { actionLabels, isActive, operationLabel, operationOf, optionsOf, triggerLabels } from '@/lib/history';
+import {
+    actionLabels,
+    isActive,
+    operationLabel,
+    operationOf,
+    optionsOf,
+    triggerLabels,
+    versionOf,
+} from '@/lib/history';
 import { formatTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { DeploymentRow, Paged, ProjectChoice } from '@/types/history';
@@ -46,6 +53,9 @@ const actionColumn = (labels: Record<string, string>): Column<DeploymentRow> => 
     nowrap: true,
     mobile: 'secondary',
 });
+
+/** A rollback says so by its group and by what it returned to. */
+const startedBy = ({ trigger }: DeploymentRow) => (trigger && trigger !== 'rollback' ? triggerLabels[trigger] : null);
 
 const [started, took] = timing<DeploymentRow>('Started');
 
@@ -139,17 +149,27 @@ export const ofService = {
         {
             ...started,
             cell: (row) => (
-                <span className="block">
-                    <span className="flex items-center gap-x-2">
-                        <span>
-                            {isActive(row.status) && `${operationLabel(row)}, `}
-                            <Time value={row.created_at} />
-                        </span>
-                        {row.current && <Badge tone="success">Current</Badge>}
-                    </span>
-                    <Restored row={row} />
-                </span>
+                <Moment
+                    at={row.created_at}
+                    before={isActive(row.status) ? `${operationLabel(row)}, ` : undefined}
+                    after={row.current && <Badge tone="success">Current</Badge>}
+                >
+                    {versionOf(row) && (
+                        <>
+                            {' · '}
+                            <span
+                                className="inline-block max-w-56 truncate align-bottom font-mono"
+                                title={versionOf(row) ?? undefined}
+                            >
+                                {versionOf(row)}
+                            </span>
+                        </>
+                    )}
+                    {startedBy(row) && ` · ${startedBy(row)}`}
+                    {row.restores && ` · to the one of ${formatTime(row.restores.created_at)}`}
+                </Moment>
             ),
+            name: (row) => [formatTime(row.created_at), versionOf(row), startedBy(row)].filter(Boolean).join(', '),
             visibility: 'required',
             mobile: 'primary',
         } satisfies Column<DeploymentRow>,

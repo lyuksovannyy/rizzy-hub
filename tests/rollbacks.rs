@@ -346,7 +346,14 @@ async fn a_rollback_runs_the_old_images_and_brings_their_settings_back(app: Appl
         .assert_inertia()
         .equals("deployments.rows.0.current", true)
         .equals("deployments.rows.0.restores.uuid", good.uuid.to_string())
-        .equals("deployments.rows.1.rollback", json!({ "reason": null }));
+        .equals("deployments.rows.1.rollback", json!({ "reason": null }))
+        .equals(
+            "deployments.rows.1.images",
+            json!([
+                format!("{}-db:1", service.app_name),
+                format!("{}-web:latest", service.app_name)
+            ]),
+        );
 
     Ok(())
 }

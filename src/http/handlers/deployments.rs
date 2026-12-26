@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use hub_ops::compose;
 use laravel::config::Section;
 use laravel::db::{self, Builder, IntoSelections, Raw};
 use laravel::inertia::{self, Page, props};
@@ -30,6 +31,7 @@ struct Row {
     created_at: Timestamp,
     finished_at: Option<Timestamp>,
     commit: Option<String>,
+    compose: Option<String>,
     cancelling: bool,
     current: bool,
     restores_id: Option<u64>,
@@ -141,6 +143,7 @@ pub async fn page(
             "created_at": row.created_at,
             "finished_at": row.finished_at,
             "commit": row.commit,
+            "images": image_tags(&row),
             "cancelling": row.cancelling,
             "current": row.current,
             "has_snapshot": row.has_snapshot,
@@ -156,6 +159,27 @@ pub async fn page(
 /// What a deployment was: a rollback is a deploy by its action, and the list calls it by its own name.
 fn operation() -> Raw {
     db::raw!("case when deployments.trigger = 'rollback' then 'rollback' else deployments.action end")
+}
+
+/// What tells a deploy without a commit from the next one: the images its Compose file named, without
+/// their registry. The variables stay sealed, so an image whose tag is in one is left out.
+fn image_tags(row: &Row) -> Vec<String> {
+    let compose = row
+        .compose
+        .as_deref()
+        .filter(|_| row.commit.is_none())
+        .unwrap_or_default();
+    let mut tags: Vec<String> = Vec::new();
+    for image in compose::images(compose, &BTreeMap::new()) {
+        let name = image.rsplit('/').next().unwrap_or_default();
+        let tag = name.split('@').next().unwrap_or_default();
+        let new = !tags.iter().any(|other| other == tag);
+        if new && !tag.is_empty() && !tag.starts_with(':') && !tag.contains(":-") && !tag.ends_with([':', '-']) {
+            tags.push(tag.to_owned());
+        }
+    }
+
+    tags
 }
 
 /// The groups of `ACTIONS`.
@@ -184,6 +208,7 @@ fn columns() -> impl IntoSelections {
         .into_selections();
     let for_rollbacks = (
         Deployment::commit.expr(),
+        Deployment::compose.expr(),
         db::expr(Deployment::cancel_requested_at.is_not_null()).alias("cancelling"),
         rollbacks::is_current().alias("current"),
         Deployment::restores_id.expr(),

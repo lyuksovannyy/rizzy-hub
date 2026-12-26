@@ -1,5 +1,9 @@
+import type { ReactNode } from 'react';
+
+import Time from '@/components/ui/Time';
 import Status, { statusLabel } from '@/components/ui/Status';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
+import { formatTime } from '@/lib/time';
 import { dayLabel, duration, humanSize, optionsOf, secondsBetween, shortCause, triggerLabels } from '@/lib/history';
 
 /** What every history row has. */
@@ -21,6 +25,35 @@ export function JobStatus({ status, detail, reason }: { status: string; detail?:
                     {shortCause(reason)}
                 </span>
             )}
+        </span>
+    );
+}
+
+/** The name of a history row: when exactly, and on a quieter line how long ago and what else tells it apart. */
+export function Moment({
+    at,
+    before,
+    after,
+    children,
+}: {
+    at: string;
+    before?: string;
+    after?: ReactNode;
+    children?: ReactNode;
+}) {
+    return (
+        <span className="block">
+            <span className="flex items-center gap-x-2 whitespace-nowrap">
+                <span>
+                    {before}
+                    <time dateTime={at}>{formatTime(at)}</time>
+                </span>
+                {after}
+            </span>
+            <span className="block text-xs font-normal text-fg-muted">
+                <Time value={at} />
+                {children}
+            </span>
         </span>
     );
 }
@@ -69,7 +102,7 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
     const [created, took] = timing<T>('Made');
 
     return [
-        { ...created, visibility: 'required', mobile: 'primary' },
+        { ...created, cell: (row) => <Moment at={row.created_at} />, visibility: 'required', mobile: 'primary' },
         {
             id: 'status',
             label: 'Result',

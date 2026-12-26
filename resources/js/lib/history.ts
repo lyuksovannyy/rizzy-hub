@@ -12,6 +12,14 @@ export const actionLabels: Record<string, string> = {
     rollback: 'Rollback',
 };
 
+/** Which version a deployment brought: its commit, else the images it named. */
+export function versionOf({ commit, images }: { commit: string | null; images: string[] }): string | null {
+    if (commit) return commit.slice(0, 12);
+    if (images.length === 0) return null;
+    const named = images.slice(0, 2).join(', ');
+    return images.length > 2 ? `${named} and ${images.length - 2} more` : named;
+}
+
 /** What a deployment was: a rollback is a deploy, but nobody looks for it as one. */
 export const operationOf = ({ action, trigger }: { action: string; trigger: string | null }) =>
     trigger === 'rollback' ? 'rollback' : action;

@@ -23,6 +23,8 @@ export interface DeploymentRow extends Operation {
     /** Null on deployments from before the hub kept it. */
     trigger: 'manual' | 'push' | 'hub' | 'rollback' | null;
     commit: string | null;
+    /** The images its Compose file named, without their registry; only where there is no commit. */
+    images: string[];
     /** Asked to stop, which it does before its next step. */
     cancelling: boolean;
     /** The service runs what this one deployed. */

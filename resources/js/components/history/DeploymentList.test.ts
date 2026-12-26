@@ -1,6 +1,7 @@
 import { expect, test } from 'vite-plus/test';
 
 import { actionsOf, ofEveryService, ofService } from '@/components/history/DeploymentList';
+import { nameOf } from '@/components/ui/list/cells';
 import { optionsFor } from '@/lib/list';
 import type { DeploymentRow } from '@/types/history';
 
@@ -14,6 +15,7 @@ const row = (action: DeploymentRow['action'], trigger: DeploymentRow['trigger'])
     finished_at: '2026-12-26T10:01:00Z',
     day: '2026-12-26',
     commit: null,
+    images: ['wiki:2'],
     cancelling: false,
     current: false,
     restores: null,
@@ -53,4 +55,12 @@ test('what runs now leads a service, whatever it is', () => {
     const byAction = ofService.groupings[0];
     expect(byAction.key({ ...row('stop', 'manual'), status: 'running' })).toBe(byAction.groups?.[0].key);
     expect(byAction.key(row('deploy', 'rollback'))).toBe('rollback');
+});
+
+test('a deployment is named by its time, its version and who started it', () => {
+    const called = (change: Partial<DeploymentRow>) =>
+        nameOf<DeploymentRow>(ofService.columns[0], { ...row('deploy', 'manual'), ...change });
+    expect(called({})).toMatch(/2026.*, wiki:2, By hand$/);
+    expect(called({ commit: '0123456789abcdef', trigger: 'push' })).toMatch(/, 0123456789ab, Git push$/);
+    expect(called({ images: [], trigger: null })).not.toMatch(/, $/);
 });
