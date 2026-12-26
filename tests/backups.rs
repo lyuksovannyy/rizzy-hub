@@ -513,22 +513,36 @@ async fn a_backup_missing_a_copy_is_partial(app: Application) -> laravel::Result
         .filter(BackupCopy::s3_destination_id.eq(near.id));
     update!(copies { status: "succeeded" }).await?;
     let copies = BackupCopy::query().filter(BackupCopy::status.eq("queued"));
-    update!(copies { status: "failed" }).await?;
+    update!(copies {
+        status: "failed",
+        detail: Some("no route to host".to_owned()),
+    })
+    .await?;
+    let reason = Backup::query().filter(Backup::id.eq(failed.id));
+    update!(reason {
+        log: Some("▸ Archive\n\n✗ No space left on device\n".to_owned())
+    })
+    .await?;
     // Another service's backups are never offered here...
     let other = self::service(COMPOSE, "running").await?;
     finished_backup(&other, "succeeded").await?;
 
     for (filter, expected) in [
-        ("status=partial", vec![&partial]),
-        ("status=succeeded", vec![&whole]),
-        ("status=succeeded,failed", vec![&failed, &whole]),
-        ("destinations=near", vec![&partial, &whole]),
-        ("destinations=far", vec![&whole]),
-        ("destinations=gone", vec![]),
-        ("trigger=manual", vec![]),
+        ("f.status=partial", vec![&partial]),
+        ("f.status=succeeded", vec![&whole]),
+        ("f.status=succeeded,failed", vec![&failed, &whole]),
+        ("f.destinations=near", vec![&partial, &whole]),
+        ("f.destinations=far", vec![&whole]),
+        ("f.destinations=gone", vec![]),
+        ("f.trigger=manual", vec![]),
+        ("q=space+left", vec![&failed]),
+        ("q=no+route", vec![&failed, &partial]),
+        ("q=FAR", vec![&failed, &partial, &whole]),
+        ("q=archive+far", vec![&failed]),
+        ("q=nowhere", vec![]),
     ] {
         let expected: Vec<String> = expected.iter().map(|backup| backup.uuid.to_string()).collect();
-        app.get(format!("/services/{}?service-backups.f.{filter}", service.uuid))
+        app.get(format!("/services/{}?service-backups.{filter}", service.uuid))
             .with_cookies_from(&session)
             .await
             .assert_ok()

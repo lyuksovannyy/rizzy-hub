@@ -1,7 +1,7 @@
 use app::config::hub::Hub;
 use app::models::{Deployment, Project, Service, User};
 use app::support::deploys;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
@@ -94,7 +94,7 @@ async fn deployments_of_every_project_are_in_one_list(app: Application) -> larav
     let session = unlocked(&app).await?;
     let wiki = service("Дом", "Wiki").await?;
     let blog = service("Public", "Blog").await?;
-    deployment(&wiki, "succeeded", "").await?;
+    deployment(&wiki, "succeeded", "▸ Start\n").await?;
     let failed = deployment(&blog, "failed", "▸ Pull\n\n✗ podman failed:\n  no such image\n").await?;
 
     let public = Project::find_or_fail(blog.project_id).await?;
@@ -128,6 +128,9 @@ async fn deployments_of_every_project_are_in_one_list(app: Application) -> larav
         .equals("deployments.groups.0.label", "Public")
         .equals("deployments.groups.1.key", home.uuid.to_string());
     get("deployments.q=дом").await.equals("deployments.total", 1);
+    get("deployments.q=no+such+image").await.equals("deployments.total", 1);
+    // The log of one that went well is not a reason...
+    get("deployments.q=Start").await.equals("deployments.total", 0);
     get("deployments.f.status=failed").await.equals("deployments.total", 1);
     get("deployments.f.status=exploded")
         .await
@@ -155,6 +158,35 @@ async fn projects_of_one_name_are_filtered_apart(app: Application) -> laravel::R
         .has_count("projects", 2)
         .equals("deployments.total", 1)
         .equals("deployments.rows.0.service.name", "Wiki");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rollback_is_filtered_by_its_own_name(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let wiki = service("Lab", "Wiki").await?;
+    let mut rolled_back = deployment(&wiki, "succeeded", "").await?;
+    update!(rolled_back {
+        trigger: Some("rollback".to_owned())
+    })
+    .await?;
+    // From before the hub kept who asked...
+    let mut old = deployment(&wiki, "succeeded", "").await?;
+    update!(old {
+        trigger: None::<String>
+    })
+    .await?;
+
+    for (action, found) in [("rollback", &rolled_back), ("deploy", &old)] {
+        app.get(format!("/services/{}?service-deployments.f.action={action}", wiki.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("deployments.total", 1)
+            .equals("deployments.rows.0.uuid", found.uuid.to_string());
+    }
 
     Ok(())
 }

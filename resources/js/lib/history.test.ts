@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { dayLabel, duration, humanSize, operationLabel, secondsBetween } from '@/lib/history';
+import { dayLabel, duration, humanSize, operationLabel, secondsBetween, shortCause } from '@/lib/history';
 
 describe('duration', () => {
     test('names the two largest units', () => {
@@ -18,6 +18,21 @@ describe('duration', () => {
         expect(secondsBetween('2026-12-24T10:00:00Z', null)).toBeNull();
         expect(secondsBetween('2026-12-24T10:00:00Z', '2026-12-24T10:01:30Z')).toBe(90);
         expect(secondsBetween('2026-12-24T10:00:00Z', '2026-12-24T09:59:59Z')).toBe(0);
+    });
+});
+
+describe('shortCause', () => {
+    test('keeps the end, which tells failures of one kind apart', () => {
+        const pull = 'Error: unable to copy from source docker://docker.io/library/nginx:1.28: reading manifest';
+        expect(shortCause(`${pull}: toomanyrequests: You have reached your unauthenticated pull rate limit`)).toBe(
+            'toomanyrequests: You have reached your unauthenticated pull rate limit',
+        );
+        expect(shortCause(`${pull}: manifest unknown`)).toBe('reading manifest: manifest unknown');
+    });
+
+    test('leaves a short reason and one without parts alone', () => {
+        expect(shortCause('podman failed: no such image')).toBe('podman failed: no such image');
+        expect(shortCause('x'.repeat(200))).toBe('x'.repeat(200));
     });
 });
 

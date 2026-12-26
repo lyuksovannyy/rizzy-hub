@@ -8,7 +8,7 @@ use laravel::time::tz::TimeZone;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
-use crate::http::handlers::operation_logs::{failure, reason};
+use crate::http::handlers::operation_logs::{failed_with, failure, reason};
 use crate::models::{Backup, BackupCopy, S3Destination, Service};
 use crate::support::lists::{ListQuery, Paged, day_of};
 use crate::support::{backups, deploys};
@@ -35,6 +35,18 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
             "service-backups",
             Backup::query().filter(Backup::service_id.eq(service.id)),
         )
+        // Also the copies that failed, by where they should have gone and why they didn't.
+        .search(|word| {
+            let named = destinations
+                .iter()
+                .filter(|destination| destination.name.to_lowercase().contains(&word.to_lowercase()))
+                .map(|destination| destination.id)
+                .collect::<Vec<_>>();
+            let copies = BackupCopy::query()
+                .filter(BackupCopy::backup_id.eq(Backup::id))
+                .filter(BackupCopy::s3_destination_id.is_in(named) | BackupCopy::detail.contains(word));
+            db::exists(copies) | failed_with("backups", word)
+        })
         .multi("status", |status| {
             Some(match status {
                 "partial" => Backup::is_partial(),

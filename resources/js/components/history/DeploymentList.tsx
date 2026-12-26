@@ -10,7 +10,7 @@ import Badge from '@/components/ui/Badge';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowAction, RowActions } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
-import { actionLabels, isActive, operationLabel, optionsOf, triggerLabels } from '@/lib/history';
+import { actionLabels, isActive, operationLabel, operationOf, optionsOf, triggerLabels } from '@/lib/history';
 import { formatTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { DeploymentRow, Paged, ProjectChoice } from '@/types/history';
@@ -20,10 +20,10 @@ const statuses = ['running', 'queued', 'waiting', 'failed', 'cancelled', 'succee
 const actionColumn = (labels: Record<string, string>): Column<DeploymentRow> => ({
     id: 'action',
     label: 'Action',
-    value: (row) => operationLabel(row, labels),
+    value: operationOf,
     cell: (row) => (
         <span className="block">
-            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="flex items-center gap-x-2">
                 {operationLabel(row, labels)}
                 {row.current && <Badge tone="success">Current</Badge>}
             </span>
@@ -52,6 +52,7 @@ const details: Column<DeploymentRow>[] = [
             />
         ),
         filter: { kind: 'multi', options: statusOptions(statuses) },
+        searchable: (row) => row.reason ?? '',
         sortable: true,
         mobile: 'secondary',
     },
@@ -67,6 +68,7 @@ const details: Column<DeploymentRow>[] = [
         id: 'commit',
         label: 'Commit',
         value: (row) => row.commit?.slice(0, 12),
+        searchable: (row) => row.commit ?? '',
         mono: true,
         nowrap: true,
         visibility: 'optIn',
@@ -111,7 +113,7 @@ const byStatus: ListGrouping<DeploymentRow> = {
     format: (key) => statusLabel(key, 'job'),
 };
 
-const ofService = {
+export const ofService = {
     columns: [
         { ...actionColumn(actionLabels), visibility: 'required', mobile: 'primary' } satisfies Column<DeploymentRow>,
         ...details,
@@ -119,7 +121,7 @@ const ofService = {
     groupings: [byDay<DeploymentRow>(), byStatus],
 };
 
-const ofEveryService = (projects: ProjectChoice[]) => ({
+export const ofEveryService = (projects: ProjectChoice[]) => ({
     columns: [
         {
             id: 'service',
@@ -145,7 +147,10 @@ const ofEveryService = (projects: ProjectChoice[]) => ({
         } satisfies Column<DeploymentRow>,
         // A removal that succeeds takes the service and these rows with it.
         actionColumn({ ...actionLabels, remove: 'Remove (not completed)' }),
-        ...details.map((column) => (column.id === 'duration' ? { ...column, visibility: 'optIn' as const } : column)),
+        // Without these two, the cause of a failure fits beside the names.
+        ...details.map((column) =>
+            ['duration', 'trigger'].includes(column.id) ? { ...column, visibility: 'optIn' as const } : column,
+        ),
     ],
     groupings: [
         byDay<DeploymentRow>(),

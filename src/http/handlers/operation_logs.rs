@@ -1,7 +1,7 @@
 //! The logs of finished and running operations. Lists leave them out, because one can be 256 KB,
 //! and ask for the one the reader opens.
 
-use laravel::db::{self, AssertSqlSafe, Raw};
+use laravel::db::{self, AssertSqlSafe, Condition, Raw};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
@@ -50,9 +50,16 @@ pub fn failure(table: &'static str) -> Raw {
     )))
 }
 
-/// Why an operation failed, in one line: what its log ends with.
+/// Whether a row of `table` failed with `word` in its reason, for a list's search.
+pub fn failed_with(table: &'static str, word: &str) -> Condition {
+    db::expr(failure(table)).contains(word)
+}
+
+/// Why an operation failed, in one line: what its log ends with. One that is too long loses its
+/// middle, because it starts with what was tried and ends with the cause.
 pub fn reason(end_of_log: Option<&str>) -> Option<String> {
     const LONGEST: usize = 240;
+    const START: usize = 80;
     let end = end_of_log?.trim();
     let error = match end.rsplit_once("✗ ") {
         Some((_, error)) => error,
@@ -62,11 +69,13 @@ pub fn reason(end_of_log: Option<&str>) -> Option<String> {
     if line.is_empty() {
         return None;
     }
-    if line.chars().count() <= LONGEST {
+    let length = line.chars().count();
+    if length <= LONGEST {
         return Some(line);
     }
 
-    Some(line.chars().take(LONGEST - 1).chain(['…']).collect())
+    let end = line.chars().skip(length - (LONGEST - START - 1));
+    Some(line.chars().take(START).chain(['…']).chain(end).collect())
 }
 
 #[cfg(test)]
@@ -83,5 +92,8 @@ mod tests {
         assert_eq!(reason(Some(" \n")), None);
         assert_eq!(reason(None), None);
         assert_eq!(reason(Some(&"ж".repeat(500))).unwrap().chars().count(), 240);
+        let long = format!("Error: copying {}: toomanyrequests", "layer ".repeat(80));
+        let cut = reason(Some(&long)).unwrap();
+        assert!(cut.starts_with("Error: copying") && cut.ends_with(": toomanyrequests"));
     }
 }

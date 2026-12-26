@@ -1,6 +1,6 @@
 import Status, { statusLabel } from '@/components/ui/Status';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
-import { dayLabel, duration, humanSize, optionsOf, secondsBetween, triggerLabels } from '@/lib/history';
+import { dayLabel, duration, humanSize, optionsOf, secondsBetween, shortCause, triggerLabels } from '@/lib/history';
 
 /** What every history row has. */
 interface Operation {
@@ -11,14 +11,14 @@ interface Operation {
     day: string;
 }
 
-/** A job's status, with why it failed on a quieter line that the expanded row has in full. */
+/** A job's status, with the cause of a failure on a quieter line. The expanded row has all of it. */
 export function JobStatus({ status, detail, reason }: { status: string; detail?: string; reason: string | null }) {
     return (
         <span className="block min-w-0">
             <Status value={status} kind="job" detail={detail} />
             {reason && (
-                <span className="block max-w-64 truncate text-xs text-fg-muted" title={reason}>
-                    {reason}
+                <span className="line-clamp-2 max-w-md text-xs text-fg-muted" title={reason}>
+                    {shortCause(reason)}
                 </span>
             )}
         </span>
@@ -80,6 +80,7 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
                 return <JobStatus status={row.status} detail={detail} reason={row.reason} />;
             },
             filter: { kind: 'multi', options: statusOptions(['running', 'queued', 'failed', 'partial', 'succeeded']) },
+            searchable: (row) => row.reason ?? '',
             mobile: 'secondary',
         },
         {
@@ -91,6 +92,7 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
                 return held.length === 0 ? <span className="text-fg-subtle">–</span> : held.join(', ');
             },
             filter: { kind: 'multi', options: destinations.map((name) => ({ value: name, label: name })) },
+            searchable: true,
         },
         {
             id: 'size',

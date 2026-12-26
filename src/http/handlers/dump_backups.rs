@@ -8,7 +8,7 @@ use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
 use serde_json::{Value, json};
 
-use crate::http::handlers::operation_logs::{failure, reason};
+use crate::http::handlers::operation_logs::{failed_with, failure, reason};
 use crate::models::S3Destination;
 use crate::support::lists::{ListQuery, Paged, day_of};
 
@@ -37,6 +37,7 @@ pub async fn page<M: Model>(
     let column = |name: &str| col(format!("{table}.{name}"));
     let page = asked
         .list(id, backups)
+        .search(|word| column("stored_on").contains(word) | column("missed").contains(word) | failed_with(table, word))
         .multi("status", |status| {
             Some(match status {
                 "partial" => column("status").eq("succeeded") & column("missed").is_not_null(),

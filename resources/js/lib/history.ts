@@ -9,13 +9,17 @@ export const actionLabels: Record<string, string> = {
     stop: 'Stop',
     restore: 'Restore',
     remove: 'Remove',
+    rollback: 'Rollback',
 };
 
-/** What a deployment is called: a rollback is a deploy, but nobody looks for it as one. */
+/** What a deployment was: a rollback is a deploy, but nobody looks for it as one. */
+export const operationOf = ({ action, trigger }: { action: string; trigger: string | null }) =>
+    trigger === 'rollback' ? 'rollback' : action;
+
 export const operationLabel = (
-    { action, trigger }: { action: string; trigger: string | null },
+    deployment: { action: string; trigger: string | null },
     labels: Record<string, string> = actionLabels,
-) => (trigger === 'rollback' ? 'Rollback' : (labels[action] ?? action));
+) => labels[operationOf(deployment)] ?? deployment.action;
 
 export const triggerLabels: Record<string, string> = {
     manual: 'By hand',
@@ -24,6 +28,20 @@ export const triggerLabels: Record<string, string> = {
     rollback: 'Rollback',
     schedule: 'Schedule',
 };
+
+/**
+ * The end of a chain of causes ("copying: reading manifest: pull rate limit"): it says why, while the
+ * start is the same for every failure of that kind. Takes in as much before it as fits.
+ */
+export function shortCause(reason: string, longest = 70): string {
+    if (reason.length <= longest) return reason;
+    const causes = reason.split(': ');
+    let cause = causes.pop() ?? '';
+    while (causes.length > 0 && causes.at(-1)!.length + 2 + cause.length <= longest) {
+        cause = `${causes.pop()}: ${cause}`;
+    }
+    return cause;
+}
 
 /** The choices of a filter, in the order of these labels. */
 export const optionsOf = (labels: Record<string, string>, values = Object.keys(labels)) =>

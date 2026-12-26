@@ -10,7 +10,7 @@ use laravel::time::tz::TimeZone;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
-use crate::http::handlers::operation_logs::{failure, reason};
+use crate::http::handlers::operation_logs::{failed_with, failure, reason};
 use crate::models::{Deployment, Project, Service, parse_env};
 use crate::support::deploys;
 use crate::support::lists::{ListQuery, Paged, alphabetical, day_of};
@@ -90,9 +90,25 @@ pub async fn page(
 
     let page = asked
         .list(id, rows)
-        .search(|word| Service::name.contains(word) | Project::name.contains(word))
+        .search(|word| {
+            Service::name.contains(word)
+                | Project::name.contains(word)
+                | Deployment::commit.contains(word)
+                | failed_with("deployments", word)
+        })
         .multi("status", |status| Some(Deployment::status.eq(status)))
-        .multi("action", |action| Some(Deployment::action.eq(action)))
+        // A rollback is a deploy by its trigger, and the list calls it by its own name.
+        .multi("action", |action| {
+            let rollback = Deployment::trigger.eq("rollback");
+            Some(match action {
+                "rollback" => rollback,
+                "deploy" => {
+                    Deployment::action.eq("deploy")
+                        & (Deployment::trigger.is_null() | Deployment::trigger.ne("rollback"))
+                }
+                _ => Deployment::action.eq(action),
+            })
+        })
         .multi("trigger", |trigger| Some(Deployment::trigger.eq(trigger)))
         .multi("project", |project| {
             project.parse::<Uuid>().ok().map(|uuid| Project::uuid.eq(uuid))

@@ -238,6 +238,8 @@ async fn a_dump_that_missed_a_destination_is_partial(app: Application) -> larave
         ("f.destinations=far+away", vec![&whole]),
         // A name inside another one is not that destination...
         ("f.destinations=far", vec![]),
+        ("q=far", vec![&partial, &whole]),
+        ("q=timed+out", vec![&partial]),
     ] {
         let expected: Vec<String> = expected.iter().map(|backup| backup.uuid.to_string()).collect();
         app.get(format!("/databases/{}?database-backups.{query}", main.uuid))
