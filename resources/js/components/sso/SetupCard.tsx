@@ -115,8 +115,8 @@ function LeftToYou({ provider, passwordsOff }: { provider: Provider; passwordsOf
             <h3 className="font-medium">Left to you</h3>
             <ul className="max-w-prose list-disc space-y-1.5 pl-5 text-fg-muted marker:text-fg-subtle">
                 <li>
-                    <span className="text-fg">Let others in.</span> Each thing below has a group in Authentik that holds
-                    only{' '}
+                    <span className="text-fg">Let others in.</span> Each new connection gets a group in Authentik that
+                    holds only{' '}
                     {provider.setup.admin_username ? (
                         <span className="font-mono wrap-anywhere">{provider.setup.admin_username}</span>
                     ) : (

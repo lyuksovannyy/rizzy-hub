@@ -5,6 +5,8 @@ import {
     disconnectQuestion,
     disconnectRequest,
     isMoving,
+    isOpen,
+    limitQuestion,
     noteOf,
     shownState,
     shownStates,
@@ -75,9 +77,7 @@ const columns: Column<Connection>[] = [
                     <span className="font-mono text-xs wrap-anywhere">{line.group}</span>
                 )
             ) : (
-                <span className="text-fg-muted">
-                    {line.connected && !isMoving(line) ? 'Everyone in Authentik' : 'No group yet'}
-                </span>
+                <span className="text-fg-muted">{isOpen(line) ? 'Everyone in Authentik' : 'No group yet'}</span>
             ),
         searchable: true,
     },
@@ -134,6 +134,7 @@ export default function ConnectionList({ connections }: { connections: Connectio
             primary: {
                 label: line.connected || line.state === 'failed' || isMoving(line) ? 'Wire again' : 'Wire',
                 reason: busy ?? line.blocked,
+                confirm: limitQuestion(line),
                 onSelect: () =>
                     router.post(
                         `/sso/${line.authentik}/wirings`,

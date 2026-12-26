@@ -1,6 +1,13 @@
 import { expect, test } from 'vitest';
 
-import { disconnectRequest, isWireable, noteOf, shownState } from '@/components/sso/connections';
+import {
+    disconnectRequest,
+    isWireable,
+    limitQuestion,
+    noteOf,
+    shownState,
+    whoGetsIn,
+} from '@/components/sso/connections';
 import type { Connection } from '@/types/sso';
 
 const line = (change: Partial<Connection>): Connection => ({
@@ -42,6 +49,17 @@ test('wiring everything leaves alone what was disconnected or is blocked', () =>
     expect(isWireable(line({ state: 'not_wired', off: true }))).toBe(false);
     expect(isWireable(line({ state: 'failed', blocked: 'Set up Authentik first.' }))).toBe(false);
     expect(isWireable(line({}))).toBe(false);
+});
+
+test('something open to everyone is said to be, and is limited only after a question', () => {
+    const open = line({ group: null, problem: 'Anyone gets in.' });
+    expect(whoGetsIn([line({})])).toMatch(/^Each lets only the members/);
+    expect(whoGetsIn([line({}), open])).toMatch(/^One lets in everyone/);
+    expect(whoGetsIn([open, open])).toMatch(/^2 let in everyone/);
+    expect(limitQuestion(open)).toContain('Limit Grafana to a group?');
+    expect(limitQuestion(line({}))).toBeUndefined();
+    expect(limitQuestion(line({ state: 'not_wired', connected: false, group: null }))).toBeUndefined();
+    expect(isWireable(open)).toBe(false);
 });
 
 test('each kind is disconnected where it is connected', () => {

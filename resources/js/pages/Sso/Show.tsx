@@ -2,7 +2,7 @@ import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import ConnectionList from '@/components/sso/ConnectionList';
-import { isMoving, isWireable } from '@/components/sso/connections';
+import { isMoving, isWireable, whoGetsIn } from '@/components/sso/connections';
 import Outposts from '@/components/sso/Outposts';
 import SetupCard, { isSettingUp } from '@/components/sso/SetupCard';
 import SetupDialog from '@/components/sso/SetupDialog';
@@ -122,7 +122,7 @@ export default function SsoShow({
                         {wiring_runs
                             ? `${moving.length > 0 ? `${moving.length} left to wire` : 'About to wire everything'}, one after the other. It goes on when you leave this page.`
                             : ready
-                              ? 'Each lets only the members of its group sign in. Authentik’s admins are admins in the apps too.'
+                              ? whoGetsIn(connections)
                               : 'These are connected once Authentik’s setup is ready.'}
                     </p>
                 </div>
