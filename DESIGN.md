@@ -313,7 +313,7 @@ export function Hosts({ hosts, onEdit }: { hosts: Host[]; onEdit: (host: Host) =
 source={{ kind: 'server', only: ['deployments'], rows: deployments.rows, total: deployments.total, groups: deployments.groups }}
 ```
 
-Every change is written to the URL and reloads the props named in `only`. The handler reads the same names (in a `#[laravel::query]` struct: `#[serde(rename = "deployments.q")]`):
+Every change is written to the URL and reloads the props named in `only`. The handler reads the same names through `ListQuery` in `src/support/lists.rs`, which does everything below for the columns it is told about (`src/http/handlers/deployments.rs` is an example):
 
 | Parameter | Form |
 |---|---|
@@ -323,4 +323,4 @@ Every change is written to the URL and reloads the props named in `only`. The ha
 | `{id}.group` | a grouping's id, or `none` |
 | `{id}.page`, `{id}.size` | from 1; 10, 25, 50 or 100 |
 
-Missing means the list's `initial`, else no sort, no group, page 1, size 25. Accept only known columns, end every sort with a unique column, order by group first and send `groups` in that order, and count over all matching rows. If the page asked for is past the end, answer with the last one and send its number as `page` (always sending it is fine). A filter value the handler does not know matches nothing; don't drop it, or the list shows rows its own chip rules out. The answer's URL must be the one that was asked for: `DataList` uses it to drop an answer that a newer one overtook, and asks again when an action's answer carries an old query. If a request fails, the list keeps the old rows, says so and offers "Try again"; the page does nothing. Give `select` and `multi` filters their `options`: the browser only has one page to look at. Dates are days in the reader's time zone; the server decides which zone to assume.
+Missing means the list's `initial`, else no sort, no group, page 1, size 25. Accept only known columns, end every sort with a unique column, order by group first and send `groups` in that order, and count over all matching rows. If the page asked for is past the end, answer with the last one and send its number as `page` (always sending it is fine). A filter value the handler does not know matches nothing; don't drop it, or the list shows rows its own chip rules out. The answer's URL must be the one that was asked for: `DataList` uses it to drop an answer that a newer one overtook, and asks again when an action's answer carries an old query. If a request fails, the list keeps the old rows, says so and offers "Try again"; the page does nothing. Give `select` and `multi` filters their `options`: the browser only has one page to look at. Dates are whole days in the hub's time zone here, because the helper is given `hub.timezone()`; a client list uses the reader's.

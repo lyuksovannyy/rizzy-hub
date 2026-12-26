@@ -52,10 +52,15 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 
 ## Rizzy Hub rules
 
-- Three route tiers in `src/routes/web.rs`: guest, signed in (startpage), unlocked (`unlocked()` group). Anything that touches a server, an agent or another account goes in the unlocked tier, and `tests/route_tiers.rs` must list its GET/POST paths.
+- Three route tiers in `src/routes/web.rs`: guest, signed in (startpage), unlocked (`unlocked()` group). Anything that touches a server, an agent or another account goes in the unlocked tier, in its area's file under `src/routes/web/`. `tests/route_tiers.rs` lists every route of every tier and method.
 - Podman, SSH and host code lives in `crates/hub-ops` and must never import `laravel`. Spawn commands with argument vectors; never build shell strings from user input.
 - The hub's own machine runs rootless Podman. A remote server runs Podman or Docker (`servers.runtime`); every difference between their command lines belongs in `hub_ops::Runtime`, nowhere else. Remote servers use one method: SSH to a non-root user. A server's address lives only on its `servers` row.
 - Every remote server joins the hub's WireGuard network (one gateway, everyone else dials it) and keeps its `wg_address` for life; apps address servers by that, never by the real IP. The only root access the hub has is `sudo -n /usr/local/sbin/rizzy-wg`, and that helper must keep refusing config keys that run commands.
+- Secrets never go into a process's arguments, a log or old input: environments and scripts reach an engine on stdin (`run_env`, `exec_with_input`), and a form field that takes one is named in `SECRET_FIELDS` (`src/app.rs`).
+- The hub's own engine is `Hub::containers()` and nothing else, so tests never reach a real one. Never call an engine's `prune`.
+- A long operation is claimed before it starts, asks whether it still owns its row before each step, and ends only through its module's `finish()` (`support/operations.rs`).
+- Anything written into Authentik takes a `ReadyAuthentik`. A guard goes on through `support::guards` only and must fail closed: no answer means 503, never an open site.
+- Anything a page asks for by itself must not keep the hub unlocked: `usePoll`, `reloadUnattended()`, or the `X-Hub-Poll` header.
 - Every page follows `DESIGN.md`. Every list of records is a `DataList` (`resources/js/components/ui/list/DataList.tsx`) that declares its columns, filters and, when it holds more than one kind of thing, a default grouping; never hand-build a table, a toolbar or paging.
 - `laravel-rust` is pinned with `=`; upgrade deliberately with the `upgrading-laravel-rust` skill.
 - Run `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `npm test`, `npm run check` and `npm run types:check` before pushing.
