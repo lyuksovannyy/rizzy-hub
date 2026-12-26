@@ -98,7 +98,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
         <AppLayout title="Appearance">
             <PageHeader
                 icon="settings"
-                title="Settings"
+                title="Appearance"
                 actions={
                     <>
                         <Button variant="ghost" onClick={restoreDefaults} disabled={processing}>
@@ -160,12 +160,12 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                                 aria-label={`Accent ${accent}`}
                                 aria-pressed={data.accent === accent}
                                 onClick={() => setData('accent', accent)}
-                                className={`h-8 w-8 rounded-full border-2 ${data.accent === accent ? 'border-fg' : 'border-transparent hover:scale-110'}`}
+                                className={`size-8 rounded-full border-2 pointer-coarse:size-11 ${data.accent === accent ? 'border-fg' : 'border-transparent hover:border-line-strong'}`}
                                 style={{ background: presets[accent] }}
                             />
                         ))}
                         <label
-                            className={`flex items-center gap-2 rounded-full border-2 py-0.5 pr-3 pl-0.5 text-sm ${data.accent.startsWith('#') ? 'border-fg' : 'border-line-strong'}`}
+                            className={`flex items-center gap-2 rounded-full border-2 py-0.5 pr-3 pl-0.5 text-sm pointer-coarse:min-h-11 pointer-coarse:pl-2 ${data.accent.startsWith('#') ? 'border-fg' : 'border-line-strong'}`}
                         >
                             <input
                                 type="color"
@@ -178,7 +178,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                         </label>
                     </div>
                     {accentAdjusted && (
-                        <p className="text-xs text-fg-subtle">
+                        <p className="text-xs text-fg-muted">
                             This colour is close to the page or text colour, so buttons and links use a slightly darker
                             or lighter shade of it to stay readable.
                         </p>
@@ -197,10 +197,11 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                     />
                 </Section>
 
-                <Section title="Font" error={errors.font}>
+                <Section title="Font" titleId="font-title" error={errors.font}>
                     <div className="flex flex-wrap items-center gap-2">
                         <select
                             className="input w-auto"
+                            aria-labelledby="font-title"
                             value={customFont ? 'custom' : data.font}
                             onChange={(event) =>
                                 setData('font', event.target.value === 'custom' ? '' : event.target.value)
@@ -216,7 +217,9 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                         {customFont && (
                             <input
                                 className="input min-w-0 flex-1"
-                                placeholder="Font name, e.g. Inter"
+                                aria-label="Installed font name"
+                                aria-describedby="font-help"
+                                placeholder="Inter"
                                 value={data.font}
                                 maxLength={40}
                                 onChange={(event) => setData('font', event.target.value)}
@@ -224,7 +227,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                         )}
                     </div>
                     {customFont && (
-                        <p className="text-xs text-fg-subtle">
+                        <p id="font-help" className="text-xs text-fg-muted">
                             Uses a font installed on the computer viewing the panel; others fall back to the system
                             font.
                         </p>
@@ -248,15 +251,17 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                     </div>
                 </Section>
 
-                <Section title="Panel name" error={errors.panel_name}>
+                <Section title="Panel name" titleId="panel-name-title" error={errors.panel_name}>
                     <input
                         className="input"
+                        aria-labelledby="panel-name-title"
+                        aria-describedby="panel-name-help"
                         placeholder="Rizzy Hub"
                         maxLength={40}
                         value={data.panel_name}
                         onChange={(event) => setData('panel_name', event.target.value)}
                     />
-                    <p className="text-xs text-fg-subtle">
+                    <p id="panel-name-help" className="text-xs text-fg-muted">
                         Shown in the sidebar, on the sign-in page and in tab titles.
                     </p>
                 </Section>
@@ -274,7 +279,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                 </Section>
 
                 <Section title="Background" error={errors.background}>
-                    <p className="text-xs text-fg-subtle">
+                    <p className="text-xs text-fg-muted">
                         Off by default. An image or a short looping video behind the pages; a video costs battery and
                         stays paused when your system asks for reduced motion.
                     </p>
@@ -312,10 +317,23 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
     );
 }
 
-function Section({ title, error, children }: { title: string; error?: string; children: ReactNode }) {
+function Section({
+    title,
+    titleId,
+    error,
+    children,
+}: {
+    title: string;
+    /** For a control that has no label of its own. */
+    titleId?: string;
+    error?: string;
+    children: ReactNode;
+}) {
     return (
         <section className="card min-w-0 space-y-3">
-            <h2 className="font-medium">{title}</h2>
+            <h2 id={titleId} className="text-base font-medium">
+                {title}
+            </h2>
             {children}
             {error && <p className="error">{error}</p>}
         </section>
@@ -364,7 +382,7 @@ function FilePicker({
                     Remove
                 </Button>
             )}
-            <p className="w-full text-xs text-fg-subtle">{file ? `${file.name} will be saved.` : hint}</p>
+            <p className="w-full text-xs text-fg-muted">{file ? `${file.name} will be saved.` : hint}</p>
         </div>
     );
 }
