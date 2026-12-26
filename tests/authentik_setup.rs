@@ -312,22 +312,20 @@ async fn a_setup_the_hub_stopped_in_the_middle_of_is_incomplete(app: Application
 }
 
 #[laravel::test]
-async fn an_app_can_only_be_linked_to_a_ready_authentik(app: Application) -> laravel::Result<()> {
+async fn an_app_is_only_connected_to_a_ready_authentik(app: Application) -> laravel::Result<()> {
     let _authentik_itself = fake(&app);
     let session = unlocked(&app).await?;
-    let lab = lab().await?;
-    let path = format!("/services/{}", lab.grafana.uuid);
-    let link = async || {
-        app.post(format!("{path}/sign-in"))
-            .with_cookies_from(&session)
-            .from(&path)
-            .form([("authentik", lab.authentik.uuid.to_string())])
-            .await
-    };
+    let mut lab = lab().await?;
 
     for state in NOT_READY {
         put_in(&lab.authentik, state).await?;
-        link().await.assert_redirect_back_with_errors(&["authentik"]);
+        app.post(format!("/sso/{}/wirings", lab.authentik.uuid))
+            .with_cookies_from(&session)
+            .form([("target", format!("app:{}", lab.grafana.uuid))])
+            .await
+            .assert_redirect_to("/sso");
+        app.assert_database_count("sso_wirings", 0).await;
+        assert!(authentik_setup::ready(&lab.authentik).await?.is_err(), "{state:?}");
         let grafana = Service::find_or_fail(lab.grafana.id).await?;
         assert_eq!(grafana.authentik_id, None, "{state:?}");
         assert!(!grafana.variables().contains_key("SSO_CLIENT_ID"), "{state:?}");
@@ -335,7 +333,8 @@ async fn an_app_can_only_be_linked_to_a_ready_authentik(app: Application) -> lar
     app.assert_database_count("deployments", 0).await;
 
     put_in(&lab.authentik, SetupState::Ready).await?;
-    link().await.assert_redirect_to(&path);
+    let ready = authentik_setup::ready(&lab.authentik).await?.expect("ready");
+    authentik::link(&hub(&app), &mut lab.grafana, &ready).await.unwrap();
     let grafana = Service::find_or_fail(lab.grafana.id).await?;
     assert_eq!(grafana.authentik_id, Some(lab.authentik.id));
 
@@ -718,12 +717,12 @@ async fn nothing_is_connected_to_an_authentik_that_is_being_removed(app: Applica
     .await?;
     let path = format!("/services/{}", lab.grafana.uuid);
 
-    app.post(format!("{path}/sign-in"))
+    app.post(format!("/sso/{}/wirings", lab.authentik.uuid))
         .with_cookies_from(&session)
-        .from(&path)
-        .form([("authentik", lab.authentik.uuid.to_string())])
+        .form([("target", format!("app:{}", lab.grafana.uuid))])
         .await
-        .assert_redirect_back_with_errors(&["authentik"]);
+        .assert_redirect_to("/sso");
+    app.assert_database_count("sso_wirings", 0).await;
     app.put(format!("/service-domains/{}/guard", lab.domain.uuid))
         .with_cookies_from(&session)
         .from(&path)
@@ -1104,21 +1103,17 @@ async fn an_attempt_that_was_overtaken_leaves_its_successor_alone(app: Applicati
 #[laravel::test]
 async fn apps_keep_their_sign_in_while_authentik_is_not_proven(app: Application) -> laravel::Result<()> {
     let authentik_itself = fake(&app);
-    let session = unlocked(&app).await?;
     let mut lab = lab().await?;
     let hub = hub(&app);
-    let path = format!("/services/{}", lab.grafana.uuid);
     let before = lab.grafana.env.as_deref().cloned();
 
     // Ready as far as the hub knows, but another one by now: a new link writes nothing.
     put_in(&lab.authentik, SetupState::Ready).await?;
     *authentik_itself.replaced.lock().unwrap() = Some("another database".into());
-    app.post(format!("{path}/sign-in"))
-        .with_cookies_from(&session)
-        .from(&path)
-        .form([("authentik", lab.authentik.uuid.to_string())])
+    let ready = authentik_setup::ready(&lab.authentik).await?.expect("ready");
+    authentik::link(&hub, &mut lab.grafana, &ready)
         .await
-        .assert_redirect_back_with_errors(&["authentik"]);
+        .expect_err("it isn't the proven one");
     lab.grafana.refresh().await?;
     assert_eq!(lab.grafana.env.as_deref().cloned(), before);
     assert_eq!(lab.grafana.authentik_id, None);

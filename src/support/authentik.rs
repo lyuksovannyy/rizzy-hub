@@ -50,13 +50,6 @@ impl Client {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Grafana => "Grafana",
-            Self::Forgejo => "Forgejo",
-        }
-    }
-
     /// Where Authentik sends the browser back to, under the app's own URL.
     fn callback(self, root_url: &str) -> String {
         match self {

@@ -13,6 +13,5 @@ pub fn routes(route: &mut Router) {
     route.post("/sso/{service}/outposts", outposts::store);
     route.delete("/outposts/{outpost}", outposts::destroy);
     route.put("/service-domains/{service_domain}/guard", service_domain_guards::update);
-    route.post("/services/{service}/sign-in", service_sign_ins::store);
     route.delete("/services/{service}/sign-in", service_sign_ins::destroy);
 }

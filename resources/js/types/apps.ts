@@ -24,7 +24,7 @@ export interface SignInState {
     state: string;
     /** The Authentik it goes through. */
     through: string | null;
-    /** Why it isn't wired, or what to look at although it is. */
+    /** Why it isn't connected, or what to look at although it is. */
     problem: string | null;
 }
 
@@ -52,7 +52,8 @@ export interface AppInstall {
     project: string;
     host: Machine;
     url: string | null;
-    sign_in: SignInState;
+    /** Null while there is nothing to connect: a T3 Code without a public domain, or storage. */
+    sign_in: SignInState | null;
     /** Set while strangers can make themselves an account in it. */
     open_registration: OpenRegistration | null;
     created_at: string;

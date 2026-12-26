@@ -267,12 +267,7 @@ const SETTINGS: Area = Area {
 
 const SSO: Area = Area {
     gets: &["/sso"],
-    posts: &[
-        "/sso",
-        "/sso/{service}/outposts",
-        "/sso/{service}/wirings",
-        "/services/{service}/sign-in",
-    ],
+    posts: &["/sso", "/sso/{service}/outposts", "/sso/{service}/wirings"],
     puts: &["/service-domains/{service_domain}/guard", "/sso/{service}"],
     deletes: &[
         "/outposts/{outpost}",

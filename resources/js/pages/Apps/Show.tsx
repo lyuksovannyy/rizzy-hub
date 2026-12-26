@@ -86,7 +86,7 @@ const columns: Column<AppInstall>[] = [
     {
         id: 'sign_in',
         label: 'Sign-in',
-        value: (install) => signInOf(install.sign_in),
+        value: (install) => install.sign_in && signInOf(install.sign_in),
         cell: (install) => <SignIn signIn={install.sign_in} />,
         filter: { kind: 'multi', options: signInOptions },
     },
@@ -230,12 +230,13 @@ export default function AppShow({
                 actions={(install) => ({
                     primary: linked ? (install.main ? openMain(install) : null) : openUrl(install),
                     menu: [
-                        app.sign_on !== 'provider' && {
-                            label: 'Open Single sign-on',
-                            icon: 'sso',
-                            hint: install.sign_in.problem ?? undefined,
-                            href: '/sso',
-                        },
+                        app.sign_on !== 'provider' &&
+                            install.sign_in !== null && {
+                                label: 'Open Single sign-on',
+                                icon: 'sso',
+                                hint: install.sign_in?.problem ?? undefined,
+                                href: '/sso',
+                            },
                         { label: 'Open the service', icon: 'services', href: `/services/${install.uuid}` },
                         install.main === false && {
                             label: 'Make main',

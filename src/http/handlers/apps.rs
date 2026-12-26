@@ -3,7 +3,6 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::http::handlers::outposts::overview;
 use crate::models::{
     AgentInstance, AppInstall, Deployment, InstallRole, Outpost, Project, Proxy, Server, Service, ServiceDomain, User,
 };
@@ -42,7 +41,8 @@ struct Install {
     project: String,
     host: Machine,
     url: Option<String>,
-    sign_in: SignIn,
+    /// `None` while there is nothing to connect, such as a T3 Code without a public name.
+    sign_in: Option<SignIn>,
     open_registration: Option<forgejo::OpenRegistration>,
     created_at: laravel::time::Timestamp,
 }
@@ -95,7 +95,6 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         props! {
             catalog => entries,
             proxies => proxies().await?,
-            outposts => overview().await?,
             username => forgejo::username_for(&user.email),
         },
     ))
@@ -267,7 +266,7 @@ pub fn failure_in(log: &str) -> Option<String> {
     Some(reason.trim().chars().take(400).collect())
 }
 
-async fn sign_in(install: &Installed, connections: &[Connection]) -> laravel::Result<SignIn> {
+async fn sign_in(install: &Installed, connections: &[Connection]) -> laravel::Result<Option<SignIn>> {
     let service = &install.service;
     if let Some(outpost) = install
         .record
@@ -279,28 +278,28 @@ async fn sign_in(install: &Installed, connections: &[Connection]) -> laravel::Re
             None => None,
         };
         let through = named(core.map(|core| core.service_id)).await?;
-        return Ok(SignIn {
+        return Ok(Some(SignIn {
             state: json!(if through.is_some() { State::Wired } else { State::Failed }),
             problem: through.is_none().then(|| "Its Authentik is gone.".into()),
             through,
-        });
+        }));
     }
     if install.app.sign_on == SignOn::Provider {
-        return Ok(SignIn {
+        return Ok(Some(SignIn {
             state: json!(authentik_setup::settle(service).await?.state),
             through: None,
             problem: None,
-        });
+        }));
     }
 
     // A T3 Code can have several names. The one that says most about it is one with a guard.
     let lines = || connections.iter().filter(|line| line.service == Some(service.uuid));
     let Some(line) = lines().find(|line| line.connected).or_else(|| lines().next()) else {
-        return Ok(SignIn {
+        return Ok((install.app.sign_on == SignOn::Oidc).then(|| SignIn {
             state: json!("not_supported"),
             through: None,
             problem: None,
-        });
+        }));
     };
     let through = match line.authentik.filter(|_| line.connected) {
         Some(uuid) => Service::by_uuid(&uuid.to_string())
@@ -309,11 +308,11 @@ async fn sign_in(install: &Installed, connections: &[Connection]) -> laravel::Re
         None => None,
     };
 
-    Ok(SignIn {
+    Ok(Some(SignIn {
         state: json!(line.state),
         through,
         problem: line.problem.clone().or_else(|| line.blocked.clone()),
-    })
+    }))
 }
 
 async fn named(service_id: Option<u64>) -> laravel::Result<Option<String>> {

@@ -3,6 +3,7 @@ use app::models::{
     AuthentikSetup, Deployment, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User,
 };
 use app::support::deploys::{self, Action};
+use app::support::{authentik, authentik_setup};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -130,6 +131,14 @@ async fn install_ready_authentik(
     Ok(authentik)
 }
 
+/// What connecting an app does to it, without the deploy that follows.
+async fn link(app: &Application, client: &mut Service, authentik: &Service) -> laravel::Result<Result<(), String>> {
+    let ready = authentik_setup::ready(authentik).await?.expect("ready");
+    let hub = app.config().section::<Hub>().clone();
+
+    Ok(authentik::link(&hub, client, &ready).await.map(drop))
+}
+
 #[laravel::test]
 async fn grafana_installed_next_to_authentik_signs_in_through_it(app: Application) -> laravel::Result<()> {
     let _authentik_itself = fake(&app);
@@ -183,13 +192,9 @@ async fn an_app_can_be_linked_and_unlinked_by_hand(app: Application) -> laravel:
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    app.post(format!("{path}/sign-in"))
-        .with_cookies_from(&session)
-        .from(&path)
-        .form([("authentik", authentik.uuid.to_string())])
-        .await
-        .assert_redirect();
-    let linked = Service::find_or_fail(forgejo.id).await?;
+    let mut linked = Service::find_or_fail(forgejo.id).await?;
+    link(&app, &mut linked, &authentik).await?.expect("linked");
+    linked.refresh().await?;
     assert_eq!(linked.authentik_id, Some(authentik.id));
     assert!(linked.variables().contains_key("SSO_CLIENT_ID"));
 
@@ -213,19 +218,18 @@ async fn an_app_can_be_linked_and_unlinked_by_hand(app: Application) -> laravel:
 }
 
 #[laravel::test]
-async fn only_catalog_apps_sign_in_and_only_through_authentik(app: Application) -> laravel::Result<()> {
+async fn an_app_is_only_connected_to_an_authentik(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2").await?;
     let grafana = install(&app, &session, "grafana", &home).await;
-    let other_grafana = install(&app, &session, "grafana", &home).await;
-    let path = format!("/services/{}", grafana.uuid);
+    let forgejo = install(&app, &session, "forgejo", &home).await;
 
-    app.post(format!("{path}/sign-in"))
+    app.post(format!("/sso/{}/wirings", forgejo.uuid))
         .with_cookies_from(&session)
-        .from(&path)
-        .form([("authentik", other_grafana.uuid.to_string())])
+        .form([("target", format!("app:{}", grafana.uuid))])
         .await
-        .assert_redirect_back_with_errors(&["authentik"]);
+        .assert_redirect_to("/sso");
+    app.assert_database_count("sso_wirings", 0).await;
     assert_eq!(Service::find_or_fail(grafana.id).await?.authentik_id, None);
 
     Ok(())
@@ -297,7 +301,7 @@ async fn connecting_never_replaces_a_grafana_compose_file_somebody_wrote(app: Ap
     let authentik = install_ready_authentik(&app, &session, &home).await?;
     let project = create!(Project { name: "Lab" }).await?;
     let mine = "services:\n  grafana:\n    image: docker.io/grafana/grafana:12.0.0\n    volumes: ['mydata:/var/lib/grafana']\nvolumes:\n  mydata:\n";
-    let grafana = create!(Service {
+    let mut grafana = create!(Service {
         project: &project,
         server_id: Some(home.id),
         name: "Dashboards",
@@ -307,12 +311,8 @@ async fn connecting_never_replaces_a_grafana_compose_file_somebody_wrote(app: Ap
     })
     .await?;
 
-    app.post(format!("/services/{}/sign-in", grafana.uuid))
-        .with_cookies_from(&session)
-        .from("/sso")
-        .form([("authentik", authentik.uuid.to_string())])
-        .await
-        .assert_redirect_back_with_errors(&["authentik"]);
+    let refusal = link(&app, &mut grafana, &authentik).await?.expect_err("refused");
+    assert!(refusal.contains("was edited"), "{refusal}");
 
     let grafana = Service::find_or_fail(grafana.id).await?;
     assert_eq!(grafana.compose, mine);

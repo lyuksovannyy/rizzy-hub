@@ -1086,8 +1086,9 @@ async fn t3_code_is_guarded_on_a_public_name_only(app: Application) -> laravel::
     let public = line(&lab.guard()).await?;
     assert_eq!(public.state, State::NotWired);
     assert!(public.blocked.unwrap().contains("cut their link"));
-    let line_of_second = line(&format!("guard:{}", nameless.uuid)).await?;
-    assert!(line_of_second.blocked.unwrap().contains("public domain"));
+    // One without a public name has nothing to connect, so it isn't listed.
+    let lines = sso_wiring::connections().await?;
+    assert!(lines.iter().all(|line| line.service != Some(nameless.uuid)));
     for id in [lab.code.id, internal.id] {
         assert!(!ServiceDomain::find_or_fail(id).await?.is_guarded());
     }

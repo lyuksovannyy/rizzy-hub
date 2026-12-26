@@ -437,8 +437,8 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
     Ok(rows)
 }
 
-/// What the page needs to put Authentik's sign-in in front of this service: the installs to
-/// pick from, and for Grafana or Forgejo which one it signs in through.
+/// What the page needs to put Authentik's sign-in in front of a domain, and how the app's own
+/// sign-in stands: the Single sign-on page connects that.
 async fn sign_in_props(service: &Service) -> laravel::Result<serde_json::Value> {
     let mut installs = Vec::new();
     for install in authentik::installs().await? {
@@ -451,15 +451,9 @@ async fn sign_in_props(service: &Service) -> laravel::Result<serde_json::Value> 
             "blocked": authentik_setup::ready(&install).await?.err(),
         }));
     }
-    let linked = match service.authentik_id {
-        Some(id) => Service::find(id).await?.map(|s| s.uuid),
-        None => None,
-    };
 
     Ok(json!({
-        "client": authentik::Client::of(service).map(authentik::Client::label),
-        "linked": linked,
-        "stranded": authentik::is_stranded(service),
+        "connection": sso_wiring::connection_of(service).await?,
         "installs": installs,
     }))
 }

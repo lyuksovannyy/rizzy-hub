@@ -102,7 +102,9 @@ export const signInOptions = [...signInStates, 'partial', 'ready', 'incomplete',
 export const signInOf = ({ state, problem }: SignInState) => (state === 'wired' && problem ? 'needs-attention' : state);
 
 /** One copy's sign-in. A problem is told in full on the Single sign-on page, and on hover here. */
-export function SignIn({ signIn }: { signIn: SignInState }) {
+export function SignIn({ signIn }: { signIn: SignInState | null }) {
+    if (!signIn) return <span className="text-fg-muted">Needs a public domain first</span>;
+
     return (
         <span title={signIn.problem ?? undefined}>
             <Status value={signInOf(signIn)} />
@@ -114,13 +116,13 @@ export function SignIn({ signIn }: { signIn: SignInState }) {
  * somebody, or partial, with how many are connected. */
 export function appSignIn(app: CatalogApp): { value: string; detail?: string } | null {
     // An outpost is a part of Authentik, which nobody signs in to.
-    const states = app.installs
-        .filter((install) => install.role !== 'outpost')
-        .map((install) => signInOf(install.sign_in));
+    const states = app.installs.flatMap(({ role, sign_in }) =>
+        role === 'outpost' || !sign_in ? [] : [signInOf(sign_in)],
+    );
     if (states.length === 0) return null;
     if (new Set(states).size === 1) return { value: states[0] };
     const troubled = signInStates.slice(0, 2).find((state) => states.includes(state));
-    const wired = app.installs.filter((install) => install.sign_in.state === 'wired').length;
+    const wired = app.installs.filter((install) => install.sign_in?.state === 'wired').length;
 
     return { value: troubled ?? 'partial', detail: `${wired} of ${states.length} connected` };
 }

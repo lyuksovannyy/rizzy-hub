@@ -118,8 +118,6 @@ pub struct Connection {
     /// The catalog app it is, or the one behind the domain.
     pub app: Option<&'static str>,
     pub service: Option<Uuid>,
-    /// The machine it runs on; `None` is the hub's own.
-    pub server: Option<String>,
     pub state: State,
     /// Connected at this moment, whatever the last attempt to wire it came to.
     pub connected: bool,
@@ -166,36 +164,7 @@ impl Connection {
 
 /// Everything that signs in through Authentik or could: the hub, the apps, the domains.
 pub async fn connections() -> laravel::Result<Vec<Connection>> {
-    let installs = authentik::installs().await?;
-    let mut ready = None;
-    let mut waits = "Set up Authentik first.".to_owned();
-    for install in &installs {
-        match authentik_setup::ready(install).await? {
-            Ok(install) => {
-                ready = Some(install);
-                break;
-            }
-            Err(reason) => waits = reason,
-        }
-    }
-    let view = View {
-        servers: Server::query()
-            .get()
-            .await?
-            .into_iter()
-            .map(|server| (server.id, server.name))
-            .collect(),
-        rows: SsoWiring::query()
-            .get()
-            .await?
-            .into_iter()
-            .map(|row| (row.target.clone(), row))
-            .collect(),
-        ready,
-        waits,
-        installs,
-    };
-
+    let view = View::load().await?;
     let mut found = vec![view.panel().await?];
     for installed in catalog::installed().await? {
         if installed.app.sign_on == SignOn::Oidc && Client::of(&installed.service).is_some() {
@@ -222,16 +191,23 @@ pub async fn connections() -> laravel::Result<Vec<Connection>> {
             found.push(view.guard(domain, service, agent.is_some(), blocked).await?);
         }
     }
-    for id in agents {
-        let has_line = domains
-            .iter()
-            .any(|domain| domain.service_id == Some(id) && (domain.is_guarded() || domain.scope == "public"));
-        if !has_line && let Some(service) = Service::find(id).await? {
-            found.push(view.nameless_agent(service));
-        }
-    }
 
     Ok(found)
+}
+
+/// How one service's own sign-in stands; `None` for one that has none to connect.
+pub async fn connection_of(service: &Service) -> laravel::Result<Option<Connection>> {
+    if Client::of(service).is_none() {
+        return Ok(None);
+    }
+    let app = catalog::APPS
+        .iter()
+        .find(|app| app.sign_on == SignOn::Oidc && catalog::runs(service, app));
+
+    Ok(match app {
+        Some(app) => Some(View::load().await?.app(app, service.clone()).await?),
+        None => None,
+    })
 }
 
 /// Other copies of T3 Code reach this one by its `.internal` name, else by its public one. A sign-in
@@ -249,8 +225,6 @@ fn breaks_links(domain: &ServiceDomain, domains: &[ServiceDomain], agents: usize
 }
 
 struct View {
-    /// Names of the servers by their id.
-    servers: BTreeMap<u64, String>,
     rows: BTreeMap<String, SsoWiring>,
     ready: Option<ReadyAuthentik>,
     /// Why there is no ready one.
@@ -259,8 +233,31 @@ struct View {
 }
 
 impl View {
-    fn server_of(&self, service: &Service) -> Option<String> {
-        self.servers.get(&service.server_id?).cloned()
+    async fn load() -> laravel::Result<Self> {
+        let installs = authentik::installs().await?;
+        let mut ready = None;
+        let mut waits = "Set up Authentik first.".to_owned();
+        for install in &installs {
+            match authentik_setup::ready(install).await? {
+                Ok(install) => {
+                    ready = Some(install);
+                    break;
+                }
+                Err(reason) => waits = reason,
+            }
+        }
+
+        Ok(Self {
+            rows: SsoWiring::query()
+                .get()
+                .await?
+                .into_iter()
+                .map(|row| (row.target.clone(), row))
+                .collect(),
+            ready,
+            waits,
+            installs,
+        })
     }
 
     async fn panel(&self) -> laravel::Result<Connection> {
@@ -297,7 +294,6 @@ impl View {
         );
         line.app = Some(app.key);
         line.service = Some(service.uuid);
-        line.server = self.server_of(&service);
         line.attached |= authentik::is_stranded(&service);
         if authentik::is_stranded(&service) && line.state != State::Queued && line.state != State::Wiring {
             line.state = State::Failed;
@@ -327,7 +323,6 @@ impl View {
             domain.authentik_id,
         );
         line.app = is_agent.then_some(catalog::T3_CODE.key);
-        line.server = service.as_ref().and_then(|service| self.server_of(service));
         line.service = service.map(|service| service.uuid);
         line.attached = domain.is_guarded();
         line.blocked = line.blocked.or(blocked);
@@ -342,30 +337,6 @@ impl View {
         }
 
         Ok(line)
-    }
-
-    fn nameless_agent(&self, service: Service) -> Connection {
-        Connection {
-            target: format!("guard:{}", service.uuid),
-            kind: Kind::Guard,
-            name: service.name.clone(),
-            app: Some(catalog::T3_CODE.key),
-            server: self.server_of(&service),
-            service: Some(service.uuid),
-            state: State::NotWired,
-            connected: false,
-            attached: false,
-            authentik: None,
-            group: None,
-            group_url: None,
-            wired_at: None,
-            problem: None,
-            blocked: Some("It needs a public domain first. Linked copies use its .internal name.".into()),
-            wiring: None,
-            subject: None,
-            moved: false,
-            off: false,
-        }
     }
 
     fn line(&self, subject: Subject, kind: Kind, name: String, connected_to: Option<u64>) -> Connection {
@@ -420,7 +391,6 @@ impl View {
             name,
             app: None,
             service: None,
-            server: None,
             state,
             connected,
             attached: connected,
