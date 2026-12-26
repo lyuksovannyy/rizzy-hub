@@ -188,6 +188,7 @@ const columns = {
             </span>
         ),
         filter: { kind: 'multi' },
+        searchable: ({ server }) => server.name,
         sortable: true,
         sortValue: (host) => host.server.name,
     },

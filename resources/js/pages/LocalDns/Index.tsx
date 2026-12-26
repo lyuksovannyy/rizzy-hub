@@ -145,6 +145,7 @@ const nameColumns: Column<LocalName>[] = [
         label: 'Proxy',
         value: ({ server }) => server.name,
         filter: { kind: 'multi' },
+        searchable: true,
         sortable: true,
     },
 ];

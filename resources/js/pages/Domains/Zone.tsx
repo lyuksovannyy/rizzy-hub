@@ -182,6 +182,7 @@ const columns: Column<Row>[] = [
         value: ({ managed }) => managed !== null,
         cell: ({ managed }) => (managed ? `For ${managed.owner}` : <span className="text-fg-muted">No, by you</span>),
         filter: { kind: 'boolean' },
+        searchable: ({ managed }) => managed?.owner ?? '',
     },
     {
         id: 'comment',

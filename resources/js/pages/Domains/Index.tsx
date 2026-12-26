@@ -162,6 +162,7 @@ const certificateColumns: Column<Certificate>[] = [
         cell: ({ kind, server }) =>
             server?.name ?? <span className="text-fg-muted">{kind === 'local' ? 'Gone' : 'All'}</span>,
         filter: { kind: 'multi' },
+        searchable: true,
         sortable: true,
     },
 ];
@@ -253,7 +254,14 @@ export default function DomainsIndex({
             sortable: true,
             align: 'end',
         },
-        { id: 'kind', label: 'Provider', value: ({ label }) => label, filter: { kind: 'select' }, sortable: true },
+        {
+            id: 'kind',
+            label: 'Provider',
+            value: ({ label }) => label,
+            filter: { kind: 'select' },
+            searchable: true,
+            sortable: true,
+        },
     ];
     const zoneGroupings: ListGrouping<Zone>[] = [
         {
