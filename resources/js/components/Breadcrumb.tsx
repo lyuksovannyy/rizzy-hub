@@ -115,7 +115,7 @@ export default function Breadcrumb({
                                 href={up.href}
                                 onClick={follow(up.href)}
                                 aria-label={`Up to ${up.label}`}
-                                className="tap min-h-8 justify-center px-1.5 text-fg-muted hover:bg-hover hover:text-fg"
+                                className="tap min-h-8 justify-center px-1.5 text-fg-muted hover:bg-hover hover:text-fg max-[22rem]:px-0"
                             >
                                 <Icon name="chevronRight" className="rotate-180" />
                             </Link>

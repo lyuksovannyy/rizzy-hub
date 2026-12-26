@@ -386,15 +386,15 @@
 
     /* Disabled buttons keep pointer events so their title (the reason) shows on hover. */
     .btn {
-        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full bg-inverse px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-inverse-fg not-off:hover:opacity-90 not-off:active:scale-98 not-off:active:opacity-80 not-off:active:duration-(--motion-exit) off:cursor-not-allowed off:bg-surface-2 off:text-fg-subtle;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full bg-inverse px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap max-[22rem]:whitespace-normal text-inverse-fg not-off:hover:opacity-90 not-off:active:scale-98 not-off:active:opacity-80 not-off:active:duration-(--motion-exit) off:cursor-not-allowed off:bg-surface-2 off:text-fg-subtle;
     }
 
     .btn-ghost {
-        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-line-strong bg-transparent px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-fg not-off:hover:bg-hover not-off:active:scale-98 not-off:active:bg-surface-2 not-off:active:duration-(--motion-exit) aria-expanded:bg-hover off:cursor-not-allowed off:text-fg-subtle;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-line-strong bg-transparent px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap max-[22rem]:whitespace-normal text-fg not-off:hover:bg-hover not-off:active:scale-98 not-off:active:bg-surface-2 not-off:active:duration-(--motion-exit) aria-expanded:bg-hover off:cursor-not-allowed off:text-fg-subtle;
     }
 
     .btn-danger {
-        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-transparent bg-danger/12 px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap text-danger not-off:hover:bg-danger/18 not-off:active:scale-98 not-off:active:bg-danger/24 not-off:active:duration-(--motion-exit) off:cursor-not-allowed off:bg-surface off:text-fg-subtle;
+        @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-transparent bg-danger/12 px-4 py-1.5 text-sm/5 font-medium whitespace-nowrap max-[22rem]:whitespace-normal text-danger not-off:hover:bg-danger/18 not-off:active:scale-98 not-off:active:bg-danger/24 not-off:active:duration-(--motion-exit) off:cursor-not-allowed off:bg-surface off:text-fg-subtle;
     }
 
     /* A small link or icon button that stands alone as a control: padded to a full tap target on touch. */
@@ -519,6 +519,14 @@
 
     .tap {
         min-width: 2.75rem;
+    }
+
+    /* Grown with large text, five of these would leave a phone's top bar no room for the page's name. */
+    @media (width < 22rem) {
+        .top-bar .tap {
+            min-width: 44px;
+            min-height: 44px;
+        }
     }
 
     /* Links inside a cell or a line of facts. They reach further down than up, where the row's own link is. */

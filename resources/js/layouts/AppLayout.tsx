@@ -6,7 +6,7 @@ import Breadcrumb from '@/components/Breadcrumb';
 import type { Crumb } from '@/components/Breadcrumb';
 import ConfirmHost from '@/components/ConfirmHost';
 import Flash from '@/components/Flash';
-import NotificationBell from '@/components/NotificationBell';
+import NotificationBell, { NotificationMark, NotificationMenuItem } from '@/components/NotificationBell';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
 import PanelSearch from '@/components/PanelSearch';
@@ -25,7 +25,7 @@ import type { IconName } from '@/components/ui/Icon';
 import { sections } from '@/components/ui/SectionNav';
 import { MenuChoice } from '@/components/ui/Menu';
 import ThemeToggle, { themeModes, useTheme } from '@/components/ui/ThemeToggle';
-import { desktopQuery, phoneQuery, useMedia } from '@/lib/media';
+import { crampedQuery, desktopQuery, phoneQuery, useMedia } from '@/lib/media';
 import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import { opensPage, pathOf } from '@/lib/visit';
@@ -135,6 +135,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
     const [navOpen, setNavOpen] = useState(false);
     const desktop = useMedia(desktopQuery, true);
     const phone = useMedia(phoneQuery);
+    const cramped = useMedia(crampedQuery);
     const toggle = useRef<HTMLButtonElement>(null);
     const closeButton = useRef<HTMLButtonElement>(null);
     // Desktop only: the sidebar can be folded away, and stays folded across pages and reloads.
@@ -277,7 +278,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
                 {/* Sticky and backed at every width, so whether full access is unlocked (and Lock now) stays readable and never scrolls away, even over a background image. */}
                 <div
                     className={cn(
-                        'sticky top-0 z-10 flex min-h-11 items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1 lg:-mt-2 lg:pt-2 lg:pr-1 lg:pb-1 lg:pl-2',
+                        'top-bar sticky top-0 z-10 flex min-h-11 items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1 lg:-mt-2 lg:pt-2 lg:pr-1 lg:pb-1 lg:pl-2',
                         glass ? 'bg-sidebar/85 backdrop-blur-xl' : 'bg-bg/85 backdrop-blur',
                     )}
                 >
@@ -287,7 +288,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
                         aria-label={folded ? 'Show the sidebar' : 'Toggle the sidebar'}
                         aria-expanded={desktop ? !folded : navOpen}
                         onClick={toggleSidebar}
-                        className="tap justify-center rounded-lg p-2 text-fg-muted hover:bg-hover hover:text-fg"
+                        className="tap justify-center rounded-lg p-2 text-fg-muted hover:bg-hover hover:text-fg max-[22rem]:p-1"
                     >
                         <Icon name="sidebar" />
                     </button>
@@ -295,10 +296,18 @@ export function PanelShell({ children }: { children: ReactNode }) {
                     <SectionTrail path={path} crumbs={crumbs} locked={locked} />
                     <div className="ml-auto flex shrink-0 items-center gap-1 max-sm:gap-0">
                         <UnlockBadge />
-                        <TopBarNotifications />
-                        {/* A phone needs the room for the page's name, so the theme moves into the account menu. */}
+                        {/* A phone needs the room for the page's name, so the theme moves into the account menu; so does the bell where even that is not enough. */}
+                        {!cramped && <TopBarNotifications />}
                         {!phone && <ThemeToggle />}
-                        {auth && <AccountMenu name={auth.name} email={auth.email} locked={locked} withTheme={phone} />}
+                        {auth && (
+                            <AccountMenu
+                                name={auth.name}
+                                email={auth.email}
+                                locked={locked}
+                                withTheme={phone}
+                                withBell={cramped}
+                            />
+                        )}
                     </div>
                 </div>
                 <main
@@ -355,7 +364,7 @@ function useArrival(path: string, title?: string): string {
     return arrived;
 }
 
-/** The slot for the notification bell, between the unlock badge and the theme. Mount it here and nowhere else. */
+/** The slot for the notification bell, between the unlock badge and the theme. A cramped bar has it in the account menu. */
 function TopBarNotifications() {
     return <NotificationBell />;
 }
@@ -431,20 +440,28 @@ function AccountMenu({
     email,
     locked,
     withTheme,
+    withBell,
 }: {
     name: string;
     email: string;
     locked: boolean;
     withTheme: boolean;
+    withBell: boolean;
 }) {
     const [theme, chooseTheme] = useTheme();
 
     return (
         <DropdownMenu>
             <DropdownMenuTrigger
-                aria-label="Account"
-                className="tap flex items-center gap-2 rounded-[calc(var(--radius)*1.25)] py-1 pr-2 pl-1 text-sm text-fg hover:bg-hover aria-expanded:bg-hover"
+                aria-label={withBell ? undefined : 'Account'}
+                className="tap relative flex items-center gap-2 rounded-[calc(var(--radius)*1.25)] py-1 pr-2 pl-1 text-sm text-fg hover:bg-hover aria-expanded:bg-hover max-[22rem]:justify-center max-[22rem]:px-0"
             >
+                {withBell && (
+                    <>
+                        <span className="sr-only">Account</span>
+                        <NotificationMark />
+                    </>
+                )}
                 <Avatar name={name} />
                 <span className="max-w-32 truncate max-sm:hidden">{name}</span>
                 <Icon name="chevron" size={14} className="text-fg-muted max-sm:hidden" />
@@ -458,6 +475,7 @@ function AccountMenu({
                     </span>
                 </div>
                 <DropdownMenuSeparator />
+                {withBell && <NotificationMenuItem />}
                 <DropdownMenuItem render={<Link href="/settings" onClick={(event) => unlockFirst(event, locked)} />}>
                     <Icon name="settings" className="text-fg-subtle group-data-highlighted:text-fg" />
                     Settings

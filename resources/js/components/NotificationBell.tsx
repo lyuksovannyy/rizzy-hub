@@ -2,11 +2,13 @@ import { Link } from '@inertiajs/react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/base/popover';
+import { DropdownMenuItem } from '@/components/ui/base/dropdown-menu';
 import Icon from '@/components/ui/Icon';
 import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { postJson } from '@/lib/http';
 import { POLL_HEADER, useUnlocked } from '@/lib/unlock';
+import { cn } from '@/lib/utils';
 import type { HubNotification } from '@/types/notifications';
 
 interface Recent {
@@ -118,14 +120,7 @@ export default function NotificationBell() {
                 className="tap relative justify-center rounded-lg p-2 text-fg-muted hover:text-fg aria-expanded:text-fg"
             >
                 <Icon name="bell" />
-                {unread > 0 && (
-                    <span
-                        aria-hidden
-                        className="absolute bottom-1/2 left-1/2 mb-0.5 ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-inverse px-1 text-xs leading-none font-medium text-inverse-fg tabular-nums ring-2 ring-bg"
-                    >
-                        {unread > 9 ? '9+' : unread}
-                    </span>
-                )}
+                {unread > 0 && <Unread count={unread} className="bottom-1/2 left-1/2 mb-0.5 ml-0.5" />}
             </PopoverTrigger>
             <PopoverContent align="end" aria-label="Notifications" className="w-96 p-0">
                 <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
@@ -160,6 +155,50 @@ export default function NotificationBell() {
                 </Link>
             </PopoverContent>
         </Popover>
+    );
+}
+
+function Unread({ count, className }: { count: number; className: string }) {
+    return (
+        <span
+            aria-hidden
+            className={cn(
+                'absolute flex h-4 min-w-4 items-center justify-center rounded-full bg-inverse px-1 text-xs leading-none font-medium text-inverse-fg tabular-nums ring-2 ring-bg',
+                className,
+            )}
+        >
+            {count > 9 ? '9+' : count}
+        </span>
+    );
+}
+
+/** Where the top bar has no room for the bell: the count on the button whose menu leads there. */
+export function NotificationMark() {
+    const unread = useRecent(useUnlocked())?.unread ?? 0;
+
+    return (
+        unread > 0 && (
+            <>
+                <Unread count={unread} className="top-0 right-0" />
+                <span className="sr-only">, notifications: {unread} new</span>
+            </>
+        )
+    );
+}
+
+/** The bell as an entry of that menu. */
+export function NotificationMenuItem() {
+    const unlocked = useUnlocked();
+    const unread = useRecent(unlocked)?.unread ?? 0;
+
+    return (
+        unlocked && (
+            <DropdownMenuItem render={<Link href="/notifications" />}>
+                <Icon name="bell" className="text-fg-subtle group-data-highlighted:text-fg" />
+                Notifications
+                {unread > 0 && <span className="ml-auto text-fg-muted tabular-nums">{unread} new</span>}
+            </DropdownMenuItem>
+        )
     );
 }
 

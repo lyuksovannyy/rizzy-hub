@@ -25,7 +25,7 @@ export default function UnlockBadge() {
         return (
             <button
                 type="button"
-                className="btn-ghost"
+                className="btn-ghost max-[22rem]:px-2"
                 title="Unlock full access"
                 aria-haspopup="dialog"
                 onClick={(event) => requestUnlock(undefined, event.currentTarget)}
@@ -42,11 +42,11 @@ export default function UnlockBadge() {
                 href="/unlock"
                 method="delete"
                 as="button"
-                className="tap gap-1 rounded-full border border-privilege/50 bg-privilege/10 px-2 text-xs font-medium whitespace-nowrap text-privilege-ink tabular sm:hidden"
+                className="tap gap-1 justify-center rounded-full border border-privilege/50 bg-privilege/10 px-2 text-xs font-medium whitespace-nowrap text-privilege-ink tabular sm:hidden"
                 aria-label={`Lock now, ${remaining(deadline)} of full access left`}
             >
                 <Icon name="unlock" size={14} />
-                {remaining(deadline)}
+                <span className="max-[22rem]:hidden">{remaining(deadline)}</span>
             </Link>
             <span
                 className="inline-flex items-center gap-1.5 rounded-full border whitespace-nowrap border-privilege/50 bg-privilege/10 px-3 py-1 text-xs font-medium text-privilege-ink tabular max-sm:hidden"
