@@ -162,13 +162,13 @@ export default function DatabaseShow({
                     </p>
                     {connections.map((connection) => (
                         <div key={connection.label} className="space-y-1">
-                            <h3 className="text-sm text-fg">
+                            <h3 id={`variables-${connection.label}`} className="text-sm text-fg">
                                 {connection.label}:{' '}
                                 <span className="font-mono">
                                     {connection.host}:{connection.port}
                                 </span>
                             </h3>
-                            <table className="w-full text-xs">
+                            <table className="w-full text-xs" aria-labelledby={`variables-${connection.label}`}>
                                 <tbody>
                                     {connection.variables.map((variable) => (
                                         <tr key={variable.key}>
