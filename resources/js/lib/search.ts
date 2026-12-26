@@ -33,7 +33,7 @@ export const pages: Hit[] = [
     page('Servers', '/servers', 'servers', 'machines'),
     page('Hosts', '/hosts', 'hosts', 'network domains routes'),
     page('Proxies', '/proxies', 'proxy', 'network'),
-    page('Domains', '/domains', 'domains', 'network dns zones certificates'),
+    page('Public DNS', '/domains', 'domains', 'network domains zones certificates'),
     page('Local DNS', '/local-dns', 'localDns', 'network'),
     page('Backups', '/backups', 'backups', 'recovery key'),
     page('S3 storage', '/s3', 's3', 'destinations'),

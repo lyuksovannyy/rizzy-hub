@@ -328,7 +328,7 @@ function TopBarNotifications() {
 
 /**
  * The breadcrumb's first step, read from the URL: the sidebar entry the page lives under, then the
- * tab inside a grouped section (Network › Domains), then whatever the page passed.
+ * tab inside a grouped section (Network › Public DNS), then whatever the page passed.
  */
 function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[]; locked: boolean }) {
     const active = (href: string) => path === href || path.startsWith(`${href}/`);

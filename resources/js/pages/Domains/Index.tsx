@@ -274,17 +274,17 @@ export default function DomainsIndex({
                 label: name.includes(label) ? name : `${name} (${label})`,
                 keepEmpty: true,
             })),
-            // The reason stands once, next to the account's status in the list below.
-            detail: ({ key }) => answers.get(key)?.error && <span className="text-danger">Could not be read</span>,
+            // That it failed and why stands once, at the account in the list below.
+            detail: ({ key }) => answers.get(key)?.error && 'Not read, see DNS accounts',
         },
     ];
 
     return (
-        <AppLayout title="Domains">
+        <AppLayout title="Public DNS">
             <PageHeader
                 icon="domains"
-                title="Domains"
-                description="Public DNS zones in your accounts, and the certificates the hub keeps."
+                title="Public DNS"
+                description="The zones in your DNS accounts, and the certificates the hub keeps."
                 actions={accounts.length > 0 && connect}
             />
             <SectionNav section="network" label="Network" />

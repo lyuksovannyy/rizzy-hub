@@ -161,7 +161,7 @@ export function DomainForm({
                                     ? 'The port only listens on the proxy’s LAN or WireGuard address.'
                                     : 'Raw ports skip TLS and never go through Cloudflare.'
                                 : local
-                                  ? 'Signed by the hub’s own authority: install it once per device from the Domains tab in Network.'
+                                  ? 'Signed by the hub’s own authority: install it once per device from the Public DNS tab in Network.'
                                   : 'Names in a connected DNS account get a wildcard certificate from the hub, others one from the proxy.'}
                         </p>
                     )}

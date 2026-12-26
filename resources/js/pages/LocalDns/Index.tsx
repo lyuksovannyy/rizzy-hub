@@ -178,7 +178,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                     <>
                         The hub&apos;s own DNS servers for .lan, .home and .internal names. Public records live under{' '}
                         <Link href="/domains" className="underline">
-                            Domains
+                            Public DNS
                         </Link>
                         .
                     </>
