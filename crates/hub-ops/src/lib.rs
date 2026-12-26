@@ -21,6 +21,7 @@ mod run_env;
 mod runtime;
 pub mod setup;
 pub mod ssh;
+pub mod steady;
 pub mod terminal;
 pub mod wireguard;
 

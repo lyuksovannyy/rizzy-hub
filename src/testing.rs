@@ -26,6 +26,8 @@ pub fn without_refresh() -> ApplicationBuilder {
         ("CACHE_STORE", "memory"),
         ("FEATURE_STORE", "memory"),
         ("HUB_ACME_DIRECTORY", ""),
+        // The stand-ins for Podman start nothing that could fall over a moment later.
+        ("HUB_DEPLOY_WATCH_SECONDS", "0"),
         // Never this machine's own Podman: a test's deploy would start real containers...
         ("HUB_PODMAN", "no-podman-in-tests"),
         ("INERTIA_SSR", "false"),
@@ -69,5 +71,8 @@ pub fn podman_calls(app: &Application) -> Vec<String> {
 
 /// Like `create`, with this machine's real Podman. Only for tests that are `#[ignore]`d.
 pub fn with_real_podman() -> Application {
-    configure().with_env("HUB_PODMAN", "podman").create()
+    configure()
+        .with_env("HUB_PODMAN", "podman")
+        .with_env("HUB_DEPLOY_WATCH_SECONDS", "5")
+        .create()
 }

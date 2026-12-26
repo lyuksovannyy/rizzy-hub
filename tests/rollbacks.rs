@@ -18,7 +18,8 @@ use laravel::testing::prelude::*;
 /// Each service has a directory named after its `app_name`, and its images carry that name too.
 /// `image-<service>` holds the ID its image name leads to, `containers/` the ID each container
 /// runs, `calls` every command. A command that matches a line of `fail` fails, and one that
-/// matches `hold` waits until that file is gone. `gone` beside them lists the images that are not
+/// matches `hold` waits until that file is gone. A container of an image in `crashes` exits at once,
+/// again and again. `gone` beside them lists the images that are not
 /// on the machine.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -45,8 +46,10 @@ for dir in "$here"/*/; do
             for container in "$dir"/containers/*; do
                 [ -e "$container" ] || continue
                 service=$(basename "$container")
-                printf '%s{"Id":"%s","Names":["%s-%s"],"Image":"i","ImageID":"%s","State":"running","Labels":{"rizzy.stack":"%s","rizzy.service":"%s"}}' \
-                    "$separator" "$service" "$app" "$service" "$(cat "$container")" "$app" "$service"
+                state='"State":"running"'
+                grep -qxF -- "$(cat "$container")" "$dir/crashes" 2>/dev/null && state='"State":"exited","ExitCode":2,"Restarts":8'
+                printf '%s{"Id":"%s","Names":["%s-%s"],"Image":"i","ImageID":"%s",%s,"Labels":{"rizzy.stack":"%s","rizzy.service":"%s"}}' \
+                    "$separator" "$service" "$app" "$service" "$(cat "$container")" "$state" "$app" "$service"
                 separator=,
             done
             echo ']' ;;
@@ -54,6 +57,7 @@ for dir in "$here"/*/; do
             service=$(echo "$*" | sed 's/.*--label rizzy.service=\([a-z]*\).*/\1/')
             case "$image" in *"$app"*) image=$(cat "$dir/image-$service") ;; esac
             echo "$image" > "$dir/containers/$service" ;;
+        "logs "*) echo "unknown flag: --no-such-flag" ;;
         "rm "*) rm -f "$dir/containers/${image#"$app"-}" ;;
     esac
     exit 0
@@ -876,6 +880,33 @@ async fn a_failed_deploy_rolls_back_once_where_that_is_wanted(app: Application) 
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_deploy_whose_container_keeps_exiting_fails_and_rolls_back(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (good, good_web) = wiki.release("one").await?;
+    let mut service = wiki.service().await?;
+    update!(service { auto_rollback: true }).await?;
+
+    let bad_web = wiki.save("two").await?;
+    wiki.put("crashes", &bad_web);
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed");
+    let log = failed.log.unwrap_or_default();
+    assert!(log.contains("unknown flag: --no-such-flag"), "{log}");
+    assert!(
+        log.contains("✗ web doesn't stay up: it exited with code 2 and was started again 8 times."),
+        "{log}"
+    );
+    assert!(failed.images.is_none(), "never one to return to");
+    let rollback = wiki.latest().await?;
+    assert_eq!(rollback.restores_id, Some(good.id));
+    assert_eq!(wiki.ended(rollback.id).await?.status, "succeeded");
+    assert_eq!(wiki.runs("web"), Some(good_web));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_failed_deploy_stays_as_it_is_unless_asked(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     wiki.release("one").await?;
@@ -937,6 +968,44 @@ async fn a_real_service_returns_to_the_image_it_ran(app: Application) -> laravel
     assert_ne!(good_image, bad_image);
     assert_eq!(rollback.status, "succeeded", "{:?}", rollback.log);
     assert_eq!(after, good_image);
+
+    Ok(())
+}
+
+/// A watch of a second, so that a crash loop is given up after twelve.
+fn hasty_real_podman() -> Application {
+    app::testing::configure()
+        .with_env("HUB_PODMAN", "podman")
+        .with_env("HUB_DEPLOY_WATCH_SECONDS", "1")
+        .create()
+}
+
+#[laravel::test(app = crate::hasty_real_podman)]
+#[ignore]
+async fn a_real_container_that_keeps_exiting_fails_its_deploy(app: Application) -> laravel::Result<()> {
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = create!(Service {
+        project: &project,
+        name: "Probe",
+        compose: "services:\n  web:\n    image: mirror.gcr.io/library/alpine:3\n    command: sh -c 'echo no such flag; exit 2'\n",
+        app_name: format!("rizzy-probe-crash-{}", hub_ops::hex(3)),
+    })
+    .await?;
+    let hub = app.config().section::<Hub>().clone();
+
+    let deployment = deploys::start(&service, Action::Deploy, hub.clone()).await?;
+    until(async || Ok(!Deployment::find_or_fail(deployment.id).await?.is_active())).await?;
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    let removal = deploys::start(&service, Action::Remove { volumes: true }, hub.clone()).await?;
+    until(async || Ok(Deployment::find(removal.id).await?.is_none())).await?;
+
+    assert_eq!(deployment.status, "failed");
+    let log = deployment.log.unwrap_or_default();
+    assert!(log.contains("no such flag"), "{log}");
+    assert!(
+        log.contains("web doesn't stay up: it exited with code 2 and was started again"),
+        "{log}"
+    );
 
     Ok(())
 }

@@ -5,6 +5,8 @@
 //! restart is marked failed the next time anyone looks, and is simply deployed again. One that
 //! still waited then is not lost: `resume_waiting` starts it.
 
+use std::time::Duration;
+
 use hub_ops::compose::{self, Step};
 use hub_ops::{Containers, Stack, VolumeKind};
 use laravel::db::{self, Builder, Json};
@@ -25,6 +27,9 @@ use crate::support::{
 };
 
 const MAX_LOG: usize = 256 * 1024;
+
+/// How much of the log of a container that didn't stay up a deploy's own log keeps.
+const LAST_LINES: u32 = 10;
 
 const NOT_AFTER_FAILED_RESTORE: &str =
     "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.";
@@ -1145,7 +1150,7 @@ async fn execute(
         .map_err(|e| e.to_string())?;
     let existing: Vec<String> = before.iter().map(|c| c.name.clone()).collect();
 
-    let mut deployed = Vec::new();
+    let mut deployed = None;
     let steps = match action {
         Action::Deploy => {
             let mut stack = stack.ok_or("There is nothing to deploy.")?;
@@ -1157,8 +1162,9 @@ async fn execute(
                 stop_if_asked(deployment, progress, "the download of the source").await?;
                 upload_source(service, &containers, &mut stack, hub, deployment, &mut progress.log).await?;
             }
-            deployed = stack.services.iter().map(|s| s.name.clone()).collect();
-            stack.deploy_steps(&existing)
+            let steps = stack.deploy_steps(&existing);
+            deployed = Some(stack);
+            steps
         }
         Action::Stop => compose::stop_steps(&existing),
         Action::Remove { volumes } => {
@@ -1199,11 +1205,15 @@ async fn execute(
         run_step(&containers, &step, &mut progress.log).await?;
         save_log(deployment, &progress.log).await?;
     }
-    if action == Action::Deploy {
+    if let Some(stack) = deployed {
         let log = &mut progress.log;
+        log.push_str("▸ Check that the containers stay up\n");
+        save_log(deployment, log).await?;
+        watch(&containers, &stack, hub, log).await?;
+        let services: Vec<String> = stack.services.into_iter().map(|service| service.name).collect();
         match containers.stack_containers(&service.app_name).await {
             Ok(after) => {
-                if let Some(images) = rollbacks::ran(&deployed, &after, log) {
+                if let Some(images) = rollbacks::ran(&services, &after, log) {
                     update!(owned(deployment) { images: Some(Json(images)) })
                         .await
                         .map_err(|e| e.to_string())?;
@@ -1218,6 +1228,28 @@ async fn execute(
     }
 
     Ok(())
+}
+
+/// Fails a deploy whose containers don't stay up. Not one whose containers can't be looked at any
+/// more: every step of it worked.
+async fn watch(containers: &Containers, stack: &Stack, hub: &Hub, log: &mut String) -> Result<(), String> {
+    let needs = Duration::from_secs(hub.deploy_watch_seconds.into());
+    let fallen = match containers.stay_up(stack, needs).await {
+        Ok(None) => return Ok(()),
+        Ok(Some(fallen)) => fallen,
+        Err(error) => {
+            log.push_str(&format!("! Could not see whether they do: {error}\n"));
+            return Ok(());
+        }
+    };
+    if let Ok(output) = containers.logs(&fallen.container, LAST_LINES).await
+        && !output.trim().is_empty()
+    {
+        log.push_str(&format!("  The last lines of {}:\n", fallen.container));
+        push_output(log, &output);
+    }
+
+    Err(format!("{} doesn't stay up: it {}.", fallen.service, fallen.reason))
 }
 
 /// Adds what depends on the machine the stack goes to, and tells what the owner should know.

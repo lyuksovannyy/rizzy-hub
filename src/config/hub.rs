@@ -56,6 +56,10 @@ pub struct Hub {
     /// The program that runs containers on the hub's own machine. Tests put a stand-in here.
     #[env("HUB_PODMAN", default = "podman")]
     pub podman: String,
+
+    /// How many seconds a deployed container has to run before its deploy counts as good.
+    #[env("HUB_DEPLOY_WATCH_SECONDS", default = 5)]
+    pub deploy_watch_seconds: u32,
 }
 
 impl Hub {

@@ -42,6 +42,15 @@ pub struct Container {
     pub status: String,
     pub labels: BTreeMap<String, String>,
     pub ports: Vec<String>,
+    /// How its last run ended; 0 while it runs.
+    #[serde(skip)]
+    pub exit_code: i64,
+    /// How often its restart policy started it again.
+    #[serde(skip)]
+    pub restarts: i64,
+    /// When it was last started, as the engine writes it. Only good for telling two starts apart.
+    #[serde(skip)]
+    pub started_at: String,
 }
 
 impl Container {
@@ -713,6 +722,12 @@ struct RawContainer {
     labels: Option<BTreeMap<String, String>>,
     #[serde(default)]
     ports: Option<Vec<RawPort>>,
+    #[serde(default)]
+    exit_code: i64,
+    #[serde(default)]
+    restarts: i64,
+    #[serde(default)]
+    started_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -772,6 +787,8 @@ struct DockerContainer {
     state: DockerState,
     #[serde(default)]
     network_settings: DockerNetwork,
+    #[serde(default)]
+    restart_count: i64,
 }
 
 #[derive(Deserialize, Default)]
@@ -788,6 +805,10 @@ struct DockerConfig {
 struct DockerState {
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    exit_code: i64,
+    #[serde(default)]
+    started_at: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -851,6 +872,9 @@ fn parse_docker_containers(json: &str, statuses: &BTreeMap<&str, &str>) -> Resul
                 state: c.state.status,
                 labels: c.config.labels.unwrap_or_default(),
                 ports,
+                exit_code: c.state.exit_code,
+                restarts: c.restart_count,
+                started_at: c.state.started_at,
             }
         })
         .collect())
@@ -899,6 +923,9 @@ fn parse_containers(json: &str) -> Result<Vec<Container>> {
             status: c.status,
             labels: c.labels.unwrap_or_default(),
             ports: c.ports.unwrap_or_default().into_iter().map(|p| p.describe()).collect(),
+            exit_code: c.exit_code,
+            restarts: c.restarts,
+            started_at: c.started_at.to_string(),
         })
         .collect())
 }
@@ -912,7 +939,8 @@ mod tests {
        "Status":"Up 2 hours","Labels":{"rizzy.url":"http://grafana.lan","rizzy.name":"Grafana"},
        "Ports":[{"host_ip":"","container_port":3000,"host_port":3000,"range":1,"protocol":"tcp"},
                 {"host_ip":"10.213.7.1","container_port":25565,"host_port":25565,"range":3,"protocol":"udp"}]},
-      {"Id":"def456","Names":["db"],"Image":"postgres","State":"exited","Status":"Exited (0)","Labels":null,"Ports":null}
+      {"Id":"def456","Names":["db"],"Image":"postgres","State":"exited","ExitCode":2,"Restarts":4,
+       "StartedAt":1798252112,"Status":"Exited (2)","Labels":null,"Ports":null}
     ]"#;
 
     /// Proves nothing where the tests themselves run without a stdin, as in CI.
@@ -937,6 +965,8 @@ mod tests {
             vec!["0.0.0.0:3000->3000/tcp", "10.213.7.1:25565-25567->25565-25567/udp"]
         );
         assert!(containers[1].labels.is_empty());
+        assert_eq!((containers[1].exit_code, containers[1].restarts), (2, 4));
+        assert_eq!(containers[1].started_at, "1798252112");
     }
 
     #[test]
@@ -956,7 +986,8 @@ mod tests {
            "State":{"Status":"running"},
            "NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"10.213.7.2","HostPort":"8080"},{"HostIp":"::","HostPort":"8080"}],
                                        "443/tcp":null}}},
-          {"Id":"def456","Name":"/db","Config":{"Image":"postgres","Labels":null},"State":{"Status":"exited"},
+          {"Id":"def456","Name":"/db","Config":{"Image":"postgres","Labels":null},"RestartCount":4,
+           "State":{"Status":"restarting","ExitCode":2,"StartedAt":"2026-12-26T03:00:00.1Z"},
            "NetworkSettings":{"Ports":{}}}
         ]"#;
         let statuses = BTreeMap::from([("abc123", "Up 2 hours"), ("def456", "Exited (0) 3 days ago")]);
@@ -969,7 +1000,9 @@ mod tests {
         assert_eq!(containers[0].status, "Up 2 hours");
         assert_eq!(containers[0].labels["rizzy.name"], "Blog, mine");
         assert_eq!(containers[0].ports, vec!["10.213.7.2:8080->80/tcp"]);
-        assert_eq!(containers[1].state, "exited");
+        assert_eq!(containers[1].state, "restarting");
+        assert_eq!((containers[1].exit_code, containers[1].restarts), (2, 4));
+        assert_eq!(containers[1].started_at, "2026-12-26T03:00:00.1Z");
         assert!(containers[1].ports.is_empty());
     }
 
@@ -984,6 +1017,9 @@ mod tests {
             status: String::new(),
             labels: BTreeMap::new(),
             ports: Vec::new(),
+            exit_code: 0,
+            restarts: 0,
+            started_at: String::new(),
         };
         let before = [
             running("web", "old"),
