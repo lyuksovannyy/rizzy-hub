@@ -153,6 +153,13 @@ impl Runtime {
         }
     }
 
+    /// Whether a container with this restart policy that ended and stays down was stopped by
+    /// somebody. Podman says so itself (`StoppedByUser`); Docker doesn't, but its daemon starts
+    /// these again after anything else.
+    pub(crate) fn ends_only_when_stopped(self, restart: &str) -> bool {
+        self == Self::Docker && matches!(restart, "always" | "unless-stopped")
+    }
+
     /// The `info` template for the directory images, containers and volumes are kept under.
     pub(crate) fn storage_template(self) -> &'static str {
         match self {

@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::compose::STACK_LABEL;
 use crate::containers::{bare_id, check_name, published};
 use crate::database::DATABASE_LABEL;
-use crate::{Containers, OpsError, Result, garage, proxy};
+use crate::{Containers, OpsError, Result, Runtime, garage, proxy};
 
 /// Adding up volume sizes reads every file in them.
 const SIZE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -34,6 +34,8 @@ pub struct ContainerDetails {
     /// The engine's own word: `running`, `exited`, `created`, `paused`…
     pub state: String,
     pub exit_code: i64,
+    /// Ended because somebody stopped it, whatever its program made of that.
+    pub stopped: bool,
     pub out_of_memory: bool,
     /// Why the engine could not start it.
     pub error: String,
@@ -123,6 +125,7 @@ impl ContainerDetails {
         match (self.state.as_str(), self.health.as_deref()) {
             ("running", Some("unhealthy")) => ("unhealthy", None),
             ("running", Some("starting")) => ("running", Some("starting up".into())),
+            ("exited" | "stopped", _) if self.stopped => ("exited", None),
             ("exited" | "stopped", _) if self.out_of_memory => ("failed", Some("out of memory".into())),
             ("exited" | "stopped", _) if self.exit_code != 0 && !STOPPED_BY_SIGNAL.contains(&self.exit_code) => {
                 ("failed", Some(format!("exit code {}", self.exit_code)))
@@ -302,6 +305,8 @@ struct RawState {
     exit_code: i64,
     #[serde(rename = "OOMKilled")]
     oom_killed: bool,
+    /// Podman's.
+    stopped_by_user: bool,
     error: String,
     started_at: Option<String>,
     finished_at: Option<String>,
@@ -453,6 +458,10 @@ fn parse_details(json: &str, program: &'static str) -> Result<Vec<ContainerDetai
         .into_iter()
         .map(|raw| {
             let health = raw.state.health.unwrap_or_default();
+            let stopped = raw.state.stopped_by_user
+                || raw.state.error.is_empty()
+                    && Runtime::parse(program)
+                        .is_some_and(|runtime| runtime.ends_only_when_stopped(&raw.host_config.restart_policy.name));
             let mut command: Vec<String> = raw.config.entrypoint.into();
             command.extend(raw.config.cmd);
             let mut env: Vec<String> = raw
@@ -470,6 +479,7 @@ fn parse_details(json: &str, program: &'static str) -> Result<Vec<ContainerDetai
                 image_id: bare_id(&raw.image),
                 state: raw.state.status.clone(),
                 exit_code: raw.state.exit_code,
+                stopped,
                 out_of_memory: raw.state.oom_killed,
                 // Podman keeps the last complaint, even "container is running", after a good start.
                 error: if raw.state.status == "running" {
@@ -585,7 +595,6 @@ pub(crate) fn parse_size(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Runtime;
 
     /// `inspect` of the same three containers on each engine, captured from real ones: a web
     /// container with a port, a volume and a health check, a job that failed, and one that was
@@ -686,6 +695,33 @@ mod tests {
         container.state = "running".into();
         container.health = Some("unhealthy".into());
         assert_eq!(container.condition().0, "unhealthy");
+    }
+
+    #[test]
+    fn a_container_that_was_stopped_did_not_fail_whatever_it_exits_with() {
+        let ended = |json: &str, program, by_user: bool, policy: &str, error: &str| {
+            let mut raw: serde_json::Value = serde_json::from_str(json).unwrap();
+            let all = raw.as_array_mut().unwrap();
+            all.retain(|container| container["State"]["ExitCode"] == 3);
+            all[0]["HostConfig"]["RestartPolicy"]["Name"] = policy.into();
+            all[0]["State"]["Error"] = error.into();
+            if by_user {
+                all[0]["State"]["StoppedByUser"] = true.into();
+            }
+            parse_details(&raw.to_string(), program).unwrap()[0]
+                .condition()
+                .0
+                .to_owned()
+        };
+
+        assert_eq!(ended(PODMAN_6, "podman", true, "no", ""), "exited");
+        assert_eq!(ended(PODMAN_6, "podman", false, "always", ""), "failed");
+        assert_eq!(ended(DOCKER, "docker", false, "unless-stopped", ""), "exited");
+        assert_eq!(
+            ended(DOCKER, "docker", false, "always", "port is already allocated"),
+            "failed"
+        );
+        assert_eq!(ended(DOCKER, "docker", false, "on-failure", ""), "failed");
     }
 
     #[test]
