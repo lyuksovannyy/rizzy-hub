@@ -32,7 +32,9 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::Serialize;
 
 use crate::config::hub::Hub;
-use crate::models::{Asked, AuthentikSetup, Outpost, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards};
+use crate::models::{
+    Asked, AuthentikSetup, Outpost, Proxy, Server, Service, ServiceDomain, SetupState, ToldGuard, ToldGuards,
+};
 use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{outpost_container, shell};
 use crate::support::deploys::{self, Action};
@@ -251,8 +253,9 @@ pub(crate) async fn look(hub: &Hub, service: &Service, no_answer: NoAnswer) -> l
 
 /// Looks again at every Authentik the proxies ask, or would ask if it were seen, then tells each
 /// proxy that isn't known to have today's guards. That opens closed domains once their Authentik
-/// is seen, and closes them when a proxy missed that it is gone. The web server runs this every
-/// minute.
+/// is seen, and closes them when a proxy missed that it is gone. An Authentik that was never seen
+/// is looked for before it guards anything, because its outposts need the address too. The web
+/// server runs this every minute.
 pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
     let guarded = ServiceDomain::query()
         .filter(ServiceDomain::authentik_id.is_not_null())
@@ -261,6 +264,7 @@ pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
     outposts::check(hub).await?;
     let mut asked: Vec<u64> = guarded.iter().filter_map(|domain| domain.authentik_id).collect();
     asked.extend(asked_by(&guarded).await?);
+    asked.extend(unseen().await?);
     asked.sort_unstable();
     asked.dedup();
     task::map(asked, AT_ONCE, async |id| {
@@ -305,6 +309,27 @@ pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
     .await?;
 
     Ok(())
+}
+
+/// The Authentiks that are set up and run, but whose address the hub doesn't know: their last
+/// deploy was before it kept that, or the look after it came too early.
+async fn unseen() -> laravel::Result<Vec<u64>> {
+    let mut unseen = Vec::new();
+    let setups = AuthentikSetup::query()
+        .filter(AuthentikSetup::state.eq(SetupState::Ready))
+        .filter(AuthentikSetup::outpost.is_null())
+        .get()
+        .await?;
+    for setup in setups {
+        if Service::find(setup.service_id)
+            .await?
+            .is_some_and(|service| service.status == "running")
+        {
+            unseen.push(setup.service_id);
+        }
+    }
+
+    Ok(unseen)
 }
 
 /// What the domain's proxy should do about a sign-in.

@@ -586,6 +586,27 @@ async fn servers_that_cannot_take_one_are_refused(app: Application) -> laravel::
     Ok(())
 }
 
+/// An update can meet an Authentik that was last deployed before the hub kept its address.
+#[laravel::test]
+async fn an_authentik_that_guards_nothing_is_seen_within_a_minute(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "unseen").await?;
+    lab.photos.clone().delete().await?;
+    let mut setup = AuthentikSetup::of(&lab.authentik).await?;
+    update!(setup { outpost: None }).await?;
+    let nas = lab.nas.0.uuid.to_string();
+
+    let answer = lab.add(&app, &[&nas]).await;
+    answer.assert_invalid_messages(&[("servers", "It looks every minute")]);
+
+    app.tick("reopen-guards").await?;
+    setup.refresh().await?;
+    assert_eq!(setup.outpost, Some(OUTPOST.to_string()));
+    lab.add(&app, &[&nas]).await.assert_redirect_to("/sso");
+    assert_eq!(Outpost::query().count().await?, 1);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_server_takes_only_one_outpost(app: Application) -> laravel::Result<()> {
     let lab = lab(&app, "one").await?;

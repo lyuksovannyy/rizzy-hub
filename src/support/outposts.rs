@@ -120,10 +120,17 @@ async fn place_in(core: &Service) -> laravel::Result<Result<Core, String>> {
         return Ok(Err(format!("{} has no ROOT_URL in its environment.", core.name)));
     };
     let Some(address) = guards::outpost_address(core).await? else {
-        return Ok(Err(format!(
-            "The hub doesn't see {} on the WireGuard network, where its outposts would reach it. Check that it runs and that its machine is connected.",
-            core.name
-        )));
+        return Ok(Err(if core.status == "running" {
+            format!(
+                "The hub hasn't seen {} answer at its WireGuard address yet, where its outposts would reach it. It looks every minute. If this stays, check that its machine is connected and deploy {} again.",
+                core.name, core.name
+            )
+        } else {
+            format!(
+                "{} doesn't run, and its outposts would ask it. Deploy it first.",
+                core.name
+            )
+        }));
     };
 
     Ok(Ok(Core {
