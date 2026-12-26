@@ -9,6 +9,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/base/dropdown-menu';
 import Icon from '@/components/ui/Icon';
+import { phoneQuery, useMedia } from '@/lib/media';
 import { unlockFirst } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 
@@ -18,11 +19,10 @@ export type Crumb = { label: string; href?: string };
 /** More nested pages than this, and the ones between the section and the page fold into a menu. */
 const MAX_NESTED = 3;
 
-const phoneQuery = '(max-width: 39.99rem)';
-
 /**
- * The top bar's trail: the section's icon and name, then each page under it. Long trails, a
- * narrow bar and phones fold the middle into a "…" menu before the last label truncates.
+ * The top bar's trail: the section's icon and name, then each page under it. A long trail or a
+ * narrow bar folds the middle into a "…" menu before the last label truncates. A phone has room
+ * for the page's own name and one step up.
  */
 export default function Breadcrumb({
     icon,
@@ -41,7 +41,7 @@ export default function Breadcrumb({
     const list = useRef<HTMLOListElement>(null);
     const ruler = useRef<HTMLOListElement>(null);
     const [squeezed, setSqueezed] = useState(false);
-    const [phone, setPhone] = useState(false);
+    const phone = useMedia(phoneQuery);
     const labels = [section.label, ...crumbs.map((crumb) => crumb.label)].join('\n');
 
     // The full trail is laid out once off screen; when it is wider than the bar, the middle folds.
@@ -51,53 +51,61 @@ export default function Breadcrumb({
         if (!room || !full) {
             return;
         }
-        const query = matchMedia(phoneQuery);
-        const measure = () => {
-            setPhone(query.matches);
-            setSqueezed(full.scrollWidth > room.clientWidth);
-        };
+        const measure = () => setSqueezed(full.scrollWidth > room.clientWidth);
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(room);
         // Also the ruler: a web font that loads late changes the trail's width, not the bar's.
         observer.observe(full);
-        query.addEventListener('change', measure);
-        return () => {
-            observer.disconnect();
-            query.removeEventListener('change', measure);
-        };
-    }, [labels]);
+        return () => observer.disconnect();
+    }, [labels, phone]);
 
     const last = crumbs.length - 1;
-    const fold = crumbs.length > MAX_NESTED || ((squeezed || phone) && crumbs.length > 1);
+    const fold = crumbs.length > MAX_NESTED || (squeezed && crumbs.length > 1);
     const hidden = fold ? crumbs.slice(0, last) : [];
     const shown = fold ? crumbs.slice(last) : crumbs;
-    // On a phone the section's icon opens the menu itself, so the page's own name keeps the room.
-    const sectionInMenu = phone && hidden.length > 0;
     // A locked page's trail stops at its section, which is then a way out rather than the page itself.
     const here = (crumb: Crumb) => !crumb.href || crumb.href === path;
     const follow = (href: string) => (event: MouseEvent<Element>) => unlockFirst(event, locked && href !== '/');
+
+    const up = [section, ...crumbs.slice(0, last)].findLast((crumb) => crumb.href);
+    if (phone && last >= 0) {
+        return (
+            <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
+                <ol className="flex min-w-0 items-center text-sm">
+                    {up?.href && (
+                        <li className="shrink-0">
+                            <Link
+                                href={up.href}
+                                onClick={follow(up.href)}
+                                aria-label={`Up to ${up.label}`}
+                                className="tap min-h-8 justify-center px-1.5 text-fg-muted hover:bg-hover hover:text-fg"
+                            >
+                                <Icon name="chevronRight" className="rotate-180" />
+                            </Link>
+                        </li>
+                    )}
+                    <li className="flex min-w-0 items-center">
+                        <CrumbLink crumb={crumbs[last]} current={here(crumbs[last])} onClick={follow} />
+                    </li>
+                </ol>
+            </nav>
+        );
+    }
 
     return (
         // The padding, taken back by the margin, leaves room for focus rings inside the clipped area.
         <nav aria-label="Breadcrumb" className="relative -m-1 min-w-0 flex-1 overflow-hidden p-1">
             <ol ref={list} className="flex min-w-0 items-center gap-1.5 text-sm">
-                {sectionInMenu ? (
-                    <Step first>
-                        <HiddenPages trigger={icon} pages={[section, ...hidden]} follow={follow} sectionIcon={icon} />
-                    </Step>
-                ) : (
-                    <Step last={crumbs.length === 0} first>
-                        <SectionCrumb
-                            icon={icon}
-                            crumb={section}
-                            current={crumbs.length === 0 && here(section)}
-                            iconOnlyOnPhones={crumbs.length > 0}
-                            onClick={follow}
-                        />
-                    </Step>
-                )}
-                {hidden.length > 0 && !sectionInMenu && (
+                <Step last={crumbs.length === 0} first>
+                    <SectionCrumb
+                        icon={icon}
+                        crumb={section}
+                        current={crumbs.length === 0 && here(section)}
+                        onClick={follow}
+                    />
+                </Step>
+                {hidden.length > 0 && (
                     <Step>
                         <HiddenPages trigger={<Icon name="more" />} pages={hidden} follow={follow} />
                     </Step>
@@ -135,17 +143,15 @@ export default function Breadcrumb({
     );
 }
 
-/** The folded pages, in order, as links in a menu. The section, when it is folded too, keeps its icon. */
+/** The folded pages, in order, as links in a menu. */
 function HiddenPages({
     trigger,
     pages,
     follow,
-    sectionIcon,
 }: {
     trigger: ReactNode;
     pages: Crumb[];
     follow: (href: string) => (event: MouseEvent<Element>) => void;
-    sectionIcon?: ReactNode;
 }) {
     return (
         <DropdownMenu>
@@ -163,7 +169,6 @@ function HiddenPages({
                         render={crumb.href ? <Link href={crumb.href} onClick={follow(crumb.href)} /> : undefined}
                         disabled={!crumb.href}
                     >
-                        {index === 0 && sectionIcon}
                         <span className="min-w-0 truncate" title={crumb.label}>
                             {crumb.label}
                         </span>
@@ -195,20 +200,17 @@ function SectionCrumb({
     icon,
     crumb,
     current,
-    iconOnlyOnPhones,
     onClick,
 }: {
     icon: ReactNode;
     crumb: Crumb;
     current: boolean;
-    /** With pages after it, a phone shows the section as its icon alone, so the page's own name has the room. */
-    iconOnlyOnPhones: boolean;
     onClick: (href: string) => (event: MouseEvent<Element>) => void;
 }) {
     const body = (
         <>
             {icon}
-            <span className={cn('min-w-0 truncate', iconOnlyOnPhones && 'max-sm:sr-only')}>{crumb.label}</span>
+            <span className="min-w-0 truncate">{crumb.label}</span>
         </>
     );
 

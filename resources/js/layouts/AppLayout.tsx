@@ -109,6 +109,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
         () => typeof window !== 'undefined' && localStorage.getItem(sidebarKey) === 'folded',
     );
     const glass = appearance.background !== null;
+    const arrived = useArrival(path, title);
 
     useEffect(() => setNavOpen(false), [path]);
     // Choosing the page that is already open leaves the path as it was, and Inertia sends no `navigate` for it.
@@ -153,6 +154,9 @@ export function PanelShell({ children }: { children: ReactNode }) {
                 Skip to content
             </a>
             <PanelChrome title={title} />
+            <p role="status" className="sr-only">
+                {arrived}
+            </p>
             {/* A question about a page goes with the page. */}
             <ConfirmHost key={path} />
             <UnlockDialog />
@@ -238,7 +242,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
                 {/* Sticky and backed at every width, so whether full access is unlocked (and Lock now) stays readable and never scrolls away, even over a background image. */}
                 <div
                     className={cn(
-                        'sticky top-0 z-10 flex min-h-11 items-center gap-3 px-3 py-2 max-sm:gap-2 max-sm:px-2 lg:-mt-2 lg:pt-2 lg:pr-1 lg:pb-1 lg:pl-2',
+                        'sticky top-0 z-10 flex min-h-11 items-center gap-3 px-3 py-2 max-sm:gap-1 max-sm:px-1 lg:-mt-2 lg:pt-2 lg:pr-1 lg:pb-1 lg:pl-2',
                         glass ? 'bg-sidebar/85 backdrop-blur-xl' : 'bg-bg/85 backdrop-blur',
                     )}
                 >
@@ -254,7 +258,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
                     </button>
                     <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong max-sm:hidden" />
                     <SectionTrail path={path} crumbs={crumbs} locked={locked} />
-                    <div className="ml-auto flex shrink-0 items-center gap-1">
+                    <div className="ml-auto flex shrink-0 items-center gap-1 max-sm:gap-0">
                         <UnlockBadge />
                         <TopBarNotifications />
                         {/* A phone needs the room for the page's name, so the theme moves into the account menu. */}
@@ -286,6 +290,34 @@ export function PanelShell({ children }: { children: ReactNode }) {
             </div>
         </div>
     );
+}
+
+/** Long enough for a dialog that led here to have closed and given its focus back. */
+const SETTLED = 150;
+
+/**
+ * Says the name of a page that was just opened, and puts the keyboard at its start when the link that
+ * led to it went away with the old page. A sidebar entry keeps the focus, and so does a page's own first field.
+ */
+function useArrival(path: string, title?: string): string {
+    const [arrived, setArrived] = useState('');
+    const shown = useRef(path);
+    const name = useRef(title);
+    name.current = title;
+
+    useEffect(() => {
+        if (shown.current === path) return;
+        shown.current = path;
+        const timer = setTimeout(() => {
+            setArrived(name.current ?? '');
+            if (document.activeElement === document.body) {
+                document.getElementById('main')?.focus({ preventScroll: true });
+            }
+        }, SETTLED);
+        return () => clearTimeout(timer);
+    }, [path]);
+
+    return arrived;
 }
 
 /** The slot for the notification bell, between the unlock badge and the theme. Mount it here and nowhere else. */

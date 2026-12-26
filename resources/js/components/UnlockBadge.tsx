@@ -8,7 +8,7 @@ function remaining(deadline: number): string {
     const seconds = Math.max(0, (deadline - Date.now()) / 1000);
     const minutes = Math.ceil(seconds / 60);
 
-    return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+    return minutes > 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
 }
 
 /** Always visible: shows whether full access is unlocked, and locks it in one click. */
@@ -42,7 +42,7 @@ export default function UnlockBadge() {
                 href="/unlock"
                 method="delete"
                 as="button"
-                className="tap gap-1.5 rounded-full border border-privilege/50 bg-privilege/10 px-3 text-xs font-medium whitespace-nowrap text-privilege-ink tabular sm:hidden"
+                className="tap gap-1 rounded-full border border-privilege/50 bg-privilege/10 px-2 text-xs font-medium whitespace-nowrap text-privilege-ink tabular sm:hidden"
                 aria-label={`Lock now, ${remaining(deadline)} of full access left`}
             >
                 <Icon name="unlock" size={14} />
