@@ -198,12 +198,12 @@ async fn a_locked_page_keeps_its_url_and_shows_nothing_of_the_page(app: Applicat
     assert_eq!(
         props,
         [
+            "appName",
             "appearance",
             "apps",
             "auth",
             "errors",
             "head",
-            "name",
             "now",
             "status",
             "unlockMethods",

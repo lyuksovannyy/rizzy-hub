@@ -1,0 +1,118 @@
+import { useEffect, useState } from 'react';
+
+import type { IconName } from '@/components/ui/Icon';
+import { getJson } from '@/lib/http';
+
+/** Something in the hub that has a page. */
+export interface Hit {
+    title: string;
+    /** What it is, and where when that tells two of a name apart: "Service · Website". */
+    sub: string;
+    href: string;
+    icon: IconName;
+    /** Other words people type for it. */
+    also?: string;
+}
+
+const page = (title: string, href: string, icon: IconName, also?: string): Hit => ({
+    title,
+    sub: 'Page',
+    href,
+    icon,
+    also,
+});
+
+export const pages: Hit[] = [
+    page('Home', '/', 'home', 'startpage'),
+    page('Projects', '/projects', 'projects'),
+    page('Deployments', '/deployments', 'clock', 'history'),
+    page('Apps', '/apps', 'apps', 'install catalog'),
+    page('Containers', '/containers', 'containers', 'docker podman'),
+    page('Images', '/images', 'images'),
+    page('Volumes', '/volumes', 'volumes'),
+    page('Servers', '/servers', 'servers', 'machines'),
+    page('Hosts', '/hosts', 'hosts', 'network domains routes'),
+    page('Proxies', '/proxies', 'proxy', 'network'),
+    page('Domains', '/domains', 'domains', 'network dns zones certificates'),
+    page('Local DNS', '/local-dns', 'localDns', 'network'),
+    page('Backups', '/backups', 'backups', 'recovery key'),
+    page('S3 storage', '/s3', 's3', 'destinations'),
+    page('Git', '/git', 'git', 'github forgejo'),
+    page('AI', '/ai', 'ai', 'T3 Code agents'),
+    page('SSO', '/sso', 'sso', 'single sign-on authentik'),
+    page('Notifications', '/notifications', 'bell', 'alerts'),
+    page('Settings', '/settings', 'settings', 'password passkeys sessions'),
+    page('Sign-in', '/settings/sign-in', 'settings', 'oidc'),
+    page('Accounts', '/settings/accounts', 'settings', 'users'),
+    page('Appearance', '/appearance', 'grid', 'theme'),
+];
+
+/** The catalog, as `apps` in the shared props lists it. */
+export const appHits = (apps: { key: string; name: string }[]): Hit[] =>
+    apps.map((app) => ({ title: app.name, sub: 'App', href: `/apps/${app.key}`, icon: 'apps' }));
+
+type Kind = 'service' | 'project' | 'database' | 'server' | 'host';
+
+const kinds: Record<Kind, { label: string; icon: IconName }> = {
+    service: { label: 'Service', icon: 'containers' },
+    project: { label: 'Project', icon: 'projects' },
+    database: { label: 'Database', icon: 'databases' },
+    server: { label: 'Server', icon: 'servers' },
+    host: { label: 'Host', icon: 'hosts' },
+};
+
+/** How well a hit answers: 0 its name starts so, 1 a word of it does, 2 inside its name, 3 in what else is known of it. */
+function rank(hit: Hit, text: string): number | null {
+    const title = hit.title.toLowerCase();
+    if (title.startsWith(text)) return 0;
+    if (title.split(/[\s.\-_/]+/).some((word) => word.startsWith(text))) return 1;
+    if (title.includes(text)) return 2;
+    const rest = `${hit.sub} ${hit.also ?? ''}`.toLowerCase();
+    return text.split(/\s+/).every((word) => title.includes(word) || rest.includes(word)) ? 3 : null;
+}
+
+/**
+ * The hits for what was typed, the best first and otherwise in the order given. `byName` leaves out
+ * what only its kind, place or other words speak for.
+ */
+export function search<T extends Hit>(hits: T[], typed: string, most: number, byName = false): T[] {
+    const text = typed.trim().toLowerCase();
+    if (!text) return [];
+    return hits
+        .flatMap((hit) => {
+            const found = rank(hit, text);
+            return found === null || (byName && found > 2) ? [] : [{ hit, found }];
+        })
+        .sort((a, b) => a.found - b.found)
+        .slice(0, most)
+        .map(({ hit }) => hit);
+}
+
+/** What the owner named, asked again each time a search opens: the last answer stands until then. */
+let named: Hit[] = [];
+
+export function useNamed(active: boolean): Hit[] {
+    const [hits, setHits] = useState(named);
+
+    useEffect(() => {
+        if (!active) return;
+        let here = true;
+        getJson<{ hits: { kind: Kind; title: string; place: string; href: string }[] }>('/search')
+            .then((answer) => {
+                named = answer.hits.map(({ kind, title, place, href }) => ({
+                    title,
+                    sub: [kinds[kind].label, place].filter(Boolean).join(' · '),
+                    href,
+                    icon: kinds[kind].icon,
+                }));
+                if (here) setHits(named);
+            })
+            // The pages are still found; a hub that is away says so when one is opened.
+            .catch(() => undefined);
+        return () => {
+            here = false;
+        };
+    }, [active]);
+
+    return active ? hits : [];
+}

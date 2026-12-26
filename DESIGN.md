@@ -16,6 +16,7 @@ Top to bottom, always in this order, inside the one `max-w-7xl` column `AppLayou
 4. **Content**: lists and cards.
 
 - **One primary action per page**, in `PageHeader`'s `actions`. Everything else is `ghost`. A dialog has its own one primary.
+- **Search** (`PanelSearch`, top of the sidebar, Ctrl+K anywhere) finds everything that has a name and a page. A new kind of thing with a page of its own joins `src/http/handlers/search_index.rs`, a new page joins `lib/search.ts`.
 - One name per concept: the sidebar entry, the tab, the breadcrumb and the `h1` use the same words.
 - Removing the page's own subject lives in the header's menu, last, not at the bottom of the page.
 

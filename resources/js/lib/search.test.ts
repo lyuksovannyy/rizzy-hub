@@ -1,0 +1,20 @@
+import { expect, test } from 'vite-plus/test';
+
+import { pages, search } from './search';
+import type { Hit } from './search';
+
+const hit = (title: string, sub: string): Hit => ({ title, sub, href: `/${title}`, icon: 'containers' });
+const titles = (hits: Hit[], text: string, most = 8) => search(hits, text, most).map(({ title }) => title);
+
+test('a name that starts with the words comes before one that holds them', () => {
+    const hits = [hit('my-git', 'Service · Tools'), hit('legit', 'Service'), hit('git.example.com', 'Host · Forgejo')];
+    expect(titles(hits, 'Git')).toEqual(['git.example.com', 'my-git', 'legit']);
+    expect(titles(hits, 'git', 1)).toEqual(['git.example.com']);
+});
+
+test('what a thing is, where it is and what else it is called find it too', () => {
+    expect(titles([hit('web', 'Service · Website'), hit('web', 'Service · Blog')], 'web blog')).toHaveLength(1);
+    expect(titles(pages, 't3')).toEqual(['AI']);
+    expect(titles(pages, 'single sign')).toEqual(['SSO']);
+    expect(titles(pages, '  ')).toEqual([]);
+});

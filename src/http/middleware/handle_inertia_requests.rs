@@ -34,7 +34,8 @@ impl inertia::Middleware for HandleInertiaRequests {
         };
 
         Ok(props! {
-            name => config.app.name.clone(),
+            // Not `name`: a page's own prop of that name would take its place.
+            appName => config.app.name.clone(),
             appearance => Appearance::shared(appearance.as_ref()),
             unlockMethods => unlock_methods,
             unlockPrompt => session.and_then(|session| session.get::<String>(unlock::PROMPT)),

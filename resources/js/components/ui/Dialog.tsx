@@ -30,6 +30,7 @@ export default function Dialog({
     description,
     wide = false,
     alert = false,
+    instant = false,
     finalFocus = true,
     children,
 }: {
@@ -44,6 +45,8 @@ export default function Dialog({
     wide?: boolean;
     /** A question that must be answered, read out with its description. */
     alert?: boolean;
+    /** Opened with a shortcut, so nothing moves or fades. */
+    instant?: boolean;
     /** Where focus goes when it closes; by default the control that opened it. */
     finalFocus?: boolean | (() => HTMLElement | boolean | null);
     children: ReactNode;
@@ -80,6 +83,7 @@ export default function Dialog({
                         before.current.set(target as unknown as Control, (target as unknown as Control).value);
                     }
                 }}
+                instant={instant}
                 className={cn('space-y-4', wide && 'max-w-2xl')}
                 finalFocus={finalFocus}
                 // Start on the marked control or the first field, not the close button.

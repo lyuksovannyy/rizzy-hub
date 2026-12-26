@@ -9,6 +9,7 @@ import Flash from '@/components/Flash';
 import NotificationBell from '@/components/NotificationBell';
 import PanelChrome from '@/components/PanelChrome';
 import PanelName from '@/components/PanelName';
+import PanelSearch from '@/components/PanelSearch';
 import UnlockBadge from '@/components/UnlockBadge';
 import UnlockDialog from '@/components/UnlockDialog';
 import {
@@ -197,6 +198,7 @@ export function PanelShell({ children }: { children: ReactNode }) {
                         <Icon name="close" />
                     </button>
                 </div>
+                <PanelSearch />
                 <nav aria-label="Main" className="-mx-1 flex-1 space-y-0.5 overflow-y-auto px-1 text-sm">
                     {nav.map((item) => (
                         <NavLink
@@ -381,8 +383,8 @@ function SectionTrail({ path, crumbs, locked }: { path: string; crumbs: Crumb[];
 
 /** The panel's first letter on a tile, beside its name: the owner's favicon when they set one. */
 function PanelMark() {
-    const { appearance, name } = usePage<SharedProps>().props;
-    const label = appearance.panelName ?? name;
+    const { appearance, appName } = usePage<SharedProps>().props;
+    const label = appearance.panelName ?? appName;
 
     return (
         <span
@@ -488,7 +490,7 @@ function NavLink({
             aria-haspopup={locked ? 'dialog' : undefined}
             aria-current={active ? 'page' : undefined}
             className={cn(
-                'flex min-h-[34px] items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium active:bg-surface-2 active:duration-(--motion-exit)',
+                'flex min-h-[34px] pointer-coarse:min-h-11 items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] px-2.5 py-1 text-sm/6 font-medium active:bg-surface-2 active:duration-(--motion-exit)',
                 active
                     ? 'bg-surface-2 text-fg shadow-inner in-[aside:has([data-loading])]:bg-transparent in-[aside:has([data-loading])]:shadow-none'
                     : 'text-fg-muted hover:bg-hover hover:text-fg',

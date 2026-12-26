@@ -19,7 +19,8 @@ export interface SharedAppearance {
 }
 
 export interface SharedProps {
-    name: string;
+    /** What this installation is called when the owner chose no panel name. */
+    appName: string;
     appearance: SharedAppearance;
     auth: AuthUser | null;
     unlockedUntil: number | null;

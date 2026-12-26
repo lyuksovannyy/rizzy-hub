@@ -4,11 +4,12 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     database_deployments, database_dumps, databases, deployment_cancels, deployment_settings, deployments,
-    operation_logs, projects, service_database_drafts, service_databases, service_deployments, service_domains,
-    service_git_sources, service_rollbacks, service_stops, services,
+    operation_logs, projects, search_index, service_database_drafts, service_databases, service_deployments,
+    service_domains, service_git_sources, service_rollbacks, service_stops, services,
 };
 
 pub fn routes(route: &mut Router) {
+    route.get("/search", search_index::show);
     route.get("/projects", projects::index);
     route.post("/projects", projects::store);
     route.get("/projects/{project}", projects::show);

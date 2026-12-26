@@ -12,8 +12,8 @@ let shownBackground: string | undefined;
  * background. A video background stays paused for people who ask for reduced motion.
  */
 export default function PanelChrome({ title }: { title?: string }) {
-    const { appearance, name } = usePage<SharedProps>().props;
-    const panelName = appearance.panelName ?? name;
+    const { appearance, appName } = usePage<SharedProps>().props;
+    const panelName = appearance.panelName ?? appName;
 
     useEffect(() => {
         applyAppearance(appearance);

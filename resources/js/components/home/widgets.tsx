@@ -14,6 +14,8 @@ import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
 import { DISK_FULL } from '@/lib/figures';
+import { appHits, pages, search, useNamed } from '@/lib/search';
+import type { Hit } from '@/lib/search';
 import { requestUnlock, unlockFirst, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
@@ -145,30 +147,7 @@ function HoverButton({ label, icon, onClick }: { label: string; icon: IconName; 
 
 // ---------------------------------------------------------------- Search
 
-type PanelHit = { title: string; sub: string; href: string; icon: IconName; external: boolean };
-
-/** By its name, and a page of the hub by its address as well: "sso" finds Single sign-on. */
-const found = (hit: { title: string; href: string; sub: string }, text: string) =>
-    hit.title.toLowerCase().includes(text) || (hit.sub === 'Page' && hit.href.startsWith(`/${text}`));
-
-const pages: { title: string; href: string; icon: IconName }[] = [
-    { title: 'Home', href: '/', icon: 'home' },
-    { title: 'Projects', href: '/projects', icon: 'projects' },
-    { title: 'Apps', href: '/apps', icon: 'apps' },
-    { title: 'Containers', href: '/containers', icon: 'containers' },
-    { title: 'Servers', href: '/servers', icon: 'servers' },
-    { title: 'Hosts', href: '/hosts', icon: 'hosts' },
-    { title: 'Proxies', href: '/proxies', icon: 'proxy' },
-    { title: 'Domains', href: '/domains', icon: 'domains' },
-    { title: 'Local DNS', href: '/local-dns', icon: 'localDns' },
-    { title: 'Backups', href: '/backups', icon: 'backups' },
-    { title: 'S3 storage', href: '/s3', icon: 's3' },
-    { title: 'Git', href: '/git', icon: 'git' },
-    { title: 'AI', href: '/ai', icon: 'ai' },
-    { title: 'Single sign-on', href: '/sso', icon: 'sso' },
-    { title: 'Settings', href: '/settings', icon: 'settings' },
-    { title: 'Appearance', href: '/appearance', icon: 'grid' },
-];
+type PanelHit = Hit & { external: boolean };
 
 /** The hub page a path belongs to, for its icon. */
 function pageFor(path: string) {
@@ -222,17 +201,13 @@ export function SearchWidget({
     const scope = chosenScope;
     const webUrl = engine ? engines[engine].url : searchUrl;
     const list = useId();
+    const unlocked = useUnlocked();
+    // Asked for once the field is in use, and only while unlocked: the names are private before that.
+    const named = useNamed(unlocked && open && scope !== 'web');
 
     const index = useMemo<PanelHit[]>(
         () => [
-            ...pages.map((page) => ({ ...page, sub: 'Page', external: false })),
-            ...apps.map((app) => ({
-                title: app.name,
-                sub: 'App',
-                href: `/apps/${app.key}`,
-                icon: 'apps' as IconName,
-                external: false,
-            })),
+            ...[...named, ...pages, ...appHits(apps)].map((hit) => ({ ...hit, external: false })),
             ...services.map((service) => ({
                 title: service.name,
                 sub: `Service · ${service.group}`,
@@ -248,11 +223,11 @@ export function SearchWidget({
                 external: !bookmark.url.startsWith('/'),
             })),
         ],
-        [apps, services, bookmarks],
+        [apps, named, services, bookmarks],
     );
 
     const text = query.trim();
-    const matches = scope === 'web' || !text ? [] : index.filter((hit) => found(hit, text.toLowerCase())).slice(0, 5);
+    const matches = scope === 'web' || !text ? [] : search(index, text, 6, true);
     const webFirst =
         scope === 'web' ||
         (scope === 'both' &&

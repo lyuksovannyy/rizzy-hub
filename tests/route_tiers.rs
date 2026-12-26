@@ -163,6 +163,7 @@ const NETWORK: Area = Area {
 
 const PROJECTS: Area = Area {
     gets: &[
+        "/search",
         "/projects",
         "/projects/{project}",
         "/services/{service}",
