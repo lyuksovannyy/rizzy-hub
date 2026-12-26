@@ -31,7 +31,7 @@ function DropdownMenuContent({
                 <MenuPrimitive.Popup
                     data-slot="dropdown-menu-content"
                     className={cn(
-                        'popover max-h-[min(32rem,var(--available-height))] max-w-[calc(100vw-1rem)] min-w-52 origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-[calc(var(--radius)*1.75)] p-1 text-[13px]/6 outline-none transition-[opacity,scale] duration-(--motion-fast) ease-out-soft data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0',
+                        'popover max-h-[min(32rem,var(--available-height))] max-w-[calc(100vw-1rem)] min-w-52 origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-[calc(var(--radius)*1.75)] p-1 text-[0.8125rem]/6 outline-none transition-[opacity,scale] duration-(--motion-fast) ease-out-soft data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0',
                         className,
                     )}
                     {...props}
@@ -87,7 +87,12 @@ function DropdownMenuRadioGroup(props: MenuPrimitive.RadioGroup.Props) {
 
 function DropdownMenuRadioItem({ className, children, ...props }: MenuPrimitive.RadioItem.Props) {
     return (
-        <MenuPrimitive.RadioItem data-slot="dropdown-menu-radio-item" className={cn(choiceClass, className)} {...props}>
+        <MenuPrimitive.RadioItem
+            closeOnClick
+            data-slot="dropdown-menu-radio-item"
+            className={cn(choiceClass, className)}
+            {...props}
+        >
             <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
                 <MenuPrimitive.RadioItemIndicator className="flex">
                     <Icon name="check" size={14} />

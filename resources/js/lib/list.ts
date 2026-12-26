@@ -41,6 +41,8 @@ export interface Field<T> {
     filter?: Filter;
     /** In the search box's reach. Give a function when people type something other than `value`. */
     searchable?: boolean | ((row: T) => string);
+    /** What the search box calls it, when it looks through something else than `label` says. */
+    searchLabel?: string;
     sortable?: boolean;
     /** Sorts by this instead of `value`, e.g. a status by how bad it is. */
     sortValue?: (row: T) => Scalar;
@@ -246,6 +248,21 @@ export function describeFilter(filter: Filter, value: FilterValue): string {
     const options = 'options' in filter ? (filter.options ?? []) : [];
     const label = (one: string) => options.find((option) => option.value === one)?.label ?? one;
     return Array.isArray(value) ? value.map(label).join(', ') : label(value);
+}
+
+/** "Search host, target or proxy": what the search box of a list looks through. */
+export function searchHint<T>(fields: Field<T>[]): string {
+    const names = fields
+        .filter((field) => field.searchable)
+        // "Host" in the middle of a sentence is "host"; "DNS name" stays.
+        .map(
+            ({ searchLabel, label }) =>
+                searchLabel ?? label.replace(/^\p{Lu}(?=\p{Ll})/u, (letter) => letter.toLowerCase()),
+        );
+    const words = [...new Set(names)];
+    if (words.length > 4) return `Search ${words.slice(0, 4).join(', ')} and more`;
+    const last = words.pop();
+    return `Search ${words.length > 0 ? `${words.join(', ')} or ` : ''}${last ?? ''}`.trim();
 }
 
 /* ---- Sorting ---- */
@@ -751,6 +768,8 @@ export function givingWay<C extends { id: string; visibility?: string; mobile?: 
 
 /** What a table gave up to fit its list. */
 export interface Fit {
+    /** How early text wraps, a step of `WIDTHS`. The first thing a table gives up. */
+    wrap: number;
     /** The columns in its rows' details, the first to go first. */
     tucked: string[];
     /** Not even the columns that must stay fit, so there is no table. */
@@ -759,7 +778,16 @@ export interface Fit {
     needs: number[];
 }
 
-export const roomy: Fit = { tucked: [], crowded: false, needs: [] };
+/** How many characters a text keeps on one line before it may wrap, step by step. The row's name gives way last. */
+export const WIDTHS = [
+    { name: 40, other: 40 },
+    { name: 40, other: 28 },
+    { name: 32, other: 22 },
+    { name: 28, other: 20 },
+    { name: 20, other: 20 },
+];
+
+export const roomy: Fit = { wrap: 0, tucked: [], crowded: false, needs: [] };
 
 /**
  * One step towards a table that fits; the same object once there is nothing left to do. What is in
@@ -782,14 +810,18 @@ export function nextFit(
         inUse: string[];
     },
 ): Fit {
-    const { tucked, crowded, needs } = fit;
+    const { wrap, tucked, crowded, needs } = fit;
     if (needed !== null && needed > room + 1) {
+        if (wrap < WIDTHS.length - 1) return { ...fit, wrap: wrap + 1, needs: [...needs, needed] };
         const next = spare.find((id) => !tucked.includes(id) && !inUse.includes(id));
-        if (next !== undefined) return { tucked: [...tucked, next], crowded, needs: [...needs, needed] };
-        return crowded || inUse.length > 0 ? fit : { tucked, crowded: true, needs: [...needs, needed] };
+        if (next !== undefined) return { wrap, tucked: [...tucked, next], crowded, needs: [...needs, needed] };
+        return crowded || inUse.length > 0 ? fit : { wrap, tucked, crowded: true, needs: [...needs, needed] };
     }
     if (needs.length === 0 || room < needs[needs.length - 1]) return fit;
-    return { tucked: crowded ? tucked : tucked.slice(0, -1), crowded: false, needs: needs.slice(0, -1) };
+    const before = needs.slice(0, -1);
+    if (crowded) return { ...fit, crowded: false, needs: before };
+    if (tucked.length > 0) return { ...fit, tucked: tucked.slice(0, -1), needs: before };
+    return { ...fit, wrap: wrap - 1, needs: before };
 }
 
 /** The row that took the place of a removed one: the next that is still there, else the one before. */

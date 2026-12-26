@@ -17,6 +17,7 @@ import {
     readQuery,
     receive,
     roomy,
+    searchHint,
     sortRows,
     successor,
     writeQuery,
@@ -510,10 +511,39 @@ const spare = ['count', 'note', 'kind'];
 test('a table gives up its least columns and takes them back when there is room', () => {
     expect(fitted(roomy, 700, widths, spare)).toBe(roomy);
     const narrow = fitted(roomy, 450, widths, spare);
-    expect(narrow.tucked).toEqual(['count', 'note']);
+    expect(narrow).toMatchObject({ wrap: 4, tucked: ['count', 'note'] });
     expect(fitted(narrow, 599, widths, spare).tucked).toEqual(['count', 'note']);
     expect(fitted(narrow, 600, widths, spare).tucked).toEqual(['count']);
     expect(fitted(narrow, 700, widths, spare)).toEqual(roomy);
+});
+
+test('text wraps early before any column leaves', () => {
+    const wide = { room: 700, needed: 800, spare, inUse: [''] };
+    const early = nextFit(roomy, wide);
+    expect(early).toMatchObject({ wrap: 1, tucked: [] });
+    expect(nextFit(early, { ...wide, needed: 700 })).toBe(early);
+    expect(nextFit(early, { ...wide, room: 800, needed: 700 })).toEqual(roomy);
+});
+
+test('the search box names what it looks through', () => {
+    const value = () => '';
+    const field = (label: string, over: Partial<Field<Host>> = {}) => ({
+        id: label,
+        label,
+        value,
+        searchable: true,
+        ...over,
+    });
+    expect(searchHint([field('Host'), field('Port', { searchable: false }), field('DNS name')])).toBe(
+        'Search host or DNS name',
+    );
+    expect(searchHint([field('Service'), field('Result', { searchLabel: 'error' }), field('Commit')])).toBe(
+        'Search service, error or commit',
+    );
+    expect(searchHint([field('Zone')])).toBe('Search zone');
+    expect(searchHint(['Name', 'Image', 'Server', 'Ports', 'ID'].map((label) => field(label)))).toBe(
+        'Search name, image, server, ports and more',
+    );
 });
 
 test('rows that get narrower do not bring a column back by themselves, starting over does', () => {

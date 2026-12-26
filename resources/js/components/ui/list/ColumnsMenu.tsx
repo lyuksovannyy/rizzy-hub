@@ -19,6 +19,8 @@ export interface ColumnChoice<T> {
     views: View[];
     view: View;
     onView: (view: View) => void;
+    /** Whether there are columns to choose from: some start hidden, and the list is long enough to compare rows. */
+    pickable: boolean;
 }
 
 /** Which columns a list shows and, when it has several, in which form. */
@@ -33,13 +35,11 @@ export default function ColumnsMenu<T>({
     views,
     view,
     onView,
-    corner = false,
+    pickable,
     compact = false,
-}: ColumnChoice<T> & {
-    /** A bare icon in the table's top corner, for a list too short to have a toolbar. */
-    corner?: boolean;
-    compact?: boolean;
-}) {
+}: ColumnChoice<T> & { compact?: boolean }) {
+    const several = views.length > 1;
+    const text = pickable ? 'Columns' : 'View';
     const hint = (column: Column<T>) => {
         if (column.visibility === 'required') return 'Always shown';
         if (repeated(column)) return 'In the group name';
@@ -48,46 +48,47 @@ export default function ColumnsMenu<T>({
 
     return (
         <Menu
-            label={views.length > 1 ? 'Columns and view' : 'Columns'}
-            align={corner ? 'end' : 'start'}
-            className={corner ? 'font-normal' : compact ? 'min-w-11 px-3' : undefined}
+            label={several && pickable ? 'Columns and view' : text}
+            align="start"
+            className={compact ? 'min-w-11 px-3' : undefined}
             trigger={
                 <>
-                    <Icon name="columns" size={corner ? 14 : undefined} />
-                    {!corner && <span className={cn(compact && 'sr-only')}>Columns</span>}
+                    <Icon name="columns" />
+                    <span className={cn(compact && 'sr-only')}>{text}</span>
                 </>
             }
-            plain={corner}
         >
             {() => (
                 <>
-                    {views.length > 1 && (
+                    {several && (
+                        <MenuChoice
+                            label="View"
+                            value={view}
+                            options={views.map((value) => ({ value, label: viewLabels[value] }))}
+                            onChange={onView}
+                        />
+                    )}
+                    {several && pickable && <MenuSeparator />}
+                    {pickable && (
                         <>
-                            <MenuChoice
-                                label="View"
-                                value={view}
-                                options={views.map((value) => ({ value, label: viewLabels[value] }))}
-                                onChange={onView}
-                            />
+                            <MenuHeading>Columns</MenuHeading>
+                            {columns.map((column) => (
+                                <MenuCheck
+                                    key={column.id}
+                                    checked={isShown(column)}
+                                    disabled={column.visibility === 'required' || repeated(column)}
+                                    hint={hint(column)}
+                                    onChange={(shown) => onShow(column, shown)}
+                                >
+                                    {column.label}
+                                </MenuCheck>
+                            ))}
                             <MenuSeparator />
+                            <MenuItem disabled={!customised} onSelect={onReset}>
+                                Reset columns
+                            </MenuItem>
                         </>
                     )}
-                    <MenuHeading>Columns</MenuHeading>
-                    {columns.map((column) => (
-                        <MenuCheck
-                            key={column.id}
-                            checked={isShown(column)}
-                            disabled={column.visibility === 'required' || repeated(column)}
-                            hint={hint(column)}
-                            onChange={(shown) => onShow(column, shown)}
-                        >
-                            {column.label}
-                        </MenuCheck>
-                    ))}
-                    <MenuSeparator />
-                    <MenuItem disabled={!customised} onSelect={onReset}>
-                        Reset columns
-                    </MenuItem>
                 </>
             )}
         </Menu>

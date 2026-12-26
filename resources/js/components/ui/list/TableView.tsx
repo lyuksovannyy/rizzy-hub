@@ -9,6 +9,7 @@ import { ActionCell, Cell, ExpandButton, NameCell, nameOf, OrderCell, Values } f
 import type { RowParts } from '@/components/ui/list/cells';
 import { sectionsOf } from '@/components/ui/list/sections';
 import type { Column, ListGrouping } from '@/components/ui/list/types';
+import { WIDTHS } from '@/lib/list';
 import type { Line, Sort } from '@/lib/list';
 import { cn } from '@/lib/utils';
 
@@ -20,11 +21,12 @@ export default function TableView<T>({
     sort,
     onSort,
     filtering,
-    corner,
     none,
     grouping,
     onFold,
     fades,
+    regrouped = false,
+    wrap = 0,
 }: {
     label: string;
     lines: Line<T>[];
@@ -33,23 +35,25 @@ export default function TableView<T>({
     onSort: (id: string, add: boolean) => void;
     /** Puts a filter in the headings of the columns that have one. */
     filtering?: Filtering<T>;
-    /** Stands at the end of the headings: the column picker of a list without a toolbar. */
-    corner?: ReactNode;
     /** Shown under the headings when nothing matches, so the filter that did it stays where it is. */
     none?: ReactNode;
     grouping?: ListGrouping<T>;
     onFold: (key: string, folded: boolean) => void;
     /** Whether this group was just opened, so its rows fade in. */
     fades: (key: string) => boolean;
+    /** The rows were just put in other groups, so they fade in where they are now. */
+    regrouped?: boolean;
+    /** How early text wraps, a step of `WIDTHS`. */
+    wrap?: number;
 }) {
     const base = useId();
     const { columns, order, expand, tucked = [] } = parts;
     const opens = expand !== undefined || tucked.length > 0;
-    const ends = parts.actions !== undefined || !!corner;
+    const ends = parts.actions !== undefined;
     const span = columns.length + (order ? 1 : 0) + (opens ? 1 : 0) + (ends ? 1 : 0);
 
     return (
-        <div data-list-table className="@container overflow-x-auto">
+        <div data-list-table data-roomy={wrap < WIDTHS.length - 1 || undefined} className="@container overflow-x-auto">
             {/* Beside the sidebar on a small laptop, tighter cells keep the row's actions in view. */}
             <table className="data-table @max-3xl:[&_td]:px-2.5 @max-3xl:[&_th]:px-2.5" aria-label={label}>
                 <thead>
@@ -74,9 +78,8 @@ export default function TableView<T>({
                             />
                         ))}
                         {ends && (
-                            <th scope="col" className="w-px py-1! text-right">
-                                {parts.actions && <span className="sr-only">Actions</span>}
-                                {corner}
+                            <th scope="col" className="w-px">
+                                <span className="sr-only">Actions</span>
                             </th>
                         )}
                     </tr>
@@ -91,7 +94,10 @@ export default function TableView<T>({
                     </tbody>
                 )}
                 {sectionsOf(lines).map(({ header, rows }) => (
-                    <tbody key={header?.group.key ?? ''}>
+                    <tbody
+                        key={header?.group.key ?? ''}
+                        className={cn(regrouped && 'animate-fade motion-reduce:animate-none')}
+                    >
                         {header && (
                             <tr className="bg-surface">
                                 <th scope="rowgroup" colSpan={span} className="py-1.5">
@@ -142,7 +148,13 @@ export default function TableView<T>({
                                                     column.mono && column.id !== parts.name.id && 'font-mono',
                                                 )}
                                             >
-                                                <div style={roomFor(column, row)}>
+                                                <div
+                                                    style={roomFor(
+                                                        column,
+                                                        row,
+                                                        WIDTHS[wrap][column.id === parts.name.id ? 'name' : 'other'],
+                                                    )}
+                                                >
                                                     {column.id === parts.name.id ? (
                                                         <NameCell parts={parts} row={row} />
                                                     ) : (
@@ -188,12 +200,18 @@ export default function TableView<T>({
 }
 
 /**
- * Text wraps, but not into a tower of single words: a cell keeps room for its text or for 20
- * characters. When a table can't give every column that much, the least important one leaves.
+ * Text wraps, but not into a tower of single words: a cell keeps room for its text or for `most`
+ * characters, or one long value would take the width that the names beside it need. When a table
+ * can't give every column 20 characters, the least important one leaves.
  */
-function roomFor<T>(column: Column<T>, row: T) {
+function roomFor<T>(column: Column<T>, row: T, most: number) {
     const value = column.nowrap ? null : column.value(row);
-    return typeof value === 'string' ? { minWidth: `${Math.min(value.length, 20)}ch` } : undefined;
+    const text = Array.isArray(value) ? value.join(', ') : value;
+    if (typeof text !== 'string') return undefined;
+    if (most <= 20) return { minWidth: `${Math.min(text.length, most)}ch` };
+    // A letter is narrower than the digit `ch` stands for, and a cell of the page's own may start with an icon.
+    const length = Math.ceil(text.length * (column.mono ? 1 : 0.88)) + (column.cell ? 4 : 0);
+    return { minWidth: `${Math.min(length, most)}ch` };
 }
 
 function HeaderCell<T>({

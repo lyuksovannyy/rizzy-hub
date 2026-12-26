@@ -2,16 +2,7 @@ import { useId } from 'react';
 import type { ReactNode } from 'react';
 
 import GroupHeader from '@/components/ui/list/GroupHeader';
-import {
-    ActionCell,
-    Cell,
-    ExpandButton,
-    hasMenu,
-    NameCell,
-    nameOf,
-    OrderCell,
-    Values,
-} from '@/components/ui/list/cells';
+import { ActionCell, Cell, ExpandButton, hasMenu, NameCell, nameOf, Values } from '@/components/ui/list/cells';
 import type { RowParts } from '@/components/ui/list/cells';
 import { sectionsOf } from '@/components/ui/list/sections';
 import type { Column, ListGrouping } from '@/components/ui/list/types';
@@ -48,6 +39,7 @@ export default function RowsView<T>({
     grouping,
     onFold,
     fades,
+    regrouped = false,
 }: {
     label: string;
     lines: Line<T>[];
@@ -59,6 +51,8 @@ export default function RowsView<T>({
     grouping?: ListGrouping<T>;
     onFold: (key: string, folded: boolean) => void;
     fades: (key: string) => boolean;
+    /** The rows were just put in other groups, so they fade in where they are now. */
+    regrouped?: boolean;
 }) {
     const card = (row: T, index: number) =>
         renderCard ? (
@@ -71,7 +65,7 @@ export default function RowsView<T>({
     const menus = lines.some((line) => line.kind === 'row' && hasMenu(parts, line.row));
 
     return (
-        <div className={cn(cards && 'space-y-4')}>
+        <div className={cn(cards && 'space-y-4', regrouped && 'animate-fade motion-reduce:animate-none')}>
             {sectionsOf(lines).map(({ header, rows }) => (
                 <section
                     key={header?.group.key ?? ''}
@@ -140,6 +134,12 @@ function Item<T>({
     return (
         <div className={cn('relative space-y-3', card ? 'card h-full' : 'px-4 py-2.5')}>
             <div className="flex items-start gap-2">
+                {parts.order && (
+                    <span className="min-w-4 shrink-0 text-sm text-fg-muted tabular-nums">
+                        <span className="sr-only">{parts.order.label ?? 'Order'} </span>
+                        {index + 1}
+                    </span>
+                )}
                 <div className="min-w-0 flex-1 space-y-1 self-center text-sm">
                     {/* A stacked row's link reaches past its text for a full tap target; a card's covers the card. */}
                     <div className={cn('wrap-anywhere', !card && 'relative -my-3 py-3')}>
@@ -172,15 +172,10 @@ function Item<T>({
                             onToggle={() => parts.onToggle(row)}
                         />
                     )}
-                    <ActionCell parts={parts} row={row} folded={compact} />
+                    <ActionCell parts={parts} row={row} folded={compact} index={index} />
                     {menus && !hasMenu(parts, row) && <span aria-hidden className="w-7 pointer-coarse:w-11" />}
                 </div>
             </div>
-            {parts.order && (
-                <div className="relative z-1 -my-1 text-sm">
-                    <OrderCell parts={parts} row={row} index={index} />
-                </div>
-            )}
             {card && values}
             {open && (
                 <div

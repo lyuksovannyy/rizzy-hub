@@ -30,7 +30,7 @@ Top to bottom, always in this order, inside the one `max-w-7xl` column `AppLayou
 | Body, table cells, controls | `text-sm` |
 | Help, metadata, table heads, badges | `text-xs`, `text-fg-muted` |
 
-Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostnames, addresses, paths, images and keys are `font-mono`; numbers that line up or tick are `tabular-nums`. Prose is capped at `max-w-prose`.
+Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Icon` grows with them. At a 32px browser font or 200% zoom nothing overlaps and the page's name stays in the top bar. Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostnames, addresses, paths, images and keys are `font-mono`; numbers that line up or tick are `tabular-nums`. Prose is capped at `max-w-prose`.
 
 ## 3. Spacing, surfaces, density
 
@@ -66,15 +66,16 @@ Nothing below 12px. Weights 400, 500 and 600 only. No uppercase headings. Hostna
 **Every list of records is a `DataList`** (`components/ui/list/DataList.tsx`). No hand-made tables, card stacks or `usePagination` in new code. Exceptions: Home widgets, key/value blocks, and a fixed set of at most 5 lines that cannot grow.
 
 - **Categorise.** Every list that holds more than one kind of thing declares a default grouping (`initial.group`) that names the kinds. Hosts group by reach, containers by stack, records by type. Groups keep a fixed order, the most important first; noise the hub manages itself is collapsed by default. A row belongs to exactly one group.
-- **Toolbar.** `DataList` shows it from 11 rows, whenever a search, filter or regrouping is active, and always when the list has more than one view. Pages do not decide this. A shorter table still sorts and filters from its headings, and the toolbar joins with the first filter; its `optIn` columns are behind a small button at the end of the headings; a shorter list on a phone shows them all behind Details.
+- **Toolbar.** `DataList` shows it from 11 rows, whenever a search, filter or regrouping is active, and always when the list has more than one view. Pages do not decide this. A shorter table still sorts and filters from its headings, and the toolbar joins with the first filter; a shorter list on a phone shows its `optIn` columns behind Details. The search box names the columns it looks through; a column whose heading says something else than what is searched gives a `searchLabel` ("error"). Choosing in a menu (Group, Sort, View) closes it.
+- **Column menu.** Only where there is something to choose: the list declares `optIn` columns and has 11 rows or more. A shorter list always shows its own columns, so a fact the operator needs there is a default column or belongs in the expanded row, not in `optIn`.
 - **Never say the group twice.** A column that repeats the group's name is hidden while that grouping is active: by default the one with the grouping's own id, else name them in `hides`. If a grouping merges cases the column tells apart, split the groups ("Outside routes, Internet") rather than keep the column.
-- **Columns.** The identity column is `required` and comes first. Show at most 6 by default; everything else useful is `optIn`. Do not drop data the operator may need, offer it.
-- **Columns that do not fit.** A table never scrolls sideways and never cuts off its actions. When its columns do not fit, `DataList` moves the least important ones into the row's details: first `mobile: 'hidden'`, then `detail`, then `secondary`, each from the right, and last the columns the reader turned on. `required` columns and the actions stay; if even those do not fit, the list is drawn as rows. Text keeps room for its value or for 20 characters, so it wraps to two lines, not six. New data only ever takes columns away; a search, filter, sort or page of the reader's own measures afresh. The column whose heading, filter or cell is in use stays while the others make room. A page's part is to give `mobile` honestly, keep headings short, and add no `min-w-*`.
+- **Columns.** The identity column is `required` and comes first. Show at most 6 by default; everything else useful is `optIn`, if the list can grow past 10 rows. Do not drop data the operator may need, offer it.
+- **Columns that do not fit.** A table never scrolls sideways and never cuts off its actions. When its columns do not fit, `DataList` first lets long text wrap earlier, the row's name last, then moves the least important ones into the row's details: first `mobile: 'hidden'`, then `detail`, then `secondary`, each from the right, and last the columns the reader turned on. `required` columns and the actions stay; if even those do not fit, the list is drawn as rows. Text keeps room for its value or for 40 characters, down to 20 when the table is narrow. New data only ever takes columns away; a search, filter, sort or page of the reader's own measures afresh. The column whose heading, filter or cell is in use stays while the others make room. A page's part is to give `mobile` honestly, keep headings short, and add no `min-w-*`.
 - **Filters.** Every column with a small set of values has a filter. A table shows it as a funnel in that column's heading; the toolbar's Filter button holds all of them, also for hidden columns, rows, cards and phones. Dates get a range. Search covers what a person would type: names, addresses, tags.
 - **Row actions.** At most **one** visible action per row, the one used most. The rest go in the row menu, destructive last, in the danger style, always confirmed. A row has a real link on its name if it has a page.
 - **Slow actions.** While something is being done to a row, `pending` names it next to the row's name ("Removing"). Nothing else in the panel shows that a request is running. Send it with `async: true` and keep a set of ids, as `HostList` does: a second visit cancels the answer to the first, and people remove several rows in a row.
 - **Counts.** The toolbar owns the total ("34 hosts, 9 folded"), the pager only says which rows are on screen. Never print a second total.
-- **Order as data** (S3 priority): `order` mode. The rows keep their order, sorting is off, and Move up and Move down are the one allowed exception to the single visible action.
+- **Order as data** (S3 priority): `order` mode. The rows keep their order, sorting is off, and Move up and Move down are the one allowed exception to the single visible action. Without a table the number stands before the name and the moves are in the row's menu.
 - **History** without an upper bound is a `server` source. Never cap a list silently.
 - Detail that would make a row taller than two lines goes in the expanded row.
 
@@ -117,8 +118,8 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 
 `--ease-out-soft` for everything that enters or responds; `--ease-drawer` for the drawer. Never `ease-in`, bounce or `transition-all`.
 
-- **Moves:** menus and popovers scale from 95% out of their trigger (`--transform-origin`); dialogs scale from 95% at the centre; buttons press to 98% and small icon buttons (`.tap`) to 96%; chevrons turn; the sidebar slides out while the page widens.
-- **Fades only:** a tab panel after a switch (never the one the page opens with), rows of a group or detail the user just opened. No height animation.
+- **Moves:** menus and popovers scale from 95% out of their trigger (`--transform-origin`); dialogs scale from 95% at the centre; buttons press to 98% and small icon buttons (`.tap`) to 96%; chevrons turn; folding the sidebar lays the page out once, then sidebar and page slide to their new place together (a transform, never a margin or a width).
+- **Fades only:** a tab panel after a switch (never the one the page opens with), rows of a group or detail the user just opened, and all rows after regrouping (nothing under reduced motion). No height animation.
 - **Pages:** a visit swaps the page with no transition. The sidebar entry, section tab or card that was pressed looks chosen at once, while its page loads (`data-loading`, which Inertia sets on a link), and the open one steps back; there is no progress bar. The sidebar must not rebuild, move or lose its scroll.
 - **Never animates:** first paint, sorting, filtering, paging, polling updates, focus rings, theme changes, anything triggered by a keyboard shortcut. No stagger. Only a status that is happening now may pulse.
 - **Interruptible:** use transitions, not keyframes, for anything the user can reverse. Commit state on input, not when an animation ends.
@@ -130,7 +131,7 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 - A panel of controls (the filters) is a `Sheet` from the bottom edge instead of a popover. Menus stay menus.
 - Targets are at least 44×44px. Nothing depends on hover.
 - A list shows rows instead of a table: the name, then the `secondary` columns (the status, the date, short facts, and an address on its own line, whatever order they are declared in), then the rest behind Details. Every action a mouse can reach is reachable. Only one of the two forms is in the DOM.
-- The top bar shows the page's name and one step up (`Breadcrumb`). Nothing that joins the bar may leave the name less than 120px.
+- The top bar shows the page's name and one step up (`Breadcrumb`), as it does wherever large text leaves no room for more. Nothing that joins the bar may leave the name less than 120px.
 - Tabs scroll and bring the open one into view, and fade only at an edge that still hides some (`lib/useTabStrip`). Buttons in a header wrap under the title.
 
 ## 10. Text that does not fit

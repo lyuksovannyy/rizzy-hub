@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Pagination from '@/components/ui/Pagination';
 import Icon from '@/components/ui/Icon';
 import Skeleton from '@/components/ui/Skeleton';
-import ColumnsMenu from '@/components/ui/list/ColumnsMenu';
 import type { ColumnChoice } from '@/components/ui/list/ColumnsMenu';
 import type { Filtering } from '@/components/ui/list/FilterPopover';
 import RowsView from '@/components/ui/list/RowsView';
@@ -21,8 +20,10 @@ import { cn } from '@/lib/utils';
 
 export type { Column, DataListProps, ListGrouping, RowAction, RowActions, Source, View } from './types';
 
-/** Narrower than this and a table turns into rows. */
-const PHONE = 720;
+/** Narrower than this and a table turns into rows. In rem, because larger text needs more room for the same table. */
+const PHONE = 45;
+
+const phoneWidth = () => PHONE * parseFloat(getComputedStyle(document.documentElement).fontSize);
 
 /** A little longer than `--motion-base`, so the fade is over. */
 const FADE = 300;
@@ -30,12 +31,12 @@ const FADE = 300;
 /** Whether the list itself is narrow, not the window: the sidebar and dialogs take room too. */
 function useCompact() {
     const root = useRef<HTMLDivElement>(null);
-    const [compact, setCompact] = useState(() => window.innerWidth < PHONE);
+    const [compact, setCompact] = useState(() => window.innerWidth < phoneWidth());
 
     useLayoutEffect(() => {
         const element = root.current;
         if (!element) return;
-        const measure = () => element.clientWidth > 0 && setCompact(element.clientWidth < PHONE);
+        const measure = () => element.clientWidth > 0 && setCompact(element.clientWidth < phoneWidth());
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(element);
@@ -85,13 +86,8 @@ export default function DataList<T>({
 
     /* What the reader opened or closed, by row and group id, so new data never closes or replays anything. */
     const [toggled, setToggled] = useState<Record<string, boolean>>({});
-    /* The group or row opened a moment ago. Only then it fades in, not when new data arrives in it. */
-    const [appearing, setAppearing] = useState<{ group?: string; row?: string } | null>(null);
-    useEffect(() => {
-        if (!appearing) return;
-        const timer = setTimeout(() => setAppearing(null), FADE);
-        return () => clearTimeout(timer);
-    }, [appearing]);
+    /* The group or row opened a moment ago, or all of them after regrouping. Only then it fades in, not when new data arrives in it. */
+    const [appearing, setAppearing] = useState<{ group?: string; row?: string; all?: boolean } | null>(null);
     /* Groups opened since the last search or regrouping. The page they were opened on makes room for them. */
     const [grown, setGrown] = useState<string[]>([]);
 
@@ -104,6 +100,11 @@ export default function DataList<T>({
     // Rows were deleted from the last page: the URL follows to the page that is shown.
     const waiting = loading || state.busy || !(state.settled || failed);
     useEffect(() => {
+        if (!appearing || waiting) return;
+        const timer = setTimeout(() => setAppearing(null), FADE);
+        return () => clearTimeout(timer);
+    }, [appearing, waiting]);
+    useEffect(() => {
         if (!waiting && !failed && page.page !== query.page) setQuery({ page: page.page });
     }, [waiting, failed, page.page, query.page, setQuery]);
 
@@ -112,28 +113,33 @@ export default function DataList<T>({
         column.visibility !== 'required' &&
         grouping !== undefined &&
         (grouping.hides ?? [grouping.id]).includes(column.id);
+    const all = server ? server.total : rows.length;
+    // The total of a narrowed server list doesn't say how long the list is.
+    const long = all > PAGE_SIZES[0] || (server !== null && narrowed);
+    // Once they are there they stay, so clearing a filter or removing a row doesn't pull the tools away.
+    const [had, setHad] = useState({ toolbar: false, columns: false });
+    const pickable = had.columns || (long && columns.some((column) => column.visibility === 'optIn'));
+    // Without the menu nobody could undo a choice made in it, so a short list keeps to its own columns.
     const isShown = (column: Column<T>) =>
-        column.visibility === 'required' || (prefs.columns[column.id] ?? column.visibility !== 'optIn');
+        column.visibility === 'required' ||
+        ((pickable ? prefs.columns[column.id] : undefined) ?? column.visibility !== 'optIn');
     const name = columns.find((column) => column.visibility === 'required') ?? columns[0];
     const wanted = prefs.view as View | null;
     const view = wanted ?? initial?.view ?? views[0];
 
-    const all = server ? server.total : rows.length;
     // The total of a server list may still be that of the search just cleared.
     const nothing = all === 0 && !narrowed && !(server && (waiting || failed));
     const customised =
         Object.keys(prefs.columns).length > 0 || (wanted !== null && wanted !== (initial?.view ?? views[0]));
     const arranged = query.group !== (order ? null : (initial?.group ?? null));
-    // Once it is there it stays, so clearing a filter on a short list doesn't pull the search box away.
-    const [hadToolbar, setHadToolbar] = useState(false);
-    const hasToolbar = hadToolbar || all > PAGE_SIZES[0] || narrowed || arranged || (views.length > 1 && !nothing);
-    if (hasToolbar && !hadToolbar) setHadToolbar(true);
+    const hasToolbar = had.toolbar || long || narrowed || arranged || (views.length > 1 && !nothing);
+    if (hasToolbar !== had.toolbar || pickable !== had.columns) setHad({ toolbar: hasToolbar, columns: pickable });
 
     const visible = columns.filter((column) => isShown(column) && !repeated(column));
     // The query the rows on screen answer: a change the reader made measures afresh, once it is in.
     const answered = useRef(query);
     if (!waiting) answered.current = query;
-    const { tucked, crowded } = useColumnFit(
+    const { wrap, tucked, crowded } = useColumnFit(
         root,
         JSON.stringify([visible.map((column) => column.id), answered.current]),
         givingWay(visible, prefs.columns).map((column) => column.id),
@@ -142,8 +148,8 @@ export default function DataList<T>({
     const stacked = compact || crowded;
     const shownView: View = stacked && view === 'table' ? 'rows' : view;
     const isTucked = (column: Column<T>) => shownView === 'table' && tucked.includes(column.id);
-    // Stacked and short, it has no column picker, so its details hold everything there is.
-    const drawn = stacked && !hasToolbar ? columns.filter((column) => !repeated(column)) : visible;
+    // Stacked without a column menu, its details hold everything there is.
+    const drawn = stacked && !pickable ? columns.filter((column) => !repeated(column)) : visible;
 
     const count = (n: number) => `${n} ${n === 1 ? noun[0] : noun[1]}`;
     const summary =
@@ -171,7 +177,10 @@ export default function DataList<T>({
         const element = [...(root.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find(
             (candidate) => candidate.dataset.row === pending.row,
         );
-        element?.querySelector<HTMLElement>(`[data-move="${pending.direction}"]`)?.focus();
+        // Without a table the moves are in the row's menu.
+        element
+            ?.querySelector<HTMLElement>(`[data-move="${pending.direction}"], [data-slot=dropdown-menu-trigger]`)
+            ?.focus();
         pendingFocus.current = null;
     }, [rows, root]);
 
@@ -229,7 +238,7 @@ export default function DataList<T>({
     };
 
     const change = (part: Partial<Query>) => {
-        setAppearing(null);
+        setAppearing(part.group === undefined ? null : { all: true });
         setGrown([]);
         setMoved('');
         setQuery(part);
@@ -249,6 +258,7 @@ export default function DataList<T>({
             setPrefs((current) => ({ ...current, columns: { ...current.columns, [column.id]: shown } })),
         customised,
         onReset: () => setPrefs((current) => ({ ...current, columns: {}, view: null })),
+        pickable,
         views,
         view,
         onView: (next) => setPrefs((current) => ({ ...current, view: next })),
@@ -265,7 +275,15 @@ export default function DataList<T>({
         </div>
     );
 
-    const shared = { label, lines: page.lines, parts, grouping, onFold, fades };
+    const shared = {
+        label,
+        lines: page.lines,
+        parts,
+        grouping,
+        onFold,
+        fades,
+        regrouped: !!appearing?.all && !waiting,
+    };
 
     return (
         <div ref={root} tabIndex={-1} className="space-y-3 outline-none" aria-busy={waiting || undefined}>
@@ -350,16 +368,11 @@ export default function DataList<T>({
                     {shownView === 'table' ? (
                         <TableView
                             {...shared}
+                            wrap={wrap}
                             sort={query.sort}
                             onSort={(column, add) => change({ sort: nextSort(query.sort, column, add) })}
                             // A short list has no search box, but its headings filter all the same; the toolbar comes with the first filter.
                             filtering={!nothing && (hasToolbar || all > 1) ? filtering : undefined}
-                            corner={
-                                !hasToolbar &&
-                                columns.some((column) => column.visibility === 'optIn') && (
-                                    <ColumnsMenu {...choice} corner />
-                                )
-                            }
                             none={page.lines.length === 0 ? none : undefined}
                         />
                     ) : (

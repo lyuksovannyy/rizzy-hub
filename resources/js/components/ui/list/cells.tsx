@@ -141,21 +141,56 @@ function Item({ action, indent }: { action: RowAction; indent: boolean }) {
     );
 }
 
+/** Moving a row, for its menu: where there is no table, two more buttons on every row would crowd its name. */
+function moves<T>({ order }: RowParts<T>, row: T, index: number): RowAction[] {
+    if (!order?.onMove) return [];
+    const blocked = order.blocked ? 'Clear the search and filters first' : null;
+    return [
+        {
+            label: 'Move up',
+            icon: 'up',
+            reason: blocked ?? (index === 0 ? 'Already the first' : null),
+            onSelect: () => order.onMove?.(row, index - 1),
+        },
+        {
+            label: 'Move down',
+            icon: 'down',
+            reason: blocked ?? (index === order.total - 1 ? 'Already the last' : null),
+            onSelect: () => order.onMove?.(row, index + 1),
+        },
+    ];
+}
+
 /** Whether this row's actions, folded together, make a menu. */
 export function hasMenu<T>(parts: RowParts<T>, row: T): boolean {
+    if (parts.order?.onMove) return true;
     const given = parts.actions?.(row);
     return !!given && (!!given.primary || (given.menu ?? []).some((action) => !!action));
 }
 
-/** One visible action and a menu for the rest, destructive ones last. `folded` puts them all in the menu. */
-export function ActionCell<T>({ parts, row, folded = false }: { parts: RowParts<T>; row: T; folded?: boolean }) {
-    const given = parts.actions?.(row);
+/**
+ * One visible action and a menu for the rest, destructive ones last. `folded` puts them all in the menu,
+ * and with the row's `index` an ordered list's moves are in it too.
+ */
+export function ActionCell<T>({
+    parts,
+    row,
+    folded = false,
+    index,
+}: {
+    parts: RowParts<T>;
+    row: T;
+    folded?: boolean;
+    index?: number;
+}) {
+    const placed = index === undefined ? [] : moves(parts, row, index);
+    const given = parts.actions?.(row) ?? (placed.length > 0 ? {} : null);
     if (!given) return null;
 
     const pending = parts.pending?.(row);
     const wait = (action: RowAction): RowAction => (pending ? { ...action, reason: statusLabel(pending) } : action);
     const primary = given.primary && wait(given.primary);
-    const rest = (given.menu ?? []).filter((action) => !!action).map(wait);
+    const rest = [...placed, ...(given.menu ?? []).filter((action) => !!action)].map(wait);
     const items = folded && primary ? [primary, ...rest] : rest;
     const indent = items.some((action) => action.icon);
     const safe = items.filter((action) => !action.danger);
@@ -192,7 +227,7 @@ function PrimaryAction({ action, name }: { action: RowAction; name: string }) {
                 target="_blank"
                 rel="noreferrer"
                 aria-label={label}
-                className="btn-ghost min-h-7 gap-1.5 px-3 py-1 text-[13px]/5"
+                className="btn-ghost min-h-7 gap-1.5 px-3 py-1 text-[0.8125rem]/5"
             >
                 {action.label}
                 <Icon name="link" size={14} />

@@ -7,7 +7,7 @@ import ColumnsMenu from '@/components/ui/list/ColumnsMenu';
 import type { ColumnChoice } from '@/components/ui/list/ColumnsMenu';
 import FilterPopover from '@/components/ui/list/FilterPopover';
 import type { ListGrouping } from '@/components/ui/list/types';
-import { describeFilter } from '@/lib/list';
+import { describeFilter, searchHint } from '@/lib/list';
 import type { Query } from '@/lib/list';
 import { cn } from '@/lib/utils';
 
@@ -37,11 +37,11 @@ export default function Toolbar<T>({
     sorting: boolean;
     summary: string;
 }) {
-    const { columns, views } = choice;
+    const { columns, views, pickable } = choice;
     const searchable = columns.some((column) => column.searchable);
     const filterable = columns.filter((column) => column.filter);
     const sortable = columns.filter((column) => column.sortable);
-    const hideable = columns.some((column) => column.visibility !== 'required');
+    const hint = searchHint(columns);
     const grouping = groupings.find((candidate) => candidate.id === query.group);
     const [first] = query.sort;
     const chips = filterable.filter((column) => query.filters[column.id] !== undefined);
@@ -60,7 +60,7 @@ export default function Toolbar<T>({
         <div ref={root} role="group" aria-label={`Find and arrange: ${label}`} className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
                 {searchable && (
-                    <div className={cn('relative min-w-0', compact ? 'basis-full' : 'max-w-sm flex-1')}>
+                    <div className={cn('relative min-w-0', compact ? 'basis-full' : 'max-w-sm flex-1 basis-56')}>
                         <Icon
                             name="search"
                             className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-subtle"
@@ -73,8 +73,9 @@ export default function Toolbar<T>({
                             autoComplete="off"
                             spellCheck={false}
                             aria-label={`Search ${label}`}
-                            placeholder="Search…"
-                            className="input px-9 pointer-coarse:text-base"
+                            title={hint}
+                            placeholder={`${hint}…`}
+                            className="input px-9 placeholder-shown:text-ellipsis pointer-coarse:text-base"
                             value={query.q}
                             onChange={(event) => onQuery({ q: event.target.value })}
                             onKeyDown={(event) => {
@@ -160,7 +161,7 @@ export default function Toolbar<T>({
                         )}
                     </Menu>
                 )}
-                {(hideable || views.length > 1) && <ColumnsMenu {...choice} compact={compact} />}
+                {(pickable || views.length > 1) && <ColumnsMenu {...choice} compact={compact} />}
                 <p className="ml-auto text-sm text-fg-muted tabular-nums">{summary}</p>
             </div>
 
