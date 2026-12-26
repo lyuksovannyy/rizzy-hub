@@ -31,6 +31,8 @@ type Action = 'start' | 'stop' | 'restart' | 'remove';
 
 /** Worst first, which is also how a sort by state reads. */
 const statuses = ['failed', 'unhealthy', 'restarting', 'running', 'paused', 'created', 'exited'];
+/** These need a look: they lead the list, and their stack's header says so. */
+const troubled = statuses.slice(0, 3);
 const isUp = (row: Row) => ['running', 'unhealthy', 'restarting', 'paused'].includes(row.status);
 
 const pageOf = (row: Row, page: 'logs' | 'terminal') =>
@@ -178,10 +180,16 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
         if (row.owner && row.owner.kind !== 'hub')
             stacks.set(stackKey(row), { owner: row.owner, machine: row.machine });
     }
+    const troubles = new Map<string, Row[]>();
+    for (const row of rows.filter(({ status }) => troubled.includes(status))) {
+        troubles.set(stackKey(row), [...(troubles.get(stackKey(row)) ?? []), row]);
+    }
     const kinds: Owner['kind'][] = ['service', 'database', 'compose', 'removed'];
     const ordered = [...stacks].sort(
-        ([, a], [, b]) =>
-            kinds.indexOf(a.owner.kind) - kinds.indexOf(b.owner.kind) || a.owner.name.localeCompare(b.owner.name),
+        ([one, a], [other, b]) =>
+            Number(troubles.has(other)) - Number(troubles.has(one)) ||
+            kinds.indexOf(a.owner.kind) - kinds.indexOf(b.owner.kind) ||
+            a.owner.name.localeCompare(b.owner.name),
     );
 
     // The same Compose project may run on two machines.
@@ -207,13 +215,22 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
             ],
             detail: ({ key }) => {
                 const stack = stacks.get(key);
-                if (!stack) return null;
-                return stack.owner.href ? (
-                    <Link href={stack.owner.href} className="text-accent-ink hover:underline">
-                        Open {stack.owner.kind}
-                    </Link>
-                ) : (
-                    stack.owner.kind === 'compose' && 'Compose project'
+                const ill = troubles.get(key) ?? [];
+                return (
+                    <span className="inline-flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+                        {troubled
+                            .map((status) => ({ status, count: ill.filter((row) => row.status === status).length }))
+                            .filter(({ count }) => count > 0)
+                            .map(({ status, count }) => (
+                                <Status key={status} value={status} detail={String(count)} />
+                            ))}
+                        {stack?.owner.href && (
+                            <Link href={stack.owner.href} className="text-accent-ink hover:underline">
+                                Open {stack.owner.kind}
+                            </Link>
+                        )}
+                        {stack?.owner.kind === 'compose' && !stack.owner.href && 'Compose project'}
+                    </span>
                 );
             },
         },
@@ -368,7 +385,7 @@ export default function ContainersIndex() {
                 actions={actions}
                 expand={(row) => <ContainerDetails container={row} />}
                 loading={waiting.length > 0}
-                error={failures(failed, () => refresh(failed.map(({ machine }) => machine)))}
+                error={failures(fleet, 'containers', () => refresh(failed.map(({ machine }) => machine)))}
                 empty={
                     <EmptyState icon="containers" title="No containers yet">
                         Deploy a service, or start one yourself: every container on your machines shows up here.

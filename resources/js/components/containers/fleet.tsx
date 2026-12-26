@@ -51,27 +51,54 @@ export function Waiting({ machines }: { machines: Machine[] }) {
     );
 }
 
-/** The machines that could not be read, each with its reason, for a list's `error`. */
-export function failures(failed: Fleet<unknown>['failed'], onRetry: () => void): ReactNode {
-    return failed.length === 0 ? undefined : (
+/**
+ * The machines that could not be read, in one line for a list's `error`. One tells its reason at
+ * once; the reasons of several are folded, so the rows of the others stay in view.
+ */
+export function failures(
+    { rows, machines, waiting, failed }: Fleet<unknown>,
+    many: string,
+    onRetry: () => void,
+): ReactNode {
+    if (failed.length === 0) return undefined;
+    const [{ machine, error }] = failed;
+    const silent = new Set([...waiting, ...failed.map((failure) => failure.machine)].map(({ id }) => id));
+    const answered = machines.filter(({ id }) => !silent.has(id));
+
+    return (
         <div className="space-y-2">
-            <p className="font-medium">
-                {failed.length === 1
-                    ? `Could not read ${failed[0].machine.name}.`
-                    : `Could not read ${failed.length} machines.`}{' '}
-                <span className="font-normal">Nothing from {failed.length === 1 ? 'it' : 'them'} is listed below.</span>
-            </p>
-            <ul className="space-y-1">
-                {failed.map(({ machine, error }) => (
-                    <li key={machine.id}>
-                        {failed.length > 1 && <span className="font-medium">{machine.name}: </span>}
+            <div className="flex items-start gap-3">
+                {failed.length === 1 ? (
+                    <p className="min-w-0">
+                        <span className="font-medium">Could not read {machine.name}.</span>{' '}
                         <span className="text-fg-muted">{error}</span>
-                    </li>
-                ))}
-            </ul>
-            <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
-                Ask again
-            </Button>
+                    </p>
+                ) : (
+                    <details className="group min-w-0">
+                        <summary className="cursor-pointer">
+                            <span className="font-medium">Could not read {failed.length} machines.</span>{' '}
+                            <span className="mr-1 text-fg-muted group-open:hidden">Show why</span>
+                            <span className="mr-1 hidden text-fg-muted group-open:inline">Hide why</span>
+                        </summary>
+                        <ul className="space-y-1 pt-1">
+                            {failed.map((failure) => (
+                                <li key={failure.machine.id}>
+                                    <span className="font-medium">{failure.machine.name}: </span>
+                                    <span className="text-fg-muted">{failure.error}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </details>
+                )}
+                <Button type="button" variant="ghost" size="sm" className="-my-1 shrink-0" onClick={onRetry}>
+                    Ask again
+                </Button>
+            </div>
+            {rows.length === 0 && answered.length > 0 && (
+                <p>
+                    No {many} on the machines that answered: {names(answered)}.
+                </p>
+            )}
         </div>
     );
 }

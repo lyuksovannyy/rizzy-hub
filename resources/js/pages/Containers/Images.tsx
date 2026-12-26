@@ -141,7 +141,8 @@ function Users({ row }: { row: Row }) {
 }
 
 export default function ImagesIndex() {
-    const { machines, rows, waiting, failed } = useFleet<Image>();
+    const fleet = useFleet<Image>();
+    const { machines, rows, waiting, failed } = fleet;
     const [cleaning, setCleaning] = useState<Machine | null>(null);
     const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
     const key = (row: Row) => `${row.machine.id}/${row.id}`;
@@ -238,7 +239,7 @@ export default function ImagesIndex() {
                     ],
                 })}
                 loading={waiting.length > 0}
-                error={failures(failed, () => askAgain(failed.map(({ machine }) => machine)))}
+                error={failures(fleet, 'images', () => askAgain(failed.map(({ machine }) => machine)))}
                 empty={
                     <EmptyState icon="images" title="No images yet">
                         The first deploy on a machine pulls or builds one.

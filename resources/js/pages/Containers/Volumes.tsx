@@ -120,7 +120,8 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
 }
 
 export default function VolumesIndex() {
-    const { machines, rows, waiting, failed } = useFleet<Volume>();
+    const fleet = useFleet<Volume>();
+    const { machines, rows, waiting, failed } = fleet;
     const [deleting, setDeleting] = useState<Row | null>(null);
 
     const groupings: ListGrouping<Row>[] = [
@@ -176,7 +177,7 @@ export default function VolumesIndex() {
                     ],
                 })}
                 loading={waiting.length > 0}
-                error={failures(failed, () => askAgain(failed.map(({ machine }) => machine)))}
+                error={failures(fleet, 'volumes', () => askAgain(failed.map(({ machine }) => machine)))}
                 empty={
                     <EmptyState icon="volumes" title="No volumes yet">
                         A service whose Compose file names volumes creates them on its first deploy.
