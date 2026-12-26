@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::models::{
-    AgentInstance, AppInstall, AuthentikSetup, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain,
-    SetupState, SsoIdentity, SsoProvider, SsoWiring, User, WiringState,
+    AgentInstance, AppInstall, AuthentikSetup, Deployment, InstallRole, PendingAdmin, Project, Proxy, Server, Service,
+    ServiceDomain, SetupState, SsoIdentity, SsoProvider, SsoWiring, User, WiringState,
 };
 use app::support::authentik_setup::{self, ReadyAuthentik};
-use app::support::authentik_shell::REFUSED;
+use app::support::authentik_shell::{Completion, ProvenAdmin, REFUSED};
 use app::support::sso_wiring::{self, Connection, State};
 use app::support::{authentik, catalog, oidc, proxies};
 use laravel::http::client::{self, HttpFake};
@@ -793,6 +793,74 @@ async fn only_the_account_that_ran_the_setup_is_linked(app: Application) -> lara
     assert!(line("panel").await?.problem.unwrap().contains("another hub account"));
     let identity = SsoIdentity::query().first_or_fail().await?;
     assert_eq!(identity.user_id, friend.id);
+
+    Ok(())
+}
+
+/// The setup was completed in Authentik, but the hub doesn't know: it stopped right before writing
+/// it down, or was restored from a backup.
+#[laravel::test]
+async fn an_admin_taken_back_is_linked_only_to_the_account_that_made_it(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "two-accounts").await?;
+    let friend = create!(User {
+        name: "Friend",
+        email: "friend@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let made_by = |made_by: Option<&User>| {
+        *lab.itself.completed.lock().unwrap() = Completion::By(ProvenAdmin {
+            uuid: ADMIN.into(),
+            username: "egor".into(),
+            made_by: made_by.map(|user| user.uuid.to_string()),
+        });
+    };
+    let finish = async |user: &User| {
+        lab.put_in(SetupState::Incomplete).await?;
+        let admin = PendingAdmin {
+            username: "typed".into(),
+            name: "Typed".into(),
+            email: "typed@example.test".into(),
+            password: "long enough one".into(),
+            user_id: Some(user.id),
+        };
+        authentik_setup::finish(&lab.hub, &lab.authentik, admin).await?.unwrap();
+        for _ in 0..200 {
+            let setup = AuthentikSetup::of(&lab.authentik).await?;
+            if setup.state == SetupState::Ready && !setup.wiring_due {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        settled().await;
+        assert_eq!(AuthentikSetup::of(&lab.authentik).await?.state, SetupState::Ready);
+        assert_eq!(line("panel").await?.state, State::Wired);
+        Ok::<_, laravel::Error>(())
+    };
+
+    // Another account finishes it, or one that the admin doesn't say made it.
+    for maker in [Some(&lab.user), None] {
+        made_by(maker);
+        finish(&friend).await?;
+        assert_eq!(SsoIdentity::query().count().await?, 0, "{maker:?}");
+        assert!(line("panel").await?.problem.unwrap().contains("linked nobody"));
+    }
+
+    // So does a hub restored from before that account's turn.
+    made_by(Some(&friend));
+    lab.put_in(SetupState::Incomplete).await?;
+    authentik::deployed(&lab.hub, &lab.authentik).await?;
+    settled().await;
+    lab.wire(&app, Some("panel")).await;
+    settled().await;
+    assert_eq!(SsoIdentity::query().count().await?, 0);
+
+    made_by(Some(&lab.user));
+    finish(&lab.user).await?;
+    lab.wire(&app, Some("panel")).await;
+    settled().await;
+    let identity = SsoIdentity::query().first_or_fail().await?;
+    assert_eq!((identity.user_id, identity.subject.as_str()), (lab.user.id, ADMIN));
 
     Ok(())
 }

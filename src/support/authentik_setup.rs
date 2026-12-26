@@ -24,7 +24,7 @@ use laravel::time::ToSpan;
 use serde::Serialize;
 
 use crate::config::hub::Hub;
-use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState};
+use crate::models::{AuthentikSetup, Deployment, PendingAdmin, Service, SetupState, User};
 use crate::support::authentik_shell::{Completion, Identity, ProvenAdmin, in_a_line, retry, shell};
 use crate::support::operations::{self, BEAT, runner};
 use crate::support::{authentik, deploys, sso_wiring};
@@ -269,7 +269,7 @@ async fn make_admin(
         Ok(Completion::Never) => {}
         Ok(Completion::By(admin)) => {
             let done = taken_back(&admin);
-            return Ok(if complete(setup, admin).await? {
+            return Ok(if complete_again(setup, admin).await? {
                 Ok(done)
             } else {
                 Err(GIVEN_UP.into())
@@ -309,26 +309,42 @@ async fn make_admin(
     }
 
     let done = format!("{} can sign in and is an admin.", admin.username);
-    let proven = ProvenAdmin {
-        uuid: admin_uuid,
-        username: admin.username.clone(),
-    };
-
-    Ok(if complete(setup, proven).await? {
-        Ok(done)
-    } else {
-        Err(GIVEN_UP.into())
-    })
+    Ok(
+        if complete(setup, admin_uuid, admin.username.clone(), setup.user_id).await? {
+            Ok(done)
+        } else {
+            Err(GIVEN_UP.into())
+        },
+    )
 }
 
-/// Moves the setup to `Ready`, unless somebody else moved it on.
-async fn complete(setup: &AuthentikSetup, admin: ProvenAdmin) -> laravel::Result<bool> {
+/// `complete` for an admin that was proven before. The account that asks now needn't be the one that
+/// made it, and only that one is the same person: without its mark, nobody is taken for the admin.
+async fn complete_again(setup: &AuthentikSetup, admin: ProvenAdmin) -> laravel::Result<bool> {
+    let asks = match setup.user_id {
+        Some(id) => User::find(id).await?,
+        None => None,
+    };
+    let made_it = asks.filter(|user| admin.made_by == Some(user.uuid.to_string()));
+
+    complete(setup, admin.uuid, admin.username, made_it.map(|user| user.id)).await
+}
+
+/// Moves the setup to `Ready`, unless somebody else moved it on. `user_id` is the hub account whose
+/// person the admin is.
+async fn complete(
+    setup: &AuthentikSetup,
+    admin_uuid: String,
+    admin_username: String,
+    user_id: Option<u64>,
+) -> laravel::Result<bool> {
     let unchanged = current(setup);
     let completed = update!(unchanged {
         state: SetupState::Ready,
         pending_admin: None,
-        admin_uuid: Some(admin.uuid),
-        admin_username: Some(admin.username),
+        admin_uuid: Some(admin_uuid),
+        admin_username: Some(admin_username),
+        user_id,
         verified_at: laravel::now(),
         wiring_due: true,
         failure: None,
@@ -352,7 +368,7 @@ async fn take_back(
         Err(error) => Err(error),
     };
     if let Ok(Completion::By(admin)) = &found
-        && !complete(setup, admin.clone()).await?
+        && !complete_again(setup, admin.clone()).await?
     {
         return Ok(Err("Its setup changed meanwhile.".into()));
     }

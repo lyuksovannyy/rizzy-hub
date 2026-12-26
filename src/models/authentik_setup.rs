@@ -26,7 +26,8 @@ pub struct AuthentikSetup {
     /// just before the hub lost track is recognised when the setup is finished later.
     #[serde(skip)]
     pub nonce: String,
-    /// The hub account that ran the setup, so the admin is that person.
+    /// The hub account that made the admin, so the admin is that person. `None` when the hub can't
+    /// tell.
     #[serde(skip)]
     pub user_id: Option<u64>,
     /// It just got ready, and nothing was connected yet. Only `support::sso_wiring` clears it.

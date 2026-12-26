@@ -34,7 +34,7 @@ with transaction.atomic():
             "type": "internal",
             "is_active": True,
             "groups": [str(group.pk)],
-            "attributes": {NONCE: ARGS["nonce"], ATTEMPT: ARGS["attempt"]},
+            "attributes": {NONCE: ARGS["nonce"], ATTEMPT: ARGS["attempt"], MADE_BY: ARGS["made_by"]},
         },
     }
     apply(json.dumps({"version": 1, "metadata": {"name": "Rizzy Hub admin"}, "entries": [admin]}))

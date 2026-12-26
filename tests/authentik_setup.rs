@@ -989,6 +989,7 @@ async fn a_completed_setup_is_taken_over_again_without_touching_authentik(app: A
     let completed = Completion::By(ProvenAdmin {
         uuid: "0c9d6f3e-admin".into(),
         username: "egor".into(),
+        made_by: None,
     });
     let mut setup = AuthentikSetup::of(&lab.authentik).await?;
     let mut begin_again = async || {

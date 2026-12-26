@@ -10,6 +10,8 @@ from authentik.core.models import User, UserTypes
 NONCE = "rizzy-hub-setup"
 ATTEMPT = "rizzy-hub-attempt"
 COMPLETED = "rizzy-hub-setup-completed"
+# The hub account that typed the admin.
+MADE_BY = "rizzy-hub-made-by"
 
 
 def refuse(why):

@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
-use crate::models::{PendingAdmin, Service};
+use crate::models::{PendingAdmin, Service, User};
 use crate::support::{deploys, proxies};
 
 /// How long a freshly started Authentik or Forgejo may take to answer.
@@ -55,6 +55,9 @@ pub enum Completion {
 pub struct ProvenAdmin {
     pub uuid: String,
     pub username: String,
+    /// The hub account that typed it, by UUID. `None` for one made before the hub wrote that down.
+    #[serde(default)]
+    pub made_by: Option<String>,
 }
 
 pub trait AuthentikShell: Send + Sync {
@@ -69,7 +72,7 @@ pub trait AuthentikShell: Send + Sync {
     /// Asks once, without waiting, and changes nothing.
     fn completed<'a>(&'a self, hub: &'a Hub, authentik: &'a Service, nonce: &'a str) -> Answer<'a, Completion>;
 
-    /// Creates the admin, marked with `nonce`, or goes on with one a cut-off attempt left.
+    /// Creates the admin, marked with `nonce` and the hub account that typed it, or goes on with one a cut-off attempt left.
     /// Fails, never adopts, when the username is anyone else's, and checks that Authentik is
     /// pristine in the same transaction. An `attempt` older than the one that made the admin
     /// is refused: it was given up, but may still be trying. So is every attempt once a setup
@@ -269,16 +272,23 @@ impl AuthentikShell for AkShell {
         nonce: &'a str,
         attempt: Uuid,
     ) -> Answer<'a, ()> {
-        let arguments = json!({
-            "nonce": nonce,
-            "attempt": attempt.to_string(),
-            "username": admin.username,
-            "name": admin.name,
-            "email": admin.email,
-            "password": admin.password,
-            "group": ADMINS,
-        });
-        Box::pin(async move { self.run(hub, authentik, &script(CREATE_ADMIN, &arguments)).await })
+        Box::pin(async move {
+            let made_by = match admin.user_id {
+                Some(id) => User::find(id).await.map_err(|e| e.to_string())?,
+                None => None,
+            };
+            let arguments = json!({
+                "nonce": nonce,
+                "attempt": attempt.to_string(),
+                "made_by": made_by.map(|user| user.uuid.to_string()),
+                "username": admin.username,
+                "name": admin.name,
+                "email": admin.email,
+                "password": admin.password,
+                "group": ADMINS,
+            });
+            self.run(hub, authentik, &script(CREATE_ADMIN, &arguments)).await
+        })
     }
 
     fn verify_admin<'a>(
