@@ -110,8 +110,9 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             filter: { kind: 'date' },
             sortable: true,
             nowrap: true,
+            visibility: 'optIn',
         },
-        // The default grouping says it already.
+        // The default grouping says it already, but the other groupings and the open row don't.
         {
             id: 'stack',
             label: 'Stack',
@@ -119,43 +120,6 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             cell: (row) => (row.owner ? <OwnerName owner={row.owner} /> : <span className="text-fg-subtle">–</span>),
             filter: { kind: 'multi' },
             sortable: true,
-            visibility: 'optIn',
-        },
-        {
-            id: 'restarts',
-            label: 'Restart policy',
-            value: (row) => row.restart_policy,
-            filter: { kind: 'multi' },
-            visibility: 'optIn',
-            nowrap: true,
-        },
-        {
-            id: 'command',
-            label: 'Command',
-            value: (row) => row.command.join(' '),
-            cell: (row) => (
-                <span className="line-clamp-2">
-                    <Breakable>{row.command.join(' ')}</Breakable>
-                </span>
-            ),
-            searchable: true,
-            mono: true,
-            visibility: 'optIn',
-        },
-        {
-            id: 'networks',
-            label: 'Networks',
-            value: (row) => row.networks.map((network) => network.name).join(', '),
-            searchable: true,
-            mono: true,
-            visibility: 'optIn',
-        },
-        {
-            id: 'mounts',
-            label: 'Mounts',
-            value: (row) => row.mounts.map((mount) => mount.source || mount.kind).join(', '),
-            searchable: true,
-            mono: true,
             visibility: 'optIn',
         },
         {

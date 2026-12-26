@@ -108,14 +108,6 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             sortable: true,
             sortValue: (row) => row.machine.name,
         },
-        {
-            id: 'anonymous',
-            label: 'Unnamed',
-            value: (row) => row.anonymous,
-            filter: { kind: 'boolean' },
-            visibility: 'optIn',
-        },
-        { id: 'driver', label: 'Driver', value: (row) => row.driver, filter: { kind: 'multi' }, visibility: 'optIn' },
     ];
 }
 
