@@ -76,7 +76,7 @@ const APPS: Area = Area {
     gets: &["/apps", "/apps/{app}"],
     posts: &["/apps/garage/installs", "/apps/{app}/installs"],
     puts: &[],
-    deletes: &[],
+    deletes: &["/apps/garage/installs/{s3_destination}"],
 };
 
 const BACKUPS: Area = Area {

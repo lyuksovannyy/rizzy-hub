@@ -17,7 +17,8 @@ command -v podman >/dev/null 2>&1 || { echo "error: Podman is not installed" >&2
 command -v systemctl >/dev/null 2>&1 || { echo "error: systemd is required to keep S3 running" >&2; exit 1; }
 
 if [ -e "$dir" ] || [ -e "$quadlet" ]; then
-    echo "error: an S3 server named $name already exists on this server ($dir)" >&2
+    echo "error: an S3 server named $name already exists on this server. Pick another name, or remove it there first, with everything in it:" >&2
+    echo "systemctl --user stop $unit; rm -rf $dir $quadlet; systemctl --user daemon-reload" >&2
     exit 1
 fi
 

@@ -8,5 +8,6 @@ pub fn routes(route: &mut Router) {
     route.get("/apps", apps::index);
     route.get("/apps/{app}", apps::show);
     route.post("/apps/garage/installs", s3_installs::store);
+    route.delete("/apps/garage/installs/{s3_destination}", s3_installs::destroy);
     route.post("/apps/{app}/installs", app_installs::store);
 }

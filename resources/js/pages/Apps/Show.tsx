@@ -16,6 +16,7 @@ import {
     useFollowInstalls,
 } from '@/components/apps/parts';
 import UninstallAgentDialog from '@/components/apps/UninstallAgentDialog';
+import UninstallGarageDialog from '@/components/apps/UninstallGarageDialog';
 import OpenRegistrationNote from '@/components/apps/OpenRegistrationNote';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
@@ -255,7 +256,7 @@ export default function AppShow({
                             onSelect: () =>
                                 router.put(`/ai/servers/${install.host.server}/main`, {}, { preserveScroll: true }),
                         },
-                        install.main !== null && {
+                        (install.main !== null || storage) && {
                             label: 'Uninstall',
                             icon: 'delete',
                             danger: true,
@@ -327,15 +328,18 @@ export default function AppShow({
             />
             <UninstallAgentDialog
                 target={
-                    uninstalling && {
-                        server: uninstalling.host.server ?? '',
-                        name: uninstalling.host.name,
-                        main: uninstalling.main === true,
-                        others: app.installs.length - 1,
-                    }
+                    uninstalling && !storage
+                        ? {
+                              server: uninstalling.host.server ?? '',
+                              name: uninstalling.host.name,
+                              main: uninstalling.main === true,
+                              others: app.installs.length - 1,
+                          }
+                        : null
                 }
                 onClose={() => setUninstalling(null)}
             />
+            <UninstallGarageDialog target={storage ? uninstalling : null} onClose={() => setUninstalling(null)} />
         </AppLayout>
     );
 }

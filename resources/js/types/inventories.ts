@@ -85,6 +85,8 @@ export interface HostedRow {
 
 export interface DestinationRow {
     uuid: string;
+    /** A Garage on one of the hub's servers, looked after on its app page as well. */
+    garage: boolean;
     name: string;
     endpoint: string;
     region: string;

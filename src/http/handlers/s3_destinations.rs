@@ -1,3 +1,4 @@
+use hub_ops::garage;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -64,6 +65,7 @@ fn row(destination: &S3Destination, servers: &[Server]) -> Value {
 
     json!({
         "uuid": destination.uuid,
+        "garage": server.is_some() && destination.region == garage::REGION,
         "name": destination.name,
         "endpoint": destination.endpoint,
         "region": destination.region,

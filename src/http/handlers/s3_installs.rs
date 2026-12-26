@@ -1,5 +1,6 @@
 use hub_ops::garage::{self, Garage};
 use laravel::config::Section;
+use laravel::inertia;
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -30,6 +31,14 @@ pub struct NewGarage {
         regex("^[a-z0-9][a-z0-9-]*[a-z0-9]$").message("Use lowercase letters, digits and dashes, like my-backups.")
     )]
     pub bucket: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct RemovedGarage {
+    /// Also delete the bucket, with every backup in it.
+    #[serde(default)]
+    pub data: bool,
 }
 
 /// Installs a single-node Garage S3 on the server and adds it as the last destination. It
@@ -76,6 +85,36 @@ pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewGarage>) -> laravel:
     .await?;
 
     s3_destination_checks::check(destination).await?;
+
+    Ok(Redirect::back())
+}
+
+/// Stops the Garage, takes it off its server and drops its destination.
+pub async fn destroy(
+    hub: Section<Hub>,
+    destination: S3Destination,
+    Valid(form): Valid<RemovedGarage>,
+) -> laravel::Result<Redirect> {
+    let Some((garage, server)) = catalog::garages()
+        .await?
+        .into_iter()
+        .find(|(garage, _)| garage.id == destination.id)
+    else {
+        invalid!(server => "This is no Garage on one of the hub's servers.");
+    };
+
+    let kept = match garage::uninstall(&server.ssh(&hub), &garage.access_key, form.data).await {
+        Ok(kept) => kept,
+        Err(error) => invalid!(server => error.to_string()),
+    };
+    garage.delete().await?;
+    inertia::flash(
+        "toast",
+        match kept {
+            Some(directory) => format!("Garage is off {}. Its files are in {directory}.", server.name),
+            None => format!("Garage and its files are off {}.", server.name),
+        },
+    )?;
 
     Ok(Redirect::back())
 }
