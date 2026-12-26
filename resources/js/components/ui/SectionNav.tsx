@@ -5,6 +5,7 @@ import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import { useTabStrip } from '@/lib/useTabStrip';
 import { cn } from '@/lib/utils';
+import { pathOf } from '@/lib/visit';
 
 export const sections = {
     containers: [
@@ -28,7 +29,7 @@ export type Section = keyof typeof sections;
 
 /** Pages that share one sidebar entry, shown as tab pills that are real page links. */
 export default function SectionNav({ section, label }: { section: Section; label: string }) {
-    const path = usePage().url.split('?')[0];
+    const path = pathOf(usePage().url);
     const row = useTabStrip<HTMLElement>(path);
 
     return (

@@ -2,6 +2,9 @@ import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
 
 import { PanelShell } from '@/layouts/AppLayout';
+import { keepAddress } from '@/lib/address';
+
+if (typeof window !== 'undefined') keepAddress();
 
 void createInertiaApp({
     serverHead: true,

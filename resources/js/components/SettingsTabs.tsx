@@ -3,6 +3,7 @@ import { Link, usePage } from '@inertiajs/react';
 import { tabActiveClass, tabClass, tabListClass } from '@/components/ui/base/tabs';
 import { useTabStrip } from '@/lib/useTabStrip';
 import { cn } from '@/lib/utils';
+import { pathOf } from '@/lib/visit';
 
 const tabs = [
     { href: '/settings', label: 'Your account' },
@@ -13,7 +14,7 @@ const tabs = [
 ];
 
 export default function SettingsTabs() {
-    const path = usePage().url.split('?')[0];
+    const path = pathOf(usePage().url);
     const row = useTabStrip<HTMLElement>(path);
 
     return (
