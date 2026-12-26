@@ -5,11 +5,15 @@ import { successor } from '@/lib/list';
 
 const overlay = '[role=dialog], [role=alertdialog], [role=menu]';
 
+/** Stands for the row while there is none. */
+const EMPTY = '';
+
 const rowsIn = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-row]')];
 
 /**
  * When the row holding the focus goes away, the browser drops the focus on the page. This hands it to
  * the row that took its place, else the one before, else the list, so a keyboard carries on from there.
+ * The button of an empty list goes with the first row, which then gets the focus.
  */
 export function useFocusAfterRemoval(root: RefObject<HTMLElement | null>) {
     /** The row the focus was last in, until it moves elsewhere. */
@@ -20,7 +24,8 @@ export function useFocusAfterRemoval(root: RefObject<HTMLElement | null>) {
         const list = root.current;
         if (!list) return;
         const enter = (event: FocusEvent) => {
-            held.current = (event.target as HTMLElement).closest<HTMLElement>('[data-row]')?.dataset.row ?? null;
+            const row = (event.target as HTMLElement).closest<HTMLElement>('[data-row]');
+            held.current = row?.dataset.row ?? (rowsIn(list).length === 0 ? EMPTY : null);
         };
         // A click on nothing takes the focus away on purpose; a removed row takes its element with it. A row's
         // menu and the question it asks lie outside the row, and a press there is still about that row.
@@ -43,9 +48,9 @@ export function useFocusAfterRemoval(root: RefObject<HTMLElement | null>) {
         order.current = rows.map((row) => row.dataset.row!);
 
         const lost = held.current;
-        if (lost === null || order.current.includes(lost)) return;
+        if (lost === null || order.current.includes(lost) || (lost === EMPTY && rows.length === 0)) return;
         held.current = null;
-        const heir = successor(lost, before, order.current);
+        const heir = lost === EMPTY ? order.current[0] : successor(lost, before, order.current);
         const until = performance.now() + 1000;
         /** Frames in a row that the focus stood where it belongs, with nothing left that could move it. */
         let still = 0;
