@@ -523,6 +523,50 @@ async fn a_deploy_can_be_cancelled_before_it_touches_a_container(app: Applicatio
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (_, web) = wiki.release("one").await?;
+    let mut service = wiki.service().await?;
+    update!(service { auto_rollback: true }).await?;
+    let cancelled = async |held: &str| -> laravel::Result<String> {
+        wiki.save("two").await?;
+        wiki.put("hold", held);
+        wiki.put("fail", held);
+        let before = wiki.calls().len();
+        let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+        let held = held.trim_start_matches('^').split(' ').next().unwrap_or_default();
+        until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with(held)))).await?;
+        assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
+        wiki.take("hold");
+        let deployment = wiki.ended(deployment.id).await?;
+        wiki.take("fail");
+
+        assert_eq!(deployment.status, "cancelled");
+        assert_eq!(wiki.latest().await?.id, deployment.id, "no rollback follows");
+        Ok(deployment.log.unwrap_or_default())
+    };
+
+    let log = cancelled("^pull .*-db").await?;
+    assert!(log.contains("refused by the test"), "{log}");
+    assert!(log.contains("what ran before still runs"), "{log}");
+    assert_eq!(wiki.runs("web"), Some(web));
+    assert_eq!(wiki.service().await?.status, "running");
+
+    let log = cancelled("^run .*-web:").await?;
+    assert!(log.contains("Some containers were already replaced"), "{log}");
+    assert_eq!(wiki.service().await?.status, "failed");
+
+    // A deploy that ends after them and is told of, so theirs would have been by now.
+    wiki.put("fail", "^pull");
+    assert_eq!(wiki.deploy().await?.status, "failed");
+    until(async || Ok(Notification::query().count().await? > 0)).await?;
+    let told = Notification::query().pluck(Notification::title).await?;
+    assert_eq!(told, ["Wiki: deploy failed"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_cancelled_deploy_leaves_no_container_taken_down(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     let (_, web) = wiki.release("one").await?;

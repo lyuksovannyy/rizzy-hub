@@ -737,6 +737,13 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
         &mut progress,
     ))
     .await;
+    let outcome = match outcome {
+        // It would have stopped after that step anyway, and whoever cancelled it expects no alarm...
+        Err(error) if !progress.cancelled && is_cancelled(&deployment).await => {
+            Err(cancelled_by_failure(&deployment, &mut progress, &error).await?)
+        }
+        outcome => outcome,
+    };
     let succeeded = outcome.is_ok();
     if restores.is_some() && !succeeded && progress.changes.is_empty() {
         progress
@@ -941,18 +948,42 @@ async fn attempt(
     Ok(())
 }
 
-/// Asked between two steps of a deploy: an error, and `cancelled` set, once someone wants it
-/// stopped. A question that didn't get through says nothing, as in `operations::still_owned`.
-async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &str) -> Result<(), String> {
-    let asked = owned(deployment)
+/// Whether someone wants a running deploy stopped. A question that didn't get through says no, as
+/// in `operations::still_owned`.
+async fn is_cancelled(deployment: &Deployment) -> bool {
+    owned(deployment)
         .filter(Deployment::cancel_requested_at.is_not_null())
         .exists()
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(%error, "A running deploy could not ask whether it was cancelled");
             false
-        });
-    if !asked {
+        })
+}
+
+/// Makes a deploy whose step failed after it was cancelled a cancelled one, and answers with what
+/// it says of itself.
+async fn cancelled_by_failure(
+    deployment: &Deployment,
+    progress: &mut Progress,
+    error: &str,
+) -> laravel::Result<String> {
+    progress.cancelled = true;
+    let left = if progress.changes.is_empty() {
+        let left = left_by_the_last(deployment).await?;
+        progress.left = Some(left);
+        left.words()
+    } else {
+        "Some containers were already replaced, so check what runs."
+    };
+
+    Ok(format!("Cancelled. {left} The step that still ran failed: {error}"))
+}
+
+/// Asked between two steps of a deploy: an error, and `cancelled` set, once someone wants it
+/// stopped.
+async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &str) -> Result<(), String> {
+    if !is_cancelled(deployment).await {
         return Ok(());
     }
 
