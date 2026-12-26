@@ -7,8 +7,9 @@ void createInertiaApp({
     serverHead: true,
     title: (title) => title,
     progress: false,
-    // One shell for every signed-in page, kept across visits.
-    layout: (page: string) => (page.startsWith('auth/') || page === 'Error' ? null : PanelShell),
+    // One shell for every signed-in page, kept across visits. An error can also meet a guest, or a hub too
+    // broken to say who is asking.
+    layout: (name, { props }) => (name.startsWith('auth/') || (name === 'Error' && !props.auth) ? null : PanelShell),
 });
 
 if (import.meta.env.DEV && typeof document !== 'undefined') {

@@ -1,6 +1,8 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 
 import Icon from '@/components/ui/Icon';
+import AppLayout from '@/layouts/AppLayout';
+import type { SharedProps } from '@/types';
 
 interface Props {
     error: {
@@ -8,6 +10,15 @@ interface Props {
         message: string;
     };
 }
+
+const titles: Record<number, string> = {
+    403: 'Not allowed',
+    404: 'Page not found',
+    419: 'Page expired',
+    429: 'Too many tries',
+    500: 'Something went wrong',
+    503: 'The hub is busy',
+};
 
 const explanations: Record<number, string> = {
     403: 'Full access is locked, or this action is not allowed. Unlock it from the Locked button and try again.',
@@ -20,24 +31,32 @@ export default function Error({ error }: Props) {
     const explanation =
         explanations[error.status] ?? 'Something went wrong on the hub. The server log has the details.';
 
-    return (
-        <div className="flex min-h-screen items-center justify-center bg-bg px-6 text-fg">
-            <main className="card w-full max-w-md space-y-4 text-center">
-                <Icon name="warning" size={28} className="mx-auto text-fg-muted" />
-                <div>
-                    <p className="text-sm text-fg-subtle">Error {error.status}</p>
-                    <h1 className="text-xl font-semibold">{error.message}</h1>
-                </div>
-                <p className="text-sm text-fg-muted">{explanation}</p>
-                <div className="flex justify-center gap-2">
-                    <button type="button" className="btn-ghost" onClick={() => window.history.back()}>
-                        Go back
-                    </button>
-                    <Link href="/" className="btn">
-                        Go to start
-                    </Link>
-                </div>
-            </main>
+    const { auth } = usePage<SharedProps>().props;
+    const title = titles[error.status] ?? error.message;
+    const ways = (
+        <div className="flex flex-wrap justify-center gap-2">
+            <button type="button" className="btn-ghost" onClick={() => window.history.back()}>
+                Go back
+            </button>
+            <Link href="/" className="btn">
+                Go to Home
+            </Link>
         </div>
     );
+    const message = (
+        <div className="card mx-auto w-full max-w-md space-y-4 px-6 py-12 text-center">
+            <Icon name="warning" size={28} className="mx-auto text-fg-muted" />
+            <div className="space-y-1">
+                <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+                <p className="text-sm text-fg-muted">{explanation}</p>
+            </div>
+            {ways}
+            <p className="text-xs text-fg-muted">Error {error.status}</p>
+        </div>
+    );
+
+    // Signed in, it stands in the panel like any page, so a stale link doesn't look like leaving it.
+    if (auth) return <AppLayout title={title}>{message}</AppLayout>;
+
+    return <main className="flex min-h-screen items-center bg-bg px-6 text-fg">{message}</main>;
 }
