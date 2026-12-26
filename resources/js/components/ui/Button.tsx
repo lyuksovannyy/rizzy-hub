@@ -36,7 +36,6 @@ export default function Button({
     children,
     ...button
 }: Props) {
-    const classes = cn(buttonVariants({ variant: variants[variant], size }), className);
     const content = (
         <>
             {icon && <Icon name={icon} />}
@@ -46,7 +45,11 @@ export default function Button({
 
     if (href !== undefined) {
         return (
-            <Link {...linkProps(button)} href={href} className={classes}>
+            <Link
+                {...linkProps(button)}
+                href={href}
+                className={cn(buttonVariants({ variant: variants[variant], size }), className)}
+            >
                 {content}
             </Link>
         );
@@ -57,9 +60,12 @@ export default function Button({
             // Base UI defaults to type="button"; keep the native default so a Button still submits its form.
             type="submit"
             {...button}
-            className={classes}
+            variant={variants[variant]}
+            size={size}
+            className={className}
             disabled={button.disabled || !!reason}
-            focusableWhenDisabled={!!reason}
+            // A button busy with what it was pressed for must not drop the focus out of its dialog.
+            focusableWhenDisabled
             title={reason ?? button.title}
         >
             {content}
