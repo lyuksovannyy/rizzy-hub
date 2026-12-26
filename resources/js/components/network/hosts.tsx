@@ -108,7 +108,7 @@ const columns = {
                 ) : (
                     // Half an IPv4 address on each line reads as two numbers.
                     <span className={cn('font-mono', isAddress(host.target_host) && 'whitespace-nowrap')}>
-                        <Breakable>{targetOf(host)}</Breakable>
+                        {isAddress(host.target_host) ? targetOf(host) : <Breakable>{targetOf(host)}</Breakable>}
                     </span>
                 )}
                 <span className="font-mono text-fg-muted">:{host.port}</span>
@@ -141,7 +141,7 @@ const columns = {
         value: (host) => host.guard,
         cell: ({ guard }) =>
             guard === 'closed' ? (
-                <Status value="failed" detail="no Authentik, answers 503" />
+                <Status value="failed" detail="no Authentik" />
             ) : guard === 'pending' ? (
                 <Status value="pending" detail="waits for the proxy" />
             ) : guard === 'setup' ? (
