@@ -162,7 +162,7 @@ export default function SignIn({
             <PageHeader
                 icon="settings"
                 title="Sign-in"
-                description="A provider signs you in to the startpage. Full access still asks for your password, a code or a passkey."
+                description="A provider signs you in to the startpage. Full access still asks for a password, code or passkey."
                 actions={providers.length > 0 && add}
             />
             <SettingsTabs />

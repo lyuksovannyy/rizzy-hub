@@ -13,6 +13,7 @@ import CopyBlock from '@/components/ui/CopyBlock';
 import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import Reason from '@/components/ui/Reason';
+import SectionHeader from '@/components/ui/SectionHeader';
 
 interface RecoveryKey {
     id: number;
@@ -80,12 +81,11 @@ export default function BackupsIndex({
                 title="Backups"
                 description={
                     <>
-                        The hub backs itself up every night at {hour}: its database, its SSH and WireGuard keys and its
-                        APP_KEY, sealed with your recovery key and sent to every{' '}
+                        Every night at {hour} the hub seals its own data and sends it to every{' '}
                         <Link href="/s3" className="text-accent-ink hover:underline">
                             S3 destination
                         </Link>
-                        . The newest {schedule.keep} are kept.
+                        .
                     </>
                 }
                 actions={
@@ -163,7 +163,10 @@ export default function BackupsIndex({
             </section>
 
             <section className="space-y-3">
-                <h2 className="text-base font-medium">Hub backups</h2>
+                <SectionHeader
+                    title="Hub backups"
+                    description={`The hub's database, its SSH and WireGuard keys and its APP_KEY, sealed with your recovery key. The newest ${schedule.keep} are kept.`}
+                />
                 <DumpBackupList
                     id="hub-backups"
                     logs="/hub-backups"

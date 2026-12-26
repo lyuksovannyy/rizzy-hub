@@ -32,7 +32,7 @@ export function useHostActions(installs: AuthentikInstall[], proxies: ProxyChoic
             !onServicePage &&
                 host.service && {
                     label: 'Open the service',
-                    icon: 'projects',
+                    icon: 'services',
                     href: `/services/${host.service.uuid}?tab=domains`,
                 },
             {

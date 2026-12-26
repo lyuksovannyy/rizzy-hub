@@ -10,6 +10,7 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import Time from '@/components/ui/Time';
+import SectionHeader from '@/components/ui/SectionHeader';
 import { passkeysSupported, registerPasskey } from '@/lib/passkeys';
 
 export interface Passkey {
@@ -66,15 +67,12 @@ export default function PasskeyList({ passkeys }: { passkeys: Passkey[] }) {
 
     return (
         <section aria-labelledby="passkeys-title" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
-                <div className="min-w-0 flex-1 basis-64">
-                    <h2 id="passkeys-title" className="text-base font-medium">
-                        Passkeys
-                    </h2>
-                    <p className="text-sm text-fg-muted">The fastest way to unlock.</p>
-                </div>
-                {passkeys.length > 0 && add}
-            </div>
+            <SectionHeader
+                id="passkeys-title"
+                title="Passkeys"
+                description="The fastest way to unlock."
+                actions={passkeys.length > 0 && add}
+            />
             {!supported && (
                 <Reason id="no-passkeys">
                     Passkeys need HTTPS or localhost, and APP_URL set to the address you use.

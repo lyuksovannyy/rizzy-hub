@@ -11,7 +11,7 @@ The sidebar and top bar (`PanelShell`) are mounted once and stay across visits. 
 Top to bottom, always in this order, inside the one `max-w-7xl` column `AppLayout` sets. No page adds its own width or gutters.
 
 1. **Breadcrumb** (top bar): `AppLayout` derives the section; the page passes `crumbs`. It is the only way up; no "back to" links.
-2. **`PageHeader`**: a leading slot of 44px (`PAGE_ICON_SIZE`) holding the page's icon, or a status centred in the same slot, so the title never moves between pages. Then the title and one sentence.
+2. **`PageHeader`**: a leading slot of 44px (`PAGE_ICON_SIZE`) holding the page's icon, or a status centred in the same slot, so the title never moves between pages. Then the title and one sentence, short enough for one line at 1440px (about 100 characters), on every tab of a section or on none: a taller header moves the tabs under the pointer. What needs more words goes to the section it explains.
 3. **Section tabs** (`SectionNav`, `SettingsTabs` or `Tabs`), if the section has them. At most 7. Never tabs inside tabs.
 4. **Content**: lists and cards.
 
@@ -25,7 +25,7 @@ Top to bottom, always in this order, inside the one `max-w-7xl` column `AppLayou
 | Role | Class |
 |---|---|
 | Page title (`h1`) | `text-2xl font-semibold tracking-tight` |
-| Section or card title (`h2`) | `text-base font-medium` |
+| Section or card title (`h2`) | `text-base font-medium`; with a sentence or a button beside it, `ui/SectionHeader` |
 | Dialog title | set by `ui/Dialog` |
 | Body, table cells, controls | `text-sm` |
 | Help, metadata, table heads, badges | `text-xs`, `text-fg-muted` |
@@ -152,7 +152,7 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 
 ## 12. Icons and accessibility
 
-- Icons come from `ui/Icon` by name. One icon means one thing. An icon-only button has an `aria-label`.
+- Icons come from `ui/Icon` by name. One icon means one thing: a project is `projects`, a service `services`, a container `containers`. An icon-only button has an `aria-label`.
 - A page opened from a link inside a page is named in a live region and gets the focus at its start. A sidebar entry keeps it.
 - When the focused thing disappears, focus goes to what took its place. `DataList` does this for removed rows: the next row, else the one before, else the list.
 - Everything works from the keyboard with a visible focus ring, clear of the sticky top bar (`scroll-padding-top`). Escape closes the topmost layer and returns focus.

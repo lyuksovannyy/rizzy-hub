@@ -161,7 +161,7 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
             <PageHeader
                 icon="proxy"
                 title="Proxies"
-                description="Each takes the traffic for its hosts and passes it to the services behind them. Names ending in .lan or .home stay on your home network, .internal ones on WireGuard; every other name is served to the internet."
+                description="Each takes the traffic for its hosts and passes it to the services behind them."
                 actions={proxies.length > 0 && add}
             />
             <SectionNav section="network" label="Network" />

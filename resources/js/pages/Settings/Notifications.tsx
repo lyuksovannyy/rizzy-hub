@@ -146,7 +146,7 @@ export default function Notifications({ channels }: { channels: ChannelRow[] }) 
             <PageHeader
                 icon="settings"
                 title="Notifications"
-                description="Where the hub sends word when something breaks, and when it works again. Messages name servers and services and quote the error."
+                description="Where the hub says what broke and what works again. Messages name servers and services and quote the error."
                 actions={channels.length > 0 && add}
             />
             <SettingsTabs />

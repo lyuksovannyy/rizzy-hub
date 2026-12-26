@@ -75,7 +75,7 @@ export default function HostedList({ hosted }: { hosted: HostedRow[] }) {
                 source={{ kind: 'client', rows: hosted }}
                 href={({ kind, uuid }) => `/${kind === 'service' ? 'services' : 'databases'}/${uuid}`}
                 empty={
-                    <EmptyState icon="projects" title="Nothing deployed here">
+                    <EmptyState icon="services" title="Nothing deployed here">
                         Pick this server when you create a service in a project.
                     </EmptyState>
                 }

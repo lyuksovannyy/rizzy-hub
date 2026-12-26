@@ -198,7 +198,7 @@ export default function ImagesIndex() {
             <PageHeader
                 icon="images"
                 title="Images"
-                description="What containers are made from, on every machine. A deploy removes the image it replaced; the rest stays until you delete it."
+                description="What containers are made from. A deploy removes the image it replaced; the rest stays until you delete it."
                 actions={
                     <Button
                         type="button"

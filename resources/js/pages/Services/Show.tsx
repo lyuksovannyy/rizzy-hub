@@ -147,7 +147,7 @@ export default function ServiceShow({
             crumbs={[{ label: project.name, href: `/projects/${project.uuid}` }, { label: service.name }]}
         >
             <PageHeader
-                icon="projects"
+                icon="services"
                 title={service.name}
                 description={
                     <>

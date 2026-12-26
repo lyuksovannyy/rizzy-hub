@@ -7,6 +7,7 @@ import InstallGarageDialog from '@/components/s3/InstallGarageDialog';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import Reason from '@/components/ui/Reason';
+import SectionHeader from '@/components/ui/SectionHeader';
 import type { Server } from '@/types';
 import type { DestinationRow } from '@/types/inventories';
 
@@ -24,20 +25,19 @@ export default function StorageTab({ server, destinations }: { server: Server; d
 
     return (
         <section aria-labelledby="storage-title" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
-                <div className="min-w-0 flex-1 basis-64">
-                    <h2 id="storage-title" className="text-base font-medium">
-                        S3 storage on this server
-                    </h2>
-                    <p className="max-w-prose text-sm text-fg-muted">
+            <SectionHeader
+                id="storage-title"
+                title="S3 storage on this server"
+                description={
+                    <>
                         Copies of this server&apos;s own apps kept here are lost with it.{' '}
                         <Link href="/s3" className="text-accent-ink hover:underline">
                             All S3 storage
                         </Link>
-                    </p>
-                </div>
-                {destinations.length > 0 && install}
-            </div>
+                    </>
+                }
+                actions={destinations.length > 0 && install}
+            />
             {destinations.length > 0 && <Reason>{refused}</Reason>}
             <DestinationList
                 id="server-s3"

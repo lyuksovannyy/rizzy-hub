@@ -196,7 +196,7 @@ export default function Outposts({ outposts }: { outposts: OutpostOverview | nul
                   }
                 : undefined,
             menu: [
-                { label: 'Open the service', icon: 'projects', href: `/services/${row.service}` },
+                { label: 'Open the service', icon: 'services', href: `/services/${row.service}` },
                 {
                     label: 'Remove',
                     icon: 'delete',

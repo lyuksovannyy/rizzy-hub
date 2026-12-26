@@ -109,6 +109,7 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
             <PageHeader
                 icon="settings"
                 title="Appearance"
+                description="How the panel looks, for everyone who signs in here."
                 actions={
                     <Menu label="Appearance actions">
                         {() => (

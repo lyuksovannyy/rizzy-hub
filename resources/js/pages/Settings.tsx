@@ -41,6 +41,7 @@ export default function Settings({ uuid, sessions, passkeys, hasTotp, pendingTot
             <PageHeader
                 icon="settings"
                 title="Your account"
+                description="Your password, authenticator codes, passkeys and sessions."
                 actions={
                     <Menu label="Account actions">
                         {() => (

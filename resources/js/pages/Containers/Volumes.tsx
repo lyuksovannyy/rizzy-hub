@@ -152,7 +152,7 @@ export default function VolumesIndex() {
             <PageHeader
                 icon="volumes"
                 title="Volumes"
-                description="Where containers keep their data. One that nothing uses may still hold data you kept on purpose, so they are deleted one at a time."
+                description="Where containers keep their data. An unused one may still hold some, so they are deleted one at a time."
             />
             <SectionNav section="containers" label="Containers" />
             <Waiting machines={waiting} />

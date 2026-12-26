@@ -33,7 +33,7 @@ export default function PageHeader({
                         {status}
                         <h1 className="min-w-0 text-2xl font-semibold tracking-tight">{title}</h1>
                     </div>
-                    {description && <div className="max-w-prose text-sm text-fg-muted">{description}</div>}
+                    {description && <div className="max-w-3xl text-sm text-fg-muted">{description}</div>}
                 </div>
                 {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
             </div>

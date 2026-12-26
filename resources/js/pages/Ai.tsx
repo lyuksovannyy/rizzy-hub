@@ -114,8 +114,8 @@ export default function Ai({ servers, harnesses }: Props) {
         <AppLayout title="AI">
             <PageHeader
                 icon="ai"
-                title="T3 Code"
-                description={`On ${installed} of ${servers.length} servers`}
+                title="AI"
+                description={`T3 Code, on ${installed} of ${servers.length} servers`}
                 actions={
                     <>
                         {installed > 1 && (
@@ -187,7 +187,7 @@ export default function Ai({ servers, harnesses }: Props) {
                                     <Menu label={`Actions for T3 Code on ${server.name}`}>
                                         {(close) => (
                                             <>
-                                                <MenuItem icon="projects" href={`/services/${instance.service.uuid}`}>
+                                                <MenuItem icon="services" href={`/services/${instance.service.uuid}`}>
                                                     Open the service
                                                 </MenuItem>
                                                 {!instance.main && (

@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
+import SectionHeader from '@/components/ui/SectionHeader';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
 import { confirm } from '@/lib/confirm';
@@ -55,19 +56,18 @@ export default function SessionList({ sessions }: { sessions: OpenSession[] | nu
 
     return (
         <section aria-labelledby="sessions-title" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
-                <div className="min-w-0 flex-1 basis-64">
-                    <h2 id="sessions-title" className="text-base font-medium">
-                        Sessions
-                    </h2>
-                    <p className="text-sm text-fg-muted">Browsers signed in to your account.</p>
-                </div>
-                {others > 0 && (
-                    <Button variant="ghost" type="button" onClick={() => void endOthers()}>
-                        Sign out all others
-                    </Button>
-                )}
-            </div>
+            <SectionHeader
+                id="sessions-title"
+                title="Sessions"
+                description="Browsers signed in to your account."
+                actions={
+                    others > 0 && (
+                        <Button variant="ghost" type="button" onClick={() => void endOthers()}>
+                            Sign out all others
+                        </Button>
+                    )
+                }
+            />
             <DataList
                 id="sessions"
                 label="Sessions"

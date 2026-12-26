@@ -35,7 +35,7 @@ export default function HostsIndex({
             <PageHeader
                 icon="hosts"
                 title="Hosts"
-                description="Every name your proxies answer, and who can reach it. Services get theirs on their own page, under Domains."
+                description="Every name your proxies answer, and who can reach it. Services get theirs on their own page."
                 actions={proxies.length > 0 && hosts.length > 0 && add}
             />
             <SectionNav section="network" label="Network" />

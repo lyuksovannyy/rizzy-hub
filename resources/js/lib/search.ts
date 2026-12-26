@@ -54,7 +54,7 @@ export const appHits = (apps: { key: string; name: string }[]): Hit[] =>
 type Kind = 'service' | 'project' | 'database' | 'server' | 'host';
 
 const kinds: Record<Kind, { label: string; icon: IconName }> = {
-    service: { label: 'Service', icon: 'containers' },
+    service: { label: 'Service', icon: 'services' },
     project: { label: 'Project', icon: 'projects' },
     database: { label: 'Database', icon: 'databases' },
     server: { label: 'Server', icon: 'servers' },

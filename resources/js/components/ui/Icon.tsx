@@ -6,6 +6,10 @@ import {
     CircleUserFill,
     CircleUserPixelated,
     PanelLeft,
+    PanelTop,
+    PanelTopDuotone,
+    PanelTopFill,
+    PanelTopPixelated,
     PanelLeftDuotone,
     PanelLeftFill,
     PanelLeftPixelated,
@@ -331,6 +335,7 @@ const icons = {
     resize: { normal: UnfoldHorizontal, duotone: UnfoldHorizontalDuotone, pixelated: UnfoldHorizontalPixelated },
     s3: { normal: Cloud, duotone: CloudDuotone, fill: CloudFill, pixelated: CloudPixelated },
     search: { normal: Search, duotone: SearchDuotone, fill: SearchFill, pixelated: SearchPixelated },
+    services: { normal: PanelTop, duotone: PanelTopDuotone, fill: PanelTopFill, pixelated: PanelTopPixelated },
     servers: { normal: Server, duotone: ServerDuotone, fill: ServerFill, pixelated: ServerPixelated },
     settings: { normal: Settings, duotone: SettingsDuotone, fill: SettingsFill, pixelated: SettingsPixelated },
     sidebar: { normal: PanelLeft, duotone: PanelLeftDuotone, fill: PanelLeftFill, pixelated: PanelLeftPixelated },
@@ -372,7 +377,7 @@ export default function Icon({ name, size = 16, className }: { name: IconName; s
 }
 
 /** Products without a logo in the set, drawn with the closest plain icon instead. */
-const brandless: Record<string, IconName> = { forgejo: 'git', t3code: 'ai' };
+const brandless: Record<string, IconName> = { t3code: 'ai' };
 
 /**
  * A product's own logo (Grafana, PostgreSQL…), in its colours, falling back to a plain icon.

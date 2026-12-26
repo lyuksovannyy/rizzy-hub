@@ -193,7 +193,7 @@ export default function AppShow({
                             hint: install.sign_in.problem ?? undefined,
                             href: '/sso',
                         },
-                        { label: 'Open the service', icon: 'projects', href: `/services/${install.uuid}` },
+                        { label: 'Open the service', icon: 'services', href: `/services/${install.uuid}` },
                         install.main !== null && {
                             label: 'Uninstall',
                             icon: 'delete',

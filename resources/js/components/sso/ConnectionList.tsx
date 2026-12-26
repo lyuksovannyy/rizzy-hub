@@ -157,7 +157,7 @@ export default function ConnectionList({ connections }: { connections: Connectio
                 },
                 line.service !== null && {
                     label: 'Open the service',
-                    icon: 'projects',
+                    icon: 'services',
                     href: `/services/${line.service}${line.kind === 'guard' ? '?tab=domains' : ''}`,
                 },
                 disconnect && {

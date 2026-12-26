@@ -59,11 +59,11 @@ export default function SsoShow({
         );
 
     return (
-        <AppLayout title="Single sign-on">
+        <AppLayout title="SSO">
             <PageHeader
                 icon="sso"
-                title="Single sign-on"
-                description="One account for the hub, your apps and their domains, through Authentik. The hub connects them by itself."
+                title="SSO"
+                description="Single sign-on: one account for the hub, your apps and their domains, through Authentik."
                 actions={
                     ready &&
                     !wiring_runs &&

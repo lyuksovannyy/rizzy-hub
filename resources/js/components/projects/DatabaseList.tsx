@@ -3,6 +3,7 @@ import LiveStatus from '@/components/services/LiveStatus';
 import MachineName, { machineName } from '@/components/servers/MachineName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
+import SectionHeader from '@/components/ui/SectionHeader';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
 import type { DatabaseRow } from '@/types/inventories';
 
@@ -82,15 +83,16 @@ const columns: Column<DatabaseRow>[] = [
 export default function DatabaseList({ databases }: { databases: DatabaseRow[] }) {
     return (
         <section aria-labelledby="databases-title" className="space-y-3">
-            <div>
-                <h2 id="databases-title" className="text-base font-medium">
-                    Databases
-                </h2>
-                <p className="max-w-prose text-sm text-fg-muted">
-                    Run by the hub on their own; every service in this project gets their <code>DB_*</code> variables.
-                    New databases go inside a service&apos;s Compose file.
-                </p>
-            </div>
+            <SectionHeader
+                id="databases-title"
+                title="Databases"
+                description={
+                    <>
+                        Run by the hub on their own; every service in this project gets their <code>DB_*</code>{' '}
+                        variables. New databases go inside a service&apos;s Compose file.
+                    </>
+                }
+            />
             <DataList
                 id="project-databases"
                 label="Databases"
