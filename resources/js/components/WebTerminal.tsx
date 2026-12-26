@@ -4,7 +4,22 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef } from 'react';
 
+import { appearanceEvent } from '@/lib/appearance';
+import { tokenColor } from '@/lib/tokenColor';
+
 export type TerminalState = 'connecting' | 'open' | 'closed';
+
+/** The panel's own colours, so a terminal looks like the logs around it in both themes. */
+function themeOf() {
+    const background = tokenColor('--panel', '--code-bg');
+    return {
+        background,
+        foreground: tokenColor('--fg'),
+        cursor: tokenColor('--accent-ink'),
+        cursorAccent: background,
+        selectionBackground: `${tokenColor('--accent')}59`,
+    };
+}
 
 /**
  * A terminal over one of the hub's sockets: bytes both ways, sizes as JSON. A new `attempt`
@@ -30,9 +45,11 @@ export default function WebTerminal({
 
         const term = new Terminal({
             cursorBlink: !matchMedia('(prefers-reduced-motion: reduce)').matches,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontFamily: getComputedStyle(element.current).fontFamily,
             fontSize: 13,
-            theme: { background: '#000000' },
+            theme: themeOf(),
+            // Programs pick their colours for a black screen; on a light one they are darkened to be read.
+            minimumContrastRatio: 4.5,
         });
         const fit = new FitAddon();
         term.loadAddon(fit);
@@ -59,10 +76,13 @@ export default function WebTerminal({
         );
         const observer = new ResizeObserver(() => fit.fit());
         observer.observe(element.current);
+        const retheme = () => (term.options.theme = themeOf());
+        window.addEventListener(appearanceEvent, retheme);
 
         return () => {
             gone = true;
             observer.disconnect();
+            window.removeEventListener(appearanceEvent, retheme);
             input.dispose();
             resize.dispose();
             socket.close();
@@ -71,8 +91,11 @@ export default function WebTerminal({
     }, [path, label, attempt]);
 
     return (
-        <div className="rounded-lg border border-line bg-black p-2">
-            <div ref={element} className="h-[70vh] overflow-hidden" />
+        // Two layers, as in `themeOf`: the terminal can't be see-through, so nothing behind it may show beside it.
+        <div className="overflow-hidden rounded-lg border border-line bg-panel">
+            <div className="bg-code p-2">
+                <div ref={element} className="h-[70vh] overflow-hidden font-mono" />
+            </div>
         </div>
     );
 }
