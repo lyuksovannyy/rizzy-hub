@@ -4,6 +4,7 @@ import { useState } from 'react';
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import { backupColumns, byDay, isRestorable } from '@/components/history/cells';
 import OperationLog from '@/components/history/OperationLog';
+import { notReady } from '@/components/servers/readiness';
 import SectionHead from '@/components/services/SectionHead';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
@@ -146,7 +147,16 @@ export default function BackupsTab({
                                     defaultValue={server?.uuid ?? 'local'}
                                     options={[
                                         { value: 'local', label: 'This machine' },
-                                        ...servers.map(({ uuid, name }) => ({ value: uuid, label: name })),
+                                        ...servers.map(({ uuid, name, status }) => {
+                                            const problem = notReady(status);
+                                            return {
+                                                value: uuid,
+                                                label: problem ? `${name}, ${problem}` : name,
+                                                // The service's own server stays open whatever its last check
+                                                // said, or the dialog would start on a choice nobody can send.
+                                                disabled: problem !== null && uuid !== server?.uuid,
+                                            };
+                                        }),
                                     ]}
                                     hint="On another machine, the service moves there. What runs on the old one stays until you remove it."
                                     error={errors.server}

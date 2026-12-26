@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import Field from '@/components/Field';
 import DialogActions from '@/components/network/DialogActions';
+import { notReady } from '@/components/servers/readiness';
 import Dialog from '@/components/ui/Dialog';
 import SelectField from '@/components/ui/SelectField';
 
@@ -11,7 +12,11 @@ export interface InstallTarget {
     name: string;
     host: string;
     runtime: 'podman' | 'docker';
+    status: string;
 }
+
+const problemOf = ({ runtime, status }: InstallTarget) =>
+    runtime === 'docker' ? 'runs Docker, needs Podman' : notReady(status);
 
 /** Installs a single-node Garage on one of `servers` and adds it as a destination. */
 export default function InstallGarageDialog({
@@ -24,7 +29,7 @@ export default function InstallGarageDialog({
     onClose: () => void;
 }) {
     const [picked, setPicked] = useState<string | null>(null);
-    const server = picked ?? servers.find(({ runtime }) => runtime === 'podman')?.uuid ?? '';
+    const server = picked ?? servers.find((target) => !problemOf(target))?.uuid ?? servers[0]?.uuid ?? '';
 
     return (
         <Dialog
@@ -41,14 +46,14 @@ export default function InstallGarageDialog({
                                 label="Server"
                                 value={server}
                                 onChange={(event) => setPicked(event.target.value)}
-                                options={servers.map(({ uuid, name, host, runtime }) => ({
-                                    value: uuid,
-                                    label:
-                                        runtime === 'docker'
-                                            ? `${name} (runs Docker, needs Podman)`
-                                            : `${name} (${host})`,
-                                    disabled: runtime === 'docker',
-                                }))}
+                                options={servers.map((target) => {
+                                    const problem = problemOf(target);
+                                    return {
+                                        value: target.uuid,
+                                        label: `${target.name} (${problem ?? target.host})`,
+                                        disabled: problem !== null,
+                                    };
+                                })}
                             />
                         )}
                         <Field label="Name" name="name" defaultValue="s3" maxLength={32} error={errors.name} />

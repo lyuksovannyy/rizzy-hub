@@ -46,7 +46,7 @@ pub async fn index() -> laravel::Result<Page> {
         .collect();
     let servers: Vec<_> = servers
         .iter()
-        .map(|server| json!({ "uuid": server.uuid, "name": server.name, "host": server.host, "runtime": server.runtime }))
+        .map(|server| json!({ "uuid": server.uuid, "name": server.name, "host": server.host, "runtime": server.runtime, "status": server.status }))
         .collect();
 
     Ok(inertia::render("S3/Index", props! { destinations, servers }))
