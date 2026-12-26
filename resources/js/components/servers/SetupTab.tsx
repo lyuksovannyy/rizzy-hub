@@ -3,21 +3,26 @@ import type { ReactNode } from 'react';
 import CheckList, { needsSetup } from '@/components/servers/CheckList';
 import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
+import Reason from '@/components/ui/Reason';
 import Status from '@/components/ui/Status';
+import { confirm } from '@/lib/confirm';
 import type { Preflight, Server } from '@/types';
 
 export type ServerTask = 'checks' | 'setups' | 'wireguard' | 'restores';
 
-/** The three steps that make a machine ready, one after the other. */
+/** The three steps that make a machine ready, one after the other, and the way back after replacing it. */
 export default function SetupTab({
     server,
     preflight,
+    restorable,
     running,
     onRun,
     wireguard,
 }: {
     server: Server;
     preflight: Preflight | null;
+    /** Names of what has a backup to restore. */
+    restorable: string[];
     /** What was asked of the server and hasn't answered yet. */
     running: ServerTask | null;
     onRun: (task: ServerTask) => void;
@@ -92,6 +97,49 @@ export default function SetupTab({
             </section>
 
             {wireguard}
+
+            <Restore server={server} restorable={restorable} running={running} onRun={onRun} />
         </>
+    );
+}
+
+function Restore({
+    server,
+    restorable,
+    running,
+    onRun,
+}: {
+    server: Server;
+    restorable: string[];
+    running: ServerTask | null;
+    onRun: (task: ServerTask) => void;
+}) {
+    const nothing = restorable.length === 0 ? 'Nothing on this server has a finished backup.' : null;
+    const restore = async () => {
+        const question = `Restore the newest backup of ${restorable.join(', ')} onto ${server.name}? Their current volumes there are overwritten.`;
+        if (await confirm(question, { action: 'Restore all' })) onRun('restores');
+    };
+
+    return (
+        <section className="card space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+                <h2 className="text-base font-medium">Restore after replacing the machine</h2>
+                <Button
+                    type="button"
+                    variant="danger"
+                    className="ml-auto"
+                    disabled={running !== null}
+                    reason={nothing}
+                    onClick={() => void restore()}
+                >
+                    {running === 'restores' ? 'Starting…' : 'Restore all'}
+                </Button>
+            </div>
+            <p className="max-w-prose text-sm text-fg-muted">
+                Once the new machine is checked and on WireGuard, this overwrites the volumes there with the newest
+                backup{nothing ? '' : ` of ${restorable.join(', ')}`} and deploys everything again.
+            </p>
+            <Reason>{nothing}</Reason>
+        </section>
     );
 }

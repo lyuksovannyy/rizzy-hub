@@ -1,24 +1,25 @@
 import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
-import DangerTab from '@/components/servers/DangerTab';
 import EditServerDialog from '@/components/servers/EditServerDialog';
 import OverviewTab from '@/components/servers/OverviewTab';
 import type { ServerProxy } from '@/components/servers/OverviewTab';
+import { removalQuestion } from '@/components/servers/ServerList';
 import SetupTab from '@/components/servers/SetupTab';
 import type { ServerTask } from '@/components/servers/SetupTab';
 import WireGuardCard from '@/components/servers/WireGuardCard';
 import Button from '@/components/ui/Button';
-import Menu, { MenuItem } from '@/components/ui/Menu';
+import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Status from '@/components/ui/Status';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
+import { confirm } from '@/lib/confirm';
 import type { Preflight, Server } from '@/types';
 import type { Figures, Look } from '@/types/health';
 import type { Gateway, HostedRow, ServerRow } from '@/types/inventories';
 
-const tabKeys = ['overview', 'setup', 'danger'] as const;
+const tabKeys = ['overview', 'setup'] as const;
 
 export default function ServerShow({
     server,
@@ -44,6 +45,7 @@ export default function ServerShow({
     looks: Look[];
     /** A destination for backups is on it. */
     stores_backups: boolean;
+    /** Why it can't be removed yet. */
     kept: string | null;
 }) {
     const ready = server.status === 'ready';
@@ -51,8 +53,11 @@ export default function ServerShow({
     const [tab, setTab] = useTab(tabKeys, ready ? 'overview' : 'setup');
     const [running, setRunning] = useState<ServerTask | null>(null);
     const [editing, setEditing] = useState(false);
-    // Once it is ready the steps are out of the way, unless someone is on them or asks for them.
-    const settingUp = !ready || tab === 'setup';
+    // Once it is ready the steps are out of the way until someone asks for them. Then they stay, so the
+    // tabs don't vanish under the pointer or the keyboard.
+    const [opened, setOpened] = useState(tab === 'setup');
+    if (tab === 'setup' && !opened) setOpened(true);
+    const settingUp = !ready || opened;
 
     const run = (task: ServerTask) =>
         router.post(
@@ -60,6 +65,10 @@ export default function ServerShow({
             {},
             { preserveScroll: true, onStart: () => setRunning(task), onFinish: () => setRunning(null) },
         );
+    const remove = async () => {
+        if (await confirm(removalQuestion(server.name), { action: 'Remove server' }))
+            router.delete(`/servers/${server.uuid}`);
+    };
     const wireguard = (title: string, primary: boolean) => (
         <WireGuardCard
             title={title}
@@ -71,6 +80,20 @@ export default function ServerShow({
             busy={running !== null}
             connecting={running === 'wireguard'}
             onConnect={() => run('wireguard')}
+        />
+    );
+    const overview = (
+        <OverviewTab
+            server={server}
+            preflight={preflight}
+            gateway={gateway}
+            proxy={proxy}
+            hosted={hosted}
+            looks={looks}
+            running={running}
+            onRun={run}
+            onEdit={() => setEditing(true)}
+            wireguard={!settingUp && wireguard('WireGuard', false)}
         />
     );
 
@@ -117,9 +140,19 @@ export default function ServerShow({
                                     </MenuItem>
                                     {!settingUp && (
                                         <MenuItem icon="settings" onSelect={() => setTab('setup')}>
-                                            Show setup steps
+                                            Setup and restore
                                         </MenuItem>
                                     )}
+                                    <MenuSeparator />
+                                    <MenuItem
+                                        icon="delete"
+                                        danger
+                                        disabled={!!kept}
+                                        hint={kept ?? undefined}
+                                        onSelect={() => void remove()}
+                                    >
+                                        Remove server
+                                    </MenuItem>
                                 </>
                             )}
                         </Menu>
@@ -133,45 +166,31 @@ export default function ServerShow({
                 </p>
             )}
 
-            <Tabs
-                label="Server"
-                tabs={[
-                    { key: 'overview', label: 'Overview', icon: 'servers' },
-                    ...(settingUp ? [{ key: 'setup' as const, label: 'Setup', icon: 'settings' as const }] : []),
-                    { key: 'danger', label: 'Danger', icon: 'warning' },
-                ]}
-                value={tab}
-                onChange={setTab}
-            >
-                <TabPanel tab="overview">
-                    <OverviewTab
-                        server={server}
-                        preflight={preflight}
-                        gateway={gateway}
-                        proxy={proxy}
-                        hosted={hosted}
-                        looks={looks}
-                        running={running}
-                        onRun={run}
-                        onEdit={() => setEditing(true)}
-                        wireguard={!settingUp && wireguard('WireGuard', false)}
-                    />
-                </TabPanel>
-                {settingUp && (
+            {settingUp ? (
+                <Tabs
+                    label="Server"
+                    tabs={[
+                        { key: 'overview', label: 'Overview', icon: 'servers' },
+                        { key: 'setup', label: 'Setup', icon: 'settings' },
+                    ]}
+                    value={tab}
+                    onChange={setTab}
+                >
+                    <TabPanel tab="overview">{overview}</TabPanel>
                     <TabPanel tab="setup">
                         <SetupTab
                             server={server}
                             preflight={preflight}
+                            restorable={restorable}
                             running={running}
                             onRun={run}
                             wireguard={wireguard('3. Join the network', ready)}
                         />
                     </TabPanel>
-                )}
-                <TabPanel tab="danger">
-                    <DangerTab server={server} restorable={restorable} kept={kept} running={running} onRun={run} />
-                </TabPanel>
-            </Tabs>
+                </Tabs>
+            ) : (
+                overview
+            )}
 
             <EditServerDialog server={server} open={editing} onClose={() => setEditing(false)} />
         </AppLayout>
