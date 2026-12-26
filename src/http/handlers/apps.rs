@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 
 use crate::http::handlers::outposts;
 use crate::models::{
-    AgentInstance, AppInstall, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain, User,
+    AgentInstance, AppInstall, Deployment, InstallRole, Outpost, OutpostState, Project, Proxy, Server, Service,
+    ServiceDomain, User,
 };
 use crate::support::catalog::{self, App, Installed, SignOn};
 use crate::support::sso_wiring::{self, Connection, State};
@@ -198,6 +199,14 @@ async fn install_row(
     let status = match &latest {
         Some(latest) if latest.is_active() && latest.action == "remove" => "removing",
         Some(latest) if latest.is_active() => "deploying",
+        // Its container may run and still not answer the proxy...
+        _ if service.status == "running"
+            && Outpost::find_for(service)
+                .await?
+                .is_some_and(|outpost| outpost.state == OutpostState::Unreachable) =>
+        {
+            "unreachable"
+        }
         _ => &service.status,
     };
     let main = match AgentInstance::query()

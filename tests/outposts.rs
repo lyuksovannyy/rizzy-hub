@@ -294,6 +294,9 @@ async fn an_outpost_that_stops_keeps_its_domains_closed(app: Application) -> lar
     assert!(is_closed(nas), "it must not go on, and not ask Authentik either");
     assert_eq!(lab.state().await?, OutpostState::Unreachable);
     assert_eq!(told().await?.len(), 0, "one bad look is no news");
+    let page = app.get("/apps").with_cookies_from(&lab.session).await;
+    let page = serde_json::json!(page.assert_inertia().page()).to_string();
+    assert!(page.contains(r#""status":"unreachable""#), "the Apps page says so too");
     for _ in 0..3 {
         app.tick("reopen-guards").await?;
     }
@@ -402,6 +405,13 @@ async fn removing_an_outpost_hands_its_domains_back_first(app: Application) -> l
     assert_eq!(asked(nas), [OUTPOST.to_string()]);
     // The service goes right after its removal has ended.
     for _ in 0..200 {
+        if Service::find(service.id).await?.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The operation has ended a moment before its service goes.
+    for _ in 0..100 {
         if Service::find(service.id).await?.is_none() {
             break;
         }

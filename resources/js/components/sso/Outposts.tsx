@@ -136,10 +136,15 @@ function Hosts({ row: { guards, expects } }: { row: OutpostRow }) {
 const listed = (names: string[]) =>
     names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
-function removal({ server, guards }: OutpostRow, core: string): string {
+function removal({ server, guards, status }: OutpostRow, core: string): string {
     if (guards.length === 0) return `Remove the outpost on ${server.name}? It guards nothing.`;
+    const one = guards.length === 1;
+    const meanwhile =
+        status === 'running'
+            ? `${one ? 'stays' : 'stay'} behind the sign-in all the while`
+            : `${one ? 'answers' : 'answer'} 503 until then`;
 
-    return `Remove the outpost on ${server.name}? ${listed(guards)} ${guards.length === 1 ? 'moves' : 'move'} back to ${core} first and ${guards.length === 1 ? 'stays' : 'stay'} guarded all the while.`;
+    return `Remove the outpost on ${server.name}? ${listed(guards)} ${one ? 'moves' : 'move'} back to ${core} first and ${meanwhile}.`;
 }
 
 function forgetting({ server, guards }: OutpostRow): string {
