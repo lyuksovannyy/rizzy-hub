@@ -212,11 +212,11 @@ function AppCard({ app, actions }: { app: CatalogApp; actions: { primary: RowAct
             <div className="flex items-start gap-3">
                 <BrandIcon name={app.key} size={28} className="mt-0.5 shrink-0" />
                 <div className="min-w-0">
-                    <h3 className="text-base font-medium">
+                    <h2 className="text-base font-medium">
                         <Link href={detailOf(app)} className="hover:underline">
                             {app.name}
                         </Link>
-                    </h3>
+                    </h2>
                     <p className="text-xs text-fg-muted">{ruleLabel[app.topology]}</p>
                 </div>
             </div>
