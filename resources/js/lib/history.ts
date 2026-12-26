@@ -29,18 +29,13 @@ export const triggerLabels: Record<string, string> = {
     schedule: 'Schedule',
 };
 
-/**
- * The end of a chain of causes ("copying: reading manifest: pull rate limit"): it says why, while the
- * start is the same for every failure of that kind. Takes in as much before it as fits.
- */
-export function shortCause(reason: string, longest = 70): string {
+/** A reason for a list: its start, which says what fell, and as much of the rest as fits. The open row has all of it. */
+export function shortCause(reason: string, longest = 120): string {
     if (reason.length <= longest) return reason;
-    const causes = reason.split(': ');
-    let cause = causes.pop() ?? '';
-    while (causes.length > 0 && causes.at(-1)!.length + 2 + cause.length <= longest) {
-        cause = `${causes.pop()}: ${cause}`;
-    }
-    return cause;
+    const start = reason.slice(0, longest);
+    // Up to a whole word, unless that costs most of it: a long address has none.
+    const space = start.lastIndexOf(' ');
+    return `${(space > longest / 2 ? start.slice(0, space) : start).replace(/[\s:,;.]+$/, '')}…`;
 }
 
 /** The choices of a filter, in the order of these labels. */

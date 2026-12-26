@@ -22,17 +22,17 @@ describe('duration', () => {
 });
 
 describe('shortCause', () => {
-    test('keeps the end, which tells failures of one kind apart', () => {
-        const pull = 'Error: unable to copy from source docker://docker.io/library/nginx:1.28: reading manifest';
-        expect(shortCause(`${pull}: toomanyrequests: You have reached your unauthenticated pull rate limit`)).toBe(
-            'toomanyrequests: You have reached your unauthenticated pull rate limit',
-        );
-        expect(shortCause(`${pull}: manifest unknown`)).toBe('reading manifest: manifest unknown');
+    test('keeps the start, which says what fell', () => {
+        const fell = "web doesn't stay up: it exited with code 2 and was started again 190 times.";
+        expect(shortCause(fell)).toBe(fell);
+        const long = shortCause(`${fell} ${'Its last words were these. '.repeat(5)}`);
+        expect(long).toMatch(/^web doesn't stay up: it exited with code 2 .*[a-z]…$/);
+        expect(long.length).toBeLessThanOrEqual(121);
     });
 
-    test('leaves a short reason and one without parts alone', () => {
+    test('leaves a short reason alone and cuts one without words', () => {
         expect(shortCause('podman failed: no such image')).toBe('podman failed: no such image');
-        expect(shortCause('x'.repeat(200))).toBe('x'.repeat(200));
+        expect(shortCause('x'.repeat(200))).toBe(`${'x'.repeat(120)}…`);
     });
 });
 
