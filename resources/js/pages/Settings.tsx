@@ -35,10 +35,10 @@ export default function Settings({ uuid, sessions, passkeys, hasTotp, pendingTot
     };
 
     return (
-        <AppLayout title="Settings">
+        <AppLayout title="Your account">
             <PageHeader
                 icon="settings"
-                title="Settings"
+                title="Your account"
                 actions={
                     <Menu label="Account actions">
                         {() => (

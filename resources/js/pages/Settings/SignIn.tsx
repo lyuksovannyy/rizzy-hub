@@ -161,7 +161,7 @@ export default function SignIn({
         <AppLayout title="Sign-in">
             <PageHeader
                 icon="settings"
-                title="Settings"
+                title="Sign-in"
                 description="A provider signs you in to the startpage. Full access still asks for your password, a code or a passkey."
                 actions={providers.length > 0 && add}
             />

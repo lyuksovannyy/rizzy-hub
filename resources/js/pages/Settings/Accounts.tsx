@@ -77,7 +77,7 @@ export default function Accounts({ accounts, passwords_off }: { accounts: Accoun
         <AppLayout title="Accounts">
             <PageHeader
                 icon="settings"
-                title="Settings"
+                title="Accounts"
                 description="Every account can do everything here, servers included. Add one only for someone you would hand root to."
                 actions={
                     <Button
