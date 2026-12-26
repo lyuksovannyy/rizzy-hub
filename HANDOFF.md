@@ -195,13 +195,16 @@ Two things he should know, not decisions but consequences:
   - A guard and an outpost on the VPS: stopped, the site answered 500 for seconds, then 503, never the page. It recovered, and removal handed the host back.
   - One notification for a stopped container, one when it ran again, and one for the stopped outpost.
   - A rollback by image ID and a cancelled deploy, both on the hub's own machine.
-- 26 Dec, `d0ef970`, the second live round. When this was written it had only got as far as the update: the hub's own backup, the new image, no new migration, both units up, the public sites unchanged. It had not yet looked at the fixes of the first round's defects.
+- 26 Dec, `d0ef970`, the second live round:
+  - The update, every page and the old addresses in a signed-in browser, the public sites unchanged.
+  - The defects of the first round are gone: a crash-looping container failed its deploy after 62 s, and with automatic rollback on, the old version was back 6 s after the failure. A deploy cancelled during a pull that timed out ended as cancelled without an alert. A container stopped by hand reads Stopped. The Action filter names each action once.
+  - An outpost added while nothing was guarded, and one removed twice under load: every one of 2648 requests got the redirect. The exact start of that defect, an updated hub that never saw its Authentik's address, could not be made again there; `tests/outposts.rs` covers it.
 
 **Against real software on a development machine:** the suites in the table above, on Podman; most of the `hub-ops` ones on Docker too.
 
 **No proof on a real machine as of this writing:**
 
-- Rollback, cancel and automatic rollback on a **remote** server.
+- Rollback, cancel and automatic rollback on a **remote** server (all three ran on the hub's own machine).
 - Deleting images and volumes on a remote server, and anything on a live Docker server.
 - An unreachable server or a full disk noticed for real, and any message to a real ntfy, Telegram or Discord.
 - The refusal to import into an Authentik that isn't ready (that one was ready the whole time), and a fresh Authentik set up from `/sso` on the fleet.
@@ -217,7 +220,8 @@ Two things he should know, not decisions but consequences:
 Nothing is in progress. In rough priority:
 
 1. **Prove the rest on real machines** (the list above).
-2. **Known defects.** The six found on the real fleet on 26 Dec are fixed in the code (`ec7ac68`, `ae86bf6`, `5df2dc1` with `7faa931`, `7077d65`, `f33524f`, `6b072a9`); what is left:
+2. **Known defects.** The six found on the real fleet on 26 Dec are fixed in the code (`ec7ac68`, `ae86bf6`, `5df2dc1` with `7faa931`, `7077d65`, `f33524f`, `6b072a9`), and the second round found them gone. What is left:
+   - A long reason under a deployment's status loses its start: "it exited with code 2 and was started again 190 times." doesn't say which container. `shortCause` in `resources/js/lib/history.ts` keeps only the part after the last ": " that fits in 70 characters. The log has all of it. Found in the second round.
    - A container that falls over after the deploy's watch ended (5 s for one that never restarted) isn't noticed by its deploy, so nothing rolls back. The health watch tells of it later.
    - A Docker container with restart policy `no` or `on-failure` that was stopped by hand and exits non-zero still shows as failed: Docker doesn't say who stopped it.
    - A file with a required database variable (`${DB_X:?}`) that only the hub supplies fails service backups, and "remove with volumes" silently keeps its volumes: `service.stack()` doesn't know database variables (`backups.rs`, `Action::Remove` in `deploys.rs`).
@@ -227,8 +231,9 @@ Nothing is in progress. In rough priority:
    - An edit saved between a failed deploy and its automatic rollback is overwritten.
    - A service made only of one-shot jobs gets one "is down" alert.
    - Changing a server's address keeps the old machine's samples in its chart.
-3. **Interface.** One reviewer scored it at `05b5abf` against the state before the build (`124143e`): looks 6.0 to 8.1, usability 5.0 to 8.3, motion 5.5 to 8.7, with no high, 3 medium and 11 low defects.
-   Commits after that address all 14, but nobody has scored the result yet. That reviewer never saw a finished Authentik setup, a rollback preview with data, a live deploy, a connected shell, a screen reader or a real phone.
+3. **Interface.** One reviewer scored it at `d0ef970` against the state before the build (`124143e`): looks 6.0 to 8.3, usability 5.0 to 8.5, motion 5.5 to 8.8, with no high, 3 medium and 8 low defects.
+   The three medium ones: the panel search lists T3 Code twice and keeps it in the results of later queries (two rows share a key in `PanelSearch.tsx`); "Added" on Hosts and "Last message" on Channels show raw timestamps (`ui/list/cells.tsx` formats a date only if the column has a date filter); rows of a service's deployments and of backup lists are named only by a relative time, so "2 weeks ago" can stand five times in a row.
+   Low: long problem texts wrap to three lines, back from another site with `#main` in the address can show "Home", "Install Garage" on S3 storage only opens the Garage page, three Hosts columns with few values have no filter although `DESIGN.md` asks for one, unnamed volumes can't be hidden, small default widgets on Home, no search in the image cleanup, long help texts. The review never saw a finished Authentik setup, running outposts, a live deploy or a real phone.
    Also open: Git accounts can't be edited. Closing an old Forgejo's registration is a manual edit. Most SSH errors are shown as `ssh` words them. From the fit audit: taking something out of the hub without touching its server has several names ("Forget", "Take out of the hub", "Only take it out of the hub"), and installing on one server still has a review step that mostly repeats the form.
 4. **Limits to know:**
    - Deploys: a Git service gets the branch head again on its next push. Deployments from before 26 Dec have no snapshot. A step under way is never cut off. The look at whether containers stay up makes every deploy with a container that has no health check about 5 s longer. Ownership is checked just before a step, so one already begun still finishes.
