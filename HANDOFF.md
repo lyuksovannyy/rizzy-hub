@@ -179,16 +179,22 @@ Two things he should know, not decisions but consequences:
 
 - Before the build: the three-machine WireGuard network, `.internal` names through both proxies, Traefik with Let's Encrypt wildcard certificates, T3 Code on two machines, proxy logs arriving in Loki, scheduled backups to S3, a hand-signed push deploying.
 - 24 Dec, the build's first wave (`94c59d4`): the update, the scheduler taking a backup by itself, finishing an old Authentik's setup, real browser sign-ins to Grafana, Forgejo and a guarded domain, signing in to the panel through Authentik, a stranger refused.
-- 26 Dec, `1294b70`: the update with all 22 later migrations on MariaDB, every page opened without an error, log streams and a container shell over the real connections, and the public sites unchanged. The rest of that round was still running when this was written.
+- 26 Dec, `1294b70`, the end of the build:
+  - The update with 22 migrations on MariaDB; every page opened without an error; the public sites unchanged throughout.
+  - Lists against the real data, placement refusals, containers of all three machines read over SSH, the hub's own containers refusing to stop.
+  - "Wire everything" for the hub, Grafana and Forgejo with a sign-in through each; somebody outside the groups refused at all three.
+  - A guard and an outpost on the VPS: stopped, the site answered 500 for seconds, then 503, never the page. It recovered, and removal handed the host back.
+  - One notification for a stopped container, one when it ran again, and one for the stopped outpost.
+  - A rollback by image ID and a cancelled deploy, both on the hub's own machine.
 
 **Against real software on a development machine:** the suites in the table above, on Podman; most of the `hub-ops` ones on Docker too.
 
 **No proof on a real machine as of this writing:**
 
-- Automatic wiring to success, Grafana signing in through a wiring, and outposts over real SSH.
-- Rollback, cancel and automatic rollback on a remote server.
+- Rollback, cancel and automatic rollback on a **remote** server.
 - Deleting images and volumes on a remote server, and anything on a live Docker server.
-- Alerts end to end: a real outage noticed over SSH, and any message to a real ntfy, Telegram or Discord.
+- An unreachable server or a full disk noticed for real, and any message to a real ntfy, Telegram or Discord.
+- The refusal to import into an Authentik that isn't ready (that one was ready the whole time), and a fresh Authentik set up from `/sso` on the fleet.
 - A successful app install from `/apps`, and uninstalling a real T3 Code.
 - The race handling on MariaDB; its tests ran on SQLite.
 - An OIDC provider on a LAN or WireGuard address. A whole run of today's `install.sh`.
@@ -199,8 +205,14 @@ Two things he should know, not decisions but consequences:
 
 Nothing is in progress. In rough priority:
 
-1. **Prove the build on the real fleet** (the list above). This is the biggest risk.
-2. **Known defects:**
+1. **Prove the rest on real machines** (the list above).
+2. **Known defects.** The first six were found on the real fleet on 26 Dec:
+   - "Add outpost" is refused on an updated hub until some domain is guarded or Authentik is deployed again, and the message blames the network. `guards::reopen` looks only at the Authentiks of guarded domains, so nobody notes where this one is.
+   - A deploy whose container exits at once and keeps restarting ends as Succeeded and Current, unless the Compose file has a `healthcheck`. Automatic rollback doesn't help there either. The health watch tells of it later.
+   - A deploy cancelled during a step that then fails ends as Failed, with an alert, not as Cancelled.
+   - `/deployments` offers "Deploy" and "Restore" twice in its Action filter.
+   - A container stopped by hand on the Containers page shows as Failed with its exit code.
+   - Removing an outpost gives visitors a 500 for about a second.
    - A file with a required database variable (`${DB_X:?}`) that only the hub supplies fails service backups, and "remove with volumes" silently keeps its volumes: `service.stack()` doesn't know database variables (`backups.rs`, `Action::Remove` in `deploys.rs`).
    - Removing a service deletes its deployment history (`deployments.service_id` cascades). Keeping it needs a nullable key and the names on the row.
    - A deploy or rollback that fails before touching a container still marks the service failed, although the old version runs.
@@ -216,7 +228,7 @@ Nothing is in progress. In rough priority:
    - Images: a deploy removes what it replaced except the last two good versions. Everything older waits for the cleanup dialog on `/images`.
    - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; databases adopted from a Compose file restore only via the service volume; restoring to another server leaves old containers behind.
    - Secrets: `podman inspect` shows a container's environment to whoever may use that engine; mongodump gets its password as an argument inside the container.
-   - Guards: a host answers 500 for up to a minute when its outpost dies, then 503. While Authentik's machine is away the hub logs a warning every minute. "Forget" on a proxy takes any SSH failure for a dead server.
+   - Guards: a host answers 500 when its outpost dies until the hub has looked (at most a minute), then 503. While Authentik's machine is away the hub logs a warning every minute. "Forget" on a proxy takes any SSH failure for a dead server.
    - Sign-in: the hub trusts only public certificates, except for its own Authentik. An issuer that resolves to 127.0.0.1 through `/etc/hosts` is refused, and so is a hub that reaches the internet only through an HTTP proxy. Move a provider onto a LAN: save it again. Removing somebody at the provider doesn't end their open hub session.
    - Somebody who keeps guessing can hold an account's password login at its limit; open sessions and SSO still work.
    - Proxy: no PROXY protocol on raw TCP (backends see the proxy's IP); IPv4 targets only; firewalld and ip6tables not handled. Servers don't resolve `.internal` names themselves. LAN-to-LAN traffic between two nodes at one site goes through the gateway.
