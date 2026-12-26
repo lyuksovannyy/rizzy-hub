@@ -122,12 +122,16 @@ const columns: Column<ServerRow>[] = [
         label: 'Disk',
         value: diskPercent,
         cell: (server) => (
-            <Share
-                value={diskPercent(server)}
-                of={server.disk_total_bytes}
-                used={server.disk_used_bytes}
-                limit={DISK_FULL}
-            />
+            // A phone's row has no heading to say what the number is, and nothing to say about an unknown one.
+            <span className={diskPercent(server) === null ? 'max-md:hidden' : undefined}>
+                <span className="md:hidden">Disk </span>
+                <Share
+                    value={diskPercent(server)}
+                    of={server.disk_total_bytes}
+                    used={server.disk_used_bytes}
+                    limit={DISK_FULL}
+                />
+            </span>
         ),
         filter: { kind: 'number', unit: '%' },
         sortable: true,
@@ -171,6 +175,7 @@ const columns: Column<ServerRow>[] = [
             lastCheck(server) ? (
                 <span className="block space-y-1">
                     <span className="block whitespace-nowrap">
+                        <span className="md:hidden">Checked </span>
                         <Time value={lastCheck(server)} />
                     </span>
                     {server.status_detail && (
@@ -180,7 +185,9 @@ const columns: Column<ServerRow>[] = [
                     )}
                 </span>
             ) : (
-                <span className="text-fg-muted">Never</span>
+                <span className="text-fg-muted">
+                    Never<span className="md:hidden"> checked</span>
+                </span>
             ),
         filter: { kind: 'date' },
         sortable: true,
