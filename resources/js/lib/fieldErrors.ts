@@ -26,7 +26,7 @@ function focusFirstRefused() {
 
 /** The label inside a sentence: "Client ID (optional)" becomes "client ID", "SSH user, not root" is "SSH user", and an acronym stays as it is. */
 const inSentence = (label: string) => {
-    const name = label.replace(/(,.*|\s*\(optional\))$/, '');
+    const name = label.replace(/(,.*|\s*\(.*\))$/, '');
     return /^.[A-Z]/.test(name) ? name : name.charAt(0).toLowerCase() + name.slice(1);
 };
 
@@ -43,7 +43,8 @@ const exampleIn = (placeholder = '') => {
 export function inWords(error: string, label: string, verb: 'Type' | 'Choose', placeholder?: string): string {
     const [, rule] = /^The .+? field (.+)$/.exec(error) ?? [];
     if (!rule) return error;
-    if (rule !== 'is required.') return `${label.replace(/\s*\(optional\)$/, '')} ${rule}`;
+    if (rule !== 'is required.')
+        return `${label.replace(/\s*\(optional\)$/, '')} ${rule}`;
     const example = exampleIn(placeholder);
     return `${verb} the ${inSentence(label)}${example && `, like ${example}`}.`;
 }
