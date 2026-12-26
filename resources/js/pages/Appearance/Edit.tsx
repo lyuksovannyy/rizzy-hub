@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import SettingsTabs from '@/components/SettingsTabs';
 import Button from '@/components/ui/Button';
 import Icon from '@/components/ui/Icon';
+import Menu, { MenuItem } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Segmented from '@/components/ui/Segmented';
 import AppLayout from '@/layouts/AppLayout';
@@ -87,12 +88,21 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
         [],
     );
 
+    // The bar goes with the changes, and must not take the focus along.
+    const toPage = () => document.getElementById('main')?.focus({ preventScroll: true });
     const save = () =>
         form.put('/appearance', {
             forceFormData: true,
             preserveScroll: true,
-            onSuccess: () => form.setData({ ...form.data, background: null, favicon: null }),
+            onSuccess: () => {
+                form.setData({ ...form.data, background: null, favicon: null });
+                toPage();
+            },
         });
+    const undo = () => {
+        form.reset();
+        toPage();
+    };
 
     return (
         <AppLayout title="Appearance">
@@ -100,17 +110,13 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                 icon="settings"
                 title="Appearance"
                 actions={
-                    <>
-                        <Button variant="ghost" onClick={restoreDefaults} disabled={processing}>
-                            Restore defaults
-                        </Button>
-                        <Button variant="ghost" onClick={() => form.reset()} disabled={!form.isDirty || processing}>
-                            Undo changes
-                        </Button>
-                        <Button icon="check" onClick={save} disabled={!form.isDirty || processing}>
-                            Save
-                        </Button>
-                    </>
+                    <Menu label="Appearance actions">
+                        {() => (
+                            <MenuItem icon="back" disabled={processing} onSelect={restoreDefaults}>
+                                Restore defaults
+                            </MenuItem>
+                        )}
+                    </Menu>
                 }
             />
             <SettingsTabs />
@@ -313,6 +319,19 @@ export default function AppearanceEdit({ accents }: { accents: string[] }) {
                     </label>
                 </Section>
             </div>
+            {form.isDirty && (
+                <div className="sticky bottom-4 z-10 flex animate-fade items-center gap-2 rounded-2xl border border-line-strong bg-popover px-4 py-3 shadow-overlay backdrop-blur-lg">
+                    <p role="status" className="min-w-0 flex-1 text-sm">
+                        A preview, not saved yet
+                    </p>
+                    <Button type="button" variant="ghost" onClick={undo} disabled={processing}>
+                        Undo changes
+                    </Button>
+                    <Button type="button" icon="check" onClick={save} disabled={processing}>
+                        {processing ? 'Saving…' : 'Save'}
+                    </Button>
+                </div>
+            )}
         </AppLayout>
     );
 }
