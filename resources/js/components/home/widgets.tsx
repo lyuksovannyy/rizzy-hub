@@ -1323,7 +1323,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                         <tbody>
                             {deployments.map((deployment) => (
                                 <tr key={deployment.id} data-whole-row>
-                                    <td className="w-full max-w-0 border-t border-line px-4 py-2.5">
+                                    <td className="w-full max-w-0 border-t border-line px-4 py-2.5 cell-links">
                                         <Link
                                             href={`/services/${deployment.service.uuid}?tab=deployments`}
                                             onClick={(event) => unlockFirst(event, locked)}

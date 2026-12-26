@@ -61,9 +61,10 @@ const kinds: Record<Kind, { label: string; icon: IconName }> = {
     host: { label: 'Host', icon: 'hosts' },
 };
 
-/** How well a hit answers: 0 its name starts so, 1 a word of it does, 2 inside its name, 3 in what else is known of it. */
+/** How well a hit answers: -1 it is called that, 0 its name starts so, 1 a word of it does, 2 inside its name, 3 in what else is known of it. */
 function rank(hit: Hit, text: string): number | null {
     const title = hit.title.toLowerCase();
+    if (title === text) return -1;
     if (title.startsWith(text)) return 0;
     if (title.split(/[\s.\-_/]+/).some((word) => word.startsWith(text))) return 1;
     if (title.includes(text)) return 2;

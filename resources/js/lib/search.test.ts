@@ -10,6 +10,7 @@ test('a name that starts with the words comes before one that holds them', () =>
     const hits = [hit('my-git', 'Service · Tools'), hit('legit', 'Service'), hit('git.example.com', 'Host · Forgejo')];
     expect(titles(hits, 'Git')).toEqual(['git.example.com', 'my-git', 'legit']);
     expect(titles(hits, 'git', 1)).toEqual(['git.example.com']);
+    expect(titles([...hits, hit('Git', 'Page')], 'git', 1)).toEqual(['Git']);
 });
 
 test('what a thing is, where it is and what else it is called find it too', () => {
