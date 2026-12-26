@@ -813,6 +813,30 @@ async fn close(hub: &Hub, service: &Service, stays: impl Fn(Kind, SocketAddrV4) 
             ));
         }
     }
+    if !keeps_its_place {
+        until_taken().await.map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
+}
+
+/// How long after a push Traefik may still serve what it had before. It reads its files at most
+/// every two seconds (`providersThrottleDuration`), and a push writes two of them.
+const TAKEN_WITHIN: Duration = Duration::from_secs(4);
+
+/// Waits until every proxy serves what it was last told. One that still asks for a sign-in where
+/// nothing listens any more answers its visitors with 500.
+async fn until_taken() -> laravel::Result<()> {
+    let last = Proxy::query()
+        .get()
+        .await?
+        .into_iter()
+        .filter_map(|proxy| proxy.synced_at)
+        .max();
+    let since = last.map(|last| Duration::try_from(Timestamp::now().duration_since(last)).unwrap_or_default());
+    if let Some(left) = since.and_then(|since| TAKEN_WITHIN.checked_sub(since)) {
+        task::sleep(left).await;
+    }
 
     Ok(())
 }

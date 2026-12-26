@@ -460,8 +460,15 @@ async fn removing_an_outpost_hands_its_domains_back_first(app: Application) -> l
     app.tick("reopen-guards").await?;
     app.tick("reopen-guards").await?;
     lab.until_asked(&outpost_at(&lab.nas.0)).await;
+    nas.runs(
+        &format!("{}-outpost", service.app_name),
+        "ghcr.io/goauthentik/proxy:2026.11.0",
+    );
+    let (removals, hasty) = (nas.commands().matches("'podman' 'rm'").count(), nas.hasty());
     remove().await?;
     assert_eq!(asked(nas), [OUTPOST.to_string()]);
+    assert!(nas.commands().matches("'podman' 'rm'").count() > removals);
+    assert_eq!(nas.hasty(), hasty, "it went while the proxy could still ask it");
     // The service goes right after its removal has ended.
     for _ in 0..200 {
         if Service::find(service.id).await?.is_none() {
