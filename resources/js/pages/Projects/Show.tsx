@@ -117,27 +117,30 @@ export default function ProjectShow({
                 }
             />
 
-            <ServiceList
-                services={services}
-                empty={
-                    <EmptyState icon="containers" title="No services yet">
-                        <p>A service is one Compose file: your app and, if it needs one, its database.</p>
-                        <div className="mt-4 flex flex-wrap justify-center gap-2">
-                            <Button type="button" icon="code" onClick={() => setCreating('compose')}>
-                                Paste a Compose file
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                icon="git"
-                                {...(hasGit ? { onClick: () => setCreating('git') } : { href: '/git' })}
-                            >
-                                {hasGit ? 'From a Git repository' : 'Connect Git'}
-                            </Button>
-                        </div>
-                    </EmptyState>
-                }
-            />
+            <section className="space-y-3">
+                <h2 className="text-base font-medium">Services</h2>
+                <ServiceList
+                    services={services}
+                    empty={
+                        <EmptyState icon="containers" title="No services yet">
+                            <p>A service is one Compose file: your app and, if it needs one, its database.</p>
+                            <div className="mt-4 flex flex-wrap justify-center gap-2">
+                                <Button type="button" icon="code" onClick={() => setCreating('compose')}>
+                                    Paste a Compose file
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    icon="git"
+                                    {...(hasGit ? { onClick: () => setCreating('git') } : { href: '/git' })}
+                                >
+                                    {hasGit ? 'From a Git repository' : 'Connect Git'}
+                                </Button>
+                            </div>
+                        </EmptyState>
+                    }
+                />
+            </section>
             {databases.length > 0 && <DatabaseList databases={databases} />}
 
             <CreateServiceDialog

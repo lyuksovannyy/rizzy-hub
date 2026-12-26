@@ -112,6 +112,15 @@ const columns: Column<ProjectRow>[] = [
     },
 ];
 
+const firstTags = (projects: ProjectRow[]) =>
+    [...new Set(projects.flatMap(({ tags }) => tags.slice(0, 1)))].sort((a, b) => a.localeCompare(b));
+
+/** Whether the tags gather projects. A header over nearly every card would only spread them out. */
+function isSorted(projects: ProjectRow[]): boolean {
+    const tags = firstTags(projects).length;
+    return tags > 1 && projects.filter((project) => project.tags.length > 0).length >= tags * 2;
+}
+
 const SEVERAL = 'several';
 
 const groupingsFor = (projects: ProjectRow[]): ListGrouping<ProjectRow>[] => [
@@ -120,12 +129,7 @@ const groupingsFor = (projects: ProjectRow[]): ListGrouping<ProjectRow>[] => [
         label: 'First tag',
         key: ({ tags }) => tags[0] ?? '',
         // Spelled out so that the ones without a tag come last.
-        groups: [
-            ...[...new Set(projects.flatMap(({ tags }) => tags.slice(0, 1)))]
-                .sort((a, b) => a.localeCompare(b))
-                .map((tag) => ({ key: tag, label: tag })),
-            { key: '', label: 'No tag' },
-        ],
+        groups: [...firstTags(projects).map((tag) => ({ key: tag, label: tag })), { key: '', label: 'No tag' }],
     },
     {
         id: 'server',
@@ -159,7 +163,7 @@ export default function ProjectList({
             rowId={({ uuid }) => uuid}
             columns={columns}
             groupings={groupingsFor(projects)}
-            initial={{ sort: [{ id: 'created', desc: true }] }}
+            initial={{ group: isSorted(projects) ? 'tag' : null, sort: [{ id: 'created', desc: true }] }}
             views={['cards', 'table']}
             renderCard={(project, actions) => (
                 <ProjectCard project={project} actions={actions} removing={project.uuid in pending} />
