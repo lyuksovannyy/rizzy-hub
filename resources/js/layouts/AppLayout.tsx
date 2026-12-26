@@ -49,7 +49,6 @@ const nav: { href: string; label: string; icon: IconName; covers?: string[] }[] 
     { href: '/hosts', label: 'Network', icon: 'domains', covers: sections.network.map((tab) => tab.href) },
     { href: '/backups', label: 'Backups', icon: 'backups', covers: sections.backups.map((tab) => tab.href) },
     { href: '/git', label: 'Git', icon: 'git' },
-    { href: '/ai', label: 'AI', icon: 'ai' },
     { href: '/sso', label: 'SSO', icon: 'sso' },
 ];
 

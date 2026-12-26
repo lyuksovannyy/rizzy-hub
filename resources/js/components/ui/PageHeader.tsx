@@ -18,7 +18,7 @@ export default function PageHeader({
     actions,
 }: {
     icon?: IconName;
-    /** Shown before the title instead of an icon, e.g. a StatusDot or badge. */
+    /** Shown before the title instead of an icon, e.g. a `Status` or a logo. */
     status?: ReactNode;
     title: string;
     description?: ReactNode;
