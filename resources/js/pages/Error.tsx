@@ -22,7 +22,7 @@ export default function Error({ error }: Props) {
 
     return (
         <div className="flex min-h-screen items-center justify-center bg-bg px-6 text-fg">
-            <main className="card w-full max-w-md animate-enter space-y-4 text-center">
+            <main className="card w-full max-w-md space-y-4 text-center">
                 <Icon name="warning" size={28} className="mx-auto text-fg-muted" />
                 <div>
                     <p className="text-sm text-fg-subtle">Error {error.status}</p>
