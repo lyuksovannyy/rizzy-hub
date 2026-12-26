@@ -274,10 +274,8 @@ export default function DomainsIndex({
                 label: name.includes(label) ? name : `${name} (${label})`,
                 keepEmpty: true,
             })),
-            detail: ({ key }) => {
-                const error = answers.get(key)?.error;
-                return error && <span className="text-danger">Could not read its zones: {error}</span>;
-            },
+            // The reason stands once, next to the account's status in the list below.
+            detail: ({ key }) => answers.get(key)?.error && <span className="text-danger">Could not be read</span>,
         },
     ];
 
