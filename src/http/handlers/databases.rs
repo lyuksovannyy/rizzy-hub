@@ -43,6 +43,15 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
     let tz = hub.timezone();
     let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
     let backups = DatabaseBackup::query().filter(DatabaseBackup::database_id.eq(database.id));
+    // What the operation left, not what the containers were seen doing since.
+    let last_operation = database.log.as_ref().map(|_| {
+        let status = match database.status.as_str() {
+            "failed" => "failed",
+            _ if databases::is_busy(&database) => "running",
+            _ => "succeeded",
+        };
+        json!({ "status": status, "at": database.heartbeat_at })
+    });
     let live = LiveStatuses::load().await?;
     let database = live_status::row(&database, live.of_database(&database));
 
@@ -56,6 +65,7 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
             engine,
             connections,
             backing_up,
+            last_operation,
             destinations,
             timezone,
             backups => inertia::lazy(async move || {
@@ -116,7 +126,7 @@ fn connections(database: &Database, server: Option<&Server>) -> serde_json::Valu
     }
 
     let rows = [
-        ("Services on the same machine", Some(database.local_endpoint())),
+        ("Same machine", Some(database.local_endpoint())),
         ("Over WireGuard", database.wireguard_endpoint(server)),
     ];
 

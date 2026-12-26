@@ -250,7 +250,9 @@ async fn an_operation_cut_off_by_a_restart_stops_blocking_the_database(app: Appl
     app.get(format!("/databases/{}", database.uuid))
         .with_cookies_from(&session)
         .await
-        .assert_ok();
+        .assert_ok()
+        .assert_inertia()
+        .equals("last_operation.status", "failed");
 
     assert_eq!(Database::find_or_fail(database.id).await?.status, "failed");
 

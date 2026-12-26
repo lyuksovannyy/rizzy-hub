@@ -4,7 +4,9 @@ import { useState } from 'react';
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
 import LiveStatus from '@/components/services/LiveStatus';
+import SectionHead from '@/components/services/SectionHead';
 import { Checkbox } from '@/components/ui/base/checkbox';
+import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
@@ -12,7 +14,9 @@ import LogView from '@/components/ui/LogView';
 import Menu, { MenuItem } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
-import { statusLabel } from '@/components/ui/Status';
+import Segmented from '@/components/ui/Segmented';
+import Status, { statusLabel } from '@/components/ui/Status';
+import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
@@ -43,6 +47,7 @@ export default function DatabaseShow({
     connections,
     backups,
     backing_up,
+    last_operation,
     destinations,
     timezone,
 }: {
@@ -54,6 +59,8 @@ export default function DatabaseShow({
     connections: Connection[];
     backups: Paged<DumpBackupRow>;
     backing_up: boolean;
+    /** The last deploy, restore or removal; its log is the database's. Null before the first. */
+    last_operation: { status: 'running' | 'succeeded' | 'failed'; at: string | null } | null;
     /** The names of the S3 destinations. */
     destinations: string[];
     timezone: string;
@@ -71,10 +78,12 @@ export default function DatabaseShow({
             : database.status !== 'running'
               ? 'Backups need the database running. Deploy it first.'
               : null);
-    const [reveal, setReveal] = useState(false);
     const [removing, setRemoving] = useState(false);
+    // Folded while all is well. What the reader does with it wins.
+    const [logOpen, setLogOpen] = useState<boolean | null>(null);
+    const openLog = logOpen ?? last_operation?.status !== 'succeeded';
 
-    useFollow(busyReason !== null, ['database', 'backups', 'backing_up']);
+    useFollow(busyReason !== null, ['database', 'backups', 'backing_up', 'last_operation']);
 
     const restore = async (backup: DumpBackupRow) => {
         const question = `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`;
@@ -82,8 +91,6 @@ export default function DatabaseShow({
             router.post(`/database-backups/${backup.uuid}/restores`, {}, { preserveScroll: true });
         }
     };
-
-    const shown = (key: string, value: string) => (reveal || !/(PASSWORD|URL)$/.test(key) ? value : '••••••••');
 
     return (
         <AppLayout
@@ -148,60 +155,25 @@ export default function DatabaseShow({
                 </section>
             )}
 
-            {connections.length > 0 && (
-                <section className="card space-y-4">
-                    <div className="flex items-center">
-                        <h2 className="text-base font-medium">Connecting</h2>
-                        <button className="btn-ghost ml-auto text-xs" onClick={() => setReveal(!reveal)}>
-                            {reveal ? 'Hide secrets' : 'Show secrets'}
-                        </button>
-                    </div>
-                    <p className="text-xs text-fg-muted">
-                        Services in {project.name} get these as <code>${'{VARIABLE}'}</code> in their Compose file, with
-                        the right host for the machine they run on.
-                    </p>
-                    {connections.map((connection) => (
-                        <div key={connection.label} className="space-y-1">
-                            <h3 id={`variables-${connection.label}`} className="text-sm text-fg">
-                                {connection.label}:{' '}
-                                <span className="font-mono">
-                                    {connection.host}:{connection.port}
-                                </span>
-                            </h3>
-                            <table className="w-full text-xs" aria-labelledby={`variables-${connection.label}`}>
-                                <tbody>
-                                    {connection.variables.map((variable) => (
-                                        <tr key={variable.key}>
-                                            <td className="w-48 py-0.5 pr-3 font-mono text-fg-muted">{variable.key}</td>
-                                            <td className="font-mono break-all">
-                                                {shown(variable.key, variable.value)}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    ))}
-                    {connections.length < 2 && (
-                        <p className="text-xs text-warning">
-                            Only services on the same machine can reach this database. To reach it from other servers,
-                            connect its machine to WireGuard (for the hub&apos;s own machine: Add this machine on the
-                            Servers page), then deploy the database again.
-                        </p>
-                    )}
-                </section>
-            )}
+            {connections.length > 0 && <Connecting connections={connections} project={project.name} />}
 
-            {database.log !== null && !service && (
-                <section>
-                    <LogView
-                        label="Last operation"
-                        text={database.log}
-                        follow
-                        empty={busy ? 'Waiting for the first line' : 'It left no log'}
-                        className="max-h-96"
-                    />
-                </section>
+            {last_operation && !service && (
+                <details className="card" open={openLog} onToggle={(event) => setLogOpen(event.currentTarget.open)}>
+                    <summary className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                        <h2 className="text-base font-medium">Last operation</h2>
+                        <Status value={last_operation.status} kind="job" />
+                        {last_operation.at && <Time value={last_operation.at} className="text-fg-muted" />}
+                    </summary>
+                    <div className="pt-3">
+                        <LogView
+                            label="Its log"
+                            text={database.log ?? ''}
+                            follow
+                            empty={busy ? 'Waiting for the first line' : 'It left no log'}
+                            className="max-h-96"
+                        />
+                    </div>
+                </details>
             )}
 
             <section className="card space-y-3">
@@ -249,19 +221,9 @@ export default function DatabaseShow({
 
             {!service && (
                 <section className="space-y-3">
-                    <h2 className="text-base font-medium">Backups</h2>
-                    {destinations.length > 0 && !busyReason && <Reason>{backupBlocked}</Reason>}
-                    <DumpBackupList
-                        id="database-backups"
-                        logs="/database-backups"
-                        backups={backups}
-                        destinations={destinations}
-                        restore={(backup) => ({
-                            label: 'Restore',
-                            reason: busyReason,
-                            onSelect: () => restore(backup),
-                        })}
-                        toolbar={
+                    <SectionHead
+                        title="Backups"
+                        action={
                             <Button
                                 variant="ghost"
                                 icon="backups"
@@ -273,6 +235,18 @@ export default function DatabaseShow({
                                 Back up now
                             </Button>
                         }
+                    />
+                    {destinations.length > 0 && !busyReason && <Reason>{backupBlocked}</Reason>}
+                    <DumpBackupList
+                        id="database-backups"
+                        logs="/database-backups"
+                        backups={backups}
+                        destinations={destinations}
+                        restore={(backup) => ({
+                            label: 'Restore',
+                            reason: busyReason,
+                            onSelect: () => restore(backup),
+                        })}
                         empty={
                             <EmptyState icon="backups" title="No backups yet">
                                 The first one is made on the schedule above, or now.
@@ -322,5 +296,53 @@ export default function DatabaseShow({
                 </Form>
             </Dialog>
         </AppLayout>
+    );
+}
+
+/** Where services find the database. The variables have the same names everywhere, so one address shows at a time. */
+function Connecting({ connections, project }: { connections: Connection[]; project: string }) {
+    const [from, setFrom] = useState(connections[0].label);
+    const [reveal, setReveal] = useState(false);
+    const connection = connections.find(({ label }) => label === from) ?? connections[0];
+    const shown = (key: string, value: string) => (reveal || !/(PASSWORD|URL)$/.test(key) ? value : '••••••••');
+
+    return (
+        <section className="card space-y-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <h2 className="mr-auto text-base font-medium">Connecting</h2>
+                {connections.length > 1 && (
+                    <Segmented
+                        label="Connecting from"
+                        value={connection.label}
+                        options={connections.map(({ label }) => ({ value: label, label }))}
+                        onChange={setFrom}
+                    />
+                )}
+                <Button type="button" variant="ghost" onClick={() => setReveal(!reveal)}>
+                    {reveal ? 'Hide secrets' : 'Show secrets'}
+                </Button>
+            </div>
+            <p className="max-w-prose text-sm text-fg-muted">
+                Services in {project} get these as <code>${'{VARIABLE}'}</code> in their Compose file, with the right
+                host for the machine they run on.
+            </p>
+            <dl className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+                {connection.variables.map((variable) => (
+                    <div key={variable.key} className="contents">
+                        <dt className="font-mono text-fg-muted max-sm:mt-1">{variable.key}</dt>
+                        <dd className="min-w-0 font-mono">
+                            <Breakable>{shown(variable.key, variable.value)}</Breakable>
+                        </dd>
+                    </div>
+                ))}
+            </dl>
+            {connections.length < 2 && (
+                <p className="text-xs text-warning">
+                    Only services on the same machine can reach this database. To reach it from other servers, connect
+                    its machine to WireGuard (for the hub&apos;s own machine: Add this machine on the Servers page),
+                    then deploy the database again.
+                </p>
+            )}
+        </section>
     );
 }
