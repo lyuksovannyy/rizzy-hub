@@ -8,7 +8,7 @@ use laravel::task;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::http::handlers::container_logs::LogFilters;
+use crate::http::handlers::container_logs::{LogFilters, TAIL};
 use crate::support::machines::Machine;
 use crate::support::unlock;
 
@@ -26,7 +26,7 @@ pub async fn show(
 ) -> laravel::Result<EventStream> {
     let machine = Machine::find(&server, &hub).await?;
     let lease = unlock::lease(&session, &hub).ok_or_else(|| laravel::abort(403))?;
-    let log = terminal::follow_log(&machine.engine, &name, filters.tail, filters.since);
+    let log = terminal::follow_log(&machine.engine, &name, TAIL, filters.since);
 
     Ok(EventStream::channel(async move |sender| {
         let mut log = match log {

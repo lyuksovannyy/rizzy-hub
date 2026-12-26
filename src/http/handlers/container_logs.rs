@@ -5,11 +5,11 @@ use laravel::prelude::*;
 use crate::config::hub::Hub;
 use crate::support::machines::Machine;
 
+/// The older lines a log starts with, however far back it may go. The browser keeps five times as many.
+pub const TAIL: u32 = 2000;
+
 #[laravel::query]
 pub struct LogFilters {
-    #[default = 300]
-    #[validate(min_value(10), max_value(5000))]
-    pub tail: u32,
     /// Seconds back from now.
     #[validate(min_value(1), max_value(31_536_000))]
     pub since: Option<u32>,
@@ -25,6 +25,6 @@ pub async fn show(
 
     Ok(inertia::render(
         "Containers/Logs",
-        props! { machine, name, tail => filters.tail, since => filters.since },
+        props! { machine, name, tail => TAIL, since => filters.since },
     ))
 }

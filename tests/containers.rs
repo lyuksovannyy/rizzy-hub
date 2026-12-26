@@ -529,16 +529,16 @@ async fn a_volume_goes_alone_and_only_once_its_name_is_typed(app: Application) -
 async fn a_log_is_sent_line_by_line_until_it_ends(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
 
-    app.get("/containers/local/blog/logs?tail=100&since=600")
+    app.get("/containers/local/blog/logs?since=600")
         .with_cookies_from(&session)
         .await
         .assert_inertia()
         .component("Containers/Logs")
-        .equals("tail", 100)
+        .equals("tail", 2000)
         .equals("since", 600);
 
     let log = app
-        .get("/containers/local/blog/logs/stream?tail=100&since=600")
+        .get("/containers/local/blog/logs/stream?since=600")
         .with_cookies_from(&session)
         .await;
     log.assert_ok();
@@ -549,7 +549,7 @@ async fn a_log_is_sent_line_by_line_until_it_ends(app: Application) -> laravel::
     assert!(text.contains("event: closed\ndata: \"ended\""), "{text}");
     assert!(asked(
         "podman",
-        "logs --follow --timestamps --tail 100 --since 600s blog"
+        "logs --follow --timestamps --tail 2000 --since 600s blog"
     ));
 
     let gone = app

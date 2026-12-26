@@ -17,11 +17,11 @@ import type { Machine } from '@/types/containers';
 interface Props {
     machine: Machine;
     name: string;
+    /** How many of the older lines it starts with. */
     tail: number;
     since: number | null;
 }
 
-const tails = [100, 300, 1000, 5000];
 const spans = [
     { value: '', label: 'Any time' },
     { value: '600', label: 'Last 10 minutes' },
@@ -39,9 +39,11 @@ const states: Record<LogState, { label: string; dot: string }> = {
     lost: { label: 'The connection to the hub was lost', dot: 'bg-warning' },
 };
 
+const counted = (lines: number) => `${lines} ${lines === 1 ? 'line' : 'lines'}`;
+
 export default function ContainerLogs({ machine, name, tail, since }: Props) {
     const path = `/containers/${machine.id}/${encodeURIComponent(name)}`;
-    const query = `?tail=${tail}${since === null ? '' : `&since=${since}`}`;
+    const query = since === null ? '' : `?since=${since}`;
     const { lines, dropped, state, again } = useLogStream(`${path}/logs/stream${query}`);
     const [search, setSearch] = useState('');
     const [times, setTimes] = useState(true);
@@ -56,17 +58,15 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
         [lines, times, wanted],
     );
     const text = useMemo(() => shown.join('\n'), [shown]);
-    const reopen = (change: { tail?: number; since?: string }) => {
-        const next = { tail, since: since === null ? '' : String(since), ...change };
-        router.get(
-            `${path}/logs`,
-            { tail: next.tail, ...(next.since && { since: next.since }) },
-            { preserveState: true, preserveScroll: true, replace: true },
-        );
-    };
+    const reopen = (span: string) =>
+        router.get(`${path}/logs`, span ? { since: span } : {}, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+        });
     const over = !['connecting', 'following'].includes(state);
     const label = [
-        wanted.trim() ? `${shown.length} of ${lines.length} lines match` : `${lines.length} lines`,
+        wanted.trim() ? `${shown.length} of ${counted(lines.length)} match` : counted(lines.length),
         dropped > 0 && `${dropped} older ones dropped`,
     ]
         .filter(Boolean)
@@ -88,7 +88,7 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
                     </Button>
                 }
             />
-            <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_11rem_13rem_auto]">
+            <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_13rem_auto]">
                 <div className="col-span-2 lg:col-span-1">
                     <label htmlFor="log-search" className="label">
                         Search
@@ -103,17 +103,9 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
                     />
                 </div>
                 <SelectField
-                    label="Start with"
-                    value={String(tail)}
-                    onChange={(event) => reopen({ tail: Number(event.target.value) })}
-                    options={[...new Set([...tails, tail])]
-                        .sort((a, b) => a - b)
-                        .map((lines) => ({ value: String(lines), label: `Last ${lines} lines` }))}
-                />
-                <SelectField
                     label="Written in"
                     value={since === null ? '' : String(since)}
-                    onChange={(event) => reopen({ since: event.target.value })}
+                    onChange={(event) => reopen(event.target.value)}
                     options={
                         since === null || spans.some((span) => span.value === String(since))
                             ? spans
@@ -142,6 +134,7 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
                             {state === 'locked' ? 'Unlock and follow again' : 'Follow again'}
                         </Button>
                     )}
+                    <span className="text-xs text-fg-muted sm:ml-auto">Starts with the last {tail} lines at most</span>
                 </div>
                 <LogView
                     follow
@@ -152,7 +145,7 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
                             ? 'Connecting…'
                             : wanted.trim()
                               ? 'No line matches.'
-                              : 'Nothing printed in that time. New lines show up here.'
+                              : `Nothing printed ${since === null ? 'yet' : 'in that time'}. New lines show up here.`
                     }
                     className="max-h-[65vh] min-h-48"
                 />
