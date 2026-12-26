@@ -51,7 +51,7 @@ export default function UnlockDialog() {
             open={open}
             onClose={decline}
             title="Unlock full access"
-            description="Containers, servers, AI and settings. Locks again after 1 hour idle."
+            description="Everything but the startpage: projects, servers, backups and settings. Locks again after 1 hour idle."
             icon={
                 <span
                     aria-hidden
