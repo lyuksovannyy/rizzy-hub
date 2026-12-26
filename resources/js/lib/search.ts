@@ -78,14 +78,20 @@ function rank(hit: Hit, text: string): number | null {
 export function search<T extends Hit>(hits: T[], typed: string, most: number, byName = false): T[] {
     const text = typed.trim().toLowerCase();
     if (!text) return [];
+    // T3 Code is a page and an app of one name and address: the better answer stands for both.
+    const listed = new Set<string>();
     return hits
         .flatMap((hit) => {
             const found = rank(hit, text);
             return found === null || (byName && found > 2) ? [] : [{ hit, found }];
         })
         .sort((a, b) => a.found - b.found)
-        .slice(0, most)
-        .map(({ hit }) => hit);
+        .map(({ hit }) => hit)
+        .filter(({ title, href }) => {
+            const place = `${href} ${title}`;
+            return !listed.has(place) && listed.add(place);
+        })
+        .slice(0, most);
 }
 
 /** What the owner named, asked again each time a search opens: the last answer stands until then. */

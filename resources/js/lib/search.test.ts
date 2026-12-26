@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { pages, search } from './search';
+import { appHits, pages, search } from './search';
 import type { Hit } from './search';
 
 const hit = (title: string, sub: string): Hit => ({ title, sub, href: `/${title}`, icon: 'containers' });
@@ -19,4 +19,12 @@ test('what a thing is, where it is and what else it is called find it too', () =
     expect(titles(pages, 'single sign')).toEqual(['Single sign-on']);
     expect(titles(pages, 'sso')).toEqual(['Single sign-on']);
     expect(titles(pages, '  ')).toEqual([]);
+});
+
+test('two entries of one name and address are one result, and other addresses stay', () => {
+    const app = appHits([{ key: 't3code', name: 'T3 Code' }]);
+    expect(titles([...pages, ...app], 't3 code')).toEqual(['T3 Code']);
+    expect(titles([...pages, ...app], 'app t3')).toEqual(['T3 Code']);
+    const web = (href: string) => ({ ...hit('web', 'Service'), href });
+    expect(search([web('/a'), web('/b'), web('/a')], 'web', 2).map(({ href }) => href)).toEqual(['/a', '/b']);
 });
