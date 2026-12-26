@@ -352,7 +352,8 @@ export default function DataList<T>({
                             {...shared}
                             sort={query.sort}
                             onSort={(column, add) => change({ sort: nextSort(query.sort, column, add) })}
-                            filtering={hasToolbar && !nothing ? filtering : undefined}
+                            // A short list has no search box, but its headings filter all the same; the toolbar comes with the first filter.
+                            filtering={!nothing && (hasToolbar || all > 1) ? filtering : undefined}
                             corner={
                                 !hasToolbar &&
                                 columns.some((column) => column.visibility === 'optIn') && (

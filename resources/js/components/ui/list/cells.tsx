@@ -66,7 +66,7 @@ export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
 /** Columns as a list of names and values, for a row's details. */
 export function Values<T>({ columns, row }: { columns: Column<T>[]; row: T }) {
     return (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm [&_a]:relative [&_button]:relative">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm cell-links">
             {columns.map((column) => (
                 <div key={column.id} className="contents">
                     <dt className="text-fg-muted">{column.label}</dt>
@@ -139,6 +139,12 @@ function Item({ action, indent }: { action: RowAction; indent: boolean }) {
             {action.label}
         </MenuItem>
     );
+}
+
+/** Whether this row's actions, folded together, make a menu. */
+export function hasMenu<T>(parts: RowParts<T>, row: T): boolean {
+    const given = parts.actions?.(row);
+    return !!given && (!!given.primary || (given.menu ?? []).some((action) => !!action));
 }
 
 /** One visible action and a menu for the rest, destructive ones last. `folded` puts them all in the menu. */

@@ -386,6 +386,11 @@
         @apply not-off:active:scale-96 not-off:active:duration-(--motion-exit);
     }
 
+    /* Above a link stretched over the whole row or card, so these stay targets of their own. */
+    .cell-links :is(a, button) {
+        position: relative;
+    }
+
     /* A page title's icon is drawn at 44px; its outline keeps the weight it had at 20px instead of scaling up. */
     .page-icon svg * {
         vector-effect: non-scaling-stroke;
@@ -486,6 +491,13 @@
 
     .tap {
         min-width: 2.75rem;
+    }
+
+    /* Links inside a cell or a line of facts. They reach further down than up, where the row's own link is. */
+    .cell-links a::after {
+        content: '';
+        position: absolute;
+        inset: -0.25rem -0.5rem -0.75rem;
     }
 
     .tap-line {

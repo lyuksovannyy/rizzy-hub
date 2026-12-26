@@ -3,6 +3,8 @@ import type { RefObject } from 'react';
 
 import { successor } from '@/lib/list';
 
+const overlay = '[role=dialog], [role=alertdialog], [role=menu]';
+
 const rowsIn = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-row]')];
 
 /**
@@ -20,9 +22,10 @@ export function useFocusAfterRemoval(root: RefObject<HTMLElement | null>) {
         const enter = (event: FocusEvent) => {
             held.current = (event.target as HTMLElement).closest<HTMLElement>('[data-row]')?.dataset.row ?? null;
         };
-        // A click on nothing takes the focus away on purpose; a removed row takes its element with it.
+        // A click on nothing takes the focus away on purpose; a removed row takes its element with it. A row's
+        // menu and the question it asks lie outside the row, and a press there is still about that row.
         const press = (event: PointerEvent) => {
-            if (!(event.target as HTMLElement).closest('[data-row]')) held.current = null;
+            if (!(event.target as HTMLElement).closest(`[data-row], ${overlay}`)) held.current = null;
         };
         list.addEventListener('focusin', enter);
         document.addEventListener('pointerdown', press);
@@ -42,10 +45,21 @@ export function useFocusAfterRemoval(root: RefObject<HTMLElement | null>) {
         const lost = held.current;
         if (lost === null || order.current.includes(lost)) return;
         held.current = null;
-        if (document.activeElement && document.activeElement !== document.body) return;
         const heir = successor(lost, before, order.current);
-        const row = rows.find((candidate) => candidate.dataset.row === heir);
-        const target = row?.querySelector<HTMLElement>('[data-slot=dropdown-menu-trigger]') ?? row?.querySelector('a');
-        (target ?? list).focus();
+        const until = performance.now() + 1000;
+        const hand = () => {
+            const active = document.activeElement;
+            // The row can go before the question about it has closed, which then finds nothing to give the focus back to.
+            if (active?.closest(overlay)) {
+                if (performance.now() < until) requestAnimationFrame(hand);
+                return;
+            }
+            if (active && active !== document.body) return;
+            const row = rowsIn(list).find((candidate) => candidate.dataset.row === heir);
+            const target =
+                row?.querySelector<HTMLElement>('[data-slot=dropdown-menu-trigger]') ?? row?.querySelector('a');
+            (target ?? list).focus();
+        };
+        hand();
     });
 }

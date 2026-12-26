@@ -2,7 +2,16 @@ import { useId } from 'react';
 import type { ReactNode } from 'react';
 
 import GroupHeader from '@/components/ui/list/GroupHeader';
-import { ActionCell, Cell, ExpandButton, NameCell, nameOf, OrderCell, Values } from '@/components/ui/list/cells';
+import {
+    ActionCell,
+    Cell,
+    ExpandButton,
+    hasMenu,
+    NameCell,
+    nameOf,
+    OrderCell,
+    Values,
+} from '@/components/ui/list/cells';
 import type { RowParts } from '@/components/ui/list/cells';
 import { sectionsOf } from '@/components/ui/list/sections';
 import type { Column, ListGrouping } from '@/components/ui/list/types';
@@ -12,6 +21,21 @@ import { cn } from '@/lib/utils';
 /** Where a column goes when there is no table: the name, the line under it, or behind Details. */
 const roleOf = <T,>(column: Column<T>, name: Column<T>) =>
     column.id === name.id ? 'primary' : (column.mobile ?? 'detail');
+
+/**
+ * The line under the name reads in one order in every row: the status, the date, then what is short, what
+ * may be long, and an address last, on a line of its own.
+ */
+const placeOf = <T,>(column: Column<T>) =>
+    column.mono
+        ? 4
+        : /^(status|state)$/.test(column.id)
+          ? 0
+          : column.filter?.kind === 'date'
+            ? 1
+            : column.nowrap
+              ? 2
+              : 3;
 
 /** The rows stacked, as a phone shows them, or as a grid of cards. */
 export default function RowsView<T>({
@@ -42,6 +66,9 @@ export default function RowsView<T>({
         ) : (
             <Item parts={parts} row={row} index={index} compact card />
         );
+
+    // Rows without a menu leave its place empty, so the buttons beside it line up from row to row.
+    const menus = lines.some((line) => line.kind === 'row' && hasMenu(parts, line.row));
 
     return (
         <div className={cn(cards && 'space-y-4')}>
@@ -74,7 +101,7 @@ export default function RowsView<T>({
                                     {cards ? (
                                         card(row, index)
                                     ) : (
-                                        <Item parts={parts} row={row} index={index} compact={compact} />
+                                        <Item parts={parts} row={row} index={index} compact={compact} menus={menus} />
                                     )}
                                 </li>
                             ))}
@@ -91,17 +118,20 @@ function Item<T>({
     row,
     index,
     compact,
+    menus = false,
     card = false,
 }: {
     parts: RowParts<T>;
     row: T;
     index: number;
     compact: boolean;
+    /** Whether any row of the list has a menu. */
+    menus?: boolean;
     card?: boolean;
 }) {
     const details = useId();
     const of = (role: string) => parts.columns.filter((column) => roleOf(column, parts.name) === role);
-    const secondary = of('secondary');
+    const secondary = of('secondary').sort((a, b) => placeOf(a) - placeOf(b));
     const detail = of('detail');
     const foldable = parts.expand !== undefined || (!card && detail.length > 0);
     const open = foldable && parts.isOpen(row);
@@ -116,11 +146,15 @@ function Item<T>({
                         <NameCell parts={parts} row={row} stretch />
                     </div>
                     {secondary.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-fg-muted [&_a]:relative [&_button]:relative">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-fg-muted cell-links">
                             {secondary.map((column) => (
                                 <span
                                     key={column.id}
-                                    className={cn('min-w-0 wrap-anywhere', column.mono && 'font-mono')}
+                                    className={cn(
+                                        'min-w-0 wrap-anywhere',
+                                        column.mono && 'font-mono',
+                                        column.mono && secondary.length > 1 && 'basis-full',
+                                    )}
                                 >
                                     <Cell column={column} row={row} />
                                 </span>
@@ -139,6 +173,7 @@ function Item<T>({
                         />
                     )}
                     <ActionCell parts={parts} row={row} folded={compact} />
+                    {menus && !hasMenu(parts, row) && <span aria-hidden className="w-7 pointer-coarse:w-11" />}
                 </div>
             </div>
             {parts.order && (
