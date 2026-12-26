@@ -1,15 +1,15 @@
-# Handoff: state of Rizzy Hub (19 Dec 2026)
+# Handoff: state of Rizzy Hub (26 Dec 2026)
 
-Read this first if you are an agent picking up the project cold. `AGENTS.md` has the coding rules, `README.md` explains features to users, and `PRODUCT.md` has the product and design brief. This file covers what those don't: what is finished, what is still open, and the decisions and traps that aren't obvious from the code.
+Read this first if you are an agent picking up the project cold. `AGENTS.md` has the coding rules, `DESIGN.md` the binding design standards, `README.md` explains features to users, and `PRODUCT.md` has the product and design brief. This file covers what those don't: what exists, the contracts to build on, the rules that must not be broken, what is open or was never proven, and the traps that aren't obvious from the code.
 
-Everything here was checked against `main` at `6670829` (15 Dec 2026). Where a claim was never tested on real hardware, it says so.
+Checked against `main` at `1294b70` (26 Dec 2026), the end of the "Dokploy-grade" build (24 to 26 Dec, about 300 commits on top of `124143e`). Where something was only tested with fakes, it says so.
 
 ## What the project is
 
 A self-hosted personal hub for one person, maybe a few accounts on a shared box. It combines three things:
 
 1. **A browser startpage** (Home): widgets, search, bookmarks, read-only status. Available after a normal login; the hub's own numbers show there while locked too.
-2. **A Dokploy-style control plane**: projects, Compose services, containers, remote servers, proxy, DNS, backups, databases, Git deploys, one-click apps. Available only after **unlocking**.
+2. **A Dokploy-style control plane**: projects, Compose services, containers, remote servers, proxy, DNS, backups, databases, Git deploys, catalog apps, single sign-on, alerts. Available only after **unlocking**.
 3. **AI through T3 Code**: the hub installs and pairs T3 Code instances; it does not run its own chat or agent loop.
 
 The owner's previous attempt (`rizzy-harness`, archived) died of scope creep. Keep that in mind: small, working, daily-usable beats complete.
@@ -33,66 +33,198 @@ The owner's previous attempt (`rizzy-harness`, archived) died of scope creep. Ke
 - **DNS:** Cloudflare only. Hostinger/Namecheap are disabled placeholders in the picker; don't build them.
 - **Backups** need an S3 destination; without one the option is greyed out. A same-machine S3 is allowed, with a data-loss warning. Multiple destinations run by priority and each gets a copy.
 - **UUIDs, not numeric ids,** in every URL, form value and page prop. Use the ORM, not raw SQL.
-- **Catalog apps** (Grafana, Forgejo, Authentik, T3 Code) live in their own tabs, not mixed into user projects. Installs land in an automatic "Apps" / "AI" project.
-- **Every list is paginated** (`ui/Pagination`, `usePagination`). Use it for any new list.
+- **One tab for all supported apps** (owner, 24 Dec, reversing a tab per app): `/apps` lists every catalog app with its placement rule. `/ai` (T3 Code) and `/sso` (Authentik) stay as the pages that manage those two. Installs land in an automatic "Apps" / "AI" project.
+- **Every list is a `DataList`** (owner, 24 Dec): one shared generator with search, filters, filters per column, opt-in columns, paging, and a default grouping wherever a list holds more than one kind of thing. See `DESIGN.md` section 5.
+- **Design is judged on every change:** he wants each page rated for looks, usability and motion, and each new thing rated for whether it fits this project at all.
 - **Dropped, don't build or re-propose:** scheduled API token rotation; installing inside a container (Proxmox LXC) is unsupported.
 - **Parked last:** Nextcloud-like features (files, task boards, mail). That is a second product.
+
+## Decisions made during the build that await the owner's yes
+
+The lead decided these so the build could go on. The owner has not confirmed them. Ask before building on top of one in a way that is hard to undo.
+
+| Decision | What it means for him | What changing it costs |
+|---|---|---|
+| Panel sign-in is OpenID Connect only; **SAML and SCIM are not built** | Any OIDC provider with an RSA, EC or Ed25519 signing key works. Accounts are made by hand | SAML is a second protocol with its own signature checks (large); Authentik can stand in front of a SAML provider instead. SCIM needs an API that creates accounts, and every account can unlock everything |
+| **An Authentik from before the build counts as incomplete.** "Finish setup" exists only while nobody but `akadmin` and service accounts is in it | What was connected keeps working, nothing new can be connected. If people already have accounts there, the only way is to start over | Loosening `authentik_setup::ready` and `pristine.py`. It gives up the guarantee that the hub knows who the admin is |
+| **`akadmin` is deactivated once the setup is proven**, and the hub never adds or resets an admin | He signs in as the admin he typed. If that password is lost, the way back is a shell in the Authentik container; nobody has rehearsed it | Small in code (`retire_akadmin.py`), but it brings back a second superuser |
+| **Grafana is one per hub** (so is Forgejo) | A second install is refused, naming the machine that has it | One word (`Topology`) in `src/support/catalog.rs`, plus deciding which Grafana gets the proxies' access logs: `proxy_logs::sink` picks one |
+| **A foreign OIDC provider serves panel sign-in only** | Google or another Authentik can open the hub, but is never wired into Grafana, Forgejo or a guarded domain | Large: wiring needs the provider's admin side, which the hub only has for its own Authentik |
+| **An SSO sign-in never unlocks** | After signing in he still types his password, a code or a passkey for anything that touches a server | Small in code, but the second tier would then be only as strong as the identity provider's session |
+| **Own list engine, no TanStack** | Nothing visible. No column resizing or virtual rows | Replacing `resources/js/lib/list.ts` behind `DataList`; the pages would not change |
+| **The catalog tab is called "Apps", at `/apps`** | "Service" already means one Compose file | A rename of the route, the sidebar entry and the copy |
+
+Two things he should know, not decisions but consequences:
+
+- **There are no roles, so any account can delete any other** (Settings > Accounts), sign-in links and startpage included. Only the last account is protected.
+- **"Turn password logins off"** exists (Settings > Sign-in) because Dokploy has it. The build rated it a poor fit: it can shut out every account that isn't linked, and the way back is a command on the hub's machine.
 
 ## How the owner works
 
 - Wants blunt, unsugarcoated critique. Push back on weak ideas.
 - Standing permission: build from the backlog freely, "as a co-owner", and merge PRs yourself once CI is green. GitHub auto-merge is disabled on the repo, so merge through the API.
-- Home/startpage follow-ups were pushed straight to `main` without PRs at his request. Other work went through PRs.
+- Home/startpage follow-ups and the whole December build were pushed straight to `main` without PRs at his request. Other work went through PRs.
 - After each push to `main`, the hub's test VM gets the new image (`ghcr.io/lyuksovannyy/rizzy-hub:latest`, built by `.github/workflows/image.yml`), then the user units `rizzy-hub.service` and `rizzy-hub-scheduler.service` restart. Never `podman system prune` there.
 - He allows free use of his test domain and his two test nodes. On his VPS, don't touch the mail server. Ask before anything irreversible on his machines (deleting partitions, data).
 
 ## Layout in one screen
 
-- `src/routes/web.rs`: three route tiers (`guest`, `signed_in`, `full_access` behind `unlocked()`). `tests/route_tiers.rs` must list every GET/POST path of the unlocked tier.
+- `src/routes/web.rs` holds the guest and signed-in routes; the unlocked tier is one file per area in `src/routes/web/` (`ai, apps, backups, containers, git, network, projects, servers, settings, sso`). `tests/route_tiers.rs` lists **every route of every tier and method** and fails on one that is missing or in the wrong tier.
 - Unlock flow: `src/http/middleware/unlock_gate.rs` refuses a locked request (GET page → `Locked` page at 403; Inertia form → 303 back with the `unlock.prompt` flash; JSON, WebSocket and other methods → plain 403). `POST /unlock` takes `to` (followed only if it is a local path, see `unlock::destination`) and `reload` (the locked page asks for a full load). The dialog is `components/UnlockDialog.tsx`, mounted by `AppLayout`; `lib/unlock.ts` opens it (`requestUnlock`, `unlockFirst` on locked links). Shared props `unlockMethods` (passkeys/TOTP, queried only while locked) and `unlockPrompt` feed it. Running out of unlock: `useUnlocked()` counts down to `unlockedUntil` on the server's clock (shared prop `now`), and `AppLayout` reloads the page's props 2 s after the deadline (never earlier: a request to an unlocked page would push it). Home also stops feeding withheld kinds into search and the subtitle right away, by the server's `reveals` rule. History: Lock now, gate refusals and the first request after an unlock runs out (`forget_expired_unlock`, web group) send `clearHistory`, so Back refetches instead of showing unlocked props. That only works where history is encrypted (https, localhost); over plain http on a LAN address the props sit unencrypted in the browser's history state, and Back can still show them until the next request.
-- `src/support/`: the real logic. `deploys.rs`, `backups.rs`, `hub_backups.rs`, `databases.rs`, `proxies.rs`, `certificates.rs`, `network.rs` (WireGuard), `catalog.rs`, `authentik.rs`, `agents.rs` (T3 Code), `git.rs`, `dns.rs`, `s3.rs`, `proxy_logs.rs`, `unlock.rs`, `colors.rs`.
-- `crates/hub-ops/`: Podman, SSH, Compose parsing, WireGuard, Traefik, Garage, terminal pty, shell scripts. **Must never import `laravel`.** Build commands as argument vectors, never shell strings from user input.
-- `src/console/mod.rs`: the scheduler (due-backup check every 15 min, cert renewal at 04:30, hourly T3 relinking). Runs as its own Quadlet unit in production.
-- `resources/catalog/*.yml`: Compose templates for catalog apps, pulled in with `include_str!`.
-- `resources/js/components/ui/`: shared components (Button, Dialog, Menu, PageHeader, Pagination, Tabs, CodeEditor, Time, CopyBlock, Icon…). `resources/js/components/home/`: the Home widget grid.
-- Page chrome (owner, 2026-12-22): every page sits in one column, `max-w-7xl` with the same gutters, set only in `AppLayout`; no page breaks out of it (not the terminal, logs or the DNS table either), and Home's widget grid spans it (cells take the column's width and a square cell's height). The top bar shows a breadcrumb (`components/Breadcrumb.tsx`): `AppLayout` derives the section (sidebar entry, its icon, and the tab inside Network/Backups/Settings) from the URL, and pages pass the rest as `crumbs` (last one without `href` = the current page; `title` stays the document title). More than three nested crumbs, a bar too narrow for the trail, or a phone fold the middle into a "…" menu; on a phone the section icon opens that menu. Page titles show their icon bare at 44px (`PAGE_ICON_SIZE`), its outline held at 1.75px by `.page-icon` in `app.css`, and there are no "back to …" links: the breadcrumb is the way up.
+- What counts as use: polls send `X-Hub-Poll: 1` and don't push the idle deadline (`usePoll`, `router.poll` and deferred props are marked in `lib/unlock.ts`). An automatic reload uses `reloadUnattended()`, never `router.reload()`; a hand-written `fetch` on a timer sends the header itself. A terminal or an open log ends when the hub locks (`Lease::ended` in `support/unlock.rs`).
+- `src/support/`: the real logic.
+  - Work: `deploys.rs`, `rollbacks.rs`, `operations.rs` (runner and heartbeat), `backups.rs`, `database_backups.rs`, `hub_backups.rs`, `databases.rs`, `git.rs`, `env_edits.rs`.
+  - Network: `network.rs` (WireGuard), `proxies.rs`, `guards.rs`, `certificates.rs`, `dns.rs`, `proxy_logs.rs`.
+  - Sign-in: `oidc.rs`, `authentik.rs`, `authentik_setup.rs`, `authentik_shell.rs`, `sso_wiring.rs`, `outposts.rs`, `account_sessions.rs`, `unlock.rs`, `passkeys.rs`.
+  - Apps: `catalog.rs`, `forgejo.rs`, `agents.rs` and `harnesses.rs` (T3 Code).
+  - Watching: `health_watch.rs`, `live_status.rs`, `notifications.rs`, `machines.rs`.
+  - Lists: `lists.rs`, `removals.rs`.
+- `src/events/` and `src/listeners/`: `OperationFinished` and the listener that turns it into a notification.
+- `crates/hub-ops/`: Podman and Docker, SSH, Compose parsing, WireGuard, Traefik, Garage, terminal pty, `inventory.rs` (containers, images, volumes), `run_env.rs` (secrets on stdin), shell scripts. **Must never import `laravel`.** Build commands as argument vectors, never shell strings from user input.
+- `resources/authentik/*.py`: the scripts the hub runs inside Authentik with `ak shell`, on stdin. `resources/catalog/*.yml`: Compose templates. Both are compiled in with `include_str!`, so the `Containerfile` must copy them.
+- `src/console/mod.rs`: the scheduler, a unit of its own in production. Backups every 15 min, certificate renewal 04:30, T3 links hourly, stuck Authentik setups and unfinished wirings every 5 min, cut-off work and undelivered notifications every minute, health every 5 min. The **web server** has two ticks of its own in `src/app.rs`: `reopen-guards` and `waiting-deploys`, every minute.
+- `resources/js/components/ui/`: shared parts; `ui/list/` is `DataList`, `ui/Status` the one status map. `components/<area>/`: parts of one area's pages. Every `.tsx` under `resources/js/pages/` is an Inertia page, so nothing else goes there.
+- Page chrome (owner, 2026-12-22): every page sits in one column, `max-w-7xl` with the same gutters, set only in `AppLayout`; no page breaks out of it (not the terminal, logs or the DNS table either), and Home's widget grid spans it (cells take the column's width and a square cell's height). The top bar shows a breadcrumb (`components/Breadcrumb.tsx`): `AppLayout` derives the section (sidebar entry, its icon, and the tab inside Network/Backups/Settings) from the URL, and pages pass the rest as `crumbs` (last one without `href` = the current page; `title` stays the document title). More than three nested crumbs, a bar too narrow for the trail, or a phone fold the middle into a "…" menu; on a phone the section icon opens that menu. Page titles show their icon bare at 44px (`PAGE_ICON_SIZE`), its outline held at 1.75px by `.page-icon` in `app.css`, and there are no "back to …" links: the breadcrumb is the way up. The sidebar and top bar (`PanelShell` in `layouts/AppLayout.tsx`) are mounted once and stay across visits.
 - `deploy/quadlet/` + `install.sh` + `Containerfile`: production install. `Containerfile.dev` + `scripts/`: dev.
+
+## What exists now, by area
+
+**Lists.** Every list of records is a `DataList` except `/ai`, which is still hand-built cards on `usePagination`. Histories (deployments, service backups, dumps, hub backups) are paged by the server; everything else is filtered in the browser.
+
+**Projects and services** (`/projects`, `/services/{uuid}`, `/deployments`). Compose services with tabs, databases inside services, deploys from Git. `/deployments` is the history of all services, grouped by day. A log is fetched when a row is opened.
+
+**Deploy snapshots, rollback, cancel** (`rollbacks.rs`). Every deploy keeps its Compose file, variables (encrypted), commit, server and the image ID of each container on its row. A rollback is a deploy that starts those images by ID and pulls nothing. Kept as they are now: the Authentik sign-in, addresses the hub assigns, Forgejo's admin password. Never rolled back: volumes and data, so a database migrated by the new version stays migrated. The images of the last two good versions stay on the machine. Per service, off by default: a deploy that fails after replacing containers rolls back once and says so in a notification. "Load its settings" puts a deployment's Compose file and variables back into the service without deploying. A deploy can be cancelled at once while it waits, and between two steps once it runs.
+
+**Containers** (`/containers`, `/images`, `/volumes`). Every machine answers in a request of its own, 25 s at most. Logs are streamed, a shell opens in the browser. Images go one by one by exact ID from a plan the owner ticks; a volume goes one at a time by typing its name. **The hub never calls any engine's `prune`.** The hub's own containers can't be stopped or removed, and a service's containers are left alone while the hub works on it.
+
+**Servers.** Tabs Overview, Setup, S3 and Danger; CPU, memory and disk over the last day.
+
+**Network** (`/hosts`, `/proxies`, `/domains`, `/local-dns`). `/hosts` lists every hostname of every proxy, grouped by reach (outside routes, Internet, LAN, WireGuard folded away), or by domain, proxy, project, service or protocol. It shows the sign-in in front of a host and its certificate. A proxy whose server is gone for good can be forgotten (`DELETE /lost-proxies/{proxy}`): only once something about it failed, with no hosts left and the server not answering. If that server comes back, its Traefik still asks at an address the hub no longer reserves.
+
+**Apps and placement rules** (`/apps`, `/apps/{app}`, `catalog.rs`). Forgejo and Grafana: one per hub. T3 Code: one per server. Authentik: one core per hub plus outposts. The unique `app_installs.singleton_key` makes the database refuse the second of two simultaneous installs. Hand-written copies are recognised by image and listed as detected, but not prevented. A new Forgejo starts with registration closed and an admin the hub made (`ADMIN_USERNAME`, `ADMIN_PASSWORD` in its environment); older ones keep their registration setting and the page warns when it is open.
+
+**Alerts** (`health_watch.rs`, `notifications.rs`, `/notifications`, Settings > Notifications). The scheduler looks at every machine every 5 min: unreachable, engine silent, disk 90% full, a container that should run and doesn't, a certificate within 14 days of its end. Told after two bad looks, over after two good ones; what comes back within an hour is told once more as "again" and then left alone until an hour of good looks. Failed and partial operations are told too. Channels: ntfy, Telegram, Discord, webhook, sent in order, retried for a day. Kept 90 days, 500 at most. The bell and the page need an unlocked session, because messages name servers.
+
+**Live status.** `services.status` is only what the last deploy left. `LiveStatuses` corrects it from the last health look (down, missing, partial, unhealthy) on Home, projects, services, databases and server pages. `/apps` and `/ai` still show the stored status.
+
+**Panel sign-in** (`oidc.rs`, Settings > Sign-in). OIDC providers added at runtime. An account links itself while unlocked; a sign-in matches by provider and subject only, never by email, and never creates an account. Password logins can be turned off from a session a provider opened; `hub:sso-off` turns them on again. The same settings list sessions, change the password and delete accounts.
+
+**Authentik setup** (`authentik_setup.rs`, `/sso`). `installing → creating_admin → verifying → ready`; anything short of that is `incomplete`, and a ready one whose admin is no longer as proven is `suspended`. The hub makes the admin once, reads it back, deactivates `akadmin`, and leaves a completion mark inside Authentik so a hub restored from an older backup can't redo it.
+
+**Automatic wiring** (`sso_wiring.rs`). Once ready, the hub makes itself a client, links the account that ran the setup, then connects Grafana and Forgejo and puts a guard in front of T3 Code's public names. Apps and names added later follow within five minutes. Each new connection gets a group in Authentik with only the admin in it; people are added there. What somebody disconnected stays off until asked for. Setups finished before 26 Dec don't know who ran them, so they connect nothing by themselves: press "Wire everything". Connections from before groups stay open to everyone in Authentik until wired again one by one. The hub signs in over https only, so Authentik needs a domain.
+
+**Guards and outposts** (`guards.rs`, `outposts.rs`). Any HTTP host can ask for an Authentik sign-in. The proxy asks the outpost on its own server if there is one, else Authentik itself. An outpost is an ordinary service, one per server, that follows Authentik's version.
+
+## Contracts to build on
+
+- **`DataList`** (`components/ui/list/DataList.tsx`; props documented in `ui/list/types.ts`, example and checklist in the appendix of `DESIGN.md`). An `id` is unique and never renamed: it names the URL parameters and the stored preferences. Two lists with different columns need two ids (`deployments`, `service-deployments`).
+- **Server lists** (`support/lists.rs`). Take `asked: ListQuery` as a handler argument, declare columns, answer with `Paged<T>`. What isn't declared is ignored; a filter value nobody knows matches nothing. Use `sortable_text` for names (SQLite puts capitals first) and filter by UUID where names can repeat. Examples: `handlers/deployments.rs`, `dump_backups.rs`, `service_backups.rs`.
+- **Following work:** `lib/useFollow` for the page, `components/history/OperationLog` for a log, `GET /{deployments,backups,database-backups,hub-backups}/{uuid}/log`.
+- **Operations** (`support/operations.rs`). Every long operation has a `runner` and a `heartbeat_at` (15 s beat, cut off after 2 min of silence). Start through the module: `deploys::start_if_free` plus `busy_message` for people, `start_or_wait` for pushes, `claim` or `start` in the three backup modules, `databases::start`. `None` or `false` means busy: say so. Before each step that changes something, ask `deploys::keep` or `operations::still_owned`. End only through the module's `finish()`, which dispatches `OperationFinished`. Never set a final status by hand, and never judge ownership by a heartbeat's row count (MariaDB doesn't count unchanged rows).
+- **`ReadyAuthentik`** (`authentik_setup::ready`) is the only ticket for writing into Authentik. It can't be built elsewhere, so skipping the check doesn't compile. Imports confirm the admin again in their own transaction.
+- **Guards:** `guards::set_up` and `guards::serve` are the only ways to turn one on, `guards::act` the only way to start or stop a container by hand, `guards::standing` what a visitor meets. `proxies.guards` is written only by the push that holds the proxy's turn.
+- **Wiring:** `sso_wiring::connections` is what every page shows; targets are `panel`, `app:<uuid>`, `guard:<uuid>`.
+- **How people get in:** anything that changes it calls `SsoProvider::take_turn()` first in its transaction and reads what it depends on afterwards. Take a provider's network rights from `SsoProvider::access()`.
+- **Alerts:** `notifications::send(Message)`. Operations need only `OperationFinished`.
+- **Statuses:** `LiveStatuses` in Rust, `<LiveStatus>` and `ui/Status` in React. A new status goes into that map.
+- **`app_installs`** is written by `app_installs::create_service` (T3 Code: `agents::install`). Ask `catalog::taken` and `catalog::unfit` before installing. An outpost's `parent_id` is the core's `app_installs.id`.
+- **Editing a catalog `.yml`:** append its new fingerprint to `App.releases` and keep the old ones; a unit test prints it. A deploy replaces only a Compose file that matches a release. T3 Code and the outpost have none.
+- **The local engine** is `Hub::containers()`, nothing else. Any machine: `support::machines::Machine`.
+- **After deleting a row:** `removals::return_to`, so a filtered list comes back as it was.
+- **Migrations** are additive and safe to run twice (MariaDB commits every DDL statement).
+
+## Security rules that must not be broken
+
+| Rule | Where it is enforced | Test |
+|---|---|---|
+| Anything that touches a server, an agent or another account is in the unlocked tier | `routes/web.rs`, `require_unlock` | `tests/route_tiers.rs` |
+| Polling never keeps full access open; shells and logs end at lock | `unlock_gate.rs`, `support/unlock.rs` | `tests/unlock.rs`, `tests/containers.rs` |
+| Nothing is imported into an Authentik that isn't proven right now | `authentik_setup.rs`, `resources/authentik/apply.py` | `tests/authentik_setup.rs`, `tests/sso_wiring.rs` |
+| A guard fails closed. The proxy trusts only an address where the hub saw Authentik's or an outpost's own container; otherwise 503. Only a **new** guard stays open, 3 min at most, until the outpost knows the host; one that was guarded or closed never opens | `guards.rs`, `hub_ops::outpost`, `hub_ops::proxy` | `tests/guards.rs`, `tests/outposts.rs` |
+| No other service, container or raw route gets that address while a proxy may still ask it | `guards::close_before`, `act`, `refused_routes` | `tests/guards.rs` |
+| One push per proxy at a time, routes read inside it | `proxies.rs` | `tests/proxy_pushes.rs` |
+| An Authentik that something depends on can't be removed | `authentik::dependents` | `tests/authentik.rs`, `tests/outposts.rs` |
+| Sign-in by provider and subject only, asymmetric keys only, never unlocks | `oidc.rs`, `sso_logins.rs` | `tests/panel_sso.rs` |
+| A provider's requests reach the LAN only if its issuer was there when it was saved | `oidc.rs`, `sso_providers.on_local_network` | `tests/panel_sso.rs`, `support::oidc::tests` |
+| Password logins never go together with the last link | `sso_enforcements.rs`, `SsoProvider::take_turn` | `tests/panel_sso.rs` |
+| Secrets never stand in a process's arguments: environments reach the engine on stdin, scripts and their secrets too | `hub_ops::run_env`, `exec_with_input` | `run_env.rs`, `compose_podman.rs` |
+| A refused form leaves no secret in the sessions table | `SECRET_FIELDS` in `src/app.rs` | `tests/secret_input.rs` |
+| Nobody can make up their address; an account takes 50 wrong passwords an hour from anywhere | `HUB_TRUSTED_PROXIES`, `install.sh`, `sessions.rs` | `tests/installer.rs`, `tests/account.rs` |
+| The hub never deletes an image or volume nobody named, and never by force | `hub_ops::inventory`, `image_cleanups.rs`, `volumes.rs` | `tests/containers.rs` |
+| The WireGuard helper refuses config keys that run commands | `wireguard-helper.sh` | hub-ops tests |
 
 ## Running and checking
 
-- Dev: `npm run dev` (runs `scripts/setup.sh` first: `npm ci`, `.env` from `.env.example` = SQLite, key, migrate). Use this, not `cargo run`, on a fresh clone. Without `.env` the DB defaults to Postgres and nothing works.
-- Before every push: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `npm run check`, `npm run types:check`. CI runs the same plus `npm run build`.
-- Test machine needs: rustc 1.99+ (`rustup update stable`), `openssh-client` (tests call `ssh-keygen`), and `wireguard-tools` for the server tests. Podman for the ignored real-Podman tests in `crates/hub-ops/tests/`.
-- Known flaky test: `tests/git.rs` `a_signed_push_to_the_branch_redeploys_from_the_new_commit` (5 s deadline) on slow machines. Re-run before assuming a regression.
-- To look at the UI without real servers: run the hub, then insert rows into SQLite for servers/proxies/backups. Docker Hub rate-limits; `mirror.gcr.io/library/<image>` works for pulls.
+- Dev: `npm run dev` (runs `scripts/setup.sh` first: `npm ci`, `.env` from `.env.example` = SQLite, key, migrate; then the server, a queue worker, the scheduler and Vite). Use this, not `cargo run`, on a fresh clone. Without `.env` the DB defaults to Postgres and nothing works.
+- Before every push: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npm test`, `npm run check`, `npm run types:check`. CI runs the same plus `npm run build`.
+- Test machine needs: rustc 1.99+ (`rustup update stable`), `openssh-client` (tests call `ssh-keygen`), and `wireguard-tools` for the server tests.
+- Tests never reach this machine's Podman: `app::testing` names a program that doesn't exist. `with_fake_podman()` + `podman_calls()` for a test that needs answers, `with_real_podman()` only in ignored ones.
+- Flaky on a loaded machine, re-run before assuming a regression: `tests/git.rs` `pushes_during_a_deploy_wait_and_deploy_once_it_ends` and `a_signed_push_to_the_branch_redeploys_from_the_new_commit`; and any test that fails while booting with "database is locked". "Disk quota exceeded" means a small `/tmp`: set `TMPDIR`.
+- To look at the UI without real servers: run the hub, then insert rows into SQLite. Docker Hub rate-limits; `mirror.gcr.io/library/<image>` works for pulls.
 
-## Finished (all merged to `main`)
+**Real-engine suites** are `#[ignore]`d. They need rootless Podman and network access, and clean up after themselves.
 
-Prototype and auth (PR 1), WireGuard on every server (2), projects and Compose deploys (3), Cloudflare DNS panel (4), one-command first run (5), S3 destinations + one-click Garage (6), deploys survive reboots (7), Traefik proxy + HTTP-01 certs + service domains + raw TCP/UDP (8), managed databases (9), scheduled backups + restore (10), hub machine on WireGuard (11), one-click Grafana/Forgejo/Authentik (12), deploy from GitHub/Forgejo (13), hub self-backup with a recovery key (14), one-line installer + GHCR image (15/16), LAN and WireGuard-only domains with a hub CA, CoreDNS and wildcard certs (21), outside proxy routes (22), UUIDs in URLs (24), web SSH terminal over tmux (28), T3 Code per server with automatic pairing (31, 46), `build:` from Git (41), Authentik SSO for Grafana/Forgejo + forward-auth domain guards (43, 49), proxy access logs in Grafana via Loki (48), Dokploy-style IA: app tabs, project grid, service tabs, databases inside services, pagination everywhere (47, 50, 51), appearance settings (33, 35), the Dokploy panel look from the owner's Claude Design file (58, 59, 60), the Home widget grid and customize mode (34, 55, 62 and direct commits up to `6670829`).
+| Command | Proves |
+|---|---|
+| `cargo test -p hub-ops -- --ignored` | Compose, health checks, builds, databases, volume archives, inventory, sampling, pinned and replaced images. Add `RIZZY_TEST_RUNTIME=docker` to run it against Docker |
+| `RUST_MIN_STACK=8388608 cargo test --test authentik_podman -- --ignored --nocapture` | The whole setup against a real Authentik and Forgejo (minutes, about 2 GB). Run it before changing the Authentik version |
+| `cargo test --test outposts_podman -- --ignored --nocapture` | A real outpost and Traefik in front of a guarded host (about 2.5 min, 2 GB). Set `RIZZY_TEST_ADDRESS` if 172.17.0.1 isn't an address of the machine |
+| `cargo test --test forgejo_podman -- --ignored --nocapture` | Forgejo's admin and closed registration |
+| `cargo test --test rollbacks -- --ignored` | A rollback to an image whose tag moved on |
+| `RIZZY_E2E_S3="<endpoint> <access key> <secret key>" cargo test --test backups -- --ignored` | A backup and restore through a real S3 server with a bucket named `backups` |
 
-## Open work
+## Verified on real machines, and not
 
-Nothing is in progress right now. In rough priority:
+**On the owner's test fleet** (a hub VM, a second VM and a VPS that is the WireGuard gateway):
 
-1. **Real-hardware verification.** This is the biggest risk. Most features were tested only with fakes, local binaries or a sandbox. Never verified for real: a two-machine WireGuard tunnel through a gateway, Traefik on a real VPS + home pair, Let's Encrypt DNS-01 wildcards, catalog apps on real Podman (Authentik SSO, the Forgejo login source, Grafana OAuth), T3 Code pairing behind real Traefik, `build:` rootless over SSH, a real GitHub/Forgejo webhook deploy, hub restore on a real systemd host. Some of this was exercised on the owner's test VM in mid-December; assume the rest is unproven.
-2. **Home and customize mode** (`resources/js/pages/Home.tsx`, `components/home/`). Built: free grid (48×32 cells, positions as 0–1 fractions, twin logic in `components/home/grid.ts` and `src/models/home_widget.rs`, keep both in sync), overlaps refused, right-click widget menu, repeatable widgets with their own settings, customize as a browser draft (`localStorage` key `rizzy:home-draft:{user id}`; the old unscoped key is deleted on load; Save drops the draft only when the answer carries the `saved: layout` flash, so a save refused while locked keeps it) with Reset/Cancel/Save, search engine per search widget (its menu shows each engine's own icon from `GET /search-engines/{engine}/icon`: fetched from a fixed list of addresses in `src/support/engine_icons.rs`, bitmaps only, kept 30 days under `data_dir/engine-icons`), a title toggle on every titled widget, clock options (own greetings with `{full_name}`, `{first_name}`, `{last_name}`, `{email}`; 12/24-hour; seconds; date), servers widget order (A to Z, newest, oldest, own order) and its privacy choice, per-widget "Hide while locked", the hub's clock ticking in the subtitle (sent once as `serverTime`, advanced in the browser), the hub's own machine shown by the address its last check found instead of `host.containers.internal`, bookmark groups or separators, nameless icon-only bookmarks, panel-page suggestions in the bookmark dialog. Open:
-   - The top bar from the design still lacks the **notifications bell**. The account menu and the Dark/Light/System theme menu exist.
-   - The customize draft lives in one browser only.
-   - Search auto-routing to the web can leak internal hostnames or tokens to a search engine. The owner hasn't decided whether to make web search explicit only.
-3. **Design audit leftovers** (audit 2 scored 7/10; full report and screenshots are in the project files, not the repo). Still open after PR 60: N6, N7 (project card name crushed on phone), N10, N13, N14, M12, and the "Low" list.
-4. **Known functional gaps,** from the build notes:
-   - Deploys: `healthcheck` and `depends_on` conditions work (`hub_ops::health`; a deploy waits for every checked service to be healthy), but a failed check has no rollback: the replaced containers are gone and the unhealthy one keeps running (the error lists what is left). Podman checks need the user's systemd session; preflight's `health` check warns when it's missing. (A Git push that arrives mid-deploy now waits and deploys after it: status `waiting`, one per service.)
-   - Docker servers: the proxy, its DNS and the one-click S3 stay Podman-only on purpose, see the decisions above. `build:` works there by streaming each context to the daemon (`Containers::prepare_builds`), so a dockerfile outside its context is refused.
-   - A deploy now removes the images it moved the service off (`remove_replaced_images` in `src/support/deploys.rs`): only those, with a plain `rmi`, so an image another container still runs is kept and logged. Nothing prunes anything else: images that piled up before this change, and leftovers of deploys that failed, stay until removed by hand.
-   - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; adopted DBs restore only via the service volume; restoring to another server leaves old containers behind.
-   - Databases: `_FILE` secret env vars aren't read by dumps; credentials passed as `--env` (visible in `podman inspect`).
-   - Proxy: no PROXY protocol on raw TCP (backends see the proxy's IP); IPv4 targets only; firewalld and ip6tables not handled.
-   - Local DNS: servers don't resolve `.internal` names themselves.
-   - T3 Code: Claude/ChatGPT sign-in is still manual per server; the main instance needs a public or LAN domain to open from a device outside WireGuard; no uninstall button (remove the service).
-   - Authentik: `ROOT_URL` must be reachable from the browser and from app servers (a public domain; `.internal` fails because of the hub CA). Removing Authentik leaves the apps' `SSO_*` vars.
+- Before the build: the three-machine WireGuard network, `.internal` names through both proxies, Traefik with Let's Encrypt wildcard certificates, T3 Code on two machines, proxy logs arriving in Loki, scheduled backups to S3, a hand-signed push deploying.
+- 24 Dec, the build's first wave (`94c59d4`): the update, the scheduler taking a backup by itself, finishing an old Authentik's setup, real browser sign-ins to Grafana, Forgejo and a guarded domain, signing in to the panel through Authentik, a stranger refused.
+- 26 Dec, `1294b70`: the update with all 22 later migrations on MariaDB, every page opened without an error, log streams and a container shell over the real connections, and the public sites unchanged. The rest of that round was still running when this was written.
+
+**Against real software on a development machine:** the suites in the table above, on Podman; most of the `hub-ops` ones on Docker too.
+
+**No proof on a real machine as of this writing:**
+
+- Automatic wiring to success, Grafana signing in through a wiring, and outposts over real SSH.
+- Rollback, cancel and automatic rollback on a remote server.
+- Deleting images and volumes on a remote server, and anything on a live Docker server.
+- Alerts end to end: a real outage noticed over SSH, and any message to a real ntfy, Telegram or Discord.
+- A successful app install from `/apps`, and uninstalling a real T3 Code.
+- The race handling on MariaDB; its tests ran on SQLite.
+- An OIDC provider on a LAN or WireGuard address. A whole run of today's `install.sh`.
+- `build:` rootless over SSH, a webhook sent by a real GitHub, restoring the hub on a new machine.
+- A screen reader or a real touch device.
+
+## Open work and weak spots
+
+Nothing is in progress. In rough priority:
+
+1. **Prove the build on the real fleet** (the list above). This is the biggest risk.
+2. **Known defects:**
+   - A file with a required database variable (`${DB_X:?}`) that only the hub supplies fails service backups, and "remove with volumes" silently keeps its volumes: `service.stack()` doesn't know database variables (`backups.rs`, `Action::Remove` in `deploys.rs`).
+   - Removing a service deletes its deployment history (`deployments.service_id` cascades). Keeping it needs a nullable key and the names on the row.
+   - A deploy or rollback that fails before touching a container still marks the service failed, although the old version runs.
+   - `service_sign_ins.rs` links an app before it claims the deploy; `sso_wiring.rs` does it the right way round.
+   - An edit saved between a failed deploy and its automatic rollback is overwritten. A cancel during the last step does nothing and the page doesn't say so.
+   - A service made only of one-shot jobs gets one "is down" alert.
+   - Changing a server's address keeps the old machine's samples in its chart.
+   - Focus falls to the page body after some rows are removed (seen on `/proxies` and notification channels).
+3. **Interface:** `/ai` is the last page in the old style. The Danger tab of a server contradicts `DESIGN.md` section 1 (removal belongs in the header's menu); decide which one gives. Git accounts can't be edited. Closing an old Forgejo's registration is a manual edit. SSH errors are shown raw. The design audit from before the build is outdated: audit again instead of working through its list.
+4. **Limits to know:**
+   - Deploys: a Git service gets the branch head again on its next push. Deployments from before 26 Dec have no snapshot. A step under way is never cut off. Ownership is checked just before a step, so one already begun still finishes.
+   - Docker servers: the proxy, its DNS and the one-click S3 stay Podman-only on purpose, so an outpost on a Docker server guards nothing. `build:` works there, but a dockerfile outside its context is refused.
+   - Images: a deploy removes what it replaced except the last two good versions. Everything older waits for the cleanup dialog on `/images`.
+   - Backups: `APP_PREVIOUS_KEYS` not in the hub bundle; databases adopted from a Compose file restore only via the service volume; restoring to another server leaves old containers behind.
+   - Secrets: `podman inspect` shows a container's environment to whoever may use that engine; mongodump gets its password as an argument inside the container.
+   - Guards: a host answers 500 for up to a minute when its outpost dies, then 503. While Authentik's machine is away the hub logs a warning every minute. "Forget" on a proxy takes any SSH failure for a dead server.
+   - Sign-in: the hub trusts only public certificates, except for its own Authentik. An issuer that resolves to 127.0.0.1 through `/etc/hosts` is refused, and so is a hub that reaches the internet only through an HTTP proxy. Move a provider onto a LAN: save it again. Removing somebody at the provider doesn't end their open hub session.
+   - Somebody who keeps guessing can hold an account's password login at its limit; open sessions and SSO still work.
+   - Proxy: no PROXY protocol on raw TCP (backends see the proxy's IP); IPv4 targets only; firewalld and ip6tables not handled. Servers don't resolve `.internal` names themselves. LAN-to-LAN traffic between two nodes at one site goes through the gateway.
+   - T3 Code: Claude/ChatGPT sign-in is manual per server; the main instance needs a public or LAN domain to open from a device outside WireGuard.
    - Loki has no auth (WireGuard only) and no provisioned dashboard.
-   - LAN hairpin: LAN-to-LAN traffic between two nodes at the same site goes through the gateway.
-5. **Roadmap not started:** optional API-key gateway for AI; Hostinger/Namecheap (placeholders only, on purpose); Nextcloud-like features (last).
+5. **Home:** the customize draft lives in one browser only. Search falls through to the web as its last option, which can send an internal name to a search engine; the owner decided on 19 Dec to keep it that way. Positions are 0–1 fractions with twin logic in `components/home/grid.ts` and `src/models/home_widget.rs`: keep both in sync.
+6. **Next features the build's plan put first:** credentials for private registries, CPU and memory limits in Compose, "update available" for catalog apps, moving a service to another server.
+7. **Roadmap not started:** optional API-key gateway for AI; Hostinger/Namecheap (placeholders only, on purpose); Nextcloud-like features (last).
 
 ## Gotchas that cost time before
 
@@ -100,15 +232,21 @@ Nothing is in progress right now. In rough priority:
 - `laravel::now()` panics outside a request (WebSocket tasks, background threads). Use the std clock there.
 - `<meta name="referrer" content="no-referrer">` breaks `Redirect::back()`. Keep `same-origin`.
 - The hub returns 400 for any `Host` other than `APP_URL`'s.
-- `podman --env-file` doesn't strip quotes: keep env values unquoted.
+- `podman --env-file` doesn't strip quotes: keep env values unquoted. Values of several lines can't go through it at all; `run_env.rs` handles those.
 - MariaDB auto-commits DDL, so migrations must be idempotent (`support::public_ids::add` is the pattern).
-- tokio `Command::output()` overrides a configured stdout; use `spawn` + `wait_with_output`.
+- tokio `Command::output()` overrides a configured stdout; use `spawn` + `wait_with_output`. It also inherits stdin, which made `ssh` hang: `Containers::command` sets an empty one.
 - No `podman compose`: `hub-ops/compose.rs` parses a Compose subset into plain `podman run` steps. Containers are `{app_name}-{svc}` with label `rizzy.stack`.
 - Reboot survival is `--restart always` + `podman-restart.service`, not Quadlet, for user services.
-- Deploys run in-process (`laravel::task::background`), not on a queue worker. A `runner` token marks rows from a dead process as failed.
+- Deploys run in-process (`laravel::task::background`); production has no queue worker. The scheduler is another process and leaves background work only seconds, so it awaits what it starts.
+- An in-process lock doesn't cover the scheduler. Write the row, then look again; the older one stays.
+- A SQLite transaction that reads first fails at once with "database is locked" if another one wrote meanwhile. Write first (`catalog::take_turn`, `SsoProvider::take_turn`).
+- The framework saves the whole session as the request read it, so a slow poll can write older values back.
 - Garage binds must be `0.0.0.0`, not `[::]`; it panics on hosts without IPv6.
 - T3 Code refuses plain http except loopback/Tailscale, so instance links use https `.internal` names + the hub CA (`NODE_EXTRA_CA_CERTS`), and the proxy must send `X-Forwarded-Proto: https`.
-- Every page mounts its own `AppLayout`, so chrome remounts on each Inertia visit. Entrance animations must be gated by module-level "already shown" state or they replay on every click.
+- A polling reload replaces the page's props every time, the flash included. Don't cancel a running visit with another: row actions use `async: true` and a set of pending ids.
+- Never put `CodeEditor` inside a `<label>`: in Chrome the click focuses the wrong field and typing goes nowhere.
+- Authentik signs with HS256 until a signing key is picked, which the hub refuses. It makes `akadmin` again from the bootstrap password if it is deleted, so deactivate it.
+- On a slow machine Authentik's first start can outlast the hub's wait, and the setup ends as incomplete. "Finish setup" goes on from there.
 - Never use `window.confirm`; use `confirm()` from `lib/confirm` or `components/ConfirmForm`.
 - Icons are imported only in `components/ui/Icon.tsx` (Rune Icons via `runeicons-react`). Colours only through the semantic tokens in `resources/css/app.css`; accent as text or border = `accent-ink`. `src/support/colors.rs` and `resources/js/lib/colors.ts` are twins.
 - Monaco can't parse `color-mix()` CSS values; its theme colours are resolved through a canvas.
