@@ -1,11 +1,16 @@
 use laravel::db::Json as DbJson;
-use laravel::inertia::{self, Page, props};
+use laravel::inertia;
 use laravel::model::{FillValue, create, update};
 use laravel::prelude::*;
 use laravel::validation::{InvalidInput, invalid};
 
+use serde_json::{Value, json};
+
 use crate::models::{ChannelKind, ChannelSettings, ClientSecret, NotificationChannel};
 use crate::support::notifications::Kind;
+
+/// The tab of the Notifications page that lists them.
+pub const PAGE: &str = "/notifications?tab=channels";
 
 const DISCORD_HOSTS: [&str; 4] = ["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"];
 
@@ -34,8 +39,14 @@ pub struct ChannelForm {
     pub enabled: bool,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    let channels: Vec<_> = NotificationChannel::query()
+/// Where the list was before it became a tab.
+pub async fn index() -> Redirect {
+    Redirect::to(PAGE)
+}
+
+/// Every channel as the list shows it.
+pub async fn rows() -> laravel::Result<Vec<Value>> {
+    Ok(NotificationChannel::query()
         .order_by(NotificationChannel::name.asc())
         .order_by(NotificationChannel::id.asc())
         .get()
@@ -49,7 +60,7 @@ pub async fn index() -> laravel::Result<Page> {
                 Some(ChannelSettings::Telegram { chat_id, thread_id, .. }) => (None, Some(chat_id.clone()), *thread_id),
                 _ => (None, None, None),
             };
-            serde_json::json!({
+            json!({
                 "channel": channel,
                 "readable": settings.is_some(),
                 "server": server,
@@ -57,9 +68,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "thread_id": thread_id,
             })
         })
-        .collect();
-
-    Ok(inertia::render("Settings/Notifications", props! { channels }))
+        .collect())
 }
 
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
@@ -76,7 +85,7 @@ pub async fn destroy(channel: NotificationChannel) -> laravel::Result<Redirect> 
     channel.delete().await?;
     inertia::flash("toast", format!("{name} removed."))?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::to(PAGE))
 }
 
 /// Returns a refused form without what was typed. The browser still has that, and the session
@@ -104,7 +113,7 @@ async fn create(request: Request) -> laravel::Result<Redirect> {
     .await?;
     inertia::flash("toast", format!("{} added. Send it a test message.", form.name.trim()))?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::to(PAGE))
 }
 
 async fn change(mut channel: NotificationChannel, request: Request) -> laravel::Result<Redirect> {
@@ -134,7 +143,7 @@ async fn change(mut channel: NotificationChannel, request: Request) -> laravel::
     }
     inertia::flash("toast", format!("{} saved.", channel.name))?;
 
-    Ok(redirect!(index))
+    Ok(Redirect::to(PAGE))
 }
 
 fn events(form: &ChannelForm) -> laravel::Result<Vec<Kind>> {

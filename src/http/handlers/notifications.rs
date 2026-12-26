@@ -7,6 +7,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
+use crate::http::handlers::notification_channels;
 use crate::models::{Notification, NotificationChannel, NotificationDelivery, User};
 use crate::support::lists;
 
@@ -45,7 +46,7 @@ pub async fn index(hub: Section<Hub>, Authenticated(user): Authenticated<User>) 
 
     Ok(inertia::render(
         "Notifications/Index",
-        props! { notifications, keptDays => Notification::KEPT_DAYS },
+        props! { notifications, keptDays => Notification::KEPT_DAYS, channels => notification_channels::rows().await? },
     ))
 }
 

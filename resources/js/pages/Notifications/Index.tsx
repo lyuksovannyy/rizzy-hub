@@ -1,17 +1,19 @@
-import { Link } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 import { markRead } from '@/components/NotificationBell';
+import ChannelList from '@/components/notifications/ChannelList';
 import { kindLabel, notificationKinds } from '@/components/notifications/kinds';
+import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import PageHeader from '@/components/ui/PageHeader';
 import Status, { statusLabel } from '@/components/ui/Status';
+import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
 import { dayLabel } from '@/lib/history';
-import type { NotificationRow } from '@/types/notifications';
+import type { ChannelRow, NotificationRow } from '@/types/notifications';
 
 /** Back to normal: there is no reason to give. */
 const fine = ['connected', 'running', 'valid', 'ok'];
@@ -104,13 +106,63 @@ const groupingsFor = (rows: NotificationRow[]): ListGrouping<NotificationRow>[] 
     },
 ];
 
+const tabKeys = ['history', 'channels'] as const;
+
 export default function NotificationsIndex({
     notifications,
     keptDays,
+    channels,
 }: {
     notifications: NotificationRow[];
     keptDays: number;
+    channels: ChannelRow[];
 }) {
+    const [tab, setTab] = useTab(tabKeys, 'history');
+    const [adding, setAdding] = useState(false);
+
+    return (
+        <AppLayout title="Notifications">
+            <PageHeader
+                icon="bell"
+                title="Notifications"
+                description="What broke, what works again, and where the hub tells you."
+                actions={
+                    // On both tabs, so that changing them moves nothing.
+                    channels.length > 0 && (
+                        <Button
+                            type="button"
+                            icon="add"
+                            onClick={() => {
+                                setTab('channels');
+                                setAdding(true);
+                            }}
+                        >
+                            Add channel
+                        </Button>
+                    )
+                }
+            />
+            <Tabs
+                label="Notifications"
+                tabs={[
+                    { key: 'history', label: 'History', icon: 'clock' },
+                    { key: 'channels', label: 'Channels', icon: 'bell', count: channels.length },
+                ]}
+                value={tab}
+                onChange={setTab}
+            >
+                <TabPanel tab="history">
+                    <History notifications={notifications} keptDays={keptDays} />
+                </TabPanel>
+                <TabPanel tab="channels">
+                    <ChannelList channels={channels} adding={adding} onAdding={setAdding} />
+                </TabPanel>
+            </Tabs>
+        </AppLayout>
+    );
+}
+
+function History({ notifications, keptDays }: { notifications: NotificationRow[]; keptDays: number }) {
     const newest = notifications[0];
 
     // Read once they were on the screen; the rows keep their mark until the next visit.
@@ -121,17 +173,10 @@ export default function NotificationsIndex({
     }, [newest?.uuid, newest?.unread]);
 
     return (
-        <AppLayout title="Notifications">
-            <PageHeader
-                icon="bell"
-                title="Notifications"
-                description={`What broke, and what works again. Kept for ${keptDays} days, the newest 500 at most.`}
-                actions={
-                    <Link href="/settings/notifications" className="btn-ghost">
-                        Set up channels
-                    </Link>
-                }
-            />
+        <div className="space-y-3">
+            {notifications.length > 0 && (
+                <p className="text-sm text-fg-muted">Kept for {keptDays} days, the newest 500 at most.</p>
+            )}
             <DataList
                 id="notifications"
                 label="Notifications"
@@ -150,7 +195,7 @@ export default function NotificationsIndex({
                     </EmptyState>
                 }
             />
-        </AppLayout>
+        </div>
     );
 }
 

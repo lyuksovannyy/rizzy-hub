@@ -642,6 +642,8 @@ fn trouble() -> Message {
     }
 }
 
+const CHANNELS: &str = "/notifications?tab=channels";
+
 /// Adds a channel through the form, as a person would.
 async fn channel(app: &Application, session: &TestResponse, form: Value) -> laravel::Result<NotificationChannel> {
     let before = NotificationChannel::query().count().await?;
@@ -649,7 +651,7 @@ async fn channel(app: &Application, session: &TestResponse, form: Value) -> lara
         .with_cookies_from(session)
         .json(form)
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to(CHANNELS);
     assert_eq!(NotificationChannel::query().count().await?, before + 1);
 
     Ok(NotificationChannel::query()
@@ -856,11 +858,13 @@ async fn a_dead_channel_holds_nobody_up_and_shows_no_secret(app: Application) ->
     assert!(error(&discord).await?.unwrap().contains("redirect"));
     assert_eq!(error(&hook).await?, None);
 
-    for page in ["/settings/notifications", "/notifications"] {
-        let response = app.get(page).with_cookies_from(&session).await;
-        response.assert_ok();
-        assert_hides(&response.text());
-    }
+    let page = app.get("/notifications").with_cookies_from(&session).await;
+    page.assert_inertia().has_count("channels", 4);
+    assert_hides(&page.text());
+    app.get("/settings/notifications")
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to(CHANNELS);
     let stored = laravel::db::table("notification_channels")
         .select(["settings"])
         .get::<(String,)>()
@@ -1013,7 +1017,7 @@ async fn a_channel_that_is_off_can_be_edited_and_stays_off(app: Application) -> 
             "url": "https://ntfy.home.test", "topic": "", "token": "", "enabled": false,
         }))
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to(CHANNELS);
 
     phone.refresh().await?;
     assert_eq!((phone.name.as_str(), phone.enabled), ("Tablet", false));
@@ -1065,7 +1069,7 @@ async fn an_edit_keeps_secrets_only_for_the_address_they_belong_to(app: Applicat
         "url": "https://ntfy.home.test", "enabled": true,
     }))
     .await
-    .assert_redirect_to("/settings/notifications");
+    .assert_redirect_to(CHANNELS);
     notifications::send(trouble()).await?;
     http.assert_sent(|request| {
         request.data()["topic"] == "hub-topic" && request.has_header("authorization", "Bearer tk_secret")
@@ -1082,7 +1086,7 @@ async fn an_edit_keeps_secrets_only_for_the_address_they_belong_to(app: Applicat
 
     let mut with_topic = elsewhere;
     with_topic["topic"] = "other".into();
-    put(with_topic).await.assert_redirect_to("/settings/notifications");
+    put(with_topic).await.assert_redirect_to(CHANNELS);
     notifications::send(trouble()).await?;
     http.assert_sent(|request| request.url().contains("evil.test") && request.header("authorization").is_none());
 

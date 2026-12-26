@@ -298,7 +298,7 @@ pub async fn test(channel: &mut NotificationChannel) -> Result<(), String> {
         status: "ok".into(),
         title: "Test message from the hub".into(),
         body: Some(format!("{} receives notifications.", channel.name)),
-        path: Some("/settings/notifications".into()),
+        path: Some("/notifications?tab=channels".into()),
         created_at: laravel::now().timestamp(),
         late: None,
     };

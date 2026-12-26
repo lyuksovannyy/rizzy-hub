@@ -3,15 +3,12 @@ import { useState } from 'react';
 
 import ChannelForm from '@/components/notifications/ChannelForm';
 import { channelKinds, channelLabel, notificationKinds } from '@/components/notifications/kinds';
-import SettingsTabs from '@/components/SettingsTabs';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
-import PageHeader from '@/components/ui/PageHeader';
 import Status, { statusLabel } from '@/components/ui/Status';
-import AppLayout from '@/layouts/AppLayout';
 import type { ChannelRow } from '@/types/notifications';
 
 /** Whether the last message arrived: what an owner has to know before relying on it. */
@@ -70,37 +67,26 @@ const columns: Column<ChannelRow>[] = [
                       .filter(({ value }) => channel.events.includes(value))
                       .map(({ label }) => label)
                       .join(', '),
-        filter: { kind: 'multi', options: notificationKinds },
     },
     {
         id: 'sent',
         label: 'Last message',
         value: ({ channel }) => channel.last_sent_at,
-        filter: { kind: 'date' },
         sortable: true,
         nowrap: true,
-    },
-    {
-        id: 'address',
-        label: 'Goes to',
-        value: ({ channel }) => channel.address,
-        mono: true,
-        searchable: true,
-        visibility: 'optIn',
-    },
-    {
-        id: 'created',
-        label: 'Added',
-        value: ({ channel }) => channel.created_at,
-        filter: { kind: 'date' },
-        sortable: true,
-        nowrap: true,
-        visibility: 'optIn',
     },
 ];
 
-export default function Notifications({ channels }: { channels: ChannelRow[] }) {
-    const [adding, setAdding] = useState(false);
+/** Where the hub says what broke and what works again. The page's own button adds one too. */
+export default function ChannelList({
+    channels,
+    adding,
+    onAdding,
+}: {
+    channels: ChannelRow[];
+    adding: boolean;
+    onAdding: (open: boolean) => void;
+}) {
     // The row stays while its dialog fades out, or the dialog would empty and shrink first.
     const [edited, setEdited] = useState<ChannelRow | null>(null);
     const [editing, setEditing] = useState(false);
@@ -109,12 +95,6 @@ export default function Notifications({ channels }: { channels: ChannelRow[] }) 
         setEditing(true);
     };
     const [testing, setTesting] = useState<string[]>([]);
-    const add = (
-        <Button type="button" onClick={() => setAdding(true)}>
-            Add channel
-        </Button>
-    );
-
     const test = ({ channel: { uuid } }: ChannelRow) =>
         router.post(
             `/settings/notification-channels/${uuid}/tests`,
@@ -142,14 +122,12 @@ export default function Notifications({ channels }: { channels: ChannelRow[] }) 
         );
 
     return (
-        <AppLayout title="Notifications">
-            <PageHeader
-                icon="settings"
-                title="Notifications"
-                description="Where the hub says what broke and what works again. Messages name servers and services and quote the error."
-                actions={channels.length > 0 && add}
-            />
-            <SettingsTabs />
+        <div className="space-y-3">
+            {channels.length > 0 && (
+                <p className="max-w-prose text-sm text-fg-muted">
+                    Messages name servers and services and quote the error.
+                </p>
+            )}
             <DataList
                 id="notification-channels"
                 label="Notification channels"
@@ -187,13 +165,15 @@ export default function Notifications({ channels }: { channels: ChannelRow[] }) 
                             The hub lists what goes wrong under the bell. Add ntfy, Telegram, Discord or a webhook to
                             hear of it while the hub is closed.
                         </p>
-                        <div className="mt-4">{add}</div>
+                        <Button type="button" className="mt-4" onClick={() => onAdding(true)}>
+                            Add channel
+                        </Button>
                     </EmptyState>
                 }
             />
 
-            <Dialog open={adding} onClose={() => setAdding(false)} title="Add channel">
-                <ChannelForm onClose={() => setAdding(false)} />
+            <Dialog open={adding} onClose={() => onAdding(false)} title="Add channel">
+                <ChannelForm onClose={() => onAdding(false)} />
             </Dialog>
             <Dialog
                 open={editing}
@@ -203,6 +183,6 @@ export default function Notifications({ channels }: { channels: ChannelRow[] }) 
             >
                 {edited && <ChannelForm key={edited.channel.uuid} row={edited} onClose={() => setEditing(false)} />}
             </Dialog>
-        </AppLayout>
+        </div>
     );
 }

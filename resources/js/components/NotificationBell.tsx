@@ -131,7 +131,7 @@ export default function NotificationBell() {
                 <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
                     <h2 className="text-base font-medium">Notifications</h2>
                     <Link
-                        href="/settings/notifications"
+                        href="/notifications?tab=channels"
                         className="text-xs text-accent-ink hover:underline"
                         onClick={() => toggle(false)}
                     >
