@@ -8,7 +8,7 @@ use app::models::{
     AuthentikSetup, Database, Deployment, Project, Proxy, Server, Service, ServiceDomain, SetupState, User,
 };
 use app::support::deploys::{self, Action};
-use app::support::proxies;
+use app::support::{authentik_setup, guards, proxies};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -651,6 +651,27 @@ async fn a_new_guard_waits_for_its_outpost_to_know_the_domain(app: Application) 
     lab.itself.unheard.lock().unwrap().clear();
     until_shown(&app, &session, &domain, "guarded").await;
     assert_eq!(told(server, &domain), "asks");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guard_is_set_up_when_nobody_noted_where_authentik_is(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "unnoted").await?;
+    let mut setup = AuthentikSetup::of(&lab.authentik).await?;
+    update!(setup { outpost: None }).await?;
+    let mut domain = open_domain(&lab.gateway.0, "unnoted.example.com").await?;
+    update!(domain {
+        authentik_id: Some(lab.authentik.id),
+        guarded: true,
+    })
+    .await?;
+    let ready = authentik_setup::ready(&lab.authentik).await?.expect("ready");
+
+    let set_up = guards::set_up(&lab.hub, &domain, &ready);
+    let done = tokio::time::timeout(std::time::Duration::from_secs(20), set_up).await;
+    assert!(done.expect("it doesn't wait for somebody else to look")?);
+    assert_eq!(told(&lab.gateway.1, &domain), "asks");
 
     Ok(())
 }

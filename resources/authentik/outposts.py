@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from django.db import transaction
 
 from authentik.outposts.models import Outpost, OutpostType
@@ -29,7 +31,7 @@ with transaction.atomic():
     keep(Outpost.objects.get(managed="goauthentik.io/outposts/embedded"), ARGS["embedded"])
     for wanted in ARGS["outposts"]:
         outpost, _ = Outpost.objects.get_or_create(
-            uuid=wanted["uuid"], defaults={"name": wanted["name"], "type": OutpostType.PROXY}
+            uuid=UUID(wanted["uuid"]), defaults={"name": wanted["name"], "type": OutpostType.PROXY}
         )
         keep(outpost, wanted["guards"])
 

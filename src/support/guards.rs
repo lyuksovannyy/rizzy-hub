@@ -464,7 +464,7 @@ pub async fn serve(
     }
     let deadline = Instant::now() + SET_UP_WITHIN;
     loop {
-        meet(hub, domain.proxy_id).await?;
+        look_on(hub, domain.proxy_id, NoAnswer::ChangesNothing).await?;
         let now = ServiceDomain::find(domain.id).await?;
         let Some(now) = now.filter(|now| now.authentik_id == Some(authentik.id)) else {
             return Ok(Err("Its sign-in was changed meanwhile.".into()));
