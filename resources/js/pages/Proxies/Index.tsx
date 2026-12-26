@@ -23,6 +23,8 @@ interface Proxy {
     status: string;
     /** What the last push printed, or why it failed. */
     status_detail: string | null;
+    /** Why the last push failed, in one line. */
+    reason: string | null;
     synced_at: string | null;
     acme_email: string | null;
     public_address: string | null;
@@ -55,7 +57,17 @@ const columns: Column<Proxy>[] = [
         id: 'status',
         label: 'Status',
         value: (proxy) => proxy.status,
-        cell: (proxy) => <Status value={proxy.status} />,
+        cell: ({ status, reason }) => (
+            <span className="block min-w-0">
+                <Status value={status} />
+                {reason && (
+                    // The opened row has all of it.
+                    <span className="block max-w-52 truncate text-xs text-fg-muted" title={reason}>
+                        {reason}
+                    </span>
+                )}
+            </span>
+        ),
         filter: {
             kind: 'multi',
             options: ['running', 'failed'].map((value) => ({ value, label: statusLabel(value) })),
@@ -78,9 +90,7 @@ const columns: Column<Proxy>[] = [
         label: 'Internet address',
         value: (proxy) => proxy.public_address,
         cell: ({ public_address }) =>
-            public_address ?? (
-                <span className="font-sans text-fg-muted">None, set a public endpoint on the server</span>
-            ),
+            public_address ?? <span className="font-sans text-fg-muted">No public endpoint</span>,
         searchable: true,
         mono: true,
     },
@@ -138,6 +148,7 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
     const [dialog, setDialog] = useState<{ kind: 'route' | 'lan'; proxy: Proxy } | null>(null);
     const [pending, during] = usePending();
     const close = () => setDialog(null);
+    const failed = proxies.filter(({ status }) => status === 'failed').length;
     const routed = dialog?.kind === 'route' ? dialog.proxy : null;
     const add = machines.some(({ docker }) => !docker) && (
         <Button type="button" icon="add" onClick={() => setInstalling(true)}>
@@ -217,7 +228,8 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
                         className="max-h-60"
                     />
                 )}
-                openInitially={(proxy) => proxy.status === 'failed'}
+                // With more than one the rows would drown in logs; each says why under its status.
+                openInitially={(proxy) => proxy.status === 'failed' && failed === 1}
                 empty={
                     <EmptyState icon="proxy" title="No proxy yet">
                         {add ? (
@@ -244,7 +256,16 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
             <InstallDialog machines={machines} open={installing} onClose={() => setInstalling(false)} />
             <OutsideRouteDialog
                 proxies={
-                    routed ? [{ uuid: routed.uuid, server: routed.server.name, lan_address: routed.lan_address }] : []
+                    routed
+                        ? [
+                              {
+                                  uuid: routed.uuid,
+                                  server: routed.server.name,
+                                  address: routed.public_address,
+                                  lan_address: routed.lan_address,
+                              },
+                          ]
+                        : []
                 }
                 open={routed !== null}
                 onClose={close}

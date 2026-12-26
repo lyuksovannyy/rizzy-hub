@@ -6,6 +6,7 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
+use crate::http::handlers::operation_logs::reason;
 use crate::models::{Proxy, Server, ServiceDomain};
 use crate::support::proxies;
 
@@ -27,6 +28,7 @@ pub async fn index() -> laravel::Result<Page> {
             "uuid": proxy.uuid,
             "status": proxy.status,
             "status_detail": proxy.status_detail,
+            "reason": (proxy.status == "failed").then(|| reason(proxy.status_detail.as_deref())).flatten(),
             "synced_at": proxy.synced_at,
             "acme_email": proxy.acme_email,
             "public_address": proxies::public_address(server),
