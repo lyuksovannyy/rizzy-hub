@@ -314,14 +314,14 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
     ];
 }
 
-/** The hosts of one service: its port instead of its name, and who keeps the DNS. */
+/** The hosts of one service: its port instead of its name. */
 export const serviceHostColumns: Column<Host>[] = [
     columns.host,
     columns.port,
     columns.protocol,
-    columns.guard,
+    { ...columns.guard, nowrap: true },
     columns.proxy,
-    { ...columns.dns, visibility: 'default' },
+    columns.dns,
     columns.reach,
     columns.managed,
     columns.cloudflare,

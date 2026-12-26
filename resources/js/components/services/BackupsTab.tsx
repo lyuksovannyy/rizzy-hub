@@ -4,6 +4,7 @@ import { useState } from 'react';
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import { backupColumns, byDay, isRestorable } from '@/components/history/cells';
 import OperationLog from '@/components/history/OperationLog';
+import SectionHead from '@/components/services/SectionHead';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -79,7 +80,21 @@ export default function BackupsTab({
             </section>
 
             <section className="space-y-3">
-                <h2 className="text-base font-medium">Backups</h2>
+                <SectionHead
+                    title="Backups"
+                    action={
+                        <Button
+                            variant="ghost"
+                            icon="backups"
+                            reason={busy ?? blocked}
+                            onClick={() =>
+                                router.post(`/services/${service.uuid}/backups`, {}, { preserveScroll: true })
+                            }
+                        >
+                            Back up now
+                        </Button>
+                    }
+                />
                 {/* Having no destination has its own warning above. */}
                 {!none && <Reason>{blocked}</Reason>}
                 <DataList
@@ -97,18 +112,6 @@ export default function BackupsTab({
                             : null,
                     })}
                     expand={(backup) => <BackupDetails backup={backup} />}
-                    toolbar={
-                        <Button
-                            variant="ghost"
-                            icon="backups"
-                            reason={busy ?? blocked}
-                            onClick={() =>
-                                router.post(`/services/${service.uuid}/backups`, {}, { preserveScroll: true })
-                            }
-                        >
-                            Back up now
-                        </Button>
-                    }
                     empty={
                         <EmptyState icon="backups" title="No backups yet">
                             The first one is made on the schedule above, or now.

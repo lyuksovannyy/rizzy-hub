@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
+import SectionHead from '@/components/services/SectionHead';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
@@ -49,11 +50,11 @@ export default function DatabasesTab({
 }) {
     return (
         <section className="space-y-3">
-            <h2 className="text-base font-medium">Databases in this file</h2>
-            <p className="max-w-prose text-sm text-fg-muted">
-                Databases in the file are managed when you save it, so backups dump them consistently instead of copying
-                raw files. The file itself is never changed behind your back.
-            </p>
+            <SectionHead
+                title="Databases in this file"
+                note="Once the file is saved, backups dump these instead of copying their raw files."
+                action={detected.length > 0 && addDatabaseMenu}
+            />
             <DataList
                 id="service-detected"
                 label="Databases"
@@ -78,11 +79,13 @@ export default function DatabasesTab({
                               },
                           }
                 }
-                toolbar={addDatabaseMenu}
                 empty={
                     <EmptyState icon="databases" title="This service runs no database">
-                        Add one and the hub writes its Compose block, a password and the connection URL for your app,
-                        then backs it up with dumps.
+                        <p className="mb-4">
+                            Add one and the hub writes its Compose block, a password and the connection URL for your
+                            app, then backs it up with dumps.
+                        </p>
+                        <div className="flex justify-center">{addDatabaseMenu}</div>
                     </EmptyState>
                 }
             />

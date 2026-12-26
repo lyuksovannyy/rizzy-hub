@@ -7,11 +7,13 @@ import { useHostActions } from '@/components/network/HostList';
 import { reachGrouping, serviceHostColumns } from '@/components/network/hosts';
 import type { Guard, Host } from '@/components/network/hosts';
 import type { ProxyChoice } from '@/components/network/ProxyField';
+import SectionHead from '@/components/services/SectionHead';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
+import { confirm } from '@/lib/confirm';
 import { useFollow } from '@/lib/useFollow';
 import type { ProjectService } from '@/types';
 
@@ -58,19 +60,21 @@ export default function DomainsTab({
 function SignInPanel({ service, signIn }: { service: ProjectService; signIn: SignIn }) {
     const linked = signIn.installs.find((install) => install.uuid === signIn.linked);
     const ready = signIn.installs.filter((install) => !install.blocked);
+    const disconnect = async () => {
+        const question = `Disconnect ${signIn.client} from Authentik? People sign in with their ${signIn.client} password again, and an account made through Authentik may have none.`;
+        if (await confirm(question, { action: 'Disconnect' })) {
+            router.delete(`/services/${service.uuid}/sign-in`, { preserveScroll: true });
+        }
+    };
     const ownLogin = (
-        <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => router.delete(`/services/${service.uuid}/sign-in`, { preserveScroll: true })}
-        >
+        <button type="button" className="btn-ghost" onClick={() => void disconnect()}>
             Use its own login
         </button>
     );
 
     return (
         <section className="card space-y-3">
-            <h2 className="font-medium">Single sign-on</h2>
+            <h2 className="text-base font-medium">Single sign-on</h2>
             {signIn.stranded && (
                 <div className="space-y-2">
                     <Reason>
@@ -94,45 +98,54 @@ function SignInPanel({ service, signIn }: { service: ProjectService; signIn: Sig
                             ? `${signIn.client} signs in through ${linked.name}. Authentik's admins are admins here too.`
                             : `${signIn.client} uses its own login. Link it and people sign in with their Authentik account; Authentik's admins become admins here.`}
                     </p>
-                    <Form
-                        action={`/services/${service.uuid}/sign-in`}
-                        method="post"
-                        options={{ preserveScroll: true }}
-                        className="flex flex-wrap items-end gap-3"
-                    >
-                        {({ errors, processing }) => (
-                            <>
-                                <label className="min-w-56">
-                                    <span className="label">Authentik</span>
-                                    <select
-                                        name="authentik"
-                                        className="input"
-                                        defaultValue={signIn.linked ?? ready[0]?.uuid}
-                                    >
-                                        {signIn.installs.map((install) => (
-                                            <option
-                                                key={install.uuid}
-                                                value={install.uuid}
-                                                disabled={!!install.blocked}
+                    {ready.length === 0 ? (
+                        <>
+                            <Reason>{signIn.installs[0].blocked}</Reason>
+                            {linked && ownLogin}
+                        </>
+                    ) : (
+                        <>
+                            <Form
+                                action={`/services/${service.uuid}/sign-in`}
+                                method="post"
+                                options={{ preserveScroll: true }}
+                                className="flex flex-wrap items-end gap-3"
+                            >
+                                {({ errors, processing }) => (
+                                    <>
+                                        <label className="min-w-56">
+                                            <span className="label">Authentik</span>
+                                            <select
+                                                name="authentik"
+                                                className="input"
+                                                defaultValue={signIn.linked ?? ready[0]?.uuid}
                                             >
-                                                {install.name} ({install.project}){install.blocked && ', not ready'}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    {errors.authentik && <p className="error">{errors.authentik}</p>}
-                                </label>
-                                <button className="btn" disabled={processing || ready.length === 0}>
-                                    {linked ? 'Link again' : 'Sign in through Authentik'}
-                                </button>
-                                {linked && ownLogin}
-                            </>
-                        )}
-                    </Form>
-                    {ready.length === 0 && <Reason>{signIn.installs[0].blocked}</Reason>}
-                    <p className="text-xs text-fg-subtle">
-                        Authentik's address (its ROOT_URL) must open in your browser and from {signIn.client}'s server,
-                        so give Authentik a domain first.
-                    </p>
+                                                {signIn.installs.map((install) => (
+                                                    <option
+                                                        key={install.uuid}
+                                                        value={install.uuid}
+                                                        disabled={!!install.blocked}
+                                                    >
+                                                        {install.name} ({install.project})
+                                                        {install.blocked && ', not ready'}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            {errors.authentik && <p className="error">{errors.authentik}</p>}
+                                        </label>
+                                        <button className="btn-ghost" disabled={processing}>
+                                            {linked ? 'Link again' : 'Sign in through Authentik'}
+                                        </button>
+                                        {linked && ownLogin}
+                                    </>
+                                )}
+                            </Form>
+                            <p className="text-xs text-fg-subtle">
+                                Authentik's address (its ROOT_URL) must open in your browser and from {signIn.client}'s
+                                server, so give Authentik a domain first.
+                            </p>
+                        </>
+                    )}
                 </>
             )}
         </section>
@@ -158,19 +171,19 @@ function Domains({
         ['domains'],
     );
     const add = (
-        <Button type="button" icon="add" onClick={() => setAdding(true)}>
+        <Button type="button" variant="ghost" icon="add" onClick={() => setAdding(true)}>
             Add domain
         </Button>
     );
 
     return (
-        <section aria-labelledby="domains-title" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-                <h2 id="domains-title" className="mr-auto text-base font-medium">
-                    Domains
-                </h2>
-                {proxies.length > 0 && domains.length > 0 && add}
-            </div>
+        <section className="space-y-3">
+            <SectionHead
+                title="Domains"
+                titleHidden
+                note={domains.length > 0 && 'The addresses this service answers on, by who can reach them.'}
+                action={proxies.length > 0 && domains.length > 0 && add}
+            />
             <DataList
                 {...list}
                 id="service-domains"
