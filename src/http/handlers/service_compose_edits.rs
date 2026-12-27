@@ -11,7 +11,7 @@ use crate::http::handlers::services::NOTHING_TO_BUILD_FROM;
 use crate::models::{Service, parse_env};
 use crate::support::databases::{self, Links};
 use crate::support::displays::Displays;
-use crate::support::{authentik, icons, proxy_ports, registry};
+use crate::support::{authentik, env_edits, icons, proxy_ports, registry};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -271,8 +271,7 @@ async fn database(form: &ComposeEdit, texts: &Texts) -> Result<Edited, Refusal> 
         Some(version) => (version.to_owned(), None),
         None => {
             let versions = registry::versions(engine).await;
-            let note = (!versions.from_registry)
-                .then(|| format!("The registry didn't answer, so {} was used.", versions.latest));
+            let note = versions.fallback_note();
             (versions.latest, note)
         }
     };
@@ -281,24 +280,10 @@ async fn database(form: &ComposeEdit, texts: &Texts) -> Result<Edited, Refusal> 
     Ok(Edited {
         texts: Texts {
             compose: draft.compose,
-            env: with_variables(&texts.env, &draft.env),
+            env: env_edits::with_variables(&texts.env, &draft.env),
         },
         note,
     })
-}
-
-fn with_variables(env: &str, new: &[(String, String)]) -> String {
-    if new.is_empty() {
-        return env.to_owned();
-    }
-    let kept = env.trim_end();
-    let mut lines: Vec<String> = Some(kept.to_owned())
-        .filter(|kept| !kept.is_empty())
-        .into_iter()
-        .collect();
-    lines.extend(new.iter().map(|(key, value)| format!("{key}={value}")));
-
-    lines.join("\n") + "\n"
 }
 
 fn wanted(update: &str) -> Update {

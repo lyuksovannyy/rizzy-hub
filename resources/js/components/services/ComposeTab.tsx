@@ -96,8 +96,11 @@ export default function ComposeTab({
                                                 and <code>{draft.url_variable}</code> for <code>{wireInto}</code>
                                             </>
                                         )}
-                                        , with a generated password in the environment. Nothing is saved until you press
-                                        Save.
+                                        {draft.generated
+                                            ? ', with a generated password in the environment. '
+                                            : ', with the password that was in the environment. '}
+                                        {draft.note && `${draft.note} `}
+                                        Nothing is saved until you press Save.
                                     </span>
                                     <Button type="button" variant="ghost" onClick={onDraftDone}>
                                         Discard

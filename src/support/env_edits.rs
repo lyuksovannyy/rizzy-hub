@@ -32,6 +32,25 @@ pub fn keep_changes(edited: &str, opened: &str, saved: &str) -> (String, Vec<Str
     )
 }
 
+/// `env` with `new` values: in the place of an empty one of that name, else at the end.
+pub fn with_variables(env: &str, new: &[(String, String)]) -> String {
+    if new.is_empty() {
+        return env.to_owned();
+    }
+
+    let mut lines: Vec<String> = env.trim_end().lines().map(str::to_owned).collect();
+    for (name, value) in new {
+        let line = format!("{name}={value}");
+        // The last one counts.
+        match lines.iter().rposition(|line| name_in(line) == Some(name)) {
+            Some(at) => lines[at] = line,
+            None => lines.push(line),
+        }
+    }
+
+    lines.join("\n") + "\n"
+}
+
 fn name_in(line: &str) -> Option<&str> {
     let line = line.trim();
 
@@ -57,6 +76,18 @@ mod tests {
             "# mine\nPORT=3001\nTAG=19\nNEW=1\nROOT_URL=https://git.test/\nADMIN_PASSWORD='a=b'\n"
         );
         assert_eq!(names, ["ADMIN_PASSWORD", "ROOT_URL", "SSO_URL"]);
+    }
+
+    #[test]
+    fn a_new_value_takes_the_place_of_an_empty_one() {
+        let new = ["B", "D"].map(|name| (name.to_owned(), "new".to_owned()));
+
+        assert_eq!(
+            with_variables("A=1\n# B=old\nB=\nC=3\n\n", &new),
+            "A=1\n# B=old\nB=new\nC=3\nD=new\n"
+        );
+        assert_eq!(with_variables("", &new), "B=new\nD=new\n");
+        assert_eq!(with_variables("A=1", &[]), "A=1");
     }
 
     #[test]

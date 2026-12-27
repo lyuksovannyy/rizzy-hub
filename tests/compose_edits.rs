@@ -240,7 +240,7 @@ async fn a_database_is_added_with_a_version_or_the_newest(app: Application) -> l
         json!({ "change": "database", "engine": "valkey", "app": "web", "compose": COMPOSE, "env": "TAG=3" }),
     )
     .await;
-    assert_eq!(newest["note"], "The registry didn't answer, so 9 was used.");
+    assert_eq!(newest["note"], "The registry didn't answer, so 9.2.2 was used.");
     assert!(newest["env"].as_str().unwrap().starts_with("TAG=3\nVALKEY_PASSWORD="));
     assert_eq!(newest["blocks"][2]["engine"], "valkey");
     assert_eq!(newest["blocks"][2]["display"]["icon"], "brand:valkey");

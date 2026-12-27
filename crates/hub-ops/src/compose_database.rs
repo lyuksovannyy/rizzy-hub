@@ -14,8 +14,9 @@ pub type Refusal = String;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseDraft {
     pub compose: String,
-    /// New `.env` lines. A variable already in the environment is never overwritten, so an
-    /// existing database keeps the password its volume was created with.
+    /// Values for the `.env`. One that is set there already is never replaced, so an existing
+    /// database keeps the password its volume was created with. One that is there but empty is:
+    /// no engine starts with an empty password.
     pub env: Vec<(String, String)>,
     /// The Compose service that runs the database.
     pub service: String,
@@ -58,9 +59,13 @@ pub fn add_database(
         Engine::Redis | Engine::Valkey => engine.key(),
         _ => "db",
     };
+    let volumes = top_level(&lines, "volumes").map_or_else(BTreeSet::new, |at| {
+        child_keys(&lines, at, indent_of_children(&lines, at).unwrap_or(unit))
+    });
+    // A volume of that name may hold somebody else's data, or an earlier database's.
     let service = (1..)
         .map(|n| numbered(base, "", n))
-        .find(|name| !taken.contains(name))
+        .find(|name| !taken.contains(name) && !volumes.contains(&format!("{name}-data")))
         .expect("some name is free");
     let prefix = service.to_uppercase();
     let var = |name: &str| format!("{prefix}_{name}");
@@ -68,7 +73,7 @@ pub fn add_database(
 
     let mut new_env = Vec::new();
     let mut want = |key: String, value: String| {
-        if !env.contains_key(&key) {
+        if env.get(&key).is_none_or(String::is_empty) {
             new_env.push((key, value));
         }
     };
@@ -79,6 +84,15 @@ pub fn add_database(
     want(var("PASSWORD"), crate::hex(16));
     if engine == Engine::MariaDb {
         want(var("ROOT_PASSWORD"), crate::hex(16));
+    }
+    if matches!(engine, Engine::Redis | Engine::Valkey)
+        && env.get(&var("PASSWORD")).is_some_and(|password| !is_one_word(password))
+    {
+        return Err(refuse(&format!(
+            "{} can't read the password in {}: it has a space or a quote in it. Change it, or empty it to get a new one.",
+            engine.label(),
+            var("PASSWORD")
+        )));
     }
 
     let pad = |depth: usize| " ".repeat(unit * depth);
@@ -146,7 +160,8 @@ pub fn add_database(
     match top_level_owned(&out, "volumes") {
         Some(at) if out[at].trim_end() == "volumes:" => {
             let end = block_end(&out, at);
-            out.insert(end, format!("{}{volume}:", pad(1)));
+            let beside = indent_of_children(&out, at).unwrap_or(unit);
+            out.insert(end, format!("{}{volume}:", " ".repeat(beside)));
         }
         Some(_) => {
             return Err(refuse(
@@ -254,6 +269,11 @@ fn health_test(engine: Engine) -> &'static str {
         Engine::Redis => r#"["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]"#,
         Engine::Valkey => r#"["CMD-SHELL", "REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -q PONG"]"#,
     }
+}
+
+/// Whether a line of Redis' settings takes the value as it is, without quotes around it.
+fn is_one_word(value: &str) -> bool {
+    !value.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\''))
 }
 
 fn engine_env(engine: Engine, var: &impl Fn(&str) -> String) -> Vec<(&'static str, String)> {
@@ -370,11 +390,12 @@ fn block_end<S: AsRef<str>>(lines: &[S], at: usize) -> usize {
     end
 }
 
-fn indent_of_children(lines: &[String], at: usize) -> Option<usize> {
+fn indent_of_children<S: AsRef<str>>(lines: &[S], at: usize) -> Option<usize> {
     lines[at + 1..block_end(lines, at)]
         .iter()
+        .map(AsRef::as_ref)
         .find(|line| is_content(line))
-        .map(|line| indent(line))
+        .map(indent)
 }
 
 /// How far the file indents one level, read from the first service under `services:`.
@@ -392,9 +413,8 @@ fn child_keys(lines: &[&str], at: usize, unit: usize) -> BTreeSet<String> {
         .iter()
         .filter(|line| is_content(line) && indent(line) == unit)
         .filter_map(|line| {
-            line.trim()
-                .strip_suffix(':')
-                .map(|key| key.trim_matches(['"', '\'']).to_owned())
+            line.split_once(':')
+                .map(|(key, _)| key.trim().trim_matches(['"', '\'']).to_owned())
         })
         .collect()
 }
@@ -439,7 +459,7 @@ volumes:
         assert!(
             draft
                 .compose
-                .contains("    db:\n        image: docker.io/library/postgres:18\n")
+                .contains("    db:\n        image: docker.io/library/postgres:18.7\n")
         );
         assert!(draft.compose.contains(
             "            TZ: Europe/Riga\n            DATABASE_URL: \"postgres://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}\"\n"
@@ -565,6 +585,42 @@ volumes:
                 "exec docker-entrypoint.sh redis-server - <<EOF\nappendonly yes\nrequirepass $REDIS_PASSWORD\nEOF\n"
             ]
         );
+    }
+
+    #[test]
+    fn a_volume_that_is_there_already_is_left_alone() {
+        for declared in ["redis-data:", "redis-data: {}", "\"redis-data\": # the cache's"] {
+            let text = format!(
+                "services:\n  cache:\n    image: redis:7\n    volumes: ['redis-data:/data']\nvolumes:\n    {declared}\n"
+            );
+            let draft = add(&text, &BTreeMap::new(), Engine::Redis, None).unwrap();
+
+            assert_eq!(draft.service, "redis2", "{declared}");
+            assert_eq!(draft.env[0].0, "REDIS2_PASSWORD");
+            assert!(draft.compose.contains("- redis2-data:/data\n"));
+            assert!(draft.compose.ends_with(&format!("    {declared}\n    redis2-data:\n")));
+        }
+
+        // Its block is gone, its data isn't.
+        let removed = "services:\n  web:\n    image: x\nvolumes:\n  db-data:\n";
+        let draft = add(removed, &BTreeMap::new(), Engine::Postgres, None).unwrap();
+        assert_eq!(draft.service, "db2");
+    }
+
+    #[test]
+    fn an_empty_password_is_filled_in_and_one_redis_cannot_read_is_refused() {
+        let env = |password: &str| BTreeMap::from([("REDIS_PASSWORD".to_owned(), password.to_owned())]);
+
+        let draft = add(APP, &env(""), Engine::Redis, None).unwrap();
+        assert_eq!(draft.env[0].0, "REDIS_PASSWORD");
+        assert_eq!(draft.env[0].1.len(), 32);
+
+        assert!(add(APP, &env("a#b\\c$d"), Engine::Redis, None).unwrap().env.is_empty());
+        for password in ["a b", "pa\"ss", "it's"] {
+            let refused = add(APP, &env(password), Engine::Redis, None).unwrap_err();
+            assert!(refused.contains("REDIS_PASSWORD"), "{refused}");
+            assert!(!refused.contains(password));
+        }
     }
 
     #[test]

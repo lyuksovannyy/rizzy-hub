@@ -27,6 +27,10 @@ export interface DraftAnswer {
     service: string;
     url_variable: string | null;
     engine: string;
+    /** Whether the environment got a new password. One that was set stays. */
+    generated: boolean;
+    /** Said when the version is not the newest release. */
+    note: string | null;
     error: string | null;
 }
 

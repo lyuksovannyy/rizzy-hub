@@ -372,8 +372,10 @@ async fn an_empty_service_can_start_with_a_database(app: Application) -> laravel
         draft["compose"]
             .as_str()
             .unwrap()
-            .contains("docker.io/valkey/valkey:9\n")
+            .contains("docker.io/valkey/valkey:9.2.2\n")
     );
+    assert_eq!(draft["note"], "The registry didn't answer, so 9.2.2 was used.");
+    assert_eq!(draft["generated"], true);
 
     let refused: serde_json::Value = app
         .post(format!("/services/{}/database-drafts", service.uuid))
@@ -383,6 +385,35 @@ async fn an_empty_service_can_start_with_a_database(app: Application) -> laravel
         .assert_ok()
         .json();
     assert_eq!(refused["error"], "The hub no longer adds MySQL.");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_empty_password_is_filled_in_and_a_set_one_is_not_called_generated(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("registry-1.docker.io/*", serde_json::json!({ "tags": ["8.4.0"] }));
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project, None).await?;
+    let draft = async |env: &str| -> serde_json::Value {
+        app.post(format!("/services/{}/database-drafts", service.uuid))
+            .with_cookies_from(&session)
+            .json(serde_json::json!({ "engine": "redis", "compose": COMPOSE, "env": env }))
+            .await
+            .assert_ok()
+            .json()
+    };
+
+    let filled = draft("REDIS_PASSWORD=\nTZ=UTC\n").await;
+    assert_eq!(filled["generated"], true);
+    assert_eq!(filled["note"], serde_json::Value::Null);
+    let env = filled["env"].as_str().unwrap();
+    assert!(!env.contains("REDIS_PASSWORD=\n"));
+    assert_eq!(env.matches("REDIS_PASSWORD=").count(), 1);
+
+    let kept = draft("REDIS_PASSWORD=hunter2\n").await;
+    assert_eq!(kept["generated"], false);
+    assert_eq!(kept["env"], "REDIS_PASSWORD=hunter2");
 
     Ok(())
 }

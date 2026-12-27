@@ -512,6 +512,13 @@ pub struct Versions {
     pub from_registry: bool,
 }
 
+impl Versions {
+    /// For whoever gets the built-in version without having asked for it.
+    pub fn fallback_note(&self) -> Option<String> {
+        (!self.from_registry).then(|| format!("The registry didn't answer, so {} was used.", self.latest))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionChoice {
     pub version: String,

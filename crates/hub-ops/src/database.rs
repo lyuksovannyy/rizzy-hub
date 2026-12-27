@@ -105,15 +105,16 @@ impl Engine {
         }
     }
 
-    /// Used when the registry can't be asked for the newest release.
+    /// Used when the registry can't be asked for the newest release. A full one: a shorter tag
+    /// moves on by itself.
     pub fn default_version(self) -> &'static str {
         match self {
-            Engine::MariaDb => "11.8",
-            Engine::MySql => "8.4",
-            Engine::Postgres => "18",
-            Engine::MongoDb => "8.0",
-            Engine::Redis => "8",
-            Engine::Valkey => "9",
+            Engine::MariaDb => "11.8.10",
+            Engine::MySql => "8.4.13",
+            Engine::Postgres => "18.7",
+            Engine::MongoDb => "8.0.40",
+            Engine::Redis => "8.12.2",
+            Engine::Valkey => "9.2.2",
         }
     }
 
@@ -690,6 +691,16 @@ mod tests {
         assert!(dump.contains("--single-transaction"));
         assert!(dump.ends_with("--all-databases"));
         assert!(HUB_MARIADB_DUMP.ends_with("\"$db\""));
+    }
+
+    #[test]
+    fn built_in_versions_are_whole_releases() {
+        for engine in Engine::ALL {
+            let version = engine.default_version();
+            let parts = if engine == Engine::Postgres { 2 } else { 3 };
+            assert_eq!(version.split('.').count(), parts, "{engine:?}");
+            assert!(version.split('.').all(|part| part.parse::<u32>().is_ok()), "{engine:?}");
+        }
     }
 
     #[test]

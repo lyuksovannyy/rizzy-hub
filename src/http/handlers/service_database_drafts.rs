@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::models::{Service, parse_env};
-use crate::support::registry;
+use crate::support::{env_edits, registry};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -37,27 +37,28 @@ pub async fn store(service: Service, Valid(form): Valid<DraftRequest>) -> larave
     let app = form.app.as_deref().filter(|app| !app.is_empty());
 
     let compose = form.compose.unwrap_or_default();
-    let version = registry::versions(engine).await.latest;
+    let versions = registry::versions(engine).await;
 
-    let draft = match add_database(&compose, &parse_env(&env_text), engine, &version, app, Update::Off) {
+    let draft = match add_database(
+        &compose,
+        &parse_env(&env_text),
+        engine,
+        &versions.latest,
+        app,
+        Update::Off,
+    ) {
         Ok(draft) => draft,
         Err(refusal) => return Ok(refused(&refusal)),
     };
-    let mut env = env_text.trim_end().to_owned();
-    for (key, value) in &draft.env {
-        if !env.is_empty() {
-            env.push('\n');
-        }
-        env.push_str(&format!("{key}={value}"));
-    }
-    env.push('\n');
 
     Ok(Json(json!({
         "compose": draft.compose,
-        "env": env,
+        "env": env_edits::with_variables(&env_text, &draft.env),
         "service": draft.service,
         "url_variable": draft.url_variable,
         "engine": engine.label(),
+        "generated": draft.env.iter().any(|(name, _)| name.ends_with("_PASSWORD")),
+        "note": versions.fallback_note(),
         "error": null,
     })))
 }
