@@ -363,15 +363,36 @@
         @apply flex flex-wrap items-center gap-3 border-b border-line px-4 py-3;
     }
 
-    /* Hovered tens of times a day, so it only brightens: no lift, no motion. It stays bright while the page its link leads to loads. */
+    /* Hovered tens of times a day, so only its edge answers: no lift, no motion. The fill means chosen: the page its link leads to is loading. */
     .card-interactive {
-        @apply hover:border-line-strong hover:bg-hover has-data-loading:border-line-strong has-data-loading:bg-hover;
+        @apply hover:border-line-strong has-data-loading:border-line-strong has-data-loading:bg-hover;
     }
 
     /* Headless UI's Input, Select and Textarea: a tinted well, a faint edge, an inset focus outline that appears at once. */
     .input {
         transition-property: color, background-color;
         @apply block w-full rounded-[calc(var(--radius)*1.25)] border-none bg-input px-3 py-1.5 text-sm/6 text-fg ring-1 ring-control-edge ring-inset placeholder:text-fg-subtle focus:ring-2 focus:ring-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-danger/60;
+    }
+
+    /* `ui/SearchField`: a pill like the buttons beside it, with their edge. Its icon and words show where it is. */
+    .search {
+        transition-property: color, background-color;
+        @apply flex min-h-9 w-full cursor-text items-center gap-2.5 rounded-full bg-input px-3 text-sm/6 text-fg ring-1 ring-line-strong ring-inset has-[input:focus]:ring-2 has-[input:focus]:ring-focus;
+        /* On Home it is as tall as its widget and lies on the owner's picture, so it covers that. */
+        &[data-size='large'] {
+            background: linear-gradient(var(--input-bg), var(--input-bg)), var(--panel);
+            @apply h-full min-h-10 rounded-2xl px-3.5 text-[0.9375rem]/6 shadow-raised;
+        }
+        &[data-plain] {
+            background: none;
+            @apply shadow-none not-has-[input:focus]:ring-0;
+        }
+        & input {
+            @apply min-w-0 flex-1 self-stretch bg-transparent text-ellipsis outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed pointer-coarse:text-base;
+            &::-webkit-search-cancel-button {
+                display: none;
+            }
+        }
     }
 
     select.input {
@@ -507,7 +528,9 @@
     .btn-ghost,
     .btn-danger,
     .input,
+    .search,
     .tap,
+    [role='option'],
     [role='menuitem'],
     [role='menuitemcheckbox'],
     [role='menuitemradio'],
