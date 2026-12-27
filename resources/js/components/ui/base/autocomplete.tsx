@@ -1,5 +1,5 @@
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { InputHTMLAttributes, ReactNode } from 'react';
 
 import Icon from '@/components/ui/Icon';
@@ -8,6 +8,34 @@ import type { Option } from '@/components/ui/OptionList';
 import { answersItself } from '@/lib/fieldErrors';
 import { useOptions } from '@/lib/useOptions';
 import { cn } from '@/lib/utils';
+
+/**
+ * A press beside a dialog is how the dialog is dismissed. While a list is open in it, that press is
+ * meant for the list, so the click that follows doesn't reach the dialog.
+ */
+function keepDialog(field: HTMLElement | null, press: PointerEvent) {
+    const dialog = field?.closest('[role="dialog"], [role="alertdialog"]');
+    const pressed = press.target;
+    if (!dialog || !(pressed instanceof Element)) return;
+    if (!pressed.contains(dialog) && !pressed.matches('[data-slot="dialog-overlay"]')) return;
+
+    const over = new AbortController();
+    const { signal } = over;
+    window.addEventListener(
+        'click',
+        (click) => {
+            click.stopPropagation();
+            over.abort();
+        },
+        { capture: true, signal },
+    );
+    // A press that ended without a click leaves nothing behind. This one is still on its way down.
+    setTimeout(() => {
+        for (const next of ['pointerdown', 'keydown']) {
+            window.addEventListener(next, () => over.abort(), { capture: true, signal });
+        }
+    });
+}
 
 /**
  * A field that holds a value of its own and suggests some under it, worked like every option list
@@ -48,6 +76,13 @@ export function Autocomplete({
     const field = useRef<HTMLInputElement>(null);
     const [open, setOpen] = useState(false);
     const shown = open && (options.length > 0 || Boolean(empty));
+
+    useEffect(() => {
+        if (!shown) return;
+        const pressed = (event: PointerEvent) => keepDialog(box.current, event);
+        window.addEventListener('pointerdown', pressed, true);
+        return () => window.removeEventListener('pointerdown', pressed, true);
+    }, [shown]);
 
     const show = (next: boolean) => {
         setOpen(next);
