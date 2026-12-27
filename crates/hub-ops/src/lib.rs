@@ -8,6 +8,8 @@ pub mod archive;
 pub mod bundle;
 pub mod compose;
 pub mod compose_database;
+pub mod compose_edit;
+pub mod compose_ports;
 pub mod containers;
 pub mod database;
 mod error;
