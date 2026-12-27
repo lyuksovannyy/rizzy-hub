@@ -1,5 +1,7 @@
 use app::config::hub::Hub;
-use app::models::{AppInstall, Deployment, InstallRole, Notification, Project, Server, Service, User};
+use app::models::{
+    AppInstall, Deployment, InstallRole, Notification, Project, Proxy, Server, Service, ServiceDomain, User,
+};
 use app::support::deploys;
 use laravel::db::Json;
 use laravel::model::{create, update};
@@ -454,8 +456,13 @@ async fn projects_come_with_the_looks_of_what_they_name_and_the_tags_in_use(app:
         .await
         .assert_inertia()
         .equals("services.0.icon", "brand:grafana")
+        // The form edits the person's own choice, so the logo must not pass for one.
+        .equals("services.0.own_icon", json!(null))
+        .equals("services.0.app_icon", "brand:grafana")
         .equals("services.0.server", json!(null))
         .equals("services.1.icon", "star")
+        .equals("services.1.own_icon", "star")
+        .equals("services.1.app_icon", json!(null))
         .equals(
             "services.1.server",
             json!({ "uuid": nas.uuid, "name": "nas", "icon": "home", "color": "violet" }),
@@ -468,6 +475,47 @@ async fn projects_come_with_the_looks_of_what_they_name_and_the_tags_in_use(app:
             "known_tags",
             json!([{ "tag": "home lab", "count": 1 }, { "tag": "infra", "count": 2 }]),
         );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_service_is_opened_at_its_web_address_with_the_widest_reach(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let blog = service(&project).await?;
+    let vps = create!(Server {
+        name: "vps",
+        host: "vps.example.com",
+        username: "podman",
+        public_key: "",
+    })
+    .await?;
+    let proxy = create!(Proxy { server_id: vps.id }).await?;
+    for (hostname, scope, protocol, managed) in [
+        ("lab-blog-abc123.internal", "internal", "http", true),
+        ("blog.lan", "lan", "http", false),
+        ("blog.example.com", "public", "http", false),
+        ("a.example.com", "public", "tcp", false),
+    ] {
+        create!(ServiceDomain {
+            service_id: Some(blog.id),
+            proxy_id: proxy.id,
+            hostname,
+            port: 8080,
+            public_port: 443,
+            scope,
+            protocol,
+            managed,
+        })
+        .await?;
+    }
+
+    app.get(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("services.0.address", "blog.example.com");
 
     Ok(())
 }
