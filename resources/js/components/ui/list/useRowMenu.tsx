@@ -28,6 +28,8 @@ export function useRowMenu<T>(parts: RowParts<T>, lines: Line<T>[]) {
         lines.flatMap((line) => (line.kind === 'row' && parts.rowId(line.row) === id ? [line] : []))[0];
     const line = opened ? placed(opened.id) : undefined;
     const usable = opened && line && hasMenu(parts, line.row);
+    // Closed for good: it must not open by itself, and take the keyboard, when a later poll brings the row back.
+    if (opened && !usable) setOpened(null);
 
     const onContextMenu = (event: MouseEvent<HTMLElement>) => {
         const target = event.target as HTMLElement;
