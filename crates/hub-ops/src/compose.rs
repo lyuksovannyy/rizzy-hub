@@ -370,6 +370,11 @@ impl Stack {
         let mut mounts = Vec::new();
         for volume in list(body.get("volumes")) {
             let (mount, volume) = self.mount(name, volume, declared)?;
+            if volume.is_none() {
+                self.warnings.push(format!(
+                    "{name} keeps data in an unnamed volume at {mount}. It is deleted with the old container: give it a name under volumes."
+                ));
+            }
             mounts.push(mount);
             self.volumes.extend(volume);
         }
@@ -419,6 +424,16 @@ impl Stack {
             reserved
                 .iter()
                 .map(|(key, _)| format!("{service}: the label {key} belongs to the hub and is ignored")),
+        );
+        self.warnings.extend(
+            labels
+                .iter()
+                .filter(|(key, value)| {
+                    key == UPDATE_LABEL && !matches!(value.trim(), "true" | "patch" | "false" | "")
+                })
+                .map(|(_, value)| {
+                    format!("{service}: {UPDATE_LABEL} is \"true\", \"patch\" or \"false\"; `{value}` leaves automatic updates off")
+                }),
         );
 
         labels
@@ -1060,7 +1075,7 @@ fn depends_on(service: &str, value: Option<&Value>) -> Result<Vec<Dependency>> {
         .collect()
 }
 
-fn port(value: &Value) -> Result<String> {
+pub(crate) fn port(value: &Value) -> Result<String> {
     let spec = match value {
         Value::Mapping(map) => {
             let field = |key: &str| map.get(key).and_then(scalar);
@@ -1075,7 +1090,10 @@ fn port(value: &Value) -> Result<String> {
             }
             spec
         }
-        other => scalar(other).unwrap_or_default(),
+        other => {
+            let spec = scalar(other).unwrap_or_default();
+            pair_of(&spec).unwrap_or(spec)
+        }
     };
 
     let ok = !spec.is_empty()
@@ -1084,6 +1102,17 @@ fn port(value: &Value) -> Result<String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '/' | '-' | '[' | ']'));
     if ok { Ok(spec) } else { Err(invalid("port", &spec)) }
+}
+
+/// `8080` → `8080:8080`, with a range or a protocol kept: one port means the same one on the
+/// machine. The long form without `published` is left to the engine, which picks a free one.
+pub(crate) fn pair_of(spec: &str) -> Option<String> {
+    let (port, protocol) = spec.split_at(spec.find('/').unwrap_or(spec.len()));
+    let is_port = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+
+    port.split_once('-')
+        .map_or_else(|| is_port(port), |(first, last)| is_port(first) && is_port(last))
+        .then(|| format!("{port}:{port}{protocol}"))
 }
 
 /// `8080:80` → `<address>:8080:80`, `80` → `<address>::80`; a mapping that already names an
@@ -1101,7 +1130,7 @@ fn bound_port(spec: &str, address: Ipv4Addr) -> String {
 }
 
 /// Top-level `volumes:`. External ones map to the Podman name they already have.
-fn declared_volumes(value: Option<&Value>) -> BTreeMap<String, Option<String>> {
+pub(crate) fn declared_volumes(value: Option<&Value>) -> BTreeMap<String, Option<String>> {
     let Some(Value::Mapping(map)) = value else {
         return BTreeMap::new();
     };
@@ -1419,6 +1448,46 @@ volumes:
         assert_eq!(bound_port("127.0.0.1:8080:80", address), "127.0.0.1:8080:80");
         assert_eq!(bound_port("0.0.0.0:25:25", address), "0.0.0.0:25:25");
         assert_eq!(bound_port("[::1]:8080:80", address), "[::1]:8080:80");
+    }
+
+    #[test]
+    fn one_port_is_the_same_on_the_machine_and_in_the_container() {
+        let yaml = r#"
+services:
+  app:
+    image: x
+    ports: [8080, "53/udp", "9000-9002", "${PORT}", "8443:443", "127.0.0.1::81", {target: 90}, {target: 91, published: 92}]
+"#;
+        let env = BTreeMap::from([("PORT".to_owned(), "3000".to_owned())]);
+        let stack = Stack::parse("x", yaml, &env).unwrap();
+
+        assert_eq!(
+            stack.services[0].ports,
+            [
+                "8080:8080",
+                "53:53/udp",
+                "9000-9002:9000-9002",
+                "3000:3000",
+                "8443:443",
+                "127.0.0.1::81",
+                "90",
+                "92:91"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unnamed_volume_and_an_unknown_update_are_warned_about() {
+        let yaml = "services: {web: {image: x, volumes: [/data, 'a:/b'], labels: {rizzy.update: weekly}}, db: {image: x, labels: {rizzy.update: 'false'}}}";
+        let stack = Stack::parse("x", yaml, &BTreeMap::new()).unwrap();
+
+        assert_eq!(
+            stack.warnings,
+            [
+                "web keeps data in an unnamed volume at /data. It is deleted with the old container: give it a name under volumes.",
+                "web: rizzy.update is \"true\", \"patch\" or \"false\"; `weekly` leaves automatic updates off",
+            ]
+        );
     }
 
     #[test]

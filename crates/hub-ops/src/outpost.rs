@@ -337,10 +337,16 @@ mod tests {
     #[test]
     fn any_mapping_over_the_address_takes_it() {
         let web = |port: &str| stack(&format!("  web:\n    image: nginx\n    ports: ['{port}']\n"));
-        for port in ["9000:80", "0.0.0.0:9000:80", "[::]:9000:80", "8990-9010:8990-9010"] {
+        for port in [
+            "9000:80",
+            "9000",
+            "0.0.0.0:9000:80",
+            "[::]:9000:80",
+            "8990-9010:8990-9010",
+        ] {
             assert!(is_taken_by(&web(port), OUTPOST), "{port}");
         }
-        for port in ["127.0.0.1:9000:80", "9001:9000", "9000", "9000:80/udp"] {
+        for port in ["127.0.0.1:9000:80", "9001:9000", "9000:80/udp"] {
             assert!(!is_taken_by(&web(port), OUTPOST), "{port}");
         }
     }

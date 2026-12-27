@@ -976,7 +976,7 @@ pub(crate) mod tests {
                 "{part}"
             );
         }
-        for part in ["ports: ['80']", "volumes: ['data:/d:ro']", "volumes: ['/d']"] {
+        for part in ["ports: [{target: 80}]", "volumes: ['data:/d:ro']", "volumes: ['/d']"] {
             let stack = stack(&format!("services: {{web: {{image: x, {part}}}}}{DATA}"));
             assert!(!plan(&stack, &[]).changes[0].exclusive, "{part}");
         }
