@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { usePoll } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
 
 import ProjectDialog from '@/components/projects/ProjectDialog';
 import ProjectList from '@/components/projects/ProjectList';
@@ -6,10 +7,18 @@ import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
+import { isWorking } from '@/lib/workload';
 import type { KnownTag, ProjectRow } from '@/types/inventories';
 
 export default function ProjectsIndex({ projects, known_tags }: { projects: ProjectRow[]; known_tags: KnownTag[] }) {
     const [editing, setEditing] = useState<ProjectRow | 'new' | null>(null);
+    const active = projects.some(({ services }) => services.some(({ status }) => isWorking(status)));
+    const { start, stop } = usePoll(2000, { only: ['projects'] }, { autoStart: false });
+    useEffect(() => {
+        if (active) start();
+        else stop();
+    }, [active, start, stop]);
+
     const create = (
         <Button type="button" icon="add" onClick={() => setEditing('new')}>
             Create project
