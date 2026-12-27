@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import Time from '@/components/ui/Time';
 import Status, { statusLabel } from '@/components/ui/Status';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
-import { formatTime } from '@/lib/time';
 import { dayLabel, duration, humanSize, optionsOf, secondsBetween, shortCause, triggerLabels } from '@/lib/history';
 
 /** What every history row has. */
@@ -46,7 +45,7 @@ export function Moment({
             <span className="flex items-center gap-x-2 whitespace-nowrap">
                 <span>
                     {before}
-                    <time dateTime={at}>{formatTime(at)}</time>
+                    <Time value={at} form="full" />
                 </span>
                 {after}
             </span>

@@ -1384,7 +1384,7 @@ export function ClockWidget({
             </div>
             {date && (
                 <div className="truncate text-sm text-fg-muted">
-                    {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
+                    {now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}
                 </div>
             )}
             {greeting && (

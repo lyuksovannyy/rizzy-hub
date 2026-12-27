@@ -1,5 +1,7 @@
 import { expect, test } from 'vite-plus/test';
 
+import { setHubZone } from '@/lib/time';
+
 import { appendLines, searchLines, showLine, takeEvents } from './logs';
 
 test('events are taken whole, whatever the network cuts them into', () => {
@@ -21,7 +23,10 @@ test('the oldest lines go first', () => {
 test('a line is shown without colour codes, with or without its time', () => {
     const line = `2026-12-24T22:08:35.123456789+01:00 ${String.fromCharCode(27)}[32mINFO${String.fromCharCode(27)}[0m ready`;
     expect(showLine(line, false)).toBe('INFO ready');
-    expect(showLine(line, true)).toMatch(/^2026-12-2[45] \d\d:\d8:35 {2}INFO ready$/);
+    // In the hub's zone, like every other time.
+    setHubZone('Asia/Tokyo');
+    expect(showLine(line, true)).toBe('2026-12-25 06:08:35  INFO ready');
+    setHubZone(null);
     expect(showLine('ssh: connect timed out', true)).toBe('ssh: connect timed out');
 });
 

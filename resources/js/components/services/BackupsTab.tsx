@@ -13,6 +13,7 @@ import DataList from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
 import Status from '@/components/ui/Status';
+import Time from '@/components/ui/Time';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { useLast } from '@/lib/last';
 import { formatTime } from '@/lib/time';
@@ -125,7 +126,13 @@ export default function BackupsTab({
                 open={restoring !== null}
                 onClose={() => setRestoring(null)}
                 title="Restore a backup"
-                description={chosen && `${service.name}, made ${formatTime(chosen.created_at)}`}
+                description={
+                    chosen && (
+                        <>
+                            {service.name}, made <Time value={chosen.created_at} form="full" />
+                        </>
+                    )
+                }
             >
                 {chosen && (
                     <Form

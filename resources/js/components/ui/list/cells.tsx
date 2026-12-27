@@ -62,7 +62,7 @@ export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
             </span>
         );
     }
-    if (isTimestamp(value)) return <Time value={value} />;
+    if (isTimestamp(value)) return <Time value={value} form={column.time} />;
     if (typeof value === 'boolean') return describeFilter(column.filter ?? { kind: 'boolean' }, value);
     if (typeof value === 'number') return <span className="tabular-nums">{value}</span>;
     return <Breakable>{column.filter ? describeFilter(column.filter, value) : value}</Breakable>;

@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import DumpBackupList from '@/components/DumpBackupList';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
-import { formatTime } from '@/lib/time';
 import { useFollow } from '@/lib/useFollow';
 import type { DumpBackupRow, Paged } from '@/types/history';
 import EmptyState from '@/components/ui/EmptyState';
@@ -14,6 +13,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import Reason from '@/components/ui/Reason';
 import SectionHeader from '@/components/ui/SectionHeader';
+import Time from '@/components/ui/Time';
 
 interface RecoveryKey {
     id: number;
@@ -123,7 +123,7 @@ export default function BackupsIndex({
                         <h3 className="font-medium">Recovery key</h3>
                         {recovery_key ? (
                             <p className="text-fg-muted">
-                                Made {formatTime(recovery_key.createdAt)}. Public half:{' '}
+                                Made <Time value={recovery_key.createdAt} form="full" />. Public half:{' '}
                                 <span className="font-mono text-xs break-all">{recovery_key.recipient}</span>
                             </p>
                         ) : (

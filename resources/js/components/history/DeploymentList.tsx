@@ -10,6 +10,7 @@ import Badge from '@/components/ui/Badge';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
+import Time from '@/components/ui/Time';
 import {
     actionLabels,
     isActive,
@@ -29,7 +30,7 @@ function Restored({ row }: { row: DeploymentRow }) {
     return (
         row.restores && (
             <span className="block text-xs font-normal text-fg-muted">
-                to the one of {formatTime(row.restores.created_at)}
+                to the one of <Time value={row.restores.created_at} form="full" />
             </span>
         )
     );
@@ -166,7 +167,12 @@ export const ofService = {
                         </>
                     )}
                     {startedBy(row) && ` · ${startedBy(row)}`}
-                    {row.restores && ` · to the one of ${formatTime(row.restores.created_at)}`}
+                    {row.restores && (
+                        <>
+                            {' · to the one of '}
+                            <Time value={row.restores.created_at} form="full" />
+                        </>
+                    )}
                 </Moment>
             ),
             name: (row) => [formatTime(row.created_at), versionOf(row), startedBy(row)].filter(Boolean).join(', '),

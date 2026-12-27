@@ -1,3 +1,11 @@
+import { useSyncExternalStore } from 'react';
+
+/** How a time is told: "3 hours ago", "27 Dec 2026, 15:30", "27 Dec 2026" or "15:30". */
+export type TimeForm = 'relative' | 'full' | 'date' | 'time';
+
+// English with 24 hours whatever the browser speaks, because the panel's text is English.
+const LOCALE = 'en-GB';
+
 const units: [Intl.RelativeTimeFormatUnit, number][] = [
     ['year', 31_536_000],
     ['month', 2_592_000],
@@ -7,23 +15,17 @@ const units: [Intl.RelativeTimeFormatUnit, number][] = [
     ['minute', 60],
 ];
 
-const format = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+const relative = new Intl.RelativeTimeFormat(LOCALE, { numeric: 'auto' });
 
-/** "3 days ago", "last month", "now". */
-export function timeAgo(iso: string): string {
-    const seconds = (new Date(iso).getTime() - Date.now()) / 1000;
-    for (const [unit, size] of units) {
-        if (Math.abs(seconds) >= size) {
-            return format.format(Math.round(seconds / size), unit);
-        }
-    }
-    return format.format(0, 'second');
-}
+const absoluteIn = (timeZone?: string) => ({
+    full: new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeStyle: 'short', timeZone }),
+    date: new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeZone }),
+    time: new Intl.DateTimeFormat(LOCALE, { timeStyle: 'short', timeZone }),
+    // Sweden writes `2026-12-24 22:08:35`, which is what a log line needs.
+    stamp: new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'medium', timeZone }),
+});
 
-const inZone = (timeZone?: string) =>
-    new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone });
-
-let absolute = inZone();
+let absolute = absoluteIn();
 let zone: string | null = null;
 
 /** Every exact time is told in the hub's time zone, the one its schedules and days are in. */
@@ -31,10 +33,10 @@ export function setHubZone(name: string | null) {
     if (name === zone) return;
     zone = name;
     try {
-        absolute = inZone(name ?? undefined);
+        absolute = absoluteIn(name ?? undefined);
     } catch {
         // A zone this browser doesn't know: the reader's own.
-        absolute = inZone();
+        absolute = absoluteIn();
     }
 }
 
@@ -42,9 +44,70 @@ export function setHubZone(name: string | null) {
 export const isTimestamp = (value: unknown): value is string =>
     typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(value);
 
-/** "13 Dec 2026, 19:40" in the reader's locale and the hub's time zone. */
-export function formatTime(iso: string): string {
-    const date = new Date(iso);
+/** A timestamp in one of the forms; what is no date comes back as it is. */
+export function timeIn(iso: string, form: TimeForm): string {
+    const at = Date.parse(iso);
+    if (Number.isNaN(at)) return iso;
+    if (form !== 'relative') return absolute[form].format(at);
 
-    return Number.isNaN(date.getTime()) ? iso : absolute.format(date);
+    const seconds = (at - Date.now()) / 1000;
+    for (const [unit, size] of units) {
+        if (Math.abs(seconds) >= size) {
+            return relative.format(Math.round(seconds / size), unit);
+        }
+    }
+    return relative.format(0, 'second');
 }
+
+/** What hovering a time tells: how long ago for an exact one, exactly when for the other. */
+export const opposite = (form: TimeForm): TimeForm => (form === 'relative' ? 'full' : 'relative');
+
+/** "3 days ago", "last month", "now", for text that can't hold a component. */
+export const timeAgo = (iso: string) => timeIn(iso, 'relative');
+
+/** "13 Dec 2026, 19:40", for text that can't hold a component. */
+export const formatTime = (iso: string) => timeIn(iso, 'full');
+
+/** `2026-12-24 22:08:35`, for a line of a log. Its nanoseconds are more than a Date reads. */
+export const stampOf = (iso: string) => absolute.stamp.format(Date.parse(iso.replace(/(\.\d{3})\d+/, '$1')));
+
+const MINUTE = 60_000;
+const listeners = new Set<() => void>();
+let ticked = Date.now();
+let timer: ReturnType<typeof setInterval> | undefined;
+
+function tick() {
+    ticked = Date.now();
+    listeners.forEach((tell) => tell());
+}
+
+/** Runs only while somebody looks. Back on the page after an hour, the times are right at once. */
+function run() {
+    clearInterval(timer);
+    timer = undefined;
+    if (listeners.size === 0 || document.hidden) return;
+    if (Date.now() - ticked >= MINUTE) tick();
+    timer = setInterval(tick, MINUTE);
+}
+
+function listen(onTick: () => void): () => void {
+    listeners.add(onTick);
+    if (listeners.size === 1) {
+        document.addEventListener('visibilitychange', run);
+        run();
+    }
+    return () => {
+        listeners.delete(onTick);
+        if (listeners.size > 0) return;
+        document.removeEventListener('visibilitychange', run);
+        run();
+    };
+}
+
+/** Draws the component again every minute, from one timer for the whole page. Gives the time of the last tick. */
+export const useNow = () =>
+    useSyncExternalStore(
+        listen,
+        () => ticked,
+        () => 0,
+    );

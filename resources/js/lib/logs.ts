@@ -1,5 +1,7 @@
 /** Reading a container's log as it is sent: the event stream, the lines and their timestamps. */
 
+import { stampOf } from '@/lib/time';
+
 /** More than this many lines and the oldest are dropped, or a busy log would fill the browser's memory. */
 export const MAX_LINES = 10_000;
 
@@ -35,22 +37,13 @@ const escape = String.fromCharCode(27);
 const codes = new RegExp(`${escape}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
 const stamp = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)) ?/;
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
-/** `2026-12-24 22:08:35` in the reader's time zone. */
-function localStamp(iso: string): string {
-    // Nanoseconds are more than a Date reads.
-    const date = new Date(iso.replace(/(\.\d{3})\d+/, '$1'));
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-/** A line as it is shown: without control codes, its time in the reader's zone or left out. */
+/** A line as it is shown: without control codes, its time in the hub's zone or left out. */
 export function showLine(line: string, times: boolean): string {
     const plain = line.replace(codes, '');
     const found = stamp.exec(plain);
     if (!found) return plain;
     const words = plain.slice(found[0].length);
-    return times ? `${localStamp(found[1])}  ${words}` : words;
+    return times ? `${stampOf(found[1])}  ${words}` : words;
 }
 
 /** The lines that hold every word of the search. */

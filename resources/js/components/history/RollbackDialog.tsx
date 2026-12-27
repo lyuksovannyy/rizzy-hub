@@ -8,8 +8,8 @@ import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import Reason from '@/components/ui/Reason';
 import Skeleton from '@/components/ui/Skeleton';
+import Time from '@/components/ui/Time';
 import { getJson } from '@/lib/http';
-import { formatTime } from '@/lib/time';
 import type { DeploymentRow, RollbackPreview } from '@/types/history';
 
 /** Whether the service can go back to it, as far as the hub knows without asking the server. */
@@ -44,7 +44,13 @@ export default function RollbackDialog({
                     ? `Bring back settings of ${shown.service.name}`
                     : `Roll back ${shown?.service.name ?? ''}`
             }
-            description={shown && `From the deployment of ${formatTime(shown.created_at)}`}
+            description={
+                shown && (
+                    <>
+                        From the deployment of <Time value={shown.created_at} form="full" />
+                    </>
+                )
+            }
         >
             {shown && <Question key={shown.uuid} to={shown} busy={busy} onClose={onClose} />}
         </Dialog>

@@ -109,4 +109,9 @@ test('an action that is unavailable says why, and all of them wait for one that 
 test('an ordered list moves its rows from the same menu', () => {
     const order = { total: 2, onMove: () => {}, blocked: false };
     expect(menuOf({ actions: undefined, order }, { index: 0 })).toEqual(['(Move up: Already the first)', 'Move down']);
+
+test('a column says in which form its dates are told', () => {
+    const made = { id: 'made', label: 'Made', value: (row: string) => row, time: 'full' as const };
+    const html = renderToStaticMarkup(<Cell column={made} row="2020-11-05T14:30:38Z" />);
+    expect(html).toMatch(/^<time [^>]*title="\d+ years ago"[^>]*>5 Nov 2020, /);
 });

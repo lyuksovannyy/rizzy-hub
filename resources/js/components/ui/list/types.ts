@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import type { IconName } from '@/components/ui/Icon';
 import type { Field, Group, Grouping, PageSize, Query, ServerPage, Sort } from '@/lib/list';
+import type { TimeForm } from '@/lib/time';
 
 export type View = 'table' | 'rows' | 'cards';
 
@@ -19,6 +20,8 @@ export interface Column<T> extends Field<T> {
     mono?: boolean;
     /** Keeps short values on one line. */
     nowrap?: boolean;
+    /** How a date without a `cell` is told; relative by default. */
+    time?: TimeForm;
 }
 
 export interface ListGrouping<T> extends Grouping<T> {
