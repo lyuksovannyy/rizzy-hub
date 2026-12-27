@@ -90,7 +90,7 @@ function run() {
     timer = setInterval(tick, MINUTE);
 }
 
-function listen(onTick: () => void): () => void {
+export function listen(onTick: () => void): () => void {
     listeners.add(onTick);
     if (listeners.size === 1) {
         document.addEventListener('visibilitychange', run);

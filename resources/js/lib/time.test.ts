@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vite-plus/test';
 
-import { formatTime, isTimestamp, opposite, setHubZone, timeAgo, timeIn } from '@/lib/time';
+import { formatTime, isTimestamp, listen, opposite, setHubZone, timeAgo, timeIn } from '@/lib/time';
 
 test('an exact time is told in the zone of the hub', () => {
     const at = '2026-12-24T23:30:00Z';
@@ -42,4 +42,37 @@ test('a time is told in English in every form', () => {
 test('hovering tells the other form', () => {
     expect(opposite('relative')).toBe('full');
     expect((['full', 'date', 'time'] as const).map(opposite)).toEqual(['relative', 'relative', 'relative']);
+});
+
+test('times are told again every minute while somebody looks', () => {
+    vi.useFakeTimers({ now: Date.now() });
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal('document', page);
+    const show = (hidden: boolean) => {
+        page.hidden = hidden;
+        page.dispatchEvent(new Event('visibilitychange'));
+    };
+    const [first, second] = [vi.fn(), vi.fn()];
+
+    const leave = [listen(first), listen(second)];
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(120_000);
+    expect(first).toHaveBeenCalledTimes(2);
+    expect(second).toHaveBeenCalledTimes(2);
+
+    show(true);
+    vi.advanceTimersByTime(3_600_000);
+    expect(first).toHaveBeenCalledTimes(2);
+    // Right at once, not a minute after somebody looks again.
+    show(false);
+    expect(first).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(60_000);
+    expect(first).toHaveBeenCalledTimes(4);
+
+    leave.forEach((stop) => stop());
+    expect(vi.getTimerCount()).toBe(0);
+    show(false);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
 });
