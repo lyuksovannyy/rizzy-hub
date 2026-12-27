@@ -265,15 +265,6 @@ pub async fn install(hub: &Hub, server: &Server, acme_email: Option<&str>) -> la
         .map_err(|error| format!("Traefik didn't start on {}: {error}", server.name)))
 }
 
-/// Whether it serves names a person added. Those the hub gave out itself don't hold it back.
-pub async fn is_in_use(proxy: &Proxy) -> laravel::Result<bool> {
-    ServiceDomain::query()
-        .filter(ServiceDomain::proxy_id.eq(proxy.id))
-        .filter(ServiceDomain::managed.eq(false))
-        .exists()
-        .await
-}
-
 /// Drops a proxy that no longer runs, with everything the hub kept for it. The services' own
 /// .internal names move to another proxy on their next deploy.
 pub async fn forget(hub: &Hub, proxy: Proxy) -> laravel::Result<()> {
@@ -1059,10 +1050,29 @@ pub async fn change(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Re
     let hub = hub.clone();
 
     // A task of its own, so someone leaving the page doesn't leave it halfway between two proxies.
-    task::spawn(async move { change_now(&hub, domain, to).await }).await?
+    task::spawn(async move { change_now(&hub, domain, to, OldProxy::GoesOn).await }).await?
 }
 
-async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel::Result<Option<(String, bool)>> {
+/// `change` for a domain whose proxy is about to be stopped or is gone: that one isn't told, and
+/// its other names follow.
+pub async fn hand_over(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Result<Option<(String, bool)>> {
+    let hub = hub.clone();
+
+    task::spawn(async move { change_now(&hub, domain, to, OldProxy::Leaves).await }).await?
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OldProxy {
+    GoesOn,
+    Leaves,
+}
+
+async fn change_now(
+    hub: &Hub,
+    mut domain: ServiceDomain,
+    to: Change,
+    old: OldProxy,
+) -> laravel::Result<Option<(String, bool)>> {
     let before = domain.clone();
     let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
     let scope = domain.scope_kind();
@@ -1078,7 +1088,7 @@ async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel
             .filter(ServiceDomain::hostname.eq(domain.hostname.as_str()))
             .filter(ServiceDomain::id.ne(domain.id))
             .filter(ServiceDomain::proxy_id.ne(to.proxy.id));
-        if scope == Scope::Internal && others.exists().await? {
+        if old == OldProxy::GoesOn && scope == Scope::Internal && others.exists().await? {
             invalid!(proxy => "This .internal name has more routes on its proxy, and one name can't lead to two proxies.");
         }
         check_name(&to.proxy, &domain.hostname, protocol, scope).await?;
@@ -1155,7 +1165,11 @@ async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel
             return Ok(Some((refused(format!("DNS: {error}")), true)));
         }
         report.push(format!("{} now routes {hostname}.", server.name));
-        match sync_affected(hub, before.proxy_id).await? {
+        let left = match old {
+            OldProxy::GoesOn => sync_affected(hub, before.proxy_id).await?,
+            OldProxy::Leaves => Ok(Synced::default()),
+        };
+        match left {
             Ok(synced) if !public => {
                 failed |= !synced.missed.is_empty();
                 report.extend(synced.missed);

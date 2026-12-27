@@ -2,7 +2,7 @@
 //! `ssh`.
 
 use app::config::hub::Hub;
-use app::models::{HeldPorts, Proxy, Server, ServiceDomain, User};
+use app::models::{HeldPorts, Project, Proxy, Server, Service, ServiceDomain, User};
 use app::support::proxies;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -343,6 +343,151 @@ async fn a_second_home_network_is_passed_on_to_the_first(app: Application) -> la
         .assert_redirect();
     assert!(!at_home.routes().contains("trustedIPs"));
     assert!(!in_the_cabin.routes().contains("relay-"));
+
+    Ok(())
+}
+
+/// A service on the machine of `proxy`, with one of its names there.
+async fn served(proxy: &Proxy, hostname: &str, protocol: &str) -> laravel::Result<ServiceDomain> {
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = create!(Service {
+        project: &project,
+        server_id: Some(proxy.server_id),
+        name: hostname,
+        app_name: Service::app_name_for(hostname),
+        compose: "services: {}\n",
+    })
+    .await?;
+    let mut domain = route(proxy, hostname, protocol, 25565).await?;
+    update!(domain {
+        service_id: Some(service.id),
+        target_host: None::<String>,
+    })
+    .await?;
+
+    Ok(domain)
+}
+
+#[laravel::test]
+async fn removing_a_proxy_moves_its_names_first(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (old, left) = proxy_on("old", "rehome", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut vps, on_vps) = proxy_on("vps", "rehome", "10.213.7.1", None).await?;
+    let (nas, at_nas) = proxy_on("nas", "rehome", "10.213.7.3", Some("192.168.1.9")).await?;
+    let mut public = Server::find_or_fail(vps.server_id).await?;
+    update!(public {
+        wg_endpoint: Some("203.0.113.10"),
+        wg_gateway: true
+    })
+    .await?;
+    update!(vps { dns: true }).await?;
+    let blog = served(&old, "blog.lan", "http").await?;
+    let play = served(&old, "play.lan", "tcp").await?;
+    let web = served(&old, "web.example.com", "http").await?;
+    // One name with two routes has to arrive whole.
+    let game = served(&old, "game.internal", "http").await?;
+    let port = served(&old, "game.internal", "tcp").await?;
+    let remove = async || {
+        app.delete(format!("/proxies/{}", old.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .await
+            .assert_redirect_to("/proxies");
+        let page = app.get("/proxies").with_cookies_from(&session).await;
+        serde_json::json!(page.assert_inertia().page())
+    };
+
+    // What only this machine reaches can't go anywhere by itself, and nothing moves until then.
+    let nested = route(&old, "router.lan", "http", 443).await?;
+    let page = remove().await;
+    let said = page["flash"]["error"].as_str().unwrap_or_default();
+    assert_eq!(
+        said,
+        "Outside routes are reached from this machine: router.lan. Move or remove them first."
+    );
+    assert_eq!(page["props"]["proxies"][0]["kept_by"], said);
+    assert_eq!(ServiceDomain::find_or_fail(blog.id).await?.proxy_id, old.id);
+    nested.delete().await?;
+
+    // One that refuses its share keeps the old proxy there.
+    at_nas.refuses_routes();
+    let page = remove().await;
+    let said = page["flash"]["error"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("blog.lan can't move to nas: Nothing was changed"),
+        "{said}"
+    );
+    assert_eq!(ServiceDomain::find_or_fail(blog.id).await?.proxy_id, old.id);
+    assert!(Proxy::find(old.id).await?.is_some());
+    at_nas.takes_routes();
+
+    let page = remove().await;
+    let said = page["flash"]["toast"].as_str().unwrap_or_default();
+    assert!(said.starts_with("Proxy removed.\n"), "{page}");
+    assert!(said.contains("nas now routes blog.lan."), "{said}");
+    assert!(said.contains("vps now routes web.example.com."), "{said}");
+    assert!(said.contains("point it at 203.0.113.10 yourself"), "{said}");
+    assert!(Proxy::find(old.id).await?.is_none());
+    for (domain, proxy) in [(&blog, &nas), (&play, &nas), (&web, &vps), (&game, &vps), (&port, &vps)] {
+        let now = ServiceDomain::find_or_fail(domain.id).await?;
+        assert_eq!(now.proxy_id, proxy.id, "{} on {}", now.hostname, now.protocol);
+        assert_eq!((now.port, now.public_port), (domain.port, domain.public_port));
+    }
+    assert!(at_nas.routes().contains("Host(`blog.lan`)"));
+    assert!(on_vps.routes().contains("Host(`web.example.com`)"));
+    assert!(
+        on_vps.routes().contains("10.213.7.3 blog.lan"),
+        "its DNS server leads there"
+    );
+    assert!(!left.routes().contains("Host(`blog.lan`)"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_no_other_proxy_can_serve_keeps_its_proxy(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (old, fake) = proxy_on("old", "stuck", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (nas, _) = proxy_on("nas", "stuck", "10.213.7.3", None).await?;
+    let mut home = Server::find_or_fail(nas.server_id).await?;
+    update!(home {
+        wg_endpoint: Some("192.168.1.9")
+    })
+    .await?;
+    let web = served(&old, "web.example.com", "http").await?;
+    // Nothing would lead to it on a proxy without a home network or a DNS server.
+    served(&old, "blog.lan", "http").await?;
+    let kept_by =
+        "No other proxy can serve blog.lan, web.example.com. Remove it there first, or install another proxy.";
+
+    for path in ["proxies", "lost-proxies"] {
+        app.delete(format!("/{path}/{}", old.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .await
+            .assert_redirect_to("/proxies");
+        let page = app.get("/proxies").with_cookies_from(&session).await;
+        let page = serde_json::json!(page.assert_inertia().page());
+        assert_eq!(page["flash"]["error"], kept_by, "{path}");
+        assert_eq!(page["props"]["proxies"][0]["kept_by"], kept_by);
+    }
+    assert!(Proxy::find(old.id).await?.is_some());
+
+    // A server that is gone for good is forgotten once its names have another place.
+    fake.goes_down();
+    update!(home {
+        wg_endpoint: Some("203.0.113.10")
+    })
+    .await?;
+    let mut nas = nas;
+    update!(nas { dns: true }).await?;
+    app.delete(format!("/lost-proxies/{}", old.uuid))
+        .with_cookies_from(&session)
+        .from("/proxies")
+        .await
+        .assert_redirect_to("/proxies");
+    assert!(Proxy::find(old.id).await?.is_none());
+    assert_eq!(ServiceDomain::find_or_fail(web.id).await?.proxy_id, nas.id);
 
     Ok(())
 }

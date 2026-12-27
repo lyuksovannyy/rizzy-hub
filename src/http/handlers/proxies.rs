@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+
+use hub_ops::proxy::Scope;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::model::update;
@@ -7,12 +10,18 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::reason;
-use crate::models::{Proxy, Server, ServiceDomain};
-use crate::support::{looks, proxies};
+use crate::models::{ManagedDnsRecord, Proxy, Server, ServiceDomain};
+use crate::support::{looks, proxies, routing};
 
 /// Every proxy with how many hosts it serves, and the machines that could run one.
 pub async fn index() -> laravel::Result<Page> {
     let domains = ServiceDomain::query().get().await?;
+    let kept: HashSet<String> = ManagedDnsRecord::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|record| record.owner)
+        .collect();
     let mut proxies = Vec::new();
     let mut taken = Vec::new();
     for proxy in Proxy::query()
@@ -23,6 +32,7 @@ pub async fn index() -> laravel::Result<Page> {
     {
         let server = &proxy.server;
         taken.push(server.id);
+        let rehoming = routing::rehoming(&proxy).await?;
         let hosts: Vec<_> = domains.iter().filter(|domain| domain.proxy_id == proxy.id).collect();
         proxies.push(json!({
             "uuid": proxy.uuid,
@@ -37,8 +47,14 @@ pub async fn index() -> laravel::Result<Page> {
             "dns": proxy.dns,
             "server": looks::machine(server),
             "hosts": hosts.len(),
-            // Names the hub gave out itself don't hold a proxy back.
-            "in_use": hosts.iter().any(|domain| !domain.managed),
+            // What removing it does: where names go, whose DNS the person has to change, and
+            // what holds it back.
+            "moves": rehoming.moves.iter().map(|(domain, to)| json!({
+                "hostname": domain.hostname,
+                "to": to.server.name,
+                "by_hand": domain.scope_kind() == Scope::Public && !kept.contains(&domain.dns_owner()),
+            })).collect::<Vec<_>>(),
+            "kept_by": rehoming.refusal(),
         }));
     }
     let machines: Vec<_> = Server::query()
@@ -145,11 +161,19 @@ pub async fn update(
     Ok(Redirect::back())
 }
 
-/// Stops Traefik and forgets it. Its certificates stay on the server.
+/// Moves its services' names to other proxies, stops Traefik and forgets it. Its certificates stay
+/// on the server.
 pub async fn destroy(hub: Section<Hub>, mut proxy: Proxy) -> laravel::Result<Redirect> {
-    if proxies::is_in_use(&proxy).await? {
-        inertia::flash("error", "Domains still use this proxy. Remove them first.")?;
-        return Ok(Redirect::back());
+    let moved = match routing::rehome(&hub, &proxy).await? {
+        Ok(moved) => moved,
+        Err(refusal) => {
+            inertia::flash("error", refusal)?;
+            return Ok(Redirect::back());
+        }
+    };
+    if !moved.is_empty() {
+        // The DNS servers lead to the new places before this one stops.
+        let _ = proxies::sync_affected(&hub, proxy.id).await?;
     }
 
     let server = Server::find_or_fail(proxy.server_id).await?;
@@ -163,12 +187,20 @@ pub async fn destroy(hub: Section<Hub>, mut proxy: Proxy) -> laravel::Result<Red
         .await?;
         inertia::flash(
             "error",
-            format!("{error}\nIf that server is gone for good, choose Forget in the proxy's menu."),
+            [
+                moved,
+                vec![
+                    error,
+                    "If that server is gone for good, choose Forget in the proxy's menu.".into(),
+                ],
+            ]
+            .concat()
+            .join("\n"),
         )?;
         return Ok(Redirect::back());
     }
     proxies::forget(&hub, proxy).await?;
-    inertia::flash("toast", "Proxy removed.")?;
+    inertia::flash("toast", [vec!["Proxy removed.".to_owned()], moved].concat().join("\n"))?;
 
     Ok(Redirect::back())
 }

@@ -35,8 +35,10 @@ interface Proxy {
     dns: boolean;
     server: { uuid: string; name: string } & Look;
     hosts: number;
-    /** Serves hosts a person added, so it can't be removed. */
-    in_use: boolean;
+    /** Where its services' names go when it is removed. */
+    moves: { hostname: string; to: string; /** The hub doesn't keep its DNS record. */ by_hand: boolean }[];
+    /** Why it can't be removed yet. */
+    kept_by: string | null;
 }
 
 interface Machine {
@@ -146,6 +148,25 @@ const columns: Column<Proxy>[] = [
     },
 ];
 
+/** What removing it does to the names it serves, for the question before it. */
+function afterwards({ moves }: Proxy): string {
+    if (moves.length === 0) return 'The names it serves stop answering at once.';
+    const [first] = moves;
+    const targets = [...new Set(moves.map(({ to }) => to))].join(', ');
+    const byHand = moves.filter(({ by_hand }) => by_hand).map(({ hostname }) => hostname);
+    const moved =
+        moves.length === 1
+            ? `${first?.hostname} moves to the proxy on ${targets} first.`
+            : `Its ${moves.length} names, such as ${first?.hostname}, move to the ${targets.includes(',') ? 'proxies' : 'proxy'} on ${targets} first.`;
+
+    const named =
+        byHand.length > 3 ? `${byHand.slice(0, 3).join(', ')} and ${byHand.length - 3} more` : byHand.join(', ');
+
+    return byHand.length === 0
+        ? moved
+        : `${moved} The hub doesn't keep the DNS records of ${named}: point them at the new address yourself.`;
+}
+
 export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; machines: Machine[] }) {
     const [installing, setInstalling] = useState(false);
     const [dialog, setDialog] = useState<{ kind: 'route' | 'lan'; proxy: Proxy } | null>(null);
@@ -199,8 +220,8 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
                             label: 'Remove',
                             icon: 'delete',
                             danger: true,
-                            confirm: `Remove the proxy on ${proxy.server.name}? The names it serves stop answering at once. Its certificates stay on the server.`,
-                            reason: proxy.in_use ? 'Hosts still use it. Remove them first.' : null,
+                            confirm: `Remove the proxy on ${proxy.server.name}? ${afterwards(proxy)} Its certificates stay on the server.`,
+                            reason: proxy.kept_by,
                             onSelect: () => router.delete(`/proxies/${proxy.uuid}`, during(proxy.uuid, 'removing')),
                         },
                         // Only for one that didn't take the last push: any other can be stopped.
@@ -211,8 +232,8 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
                                       icon: 'delete' as const,
                                       danger: true,
                                       hint: 'Its server is gone for good',
-                                      confirm: `Forget the proxy on ${proxy.server.name}? Do this only if that server is off for good. Nothing is stopped there: if it comes back, its proxy may let people into domains that need a sign-in.`,
-                                      reason: proxy.in_use ? 'Hosts still use it. Remove them first.' : null,
+                                      confirm: `Forget the proxy on ${proxy.server.name}? Do this only if that server is off for good. ${afterwards(proxy)} Nothing is stopped there: if it comes back, its proxy may let people into domains that need a sign-in.`,
+                                      reason: proxy.kept_by,
                                       onSelect: () =>
                                           router.delete(
                                               `/lost-proxies/${proxy.uuid}`,
