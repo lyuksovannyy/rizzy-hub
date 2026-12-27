@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use hub_ops::Containers;
+use hub_ops::git::Git;
 use laravel::config::Section;
 use laravel::time::tz::TimeZone;
 
@@ -57,6 +58,10 @@ pub struct Hub {
     #[env("HUB_PODMAN", default = "podman")]
     pub podman: String,
 
+    /// The program that reads repositories by their address. Tests put a stand-in here.
+    #[env("HUB_GIT", default = "git")]
+    pub git: String,
+
     /// How many seconds a deployed container has to run before its deploy counts as good.
     #[env("HUB_DEPLOY_WATCH_SECONDS", default = 5)]
     pub deploy_watch_seconds: u32,
@@ -67,6 +72,10 @@ impl Hub {
     /// that a test never does.
     pub fn containers(&self) -> Containers {
         Containers::local_through(&self.podman)
+    }
+
+    pub fn git(&self) -> Git {
+        Git::through(&self.git)
     }
 
     pub fn data_dir(&self) -> PathBuf {

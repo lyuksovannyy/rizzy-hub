@@ -28,7 +28,7 @@ LABEL org.opencontainers.image.source=https://github.com/lyuksovannyy/rizzy-hub 
       org.opencontainers.image.description="Rizzy Hub: startpage, AI workspace and Podman control plane" \
       org.opencontainers.image.licenses=MIT
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends podman openssh-client ca-certificates tini tzdata \
+    && apt-get install -y --no-install-recommends podman openssh-client git ca-certificates tini tzdata \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=binary /app/target/release/rizzy-hub /usr/local/bin/rizzy-hub

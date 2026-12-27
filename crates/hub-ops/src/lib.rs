@@ -12,6 +12,7 @@ pub mod containers;
 pub mod database;
 mod error;
 pub mod garage;
+pub mod git;
 pub mod health;
 pub mod host;
 pub mod inventory;

@@ -30,6 +30,8 @@ pub fn without_refresh() -> ApplicationBuilder {
         ("HUB_DEPLOY_WATCH_SECONDS", "0"),
         // Never this machine's own Podman: a test's deploy would start real containers...
         ("HUB_PODMAN", "no-podman-in-tests"),
+        // Nor the network...
+        ("HUB_GIT", "no-git-in-tests"),
         ("INERTIA_SSR", "false"),
         ("MAIL_MAILER", "log"),
         ("OTEL_SDK_DISABLED", "true"),

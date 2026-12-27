@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stands in for git in tests: this machine's own, to which https://git.example.test/ is the folder
+# `repositories` beside this link, and which reaches nothing else. Notes every command it gets.
+here=$(cd "$(dirname "$0")" && pwd)
+echo "$*" >>"$here/git-calls"
+for word in "$@"; do
+    shift
+    case "$word" in
+        https://git.example.test/*) word="file://$here/repositories/${word#https://git.example.test/}" ;;
+    esac
+    set -- "$@" "$word"
+done
+GIT_ALLOW_PROTOCOL=file exec git "$@"
