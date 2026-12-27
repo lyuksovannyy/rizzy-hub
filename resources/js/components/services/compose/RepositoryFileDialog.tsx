@@ -6,10 +6,10 @@ import { restoreQuestion } from '@/components/services/compose/RepositoryFiles';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import CodeEditor from '@/components/ui/CodeEditor';
-import type { CodeLanguage } from '@/components/ui/CodeEditor';
 import Dialog from '@/components/ui/Dialog';
 import Segmented from '@/components/ui/Segmented';
 import Skeleton from '@/components/ui/Skeleton';
+import { languageOf } from '@/lib/codeLanguage';
 import { confirm } from '@/lib/confirm';
 import { fileUrl, isFilePath } from '@/lib/gitSource';
 import { getJson } from '@/lib/http';
@@ -212,10 +212,4 @@ export default function RepositoryFileDialog({
             </form>
         </Dialog>
     );
-}
-
-function languageOf(path: string): CodeLanguage {
-    if (/\.ya?ml$/.test(path)) return 'yaml';
-    if (/\.(ini|conf|toml|env|properties)$|(^|\/)\.env/.test(path)) return 'ini';
-    return /\.(sh|bash)$/.test(path) ? 'shell' : 'plaintext';
 }
