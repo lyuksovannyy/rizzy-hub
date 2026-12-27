@@ -4,6 +4,7 @@ import type { FormEvent, ReactNode } from 'react';
 
 import Field from '@/components/Field';
 import { MachineName, ruleLabel } from '@/components/apps/parts';
+import { problemWith } from '@/components/network/hostnames';
 import type { HostnameOptions } from '@/components/network/hostnames';
 import HostnameField from '@/components/network/HostnameField';
 import { useHostnames } from '@/components/network/useHostnames';
@@ -36,6 +37,9 @@ interface Storage {
 
 /** Garage is a unit of its own on a server, no service: the hub knows it as an S3 destination. */
 const isStorage = (app: CatalogApp) => app.key === 'garage';
+
+/** It lends its name to its first host name, and has none yet. */
+const namesakeOf = (app: CatalogApp) => ({ uuid: null, name: app.name, internal_host: null });
 
 /** Installs an app in three steps: where, a last look, and how it goes on each machine. */
 export default function InstallDialog({
@@ -141,6 +145,11 @@ export default function InstallDialog({
         open: open && !several && proxies.length > 0,
     });
     const reach = reachFor(choice.hostname);
+    const refusal =
+        !several && options
+            ? (problemWith(choice.hostname, options, namesakeOf(app), { internal: false, finished: true }) ??
+              (reach && options.serving?.[reach].problem))
+            : null;
     const chosen = app.hosts.filter((host) => choice.hosts.includes(host.key));
     const steps: Record<Step, ReactNode> = {
         where: (
@@ -157,6 +166,7 @@ export default function InstallDialog({
                 onCancel={onClose}
                 onNext={() => {
                     if (choice.hosts.length === 0) setErrors({ server: 'Pick at least one server.' });
+                    else if (refusal) setErrors({ hostname: refusal });
                     else setStep('review');
                 }}
             />
@@ -274,7 +284,7 @@ function Where({
                 <HostnameField
                     label="Domain (optional)"
                     placeholder={`${app.key}.example.com`}
-                    service={{ uuid: null, name: app.name, internal_host: null }}
+                    service={namesakeOf(app)}
                     options={names.options}
                     failed={names.failed}
                     value={choice.hostname}
