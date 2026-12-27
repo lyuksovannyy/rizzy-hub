@@ -101,6 +101,18 @@ async fn git_service(provider: &GitProvider) -> laravel::Result<Service> {
     Ok(service)
 }
 
+/// One that was just created: where its Compose file comes from is still open.
+async fn blank_service() -> laravel::Result<Service> {
+    let project = create!(Project { name: "Lab" }).await?;
+    create!(Service {
+        project: &project,
+        name: "Blog",
+        app_name: "blog-abc123",
+        compose: "",
+    })
+    .await
+}
+
 fn sign(secret: &str, body: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(body.as_bytes());
@@ -147,7 +159,7 @@ async fn a_forgejo_account_is_saved_only_once_its_token_answers(app: Application
 #[laravel::test]
 async fn a_github_repository_is_read_at_the_branch_head(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let project = create!(Project { name: "Lab" }).await?;
+    let service = blank_service().await?;
     let fake = client::fake()
         .prevent_stray_requests()
         .with("api.github.com/user", json!({ "login": "lyuksovannyy" }))
@@ -169,12 +181,10 @@ async fn a_github_repository_is_read_at_the_branch_head(app: Application) -> lar
     let provider = GitProvider::query().first().await?.expect("provider saved");
     assert_eq!(provider.base_url, "https://github.com");
 
-    app.post(format!("/projects/{}/services", project.uuid))
+    app.put(format!("/services/{}/git-source", service.uuid))
         .with_cookies_from(&session)
         .form([
-            ("name", "Blog"),
-            ("server", "local"),
-            ("git_provider", &provider.uuid.to_string()),
+            ("git_provider", provider.uuid.to_string().as_str()),
             ("repository", "https://github.com/egor/blog"),
             ("branch", "main"),
             ("compose_path", "deploy/compose.yaml"),
@@ -182,7 +192,7 @@ async fn a_github_repository_is_read_at_the_branch_head(app: Application) -> lar
         .await
         .assert_redirect();
 
-    let service = Service::query().first().await?.expect("service created");
+    let service = Service::find_or_fail(service.id).await?;
     assert_eq!(service.compose, COMPOSE);
     fake.assert_sent(|request: &Request| {
         request.url().contains("/contents/") && request.header("accept") == Some("application/vnd.github.raw+json")
@@ -220,15 +230,13 @@ async fn a_refused_token_is_not_saved(app: Application) -> laravel::Result<()> {
 async fn a_service_can_take_its_compose_file_from_a_repository(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
-    let project = create!(Project { name: "Lab" }).await?;
+    let service = blank_service().await?;
     let _fake = fake_forgejo(FIRST, COMPOSE);
 
-    app.post(format!("/projects/{}/services", project.uuid))
+    app.put(format!("/services/{}/git-source", service.uuid))
         .with_cookies_from(&session)
         .form([
-            ("name", "Blog"),
-            ("server", "local"),
-            ("git_provider", &provider.uuid.to_string()),
+            ("git_provider", provider.uuid.to_string().as_str()),
             ("repository", "egor/blog"),
             ("branch", "main"),
             ("compose_path", "compose.yaml"),
@@ -236,7 +244,7 @@ async fn a_service_can_take_its_compose_file_from_a_repository(app: Application)
         .await
         .assert_redirect();
 
-    let service = Service::query().first().await?.expect("service created");
+    let service = Service::find_or_fail(service.id).await?;
     assert_eq!(service.compose, COMPOSE);
     assert_eq!(service.commit.as_deref(), Some(FIRST));
     assert_eq!(service.git_provider_id, Some(provider.id));
@@ -254,8 +262,8 @@ async fn a_service_can_take_its_compose_file_from_a_repository(app: Application)
 async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.uuid);
+    let service = blank_service().await?;
+    let path = format!("/services/{}", service.uuid);
     let _fake = fake_forgejo(FIRST, COMPOSE);
 
     for (branch, file, field) in [
@@ -263,13 +271,11 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
         ("main", "docker-compose.yml", "compose_path"),
         ("main", "../x", "compose_path"),
     ] {
-        app.post(format!("{path}/services"))
+        app.put(format!("{path}/git-source"))
             .with_cookies_from(&session)
             .from(&path)
             .form([
-                ("name", "Blog"),
-                ("server", "local"),
-                ("git_provider", &provider.uuid.to_string()),
+                ("git_provider", provider.uuid.to_string().as_str()),
                 ("repository", "egor/blog"),
                 ("branch", branch),
                 ("compose_path", file),
@@ -278,7 +284,7 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
             .assert_redirect_back_with_errors(&[field]);
     }
 
-    assert!(Service::query().first().await?.is_none());
+    assert!(Service::find_or_fail(service.id).await?.is_blank());
 
     Ok(())
 }
@@ -287,17 +293,15 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
 async fn a_repository_compose_file_the_deploy_would_refuse_is_refused(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.uuid);
+    let service = blank_service().await?;
+    let path = format!("/services/{}", service.uuid);
     let _fake = fake_forgejo(FIRST, "services:\n  app:\n    build: /srv/app\n");
 
-    app.post(format!("{path}/services"))
+    app.put(format!("{path}/git-source"))
         .with_cookies_from(&session)
         .from(&path)
         .form([
-            ("name", "Blog"),
-            ("server", "local"),
-            ("git_provider", &provider.uuid.to_string()),
+            ("git_provider", provider.uuid.to_string().as_str()),
             ("repository", "egor/blog"),
             ("branch", "main"),
             ("compose_path", "compose.yaml"),
@@ -312,17 +316,15 @@ async fn a_repository_compose_file_the_deploy_would_refuse_is_refused(app: Appli
 async fn a_repository_compose_file_may_build_its_images(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let path = format!("/projects/{}", project.uuid);
+    let service = blank_service().await?;
+    let path = format!("/services/{}", service.uuid);
     let _fake = fake_forgejo(FIRST, BUILT);
 
-    app.post(format!("{path}/services"))
+    app.put(format!("{path}/git-source"))
         .with_cookies_from(&session)
         .from(&path)
         .form([
-            ("name", "Blog"),
-            ("server", "local"),
-            ("git_provider", &provider.uuid.to_string()),
+            ("git_provider", provider.uuid.to_string().as_str()),
             ("repository", "egor/blog"),
             ("branch", "main"),
             ("compose_path", "compose.yaml"),
@@ -330,7 +332,7 @@ async fn a_repository_compose_file_may_build_its_images(app: Application) -> lar
         .await
         .assert_redirect();
 
-    let service = Service::query().first().await?.expect("service created");
+    let service = Service::find_or_fail(service.id).await?;
     assert_eq!(service.compose, BUILT);
 
     app.put(format!("/services/{}", service.uuid))

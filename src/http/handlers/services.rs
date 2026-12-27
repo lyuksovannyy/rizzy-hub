@@ -9,7 +9,6 @@ use laravel::validation::{Sometimes, invalid};
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::http::handlers::service_git_sources::{self, GitSource};
 use crate::http::handlers::{deployments, dump_backups, service_backups};
 use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
@@ -40,18 +39,6 @@ pub struct NewService {
     pub compose: Option<String>,
     #[validate(max_length(65535))]
     pub env: Option<String>,
-    /// A connected Git account's UUID; the next three fields then say where the Compose file is.
-    #[validate(max_length(36))]
-    pub git_provider: Option<String>,
-    #[validate(max_length(201))]
-    pub repository: Option<String>,
-    /// A public repository's address, in place of an account and `repository`.
-    #[validate(max_length(500))]
-    pub git_url: Option<String>,
-    #[validate(max_length(200))]
-    pub branch: Option<String>,
-    #[validate(max_length(300))]
-    pub compose_path: Option<String>,
 }
 
 #[laravel::input]
@@ -101,28 +88,11 @@ fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
     }
 }
 
-pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
+pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
     let compose = form.compose.as_deref().filter(|text| !text.trim().is_empty());
-    let git = match form.git_provider.is_some() || form.git_url.is_some() {
-        true => {
-            let asked = GitSource {
-                git_provider: form.git_provider.clone(),
-                repository: form.repository.clone(),
-                git_url: form.git_url.clone(),
-                branch: form.branch.clone(),
-                compose_path: form.compose_path.clone().unwrap_or_default(),
-            };
-            let (source, snapshot) = service_git_sources::fetch(&hub, &asked).await?;
-            service_git_sources::check(&source, &snapshot.compose, form.env.as_deref())?;
-            Some((source, snapshot))
-        }
-        false => {
-            if let Some(compose) = compose {
-                check_compose(compose, form.env.as_deref())?;
-            }
-            None
-        }
-    };
+    if let Some(compose) = compose {
+        check_compose(compose, form.env.as_deref())?;
+    }
 
     let server_id = match form.server.as_str() {
         "local" => None,
@@ -134,7 +104,7 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewSe
         }
     };
 
-    let mut service = create!(Service {
+    let service = create!(Service {
         project: &project,
         server_id,
         name: &form.name,
@@ -144,12 +114,6 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewSe
         env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
     })
     .await?;
-
-    if let Some((source, snapshot)) = git {
-        let in_force = git::in_force(&service, &source.path, &snapshot.compose).await?;
-        service_git_sources::connect(&mut service, source, snapshot, in_force).await?;
-    }
-
     databases::adopt_detected(&service).await?;
 
     // Where its file comes from is the next question...

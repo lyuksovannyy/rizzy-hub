@@ -8,7 +8,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use crate::models::{Database, GitProvider, Project, Server, Service, ServiceDomain};
+use crate::models::{Database, Project, Server, Service, ServiceDomain};
 use crate::rules::{EntityColor, EntityIcon};
 use crate::support;
 use crate::support::live_status::{LiveStatuses, Shown};
@@ -275,14 +275,6 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .into_iter()
         .map(|server| json!({ "uuid": server.uuid, "name": server.name }))
         .collect();
-    let git_providers: Vec<_> = GitProvider::query()
-        .order_by(GitProvider::name.asc())
-        .get()
-        .await?
-        .into_iter()
-        .map(|p| json!({ "uuid": p.uuid, "name": p.name }))
-        .collect();
-
     let engines = support::databases::engines();
 
     Ok(inertia::render(
@@ -292,7 +284,6 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
             services,
             databases,
             servers,
-            git_providers,
             engines,
             known_tags => known_tags().await?,
             this_machine => looks::this_machine().await?,

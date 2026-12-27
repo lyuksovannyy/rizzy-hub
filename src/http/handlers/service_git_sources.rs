@@ -79,7 +79,7 @@ pub async fn destroy(mut service: Service) -> laravel::Result<Redirect> {
 }
 
 /// The checked source and its Compose file, or the form error that explains why not.
-pub async fn fetch(hub: &Hub, form: &GitSource) -> laravel::Result<(Source, Snapshot)> {
+async fn fetch(hub: &Hub, form: &GitSource) -> laravel::Result<(Source, Snapshot)> {
     let origin = match origin(
         form.git_provider.as_deref(),
         form.repository.as_deref(),
@@ -126,7 +126,7 @@ async fn read(hub: &Hub, origin: Origin, form: &GitSource) -> Result<(Source, Sn
 }
 
 /// Refuses a Compose file the deploy would refuse.
-pub fn check(source: &Source, compose: &str, env: Option<&str>) -> laravel::Result<()> {
+fn check(source: &Source, compose: &str, env: Option<&str>) -> laravel::Result<()> {
     if let Err(error) = Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
         invalid!(compose_path => format!("{}: {error}", source.path));
     }
@@ -134,12 +134,7 @@ pub fn check(source: &Source, compose: &str, env: Option<&str>) -> laravel::Resu
     Ok(())
 }
 
-pub async fn connect(
-    service: &mut Service,
-    source: Source,
-    snapshot: Snapshot,
-    in_force: InForce,
-) -> laravel::Result<()> {
+async fn connect(service: &mut Service, source: Source, snapshot: Snapshot, in_force: InForce) -> laravel::Result<()> {
     let secret = match service.webhook_secret.take() {
         Some(secret) => String::clone(&secret),
         None => hub_ops::hex(24),
