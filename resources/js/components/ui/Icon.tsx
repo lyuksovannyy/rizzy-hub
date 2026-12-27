@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useId, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import {
     Activity,
@@ -382,7 +382,6 @@ import {
     MicPixelated,
 } from 'runeicons-react';
 
-import { brands } from '@/components/ui/brands';
 import type { IconComponent, IconProps } from 'runeicons-react';
 
 import { appearanceEvent } from '@/lib/appearance';
@@ -645,13 +644,40 @@ export default function Icon({ name, size = 16, className }: { name: IconName; s
     );
 }
 
+type Brands = Record<string, { label: string; viewBox: string; markup: string }>;
+
+let brands: Brands | null = null;
+let loadingBrands = false;
+const waitingForBrands = new Set<() => void>();
+
+function subscribeToBrands(onChange: () => void): () => void {
+    waitingForBrands.add(onChange);
+    if (!brands && !loadingBrands) {
+        loadingBrands = true;
+        import('@/components/ui/brands')
+            .then((module) => {
+                brands = module.brands;
+                waitingForBrands.forEach((tell) => tell());
+            })
+            // The plain icons stay, and the next logo to appear asks again.
+            .catch(() => undefined)
+            .finally(() => (loadingBrands = false));
+    }
+    return () => void waitingForBrands.delete(onChange);
+}
+
+/** Every logo with its name, or null until they are loaded. The first caller loads them. */
+export const useBrands = () =>
+    useSyncExternalStore(
+        subscribeToBrands,
+        () => brands,
+        () => null,
+    );
+
 /** Products without a logo in the set, drawn with the closest plain icon instead. */
 const brandless: Record<string, IconName> = { t3code: 'ai', garage: 's3' };
 
-/**
- * A product's own logo (Grafana, PostgreSQL…), in its colours, falling back to a plain icon.
- * Every logo has the same id prefix per page, so draw one per brand per screen region.
- */
+/** A product's own logo (Grafana, PostgreSQL…), in its colours, falling back to a plain icon. */
 export function BrandIcon({
     name,
     fallback,
@@ -663,9 +689,13 @@ export function BrandIcon({
     size?: number;
     className?: string;
 }) {
-    const brand = (brands as Record<string, { viewBox: string; markup: string }>)[name];
+    const id = useId().replaceAll(/\W/g, '');
+    const known = useBrands();
+    // Not `known[name]`: a name comes from a label somebody wrote, and may be "constructor".
+    const brand = known && Object.hasOwn(known, name) ? known[name] : undefined;
     if (!brand) {
-        return <Icon name={fallback ?? brandless[name] ?? 'apps'} size={size} className={className} />;
+        const plain = Object.hasOwn(brandless, name) ? brandless[name] : undefined;
+        return <Icon name={fallback ?? plain ?? 'apps'} size={size} className={className} />;
     }
 
     return (
@@ -675,8 +705,8 @@ export function BrandIcon({
             height={inRem(size)}
             viewBox={brand.viewBox}
             className={`shrink-0 ${className ?? ''}`}
-            // Bundled CC0 markup from the icon package, never user input.
-            dangerouslySetInnerHTML={{ __html: brand.markup }}
+            // Bundled markup from the icon package, never user input.
+            dangerouslySetInnerHTML={{ __html: brand.markup.replaceAll('ID-', `${id}-`) }}
         />
     );
 }
