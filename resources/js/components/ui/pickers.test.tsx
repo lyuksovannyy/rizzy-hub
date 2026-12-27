@@ -3,7 +3,7 @@ import { expect, test } from 'vite-plus/test';
 
 import ColorPicker from '@/components/ui/ColorPicker';
 import { isIconName } from '@/components/ui/Icon';
-import { nextCell } from '@/components/ui/IconPicker';
+import { leftAddress, nextCell } from '@/components/ui/IconPicker';
 import TagField from '@/components/ui/TagField';
 import { iconChoices } from '@/lib/iconChoices';
 
@@ -21,6 +21,18 @@ test('the arrow keys walk a grid and stop at its edges', () => {
     expect(nextCell(0, 'ArrowLeft', 10, 4)).toBeNull();
     expect(nextCell(3, 'End', 10, 4)).toBe(9);
     expect(nextCell(3, 'a', 10, 4)).toBeNull();
+});
+
+test('an address typed without "Use" is taken, refused or left alone', () => {
+    const link = 'https://example.com/x.png';
+    expect(leftAddress('image', ` ${link} `, '')).toEqual({ icon: link });
+    expect(leftAddress('image', link, link)).toBeNull();
+    expect(leftAddress('image', ' ', '')).toBeNull();
+    expect(leftAddress('image', '', link)).toEqual({ icon: '' });
+    expect(leftAddress('image', 'example.com/x.png', '')).toBe('refused');
+    expect(leftAddress('image', 'repo:x.png', '')).toBe('refused');
+    expect(leftAddress('file', 'repo:x.png', '')).toEqual({ icon: 'repo:x.png' });
+    expect(leftAddress('file', 'repo:../x.png', '')).toBe('refused');
 });
 
 test('a tag with a space is one chip and is sent whole', () => {

@@ -15,11 +15,17 @@ function PopoverContent({
     align = 'start',
     side = 'bottom',
     sideOffset = 4,
+    backdrop = false,
     className,
     ...props
-}: PopoverPrimitive.Popup.Props & Pick<PopoverPrimitive.Positioner.Props, 'align' | 'side' | 'sideOffset'>) {
+}: PopoverPrimitive.Popup.Props &
+    Pick<PopoverPrimitive.Positioner.Props, 'align' | 'side' | 'sideOffset'> & {
+        /** A press outside closes only this, and reaches nothing under it, such as the dialog it is in. */
+        backdrop?: boolean;
+    }) {
     return (
         <PopoverPrimitive.Portal>
+            {backdrop && <PopoverPrimitive.Backdrop className="fixed inset-0 z-50" />}
             <PopoverPrimitive.Positioner
                 className="z-50 outline-none"
                 align={align}

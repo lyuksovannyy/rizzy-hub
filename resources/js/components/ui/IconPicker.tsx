@@ -26,6 +26,21 @@ export function nextCell(from: number, key: string, count: number, columns: numb
     return to >= 0 && to < count ? to : null;
 }
 
+type AddressKind = 'image' | 'file';
+
+const isAddress = (kind: AddressKind, text: string) =>
+    (kind === 'image' ? ['image'] : ['repo', 'container']).includes(parseIcon(text)?.kind ?? '');
+
+/**
+ * What an address left in its field without "Use" becomes when the picker closes: the icon to take, `refused`
+ * when it isn't whole, or null when nothing was changed. Emptying the field takes its address away.
+ */
+export function leftAddress(kind: AddressKind, text: string, initial: string): { icon: string } | 'refused' | null {
+    const icon = text.trim();
+    if (icon === initial) return null;
+    return icon === '' || isAddress(kind, icon) ? { icon } : 'refused';
+}
+
 /**
  * Picks an icon: one of the hub's, a product's logo, a link to a picture, and with `files` a picture in the
  * repository or in the container. An empty value stands for `fallback`.
@@ -53,6 +68,9 @@ export default function IconPicker({
     const id = useId();
     const trigger = useRef<HTMLButtonElement>(null);
     const [open, setOpen] = useState(false);
+    /** The address being typed. There is one icon, so typing in the other field drops it. */
+    const [address, setAddress] = useState<{ kind: AddressKind; text: string; refused?: boolean } | null>(null);
+    const addresses = useRef<HTMLDivElement>(null);
     const [error, changed] = useFieldError(given);
     const brands = useBrands();
     const chosen = value ? parseIcon(value) : null;
@@ -68,15 +86,42 @@ export default function IconPicker({
     const pick = (next: string) => {
         changed();
         onChange(next);
+        setAddress(null);
         setOpen(false);
     };
+    const initialOf = (kind: AddressKind) => ((kind === 'image' ? chosen?.kind === 'image' : isFile) ? value : '');
+    const refuse = (kind: AddressKind, text: string) => {
+        setAddress({ kind, text, refused: true });
+        // After whatever took the focus out of the picker is done with it.
+        requestAnimationFrame(() => addresses.current?.querySelector<HTMLElement>(`[data-address=${kind}]`)?.focus());
+    };
+    const addressProps = (kind: AddressKind) => ({
+        kind,
+        typed: address?.kind === kind ? address.text : initialOf(kind),
+        refused: address?.kind === kind && address.refused === true,
+        onType: (text: string) => setAddress({ kind, text }),
+        onUse: (text: string) => (isAddress(kind, text.trim()) ? pick(text.trim()) : refuse(kind, text)),
+    });
 
     return (
         <div>
             <span id={`${id}-label`} className="label">
                 {label}
             </span>
-            <Popover open={open} onOpenChange={setOpen}>
+            <Popover
+                open={open}
+                onOpenChange={(next, { reason }) => {
+                    // Escape drops what was typed; any other way out takes it.
+                    const left =
+                        next || reason === 'escape-key' || !address
+                            ? null
+                            : leftAddress(address.kind, address.text, initialOf(address.kind));
+                    if (left === 'refused') return refuse(address!.kind, address!.text);
+                    if (left) return pick(left.icon);
+                    setAddress(null);
+                    setOpen(next);
+                }}
+            >
                 <PopoverTrigger
                     ref={trigger}
                     id={id}
@@ -92,28 +137,26 @@ export default function IconPicker({
                     </span>
                     <Icon name="chevron" size={14} className="text-fg-muted" />
                 </PopoverTrigger>
-                <PopoverContent aria-label={label} className="w-88 space-y-4" finalFocus={trigger}>
+                <PopoverContent backdrop aria-label={label} className="w-88 space-y-4" finalFocus={trigger}>
                     <Choices value={value} fallback={fallback} color={color} onPick={pick} />
-                    <AddressField
-                        label="Image link"
-                        placeholder="https://example.com/icon.png"
-                        initial={chosen?.kind === 'image' ? value : ''}
-                        help="Your browser loads it from there each time."
-                        wrong="Type the whole address, starting with https://, without a user name or password in it."
-                        isRight={(text) => parseIcon(text)?.kind === 'image'}
-                        onUse={pick}
-                    />
-                    {files && (
+                    <div ref={addresses} className="space-y-4">
                         <AddressField
-                            label="File"
-                            placeholder="repo:assets/icon.png"
-                            initial={isFile ? value : ''}
-                            help="repo:path in the repository, or container:/path in the container"
-                            wrong="Type repo:path or container:/path, without .. in it."
-                            isRight={(text) => ['repo', 'container'].includes(parseIcon(text)?.kind ?? '')}
-                            onUse={pick}
+                            {...addressProps('image')}
+                            label="Image link"
+                            placeholder="https://example.com/icon.png"
+                            help="Your browser loads it from there each time."
+                            wrong="Type the whole address, starting with https://, without a user name or password in it."
                         />
-                    )}
+                        {files && (
+                            <AddressField
+                                {...addressProps('file')}
+                                label="File"
+                                placeholder="repo:assets/icon.png"
+                                help="repo:path in the repository, or container:/path in the container"
+                                wrong="Type repo:path or container:/path, without .. in it."
+                            />
+                        )}
+                    </div>
                 </PopoverContent>
             </Popover>
             <input type="hidden" name={name} value={value} />
@@ -247,27 +290,28 @@ function Grid({
 
 /** An address that is used once it is whole: half of one would be asked for at every key. */
 function AddressField({
+    kind,
     label,
     placeholder,
-    initial,
+    typed,
+    refused,
     help,
     wrong,
-    isRight,
+    onType,
     onUse,
 }: {
+    kind: AddressKind;
     label: string;
     placeholder: string;
-    initial: string;
+    typed: string;
+    refused: boolean;
     help: ReactNode;
     /** What to type instead. */
     wrong: string;
-    isRight: (text: string) => boolean;
+    onType: (text: string) => void;
     onUse: (text: string) => void;
 }) {
     const id = useId();
-    const [typed, setTyped] = useState(initial);
-    const [refused, setRefused] = useState(false);
-    const use = () => (isRight(typed.trim()) ? onUse(typed.trim()) : setRefused(true));
 
     return (
         <div>
@@ -277,6 +321,7 @@ function AddressField({
             <div className="flex gap-2">
                 <input
                     id={id}
+                    data-address={kind}
                     className="input min-w-0 font-mono"
                     inputMode="url"
                     autoComplete="off"
@@ -286,17 +331,14 @@ function AddressField({
                     maxLength={2000}
                     aria-invalid={refused || undefined}
                     aria-describedby={`${id}-help`}
-                    onChange={(event) => {
-                        setTyped(event.target.value);
-                        setRefused(false);
-                    }}
+                    onChange={(event) => onType(event.target.value)}
                     onKeyDown={(event) => {
                         if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
                         event.preventDefault();
-                        use();
+                        onUse(typed);
                     }}
                 />
-                <button type="button" className="btn-ghost shrink-0" onClick={use}>
+                <button type="button" className="btn-ghost shrink-0" onClick={() => onUse(typed)}>
                     Use
                     <span className="sr-only"> this {label.toLowerCase()}</span>
                 </button>
