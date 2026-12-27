@@ -127,7 +127,7 @@ export default function ServiceShow({
     const answered = useRef(containers);
     if (containers) answered.current = containers;
     const openDeployments = () => {
-        setTab('deployments');
+        setTab('deployments', { push: true });
         // The card that was pressed is gone; its tab takes the focus.
         requestAnimationFrame(() => document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
     };
@@ -258,7 +258,7 @@ export default function ServiceShow({
             <Tabs
                 label="Service sections"
                 value={tab}
-                onChange={setTab}
+                onChange={(key) => setTab(key)}
                 tabs={[
                     { key: 'overview', label: 'Overview' },
                     { key: 'compose', label: 'Compose' },

@@ -16,9 +16,13 @@ export interface TabItem<K extends string> {
 
 /**
  * The open tab, kept in `?tab=` so a reload or a shared link lands on it. Changing it rewrites
- * the URL in place; it is not a page visit.
+ * the URL in place; it is not a page visit. A link in the page that leads to a tab passes `push`,
+ * so that Back returns to where it was.
  */
-export function useTab<K extends string>(keys: readonly K[], fallback: K): [K, (key: K) => void] {
+export function useTab<K extends string>(
+    keys: readonly K[],
+    fallback: K,
+): [K, (key: K, options?: { push?: boolean }) => void] {
     const read = useCallback((): K => {
         const wanted = new URLSearchParams(window.location.search).get('tab');
         return keys.includes(wanted as K) ? (wanted as K) : fallback;
@@ -31,11 +35,12 @@ export function useTab<K extends string>(keys: readonly K[], fallback: K): [K, (
         return () => window.removeEventListener('popstate', onPop);
     }, [read]);
 
-    const change = (key: K) => {
+    const change = (key: K, { push = false } = {}) => {
         const url = new URL(window.location.href);
         if (key === fallback) url.searchParams.delete('tab');
         else url.searchParams.set('tab', key);
-        window.history.replaceState(window.history.state, '', url);
+        if (push) window.history.pushState(window.history.state, '', url);
+        else window.history.replaceState(window.history.state, '', url);
         setTab(key);
     };
 
