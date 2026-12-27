@@ -259,6 +259,55 @@ async fn a_service_can_take_its_compose_file_from_a_repository(app: Application)
 }
 
 #[laravel::test]
+async fn a_new_service_takes_its_variables_before_the_repository_that_needs_them(
+    app: Application,
+) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let provider = forgejo().await?;
+    let service = blank_service().await?;
+    let path = format!("/services/{}", service.uuid);
+    let _fake = fake_forgejo(
+        FIRST,
+        "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    environment:\n      SECRET: ${APP_SECRET:?set APP_SECRET}\n",
+    );
+    let connect = || {
+        app.put(format!("{path}/git-source"))
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([
+                ("git_provider", provider.uuid.to_string()),
+                ("repository", "egor/blog".to_owned()),
+                ("branch", "main".to_owned()),
+                ("compose_path", "compose.yaml".to_owned()),
+            ])
+    };
+
+    connect().await.assert_redirect_back_with_errors(&["compose_path"]);
+
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(&path)
+        .form([("compose", ""), ("env", "APP_SECRET=1")])
+        .await
+        .assert_redirect_to(&path);
+    app.get(&path)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .flash("toast", "Saved. Add a Compose file or a repository to deploy it.");
+    let saved = Service::find_or_fail(service.id).await?;
+    assert!(saved.is_blank());
+    assert_eq!(saved.variables().get("APP_SECRET").map(String::as_str), Some("1"));
+
+    connect().await.assert_redirect_to(&path);
+    let connected = Service::find_or_fail(service.id).await?;
+    assert!(connected.compose.contains("APP_SECRET"));
+    assert_eq!(connected.variables().get("APP_SECRET").map(String::as_str), Some("1"));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;

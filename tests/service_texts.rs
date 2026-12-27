@@ -181,3 +181,19 @@ async fn a_save_that_leaves_the_saved_compose_file_as_it_is_is_never_stale(app: 
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_compose_file_is_not_emptied_by_a_save(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service().await?;
+
+    save(&app, &session, &service, &[("compose", ""), ("env", "TAG=2")])
+        .await
+        .assert_redirect_back_with_errors(&["compose"]);
+
+    let kept = Service::find_or_fail(service.id).await?;
+    assert_eq!(kept.compose, COMPOSE);
+    assert_eq!(env_of(&kept), Some(ENV));
+
+    Ok(())
+}

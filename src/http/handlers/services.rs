@@ -133,7 +133,7 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
     Ok(Redirect::to(format!("/services/{}?tab=compose", service.uuid)))
 }
 
-fn saved_message(adopted: &[String], kept: &[String], backed_up: bool) -> String {
+fn saved_message(adopted: &[String], kept: &[String], backed_up: bool, blank: bool) -> String {
     let mut message = "Saved.".to_owned();
     if !kept.is_empty() {
         message.push_str(&format!(
@@ -153,7 +153,11 @@ fn saved_message(adopted: &[String], kept: &[String], backed_up: bool) -> String
         ));
     }
 
-    message + " Deploy to apply it."
+    message
+        + match blank {
+            true => " Add a Compose file or a repository to deploy it.",
+            false => " Deploy to apply it.",
+        }
 }
 
 pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> laravel::Result<Page> {
@@ -437,6 +441,17 @@ pub async fn update(
             (authentik::restore_secrets(&edited, saved), kept)
         }
     };
+    // A repository may need variables its file can't be read without, so they come first...
+    let still_blank = service.is_blank() && form.compose.as_deref().is_none_or(|text| text.trim().is_empty());
+    if still_blank {
+        update!(service {
+            env: Some(env).filter(|e| !e.trim().is_empty())
+        })
+        .await?;
+        inertia::flash("toast", saved_message(&[], &kept, false, true))?;
+        return Ok(Redirect::back());
+    }
+
     let from_git = service.source().is_some();
     let compose = match (from_git, form.compose) {
         (true, Some(compose)) => compose,
@@ -467,7 +482,7 @@ pub async fn update(
     let adopted = databases::adopt_detected(&service).await?;
     inertia::flash(
         "toast",
-        saved_message(&adopted, &kept, backup_plans::load(&service).await?.enabled),
+        saved_message(&adopted, &kept, backup_plans::load(&service).await?.enabled, false),
     )?;
 
     Ok(Redirect::back())
