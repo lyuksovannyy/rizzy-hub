@@ -27,9 +27,15 @@ export interface ProjectRow extends Look {
     updated_at: string;
 }
 
+/** `icon` is what to draw: its app's logo where nobody chose one. */
 export interface ServiceRow extends Look {
     uuid: string;
     name: string;
+    /** What somebody chose, which the form edits. */
+    own_icon: string | null;
+    app_icon: `brand:${string}` | null;
+    /** It has no Compose file yet. */
+    blank: boolean;
     app_name: string;
     summary: string | null;
     status: string;
@@ -41,8 +47,10 @@ export interface ServiceRow extends Look {
     commit: string | null;
     internal_host: string | null;
     backup_schedule: 'daily' | 'weekly' | 'off';
-    /** The hostnames somebody attached, without the service's own .internal name. */
+    /** The hostnames somebody attached, without the service's own .internal name; the widest reach first. */
     domains: string[];
+    /** The one of them to open in a browser. */
+    address: string | null;
     engines: Database['engine'][];
     last_deploy: { status: string; at: string } | null;
     created_at: string;

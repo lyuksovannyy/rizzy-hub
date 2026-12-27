@@ -8,7 +8,9 @@ use crate::support::deploys::{self, Action};
 
 /// Deploys the service as its Compose file stands now. Deploying again is a redeploy.
 pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redirect> {
-    if deploys::start_if_free(&service, Action::Deploy, Hub::clone(&hub))
+    if service.is_blank() {
+        inertia::flash("error", deploys::BLANK)?;
+    } else if deploys::start_if_free(&service, Action::Deploy, Hub::clone(&hub))
         .await?
         .is_none()
     {

@@ -180,6 +180,9 @@ pub async fn being_removed(service: &Service) -> laravel::Result<bool> {
         .await
 }
 
+/// Why a service without a Compose file isn't deployed.
+pub const BLANK: &str = "Add a Compose file or a repository first.";
+
 /// Starts the operation someone asked for without waiting for it. See `start_by`.
 pub async fn start(service: &Service, action: Action, hub: Hub) -> laravel::Result<Deployment> {
     start_by(Trigger::Manual, service, action, hub).await
@@ -347,6 +350,9 @@ pub async fn start_or_wait(service: &Service, hub: Hub) -> laravel::Result<Deplo
 /// One waiting deploy is enough for any number of pushes: it reads the branch head when it
 /// starts.
 async fn deploy_or_wait(trigger: Trigger, service: &Service, hub: Hub) -> laravel::Result<Deployment> {
+    if service.is_blank() {
+        return Err(laravel::Error::msg(BLANK));
+    }
     if let Some(started) = start_now(trigger, service, Action::Deploy, hub.clone()).await? {
         return Ok(started);
     }

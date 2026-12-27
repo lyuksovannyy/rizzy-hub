@@ -1,4 +1,5 @@
-use app::models::{AppInstall, Deployment, InstallRole, Project, Server, Service, User};
+use app::config::hub::Hub;
+use app::models::{AppInstall, Deployment, InstallRole, Notification, Project, Server, Service, User};
 use app::support::deploys;
 use laravel::db::Json;
 use laravel::model::create;
@@ -467,6 +468,75 @@ async fn projects_come_with_the_looks_of_what_they_name_and_the_tags_in_use(app:
             "known_tags",
             json!([{ "tag": "home lab", "count": 1 }, { "tag": "infra", "count": 2 }]),
         );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_service_starts_blank_and_opens_on_its_compose_tab(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+
+    let created = app
+        .post(format!("/projects/{}/services", project.uuid))
+        .with_cookies_from(&session)
+        .form([("name", "Wiki"), ("server", "local"), ("summary", "Notes and recipes")])
+        .await;
+
+    let service = Service::query().first().await?.expect("service created");
+    created.assert_redirect_to(format!("/services/{}?tab=compose", service.uuid));
+    assert!(service.is_blank());
+    assert_eq!(service.status, "new");
+    assert_eq!(service.summary.as_deref(), Some("Notes and recipes"));
+
+    app.get(format!("/services/{}", service.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Services/Show")
+        .equals("blank", true)
+        .equals("stack.error", json!(null));
+    app.get(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("services.0.blank", true)
+        .equals("services.0.summary", "Notes and recipes")
+        .missing("services.0.compose");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_blank_service_is_not_deployed_and_alerts_nobody(app: Application) -> laravel::Result<()> {
+    let hub = Hub::clone(app.config().section::<Hub>());
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let blank = create!(Service {
+        project: &project,
+        name: "Wiki",
+        app_name: "wiki-abc123",
+        compose: "",
+    })
+    .await?;
+    let page = format!("/services/{}", blank.uuid);
+
+    app.post(format!("{page}/deployments"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .await
+        .assert_redirect_to(&page);
+    app.get(&page)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .flash("error", deploys::BLANK);
+    let pushed = deploys::start_or_wait(&blank, hub).await;
+    assert!(pushed.is_err());
+
+    assert_eq!(Deployment::query().count().await?, 0);
+    assert_eq!(Notification::query().count().await?, 0);
+    assert_eq!(Service::find_or_fail(blank.id).await?.status, "new");
 
     Ok(())
 }

@@ -118,6 +118,9 @@ export default function ComposeTab({
                                 rows={18}
                                 sizeKey="compose"
                                 defaultValue={draft?.compose ?? compose.opened.text}
+                                placeholder={
+                                    'services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports:\n      - "8080:80"'
+                                }
                                 readOnly={!!git}
                             />
                             {errors.compose && <p className="error whitespace-pre-line">{errors.compose}</p>}

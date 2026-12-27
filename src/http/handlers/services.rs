@@ -33,7 +33,9 @@ pub struct NewService {
     /// `local`, or a server's UUID.
     #[validate(required, max_length(36))]
     pub server: String,
-    /// Left out when the Compose file comes from a repository.
+    #[validate(max_length(200))]
+    pub summary: Option<String>,
+    /// Left out, the service starts blank and gets its file, or a repository, on its own page.
     #[validate(max_length(200000))]
     pub compose: Option<String>,
     #[validate(max_length(65535))]
@@ -100,6 +102,7 @@ fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
 }
 
 pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
+    let compose = form.compose.as_deref().filter(|text| !text.trim().is_empty());
     let git = match form.git_provider.is_some() || form.git_url.is_some() {
         true => {
             let asked = GitSource {
@@ -114,10 +117,9 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewSe
             Some((source, snapshot))
         }
         false => {
-            let Some(compose) = form.compose.as_deref() else {
-                invalid!(compose => "Paste a Compose file, or pick a repository.");
-            };
-            check_compose(compose, form.env.as_deref())?;
+            if let Some(compose) = compose {
+                check_compose(compose, form.env.as_deref())?;
+            }
             None
         }
     };
@@ -137,7 +139,8 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewSe
         server_id,
         name: &form.name,
         app_name: Service::app_name_for(&form.name),
-        compose: form.compose.as_deref().unwrap_or_default(),
+        summary: form.summary,
+        compose: compose.unwrap_or_default(),
         env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
     })
     .await?;
@@ -149,7 +152,8 @@ pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewSe
 
     databases::adopt_detected(&service).await?;
 
-    Ok(redirect!(show, &service))
+    // Where its file comes from is the next question...
+    Ok(Redirect::to(format!("/services/{}?tab=compose", service.uuid)))
 }
 
 fn saved_message(adopted: &[String], kept: &[String]) -> String {
@@ -191,6 +195,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
     let env = authentik::hide_secrets(service.env.as_deref().map(String::as_str).unwrap_or_default());
     // Sealed, as it goes back in a form and could end up in the session with what was typed...
     let env_opened = crypt::encrypt_string(&env)?;
+    let blank = service.is_blank();
     let links = databases::links(&service).await?;
     let adopted = Database::query()
         .filter(Database::service_id.eq(service.id))
@@ -213,7 +218,12 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             detected(&stack, &adopted),
         ),
         Err(error) => (
-            json!({ "volumes": [], "warnings": [], "error": error.to_string(), "apps": [] }),
+            json!({
+                "volumes": [],
+                "warnings": [],
+                "error": (!blank).then(|| error.to_string()),
+                "apps": [],
+            }),
             json!([]),
         ),
     };
@@ -234,6 +244,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         "Services/Show",
         props! {
             service,
+            blank,
             app_icon,
             project,
             server,

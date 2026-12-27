@@ -52,6 +52,8 @@ struct ServiceLine {
     backup_schedule: String,
     created_at: Timestamp,
     updated_at: Timestamp,
+    /// It has no Compose file yet.
+    blank: bool,
 }
 
 impl ServiceLine {
@@ -82,6 +84,7 @@ async fn service_lines(project: Option<&Project>) -> laravel::Result<Vec<Service
             "created_at",
             "updated_at",
         ])
+        .add_select([db::expr(col("compose").eq("")).alias("blank")])
         .when_some(project, |query, project| query.filter(col("project_id").eq(project.id)))
         .order_by("name")
         .order_by("id")
@@ -119,6 +122,8 @@ async fn known_tags() -> laravel::Result<Vec<Value>> {
 }
 
 pub async fn index() -> laravel::Result<Page> {
+    // The page asks again while something is being done, so what was cut off has to end...
+    deploys::recover().await?;
     let machines = machines().await?;
     let live = LiveStatuses::load().await?;
     let app_icons = AppIcons::load().await?;
@@ -187,13 +192,13 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     let lines = service_lines(Some(&project)).await?;
     let ids: Vec<u64> = lines.iter().map(|service| service.id).collect();
     let mut last_deploys = last_deploys(&ids).await?;
-    let domains = ServiceDomain::query()
+    let mut domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.is_in(ids))
         // Every service has its own .internal name; only the ones somebody attached say something...
         .filter(ServiceDomain::managed.eq(false))
-        .order_by(ServiceDomain::hostname.asc())
         .get()
         .await?;
+    ServiceDomain::by_reach(&mut domains);
     let databases = Database::query()
         .filter(Database::project_id.eq(project.id))
         .order_by(Database::name.asc())
@@ -203,11 +208,15 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     let services: Vec<_> = lines
         .into_iter()
         .map(|service| {
-            let hostnames: Vec<_> = domains
+            let own: Vec<_> = domains
                 .iter()
                 .filter(|domain| domain.service_id == Some(service.id))
-                .map(|domain| &domain.hostname)
                 .collect();
+            let hostnames: Vec<_> = own.iter().map(|domain| &domain.hostname).collect();
+            let address = own
+                .iter()
+                .find(|domain| domain.protocol == "http")
+                .map(|domain| &domain.hostname);
             let engines: Vec<_> = databases
                 .iter()
                 .filter(|database| database.service_id == Some(service.id))
@@ -220,6 +229,9 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
                 "app_name": service.app_name,
                 "summary": service.summary,
                 "icon": app_icons.or_own(service.id, service.icon.as_deref()),
+                // What the form edits: the person's own choice, and what stands in for a missing one.
+                "own_icon": service.icon,
+                "app_icon": app_icons.of(service.id),
                 "color": service.color,
                 "status": shown.status,
                 "seen": shown.seen,
@@ -230,8 +242,10 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
                 "internal_host": service.internal_host,
                 "backup_schedule": service.backup_schedule,
                 "domains": hostnames,
+                "address": address,
                 "engines": engines,
                 "last_deploy": last_deploys.remove(&service.id),
+                "blank": service.blank,
                 "created_at": service.created_at,
                 "updated_at": service.updated_at,
             })

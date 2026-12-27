@@ -2,7 +2,6 @@ import { router, usePoll } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import CreateServiceDialog from '@/components/projects/CreateServiceDialog';
-import type { ServiceSource } from '@/components/projects/CreateServiceDialog';
 import DatabaseList from '@/components/projects/DatabaseList';
 import ProjectDialog from '@/components/projects/ProjectDialog';
 import type { EditedProject } from '@/components/projects/ProjectDialog';
@@ -12,13 +11,11 @@ import { isWorking } from '@/lib/workload';
 import { TagBadge } from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
-import Icon from '@/components/ui/Icon';
 import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
 import type { EngineChoice } from '@/lib/engines';
-import type { GitProvider } from '@/types';
 import type { DatabaseRow, KnownTag, ServiceRow } from '@/types/inventories';
 
 export default function ProjectShow({
@@ -26,7 +23,6 @@ export default function ProjectShow({
     services,
     databases,
     servers,
-    git_providers,
     engines,
     known_tags,
 }: {
@@ -34,14 +30,12 @@ export default function ProjectShow({
     services: ServiceRow[];
     databases: DatabaseRow[];
     servers: { uuid: string; name: string }[];
-    git_providers: Pick<GitProvider, 'uuid' | 'name'>[];
     engines: EngineChoice[];
     known_tags: KnownTag[];
 }) {
-    const [creating, setCreating] = useState<ServiceSource | null>(null);
+    const [creating, setCreating] = useState(false);
     const [editing, setEditing] = useState(false);
     const kept = whyKept(services.length, databases.length);
-    const hasGit = git_providers.length > 0;
 
     const active = services.some(isBusy) || databases.some(({ status }) => isWorking(status));
     const { start, stop } = usePoll(2000, { only: ['services', 'databases'] }, { autoStart: false });
@@ -54,33 +48,10 @@ export default function ProjectShow({
         const question = `Delete the project ${project.name}? It is empty, so nothing stops running.`;
         if (await confirm(question, { action: 'Delete' })) router.delete(`/projects/${project.uuid}`);
     };
-    const createMenu = (
-        <Menu
-            label="Create service"
-            primary
-            trigger={
-                <span className="flex items-center gap-2">
-                    <Icon name="add" />
-                    Create service
-                    <Icon name="chevron" size={14} />
-                </span>
-            }
-        >
-            {() => (
-                <>
-                    <MenuItem icon="code" hint="Paste a docker-compose.yml" onSelect={() => setCreating('compose')}>
-                        Compose file
-                    </MenuItem>
-                    <MenuItem
-                        icon="git"
-                        hint={hasGit ? 'Deploy from a repository' : 'Connect a Git account first'}
-                        {...(hasGit ? { onSelect: () => setCreating('git') } : { href: '/git' })}
-                    >
-                        Git repository
-                    </MenuItem>
-                </>
-            )}
-        </Menu>
+    const create = (
+        <Button type="button" icon="add" onClick={() => setCreating(true)}>
+            Create service
+        </Button>
     );
 
     return (
@@ -105,7 +76,7 @@ export default function ProjectShow({
                 }
                 actions={
                     <>
-                        {services.length > 0 && createMenu}
+                        {services.length > 0 && create}
                         <Menu label={`Actions for ${project.name}`}>
                             {() => (
                                 <>
@@ -135,21 +106,9 @@ export default function ProjectShow({
                     services={services}
                     engines={engines}
                     empty={
-                        <EmptyState icon="containers" title="No services yet">
+                        <EmptyState icon="services" title="No services yet">
                             <p>A service is one Compose file: your app and, if it needs one, its database.</p>
-                            <div className="mt-4 flex flex-wrap justify-center gap-2">
-                                <Button type="button" icon="code" onClick={() => setCreating('compose')}>
-                                    Paste a Compose file
-                                </Button>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    icon="git"
-                                    {...(hasGit ? { onClick: () => setCreating('git') } : { href: '/git' })}
-                                >
-                                    {hasGit ? 'From a Git repository' : 'Connect Git'}
-                                </Button>
-                            </div>
+                            <div className="mt-4">{create}</div>
                         </EmptyState>
                     }
                 />
@@ -158,10 +117,9 @@ export default function ProjectShow({
 
             <CreateServiceDialog
                 project={project.uuid}
-                source={creating}
                 servers={servers}
-                gitProviders={git_providers}
-                onClose={() => setCreating(null)}
+                open={creating}
+                onClose={() => setCreating(false)}
             />
             <ProjectDialog project={editing ? project : null} known={known_tags} onClose={() => setEditing(false)} />
         </AppLayout>

@@ -127,6 +127,11 @@ impl Service {
         hex::encode(Sha256::digest(&self.compose))
     }
 
+    /// Created, and still without a Compose file: nothing to deploy, and nothing wrong with it.
+    pub fn is_blank(&self) -> bool {
+        self.compose.trim().is_empty()
+    }
+
     pub fn variables(&self) -> BTreeMap<String, String> {
         parse_env(self.env.as_deref().map(String::as_str).unwrap_or_default())
     }

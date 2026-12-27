@@ -13,11 +13,12 @@ import DomainsTab from '@/components/services/DomainsTab';
 import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
 import LiveStatus from '@/components/services/LiveStatus';
-import { AddDatabaseMenu, stopQuestion } from '@/components/services/shared';
+import { AddDatabaseMenu, BLANK, stopQuestion } from '@/components/services/shared';
 import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
+import EmptyState from '@/components/ui/EmptyState';
 import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
@@ -34,6 +35,7 @@ import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/
 
 export default function ServiceShow({
     service,
+    blank,
     app_icon,
     project,
     server,
@@ -59,6 +61,8 @@ export default function ServiceShow({
     containers,
 }: {
     service: ProjectService & { seen?: Seen | null; auto_rollback: boolean };
+    /** It has no Compose file yet, so there is nothing to deploy. */
+    blank: boolean;
     /** The logo of the catalog app it is, drawn while nobody chose an icon. */
     app_icon: `brand:${string}` | null;
     project: Project;
@@ -90,6 +94,7 @@ export default function ServiceShow({
         : activity.backing_up
           ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
           : null;
+    const undeployable = busyReason ?? (blank ? BLANK : null);
     useFollow(busyReason !== null || activity.finishing, [
         'service',
         'env',
@@ -183,7 +188,7 @@ export default function ServiceShow({
                 }
                 actions={
                     <>
-                        <Button reason={busyReason} onClick={() => post(`/services/${service.uuid}/deployments`)}>
+                        <Button reason={undeployable} onClick={() => post(`/services/${service.uuid}/deployments`)}>
                             {service.status === 'new' ? 'Deploy' : 'Redeploy'}
                         </Button>
                         <Button
@@ -222,7 +227,7 @@ export default function ServiceShow({
                     </>
                 }
             />
-            <Reason>{busyReason}</Reason>
+            <Reason>{undeployable}</Reason>
             <ServiceDetailsDialog
                 service={service}
                 fallback={app_icon ?? 'services'}
@@ -245,14 +250,25 @@ export default function ServiceShow({
             >
                 {tab === 'overview' && (
                     <TabPanel tab="overview">
-                        <OverviewTab
-                            machine={server?.name ?? 'this machine'}
-                            target={target}
-                            containers={containers}
-                            latest={latest_deployment}
-                            stack={stack}
-                            onAllDeployments={() => setTab('deployments')}
-                        />
+                        {blank ? (
+                            <EmptyState icon="services" title="Nothing to run yet">
+                                <p>Write a Compose file for it, or take one from a Git repository.</p>
+                                <div className="mt-4">
+                                    <Button type="button" variant="ghost" onClick={() => setTab('compose')}>
+                                        Open Compose
+                                    </Button>
+                                </div>
+                            </EmptyState>
+                        ) : (
+                            <OverviewTab
+                                machine={server?.name ?? 'this machine'}
+                                target={target}
+                                containers={containers}
+                                latest={latest_deployment}
+                                stack={stack}
+                                onAllDeployments={() => setTab('deployments')}
+                            />
+                        )}
                     </TabPanel>
                 )}
 
