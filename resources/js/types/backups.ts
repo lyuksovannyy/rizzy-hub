@@ -11,6 +11,10 @@ export interface BackupPlan extends BackupSettings {
     enabled: boolean;
     inherits: boolean;
     project: BackupSettings;
+    /** Its own, kept on record while it follows the project. */
+    own: BackupSettings;
+    /** Why a backup would find nothing to copy, going by what runs and not by an edit nobody deployed. */
+    nothing: string | null;
     /** Its good backups that can be restored, uploaded ones aside: what the number to keep counts. */
     kept: number;
 }

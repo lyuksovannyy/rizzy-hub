@@ -507,6 +507,16 @@ async fn a_service_starts_as_its_project_says_whoever_makes_it(app: Application)
         .await;
 
     Ok(())
+        assert_eq!(
+            (
+                service.backup_schedule.as_str(),
+                service.backup_hour,
+                service.backup_keep
+            ),
+            ("weekly", 4, 9),
+            "its own settings start as a copy: {}",
+            service.name
+        );
 }
 
 #[laravel::test(app = crate::hub)]
@@ -572,6 +582,8 @@ async fn a_service_follows_its_project_until_it_has_settings_of_its_own(app: App
     app.get(format!("/projects/{}", project.uuid))
         .with_cookies_from(&session)
         .await
+                "own": { "schedule": "weekly", "hour": 1, "keep": 3 },
+                "nothing": null,
         .assert_inertia()
         .equals("services.0.backup_schedule", "weekly")
         .equals("backup_followers", json!([]));
@@ -592,6 +604,12 @@ async fn a_service_follows_its_project_until_it_has_settings_of_its_own(app: App
         .assert_inertia()
         .equals("services.0.backup_schedule", "off")
         .equals("backup_followers", json!([3]));
+    app.get(&page)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("backup_plan.keep", 2)
+        .equals("backup_plan.own", json!({ "schedule": "weekly", "hour": 1, "keep": 3 }));
 
     Ok(())
 }

@@ -25,9 +25,9 @@ export default function BackupPlanForm({
 }) {
     const [enabled, setEnabled] = useState(plan.enabled);
     const [inherits, setInherits] = useState(plan.inherits);
-    const [own, setOwn] = useState<BackupSettings>({ schedule: plan.schedule, hour: plan.hour, keep: plan.keep });
+    const [own, setOwn] = useState(plan.own);
     const chosen = inherits ? plan.project : own;
-    const gone = pushedOut([plan.kept], chosen.keep, plan.keep);
+    const gone = pushedOut([plan.kept], chosen.keep);
 
     return (
         <Form
@@ -103,9 +103,8 @@ export default function BackupPlanForm({
 
                     {gone > 0 && (
                         <p role="status" className="text-sm text-warning">
-                            {gone === 1
-                                ? 'The next good backup deletes the oldest one from every destination.'
-                                : `The next good backup deletes the ${gone} oldest from every destination.`}
+                            The next good backup deletes the {gone} oldest of {plan.kept} from every destination. Keep
+                            more to hold on to them.
                         </p>
                     )}
                     <p className="max-w-prose text-xs text-fg-muted">
@@ -149,12 +148,12 @@ function Choice({
                     checked={checked}
                     onChange={onChoose}
                     aria-describedby={help ? id : undefined}
-                    className="size-5 shrink-0 accent-inverse pointer-coarse:size-6"
+                    className="size-5 shrink-0 accent-inverse"
                 />
                 <span className="font-medium">{label}</span>
             </label>
             {help && (
-                <p id={id} className="pl-8 text-xs text-fg-muted first-letter:uppercase pointer-coarse:pl-9">
+                <p id={id} className="pl-8 text-xs text-fg-muted first-letter:uppercase">
                     {help}
                 </p>
             )}

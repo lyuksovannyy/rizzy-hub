@@ -6,11 +6,11 @@ export const clock = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
 export const inShort = ({ schedule, hour, keep }: BackupSettings) => `${schedule} at ${clock(hour)}, keep ${keep}`;
 
 /**
- * How many backups the next good one pushes out once only `keep` stay, given how many each service
- * has. Zero unless the number goes down, because replacing one a night is not news.
+ * How many backups the next good ones delete beyond the usual one for one, once only `keep` stay, given
+ * how many each service has. Also for a number that is saved already: nothing goes before that backup.
  */
-export function pushedOut(stored: number[], keep: number, before: number): number {
-    if (!Number.isInteger(keep) || keep < 1 || keep >= before) return 0;
+export function pushedOut(stored: number[], keep: number): number {
+    if (!Number.isInteger(keep) || keep < 1) return 0;
 
-    return stored.reduce((sum, count) => sum + Math.max(0, count + 1 - keep), 0);
+    return stored.map((count) => count + 1 - keep).reduce((sum, gone) => (gone > 1 ? sum + gone : sum), 0);
 }

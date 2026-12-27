@@ -336,7 +336,6 @@ export default function ServiceShow({
                             timezone={timezone}
                             server={server}
                             servers={servers}
-                            hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
                             busy={busyReason}
                             waitsFor={waitsFor}
                         />

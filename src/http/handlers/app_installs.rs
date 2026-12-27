@@ -156,6 +156,9 @@ pub async fn create_service(
             ),
             backup_enabled: backups.backup_enabled,
             backup_enabled_at: backups.backup_enabled_at,
+            backup_schedule: backups.backup_schedule,
+            backup_hour: backups.backup_hour,
+            backup_keep: backups.backup_keep,
         })
         .await?;
         create!(AppInstall {

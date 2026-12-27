@@ -31,7 +31,7 @@ function Editor({ project, followers, open, onClose }: Props) {
         hour: project.backup_hour,
         keep: project.backup_keep,
     });
-    const gone = pushedOut(followers, settings.keep, project.backup_keep);
+    const gone = pushedOut(followers, settings.keep);
     const follow = followers.length;
 
     return (
@@ -74,10 +74,8 @@ function Editor({ project, followers, open, onClose }: Props) {
                         />
                         {gone > 0 && (
                             <p role="status" className="text-sm text-warning">
-                                {gone === 1
-                                    ? 'One older backup is deleted from every destination'
-                                    : `${gone} older backups are deleted from every destination`}
-                                , each after the next good backup of its service.
+                                {gone} older backups are deleted from every destination, each after the next good backup
+                                of its service. Keep more to hold on to them.
                             </p>
                         )}
                         <p className="text-xs text-fg-muted">

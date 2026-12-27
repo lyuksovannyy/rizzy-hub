@@ -113,6 +113,9 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
             env: Some(env.as_str()),
             backup_enabled: backups.backup_enabled,
             backup_enabled_at: backups.backup_enabled_at,
+            backup_schedule: backups.backup_schedule,
+            backup_hour: backups.backup_hour,
+            backup_keep: backups.backup_keep,
         })
         .await?;
         let main = AgentInstance::main_one().await?.is_none();

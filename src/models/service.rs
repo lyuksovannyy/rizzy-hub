@@ -97,10 +97,14 @@ pub struct Service {
     pub backups: HasMany<Backup>,
 }
 
-/// Whether a new service is backed up, for its two columns.
+/// Whether a new service is backed up, and the settings of its own it starts from: a copy of its
+/// project's, which count once it stops following that.
 pub struct NewBackups {
     pub backup_enabled: bool,
     pub backup_enabled_at: Option<Timestamp>,
+    pub backup_schedule: String,
+    pub backup_hour: i64,
+    pub backup_keep: i64,
 }
 
 impl Service {
@@ -109,6 +113,9 @@ impl Service {
         NewBackups {
             backup_enabled: project.backup_enabled,
             backup_enabled_at: project.backup_enabled.then(|| laravel::now().timestamp()),
+            backup_schedule: project.backup_schedule.clone(),
+            backup_hour: project.backup_hour,
+            backup_keep: project.backup_keep,
         }
     }
 

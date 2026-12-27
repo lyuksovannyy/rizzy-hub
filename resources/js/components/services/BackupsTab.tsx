@@ -38,7 +38,6 @@ export default function BackupsTab({
     timezone,
     server,
     servers,
-    hasVolumes,
     busy,
     waitsFor,
 }: {
@@ -51,7 +50,6 @@ export default function BackupsTab({
     timezone: string;
     server: Server | null;
     servers: Server[];
-    hasVolumes: boolean;
     busy: string | null;
     /** The service's machine, when a deploy can't end because that is silent. Only another one can have it then. */
     waitsFor: string | null;
@@ -74,7 +72,7 @@ export default function BackupsTab({
         : start
           ? null
           : `There is no other machine to restore on, and ${waitsFor} does not answer.`;
-    const blocked = none ? 'Add an S3 destination first.' : !hasVolumes ? 'No named volumes to back up.' : null;
+    const blocked = none ? 'Add an S3 destination first.' : plan.nothing;
 
     return (
         <>

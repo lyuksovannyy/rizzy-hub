@@ -125,6 +125,9 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
         env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
         backup_enabled: backups.backup_enabled,
         backup_enabled_at: backups.backup_enabled_at,
+        backup_schedule: backups.backup_schedule,
+        backup_hour: backups.backup_hour,
+        backup_keep: backups.backup_keep,
     })
     .await?;
     databases::adopt_detected(&service).await?;

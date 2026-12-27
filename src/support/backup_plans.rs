@@ -26,6 +26,15 @@ impl Settings {
             keep: project.backup_keep,
         }
     }
+
+    /// The service's own, which stay on record while it follows its project.
+    pub fn own(service: &Service) -> Self {
+        Self {
+            schedule: service.backup_schedule.clone(),
+            hour: service.backup_hour,
+            keep: service.backup_keep,
+        }
+    }
 }
 
 /// What counts for a service.
