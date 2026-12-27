@@ -5,6 +5,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
+use crate::support::looks::{self, AppIcons};
 use crate::support::{authentik, authentik_setup, dns, guards, proxies};
 
 /// Every hostname of every proxy in one flat list. The DNS zones they are sorted under are read
@@ -27,6 +28,7 @@ pub async fn index() -> laravel::Result<Page> {
             .push(format!("{} {}", record.record_type, record.name));
     }
 
+    let app_icons = AppIcons::load().await?;
     let mut hosts = Vec::new();
     for domain in domains {
         let Some(proxy) = all.iter().find(|proxy| proxy.id == domain.proxy_id) else {
@@ -54,9 +56,14 @@ pub async fn index() -> laravel::Result<Page> {
             "authentik": domain.authentik_id.and_then(|id| services.get(&id)).map(|s| s.uuid),
             "certificate": certificate(&domain, &certificates),
             "records": records.get(&domain.dns_owner()).cloned().unwrap_or_default(),
-            "service": service.map(|s| json!({ "uuid": s.uuid, "name": s.name })),
-            "project": project.map(|p| json!({ "uuid": p.uuid, "name": p.name })),
-            "server": { "uuid": server.uuid, "name": server.name },
+            "service": service.map(|s| json!({
+                "uuid": s.uuid,
+                "name": s.name,
+                "icon": app_icons.or_own(s.id, s.icon.as_deref()),
+                "color": s.color,
+            })),
+            "project": project.map(|p| json!({ "uuid": p.uuid, "name": p.name, "icon": p.icon, "color": p.color })),
+            "server": looks::machine(server),
             "proxy": proxy.uuid,
             "proxy_status": proxy.status,
         }));

@@ -1,5 +1,7 @@
+import type { Look } from '@/types/look';
+
 /** One of the hub's machines, as far as installing an app on it goes. */
-export interface Machine {
+export interface Machine extends Look {
     /** `local` for the hub's own, else the server's UUID. */
     key: string;
     /** Its server page; the hub's own machine has none until it is added. */

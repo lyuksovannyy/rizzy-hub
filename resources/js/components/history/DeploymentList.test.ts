@@ -21,8 +21,8 @@ const row = (action: DeploymentRow['action'], trigger: DeploymentRow['trigger'])
     restores: null,
     rollback: null,
     has_snapshot: false,
-    service: { uuid: 's', name: 'Wiki' },
-    project: { uuid: 'p', name: 'Lab' },
+    service: { uuid: 's', name: 'Wiki', icon: null, color: null },
+    project: { uuid: 'p', name: 'Lab', icon: null, color: null },
 });
 
 test('no filter offers the same choice twice', () => {

@@ -2,6 +2,7 @@ import { router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import Dialog from '@/components/ui/Dialog';
+import EntityIcon from '@/components/ui/EntityIcon';
 import Icon from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import SearchField from '@/components/ui/SearchField';
@@ -109,7 +110,12 @@ function Finder({ onGo }: { onGo: () => void }) {
                     key: `${hit.href} ${hit.title}`,
                     content: (
                         <>
-                            <Icon name={hit.icon} className="shrink-0 text-fg-muted" />
+                            <EntityIcon
+                                icon={hit.look?.icon}
+                                color={hit.look?.color}
+                                fallback={hit.icon}
+                                className={hit.look?.color ? undefined : 'text-fg-muted'}
+                            />
                             <span className="min-w-0">
                                 <span className="block truncate font-medium">{hit.title}</span>
                                 <span className="block truncate text-xs text-fg-muted">{hit.sub}</span>

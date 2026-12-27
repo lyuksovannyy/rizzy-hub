@@ -1,4 +1,5 @@
 import type { ServerPage } from '@/lib/list';
+import type { Look } from '@/types/look';
 
 /** One page of a server list, as `support::lists` answers it. */
 export type Paged<T> = ServerPage<T>;
@@ -34,8 +35,8 @@ export interface DeploymentRow extends Operation {
     /** Whether the service can return to it, and if not why; null where that makes no sense. */
     rollback: { reason: string | null } | null;
     has_snapshot: boolean;
-    service: { uuid: string; name: string };
-    project: { uuid: string; name: string };
+    service: { uuid: string; name: string } & Look;
+    project: { uuid: string; name: string } & Look;
 }
 
 /** A project the deployments can be filtered by. Names repeat. */

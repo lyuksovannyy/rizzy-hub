@@ -59,6 +59,8 @@ pub struct Machine {
     name: String,
     local: bool,
     status: Option<String>,
+    icon: Option<String>,
+    color: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -187,6 +189,8 @@ pub fn machine(server: Option<&Server>) -> Machine {
             name: server.name.clone(),
             local: server.local,
             status: Some(server.status.clone()),
+            icon: server.icon.clone(),
+            color: server.color.clone(),
         },
         None => Machine {
             key: "local".to_owned(),
@@ -194,6 +198,8 @@ pub fn machine(server: Option<&Server>) -> Machine {
             name: "This machine".to_owned(),
             local: true,
             status: None,
+            icon: None,
+            color: None,
         },
     }
 }

@@ -11,6 +11,7 @@ use crate::config::hub::Hub;
 use crate::models::{Bookmark, Database, Deployment, HomeWidget, Panel, Project, Server, Service as HubService, User};
 use crate::support::displays::{self, Displays};
 use crate::support::live_status::LiveStatuses;
+use crate::support::looks::AppIcons;
 use crate::support::unlock;
 
 /// The startpage: what a New Tab shows after login, before any unlock. Read-only by design.
@@ -127,7 +128,7 @@ async fn servers(addresses: bool) -> laravel::Result<Vec<serde_json::Value>> {
         .get()
         .await?
         .into_iter()
-        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "host": addresses.then(|| shown_address(&s)), "status": s.status, "disk": disk_percent(&s), "checkedAt": s.checked_at, "createdAt": s.created_at }))
+        .map(|s| json!({ "uuid": s.uuid, "name": s.name, "icon": s.icon, "color": s.color, "host": addresses.then(|| shown_address(&s)), "status": s.status, "disk": disk_percent(&s), "checkedAt": s.checked_at, "createdAt": s.created_at }))
         .collect())
 }
 
@@ -230,6 +231,7 @@ async fn recent_deployments() -> laravel::Result<Vec<serde_json::Value>> {
     let services = HubService::query().filter(HubService::id.is_in(ids)).get().await?;
     let project_ids: Vec<u64> = services.iter().map(|s| s.project_id).collect();
     let projects = Project::query().filter(Project::id.is_in(project_ids)).get().await?;
+    let app_icons = AppIcons::load().await?;
     Ok(deployments
         .iter()
         .filter_map(|deployment| {
@@ -239,7 +241,7 @@ async fn recent_deployments() -> laravel::Result<Vec<serde_json::Value>> {
                 "action": deployment.action,
                 "status": deployment.status,
                 "created_at": deployment.created_at,
-                "service": { "uuid": service.uuid, "name": service.name, "project": projects.iter().find(|p| p.id == service.project_id).map(|p| p.name.clone()) },
+                "service": { "uuid": service.uuid, "name": service.name, "icon": app_icons.or_own(service.id, service.icon.as_deref()), "color": service.color, "project": projects.iter().find(|p| p.id == service.project_id).map(|p| p.name.clone()) },
             }))
         })
         .collect())

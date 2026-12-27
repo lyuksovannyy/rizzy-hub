@@ -7,6 +7,8 @@ import OperationLog from '@/components/history/OperationLog';
 import RollbackDialog, { canReturnTo } from '@/components/history/RollbackDialog';
 import { byDay, JobStatus, Moment, statusOptions, timing } from '@/components/history/cells';
 import Badge from '@/components/ui/Badge';
+import EntityIcon from '@/components/ui/EntityIcon';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
 import { statusLabel } from '@/components/ui/Status';
@@ -20,6 +22,7 @@ import {
     triggerLabels,
     versionOf,
 } from '@/lib/history';
+import { colorClass } from '@/lib/entityIcon';
 import { formatTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { DeploymentRow, Paged, ProjectChoice } from '@/types/history';
@@ -191,6 +194,7 @@ export const ofEveryService = (projects: ProjectChoice[]) => ({
             id: 'service',
             label: 'Service',
             value: (row) => row.service.name,
+            cell: ({ service }) => <EntityName name={service.name} look={service} fallback="services" />,
             visibility: 'required',
             searchable: true,
             sortable: true,
@@ -200,8 +204,11 @@ export const ofEveryService = (projects: ProjectChoice[]) => ({
             label: 'Project',
             value: (row) => row.project.uuid,
             cell: (row) => (
-                <span className="block max-w-48 truncate" title={row.project.name}>
-                    {row.project.name}
+                <span className="flex max-w-48 items-center gap-1.5" title={row.project.name}>
+                    <EntityIcon icon={row.project.icon} color={row.project.color} fallback="projects" />
+                    <span className={cn('truncate', row.project.color && colorClass[row.project.color])}>
+                        {row.project.name}
+                    </span>
                 </span>
             ),
             nowrap: true,

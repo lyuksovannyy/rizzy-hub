@@ -1,5 +1,7 @@
 /** The Single sign-on page, as `src/http/handlers/sso.rs` and `src/support/sso_wiring.rs` send it. */
 
+import type { Machine } from '@/types/inventories';
+
 export interface AuthentikSetup {
     state: 'installing' | 'creating_admin' | 'verifying' | 'ready' | 'incomplete' | 'suspended';
     admin_username: string | null;
@@ -12,7 +14,7 @@ export interface Provider {
     name: string;
     status: string;
     project: string;
-    server: string | null;
+    server: Machine;
     url: string | null;
     setup: AuthentikSetup;
     /** Apps and domains that sign in through it. */

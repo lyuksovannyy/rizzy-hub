@@ -11,7 +11,7 @@ use crate::config::hub::Hub;
 use crate::http::handlers::app_installs::{self, NewInstall};
 use crate::http::handlers::outposts;
 use crate::models::{PendingAdmin, Project, Proxy, Server, Service, ServiceDomain, SetupState, SsoProvider, User};
-use crate::support::{authentik, authentik_setup, catalog, deploys, sso_wiring};
+use crate::support::{authentik, authentik_setup, catalog, deploys, looks, sso_wiring};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -103,6 +103,7 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
             hosts,
             proxies,
             admin,
+            this_machine => looks::this_machine().await?,
             outposts => outposts::overview().await?,
             // Asks each unfinished Authentik who is in it, which takes a command on its machine.
             next_steps => inertia::defer(async move || {
@@ -195,7 +196,7 @@ fn username_for(email: &str) -> String {
 async fn service_row(service: &Service) -> laravel::Result<Value> {
     let project = Project::find_or_fail(service.project_id).await?;
     let server = match service.server_id {
-        Some(id) => Server::find(id).await?.map(|s| s.name),
+        Some(id) => Server::find(id).await?.as_ref().map(looks::machine),
         None => None,
     };
     let domain = ServiceDomain::query()

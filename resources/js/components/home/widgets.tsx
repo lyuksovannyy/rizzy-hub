@@ -5,11 +5,11 @@ import type { ReactNode } from 'react';
 import Badge from '@/components/ui/Badge';
 import type { Tone } from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
+import EntityIcon from '@/components/ui/EntityIcon';
 import Dialog from '@/components/ui/Dialog';
 import WholeRows from '@/components/home/WholeRows';
 import WidgetMenu from '@/components/home/WidgetMenu';
 import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
-import EntityIcon from '@/components/ui/EntityIcon';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
@@ -17,6 +17,7 @@ import SearchField from '@/components/ui/SearchField';
 import Status, { StatusIcon, stateOf, statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
+import { colorClass } from '@/lib/entityIcon';
 import { DISK_FULL } from '@/lib/figures';
 import { appHits, pages, search, useNamed } from '@/lib/search';
 import type { Hit } from '@/lib/search';
@@ -24,6 +25,7 @@ import { requestUnlock, unlockFirst, useUnlocked } from '@/lib/unlock';
 import { useOptions } from '@/lib/useOptions';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
+import type { Look } from '@/types/look';
 
 export interface Bookmark {
     uuid: string;
@@ -51,7 +53,7 @@ export interface HostStats {
     disk_available_bytes: number;
 }
 
-export interface ServerRow {
+export interface ServerRow extends Look {
     uuid: string;
     name: string;
     /** Null while locked when every servers widget hides addresses. */
@@ -86,7 +88,7 @@ export interface RecentDeployment {
     action: string;
     status: string;
     created_at: string;
-    service: { uuid: string; name: string; project: string | null };
+    service: { uuid: string; name: string; project: string | null } & Look;
 }
 
 const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
@@ -320,7 +322,16 @@ export function SearchWidget({
                         content: (
                             <>
                                 <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2">
-                                    <Icon name={'web' in row ? 'search' : row.icon} size={14} />
+                                    {'web' in row ? (
+                                        <Icon name="search" size={14} />
+                                    ) : (
+                                        <EntityIcon
+                                            icon={row.look?.icon}
+                                            color={row.look?.color}
+                                            fallback={row.icon}
+                                            size={14}
+                                        />
+                                    )}
                                 </span>
                                 <span className="flex min-w-0 flex-col">
                                     <span className="truncate text-sm font-medium">
@@ -1247,6 +1258,16 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
     );
 }
 
+/** A name with its look on one line; a row that wrapped would push another out of the widget. */
+function ShortName({ named, fallback }: { named: { name: string } & Look; fallback: IconName }) {
+    return (
+        <span className="flex min-w-0 items-center gap-1.5" title={named.name}>
+            <EntityIcon icon={named.icon} color={named.color} fallback={fallback} />
+            <span className={cn('truncate', named.color && colorClass[named.color])}>{named.name}</span>
+        </span>
+    );
+}
+
 export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] }) {
     const titled = useContext(TitleShown);
     const locked = !useUnlocked();
@@ -1282,10 +1303,9 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                                         <Link
                                             href={`/services/${deployment.service.uuid}?tab=deployments`}
                                             onClick={(event) => unlockFirst(event, locked)}
-                                            className="block truncate font-medium hover:text-accent-ink"
-                                            title={deployment.service.name}
+                                            className="block font-medium hover:underline"
                                         >
-                                            {deployment.service.name}
+                                            <ShortName named={deployment.service} fallback="services" />
                                         </Link>
                                         <span className="block truncate text-xs text-fg-muted">
                                             {[deployment.service.project, statusLabel(deployment.action)]
@@ -1536,8 +1556,8 @@ export function ServersWidget({
                                 data-whole-row
                                 className="flex min-w-0 items-center gap-3 py-2 text-sm [&[hidden]]:hidden"
                             >
-                                <span className="truncate font-medium" title={server.name}>
-                                    {server.name}
+                                <span className="min-w-0 font-medium">
+                                    <ShortName named={server} fallback="servers" />
                                 </span>
                                 {addresses && server.host && (
                                     <span

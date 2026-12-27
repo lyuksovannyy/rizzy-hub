@@ -1,12 +1,12 @@
-import { Link } from '@inertiajs/react';
-
 import { domainOf, OTHER } from '@/components/network/domains';
 import Breakable from '@/components/ui/Breakable';
+import EntityName from '@/components/ui/EntityName';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import { reachLabel } from '@/lib/reach';
 import type { Reach } from '@/lib/reach';
 import { cn } from '@/lib/utils';
+import type { Look } from '@/types/look';
 
 export type Protocol = 'http' | 'tcp' | 'udp';
 
@@ -17,10 +17,7 @@ export type Protocol = 'http' | 'tcp' | 'udp';
  */
 export type Guard = 'open' | 'guarded' | 'closed' | 'pending' | 'setup';
 
-interface Named {
-    uuid: string;
-    name: string;
-}
+type Named = { uuid: string; name: string } & Partial<Look>;
 
 /** A hostname a proxy serves, as the hosts page sends it. */
 export interface Host {
@@ -47,7 +44,7 @@ export interface Host {
     service: Named | null;
     project: Named | null;
     /** The machine its proxy runs on; the service page only knows its name. */
-    server: { uuid: string | null; name: string };
+    server: { uuid: string | null; name: string } & Partial<Look>;
     /** The proxy itself. */
     proxy: string;
     proxy_status: string;
@@ -105,9 +102,12 @@ const columns = {
         cell: (host) => (
             <span>
                 {host.service ? (
-                    <Link href={`/services/${host.service.uuid}`} className="text-accent-ink hover:underline">
-                        <Breakable>{host.service.name}</Breakable>
-                    </Link>
+                    <EntityName
+                        name={host.service.name}
+                        look={host.service}
+                        fallback="services"
+                        href={`/services/${host.service.uuid}`}
+                    />
                 ) : (
                     // Half an IPv4 address on each line reads as two numbers.
                     <span className={cn('font-mono', isAddress(host.target_host) && 'whitespace-nowrap')}>
@@ -184,9 +184,7 @@ const columns = {
         value: ({ server }) => server.uuid ?? server.name,
         cell: ({ server, proxy_status }) => (
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span>
-                    <Breakable>{server.name}</Breakable>
-                </span>
+                <EntityName name={server.name} look={server} fallback="servers" />
                 {proxy_status === 'failed' && <Status value="failed" />}
             </span>
         ),
@@ -208,6 +206,10 @@ const columns = {
         id: 'project',
         label: 'Project',
         value: (host) => host.project?.name,
+        cell: ({ project }) =>
+            project && (
+                <EntityName name={project.name} look={project} fallback="projects" href={`/projects/${project.uuid}`} />
+            ),
         filter: { kind: 'multi' },
         searchable: true,
         sortable: true,

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import DialogActions from '@/components/network/DialogActions';
+import MachineName from '@/components/servers/MachineName';
 import AdminFields from '@/components/sso/AdminFields';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -47,7 +48,9 @@ export default function SetupCard({
                     </h2>
                     <p className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted">
                         <Status value={provider.status} />
-                        <span>on {provider.server ?? 'this machine'}</span>
+                        <span className="inline-flex max-w-full gap-1.5">
+                            on <MachineName server={provider.server} />
+                        </span>
                     </p>
                 </div>
                 <span className="inline-flex items-center gap-2 text-xs text-fg-muted">

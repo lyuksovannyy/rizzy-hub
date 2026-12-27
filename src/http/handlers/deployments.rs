@@ -15,6 +15,7 @@ use crate::http::handlers::operation_logs::{failed_with, failure, reason};
 use crate::models::{Deployment, Project, Service, parse_env};
 use crate::support::deploys;
 use crate::support::lists::{ListQuery, Paged, alphabetical, day_of};
+use crate::support::looks::AppIcons;
 use crate::support::rollbacks::{self, Snapshot};
 
 const STATUSES: [&str; 6] = ["running", "queued", "waiting", "failed", "cancelled", "succeeded"];
@@ -41,9 +42,14 @@ struct Row {
     images_gone: bool,
     service_server_id: Option<u64>,
     service_uuid: Uuid,
+    service_id: u64,
     service_name: String,
+    service_icon: Option<String>,
+    service_color: Option<String>,
     project_uuid: Uuid,
     project_name: String,
+    project_icon: Option<String>,
+    project_color: Option<String>,
 }
 
 /// Every deploy, stop and restore of the services there are. A service's rows go with it, so a
@@ -132,6 +138,8 @@ pub async fn page(
         .await?;
     let restored = restored(page.rows.iter().filter_map(|row| row.restores_id).collect()).await?;
 
+    let app_icons = AppIcons::load().await?;
+
     Ok(page.map(|row| {
         let restores = row.restores_id.and_then(|id| restored.get(&id));
         json!({
@@ -150,8 +158,18 @@ pub async fn page(
             "restores": restores.map(|(uuid, created_at)| json!({ "uuid": uuid, "created_at": created_at })),
             "rollback": rollback(&row),
             "day": day_of(row.created_at, tz),
-            "service": { "uuid": row.service_uuid, "name": row.service_name },
-            "project": { "uuid": row.project_uuid, "name": row.project_name },
+            "service": {
+                "uuid": row.service_uuid,
+                "name": row.service_name,
+                "icon": app_icons.or_own(row.service_id, row.service_icon.as_deref()),
+                "color": row.service_color,
+            },
+            "project": {
+                "uuid": row.project_uuid,
+                "name": row.project_name,
+                "icon": row.project_icon,
+                "color": row.project_color,
+            },
         })
     }))
 }
@@ -190,7 +208,7 @@ fn operation_group() -> Raw {
     )
 }
 
-/// Two parts, because a tuple of columns only goes so far.
+/// Three parts, because a tuple of columns only goes so far.
 fn columns() -> impl IntoSelections {
     let mut columns = (
         Deployment::uuid.expr(),
@@ -219,6 +237,14 @@ fn columns() -> impl IntoSelections {
         Service::server_id.expr().alias("service_server_id"),
     );
     columns.extend(for_rollbacks.into_selections());
+    let looks = (
+        Service::id.expr().alias("service_id"),
+        Service::icon.expr().alias("service_icon"),
+        Service::color.expr().alias("service_color"),
+        Project::icon.expr().alias("project_icon"),
+        Project::color.expr().alias("project_color"),
+    );
+    columns.extend(looks.into_selections());
 
     columns
 }

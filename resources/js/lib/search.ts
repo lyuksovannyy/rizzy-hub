@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import type { IconName } from '@/components/ui/Icon';
 import { getJson } from '@/lib/http';
+import type { Look } from '@/types/look';
 
 /** Something in the hub that has a page. */
 export interface Hit {
@@ -12,6 +13,8 @@ export interface Hit {
     icon: IconName;
     /** Other words people type for it. */
     also?: string;
+    /** What a person chose for it; `icon` stands in for a missing one. */
+    look?: Partial<Look>;
 }
 
 const page = (title: string, href: string, icon: IconName, also?: string): Hit => ({
@@ -94,6 +97,14 @@ export function search<T extends Hit>(hits: T[], typed: string, most: number, by
         .slice(0, most);
 }
 
+interface NamedHit extends Partial<Look> {
+    kind: Kind;
+    title: string;
+    place: string;
+    href: string;
+    summary?: string | null;
+}
+
 /** What the owner named, asked again each time a search opens: the last answer stands until then. */
 let named: Hit[] = [];
 
@@ -103,13 +114,15 @@ export function useNamed(active: boolean): Hit[] {
     useEffect(() => {
         if (!active) return;
         let here = true;
-        getJson<{ hits: { kind: Kind; title: string; place: string; href: string }[] }>('/search')
+        getJson<{ hits: NamedHit[] }>('/search')
             .then((answer) => {
-                named = answer.hits.map(({ kind, title, place, href }) => ({
+                named = answer.hits.map(({ kind, title, place, href, summary, ...look }) => ({
                     title,
                     sub: [kinds[kind].label, place].filter(Boolean).join(' · '),
                     href,
                     icon: kinds[kind].icon,
+                    also: summary ?? undefined,
+                    look,
                 }));
                 if (here) setHits(named);
             })

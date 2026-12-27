@@ -6,6 +6,7 @@ import DialogActions from '@/components/network/DialogActions';
 import { hostsWhere } from '@/components/network/domains';
 import { useDeferred } from '@/components/network/useDeferred';
 import { usePending } from '@/components/network/usePending';
+import MachineName from '@/components/servers/MachineName';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -20,6 +21,7 @@ import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
 import type { DnsZone } from '@/types';
+import type { Machine } from '@/types/inventories';
 
 interface Account {
     uuid: string;
@@ -50,7 +52,7 @@ interface Certificate {
     kind: 'wildcard' | 'local' | 'authority';
     names: string[];
     /** The proxy a local certificate is for. */
-    server: { uuid: string; name: string } | null;
+    server: Machine;
     state: string;
     expires_at: string | null;
     /** Why the last attempt to get or renew it failed. */
@@ -160,7 +162,11 @@ const certificateColumns: Column<Certificate>[] = [
         label: 'For the proxy on',
         value: ({ server }) => server?.name,
         cell: ({ kind, server }) =>
-            server?.name ?? <span className="text-fg-muted">{kind === 'local' ? 'Gone' : 'All'}</span>,
+            server ? (
+                <MachineName server={server} />
+            ) : (
+                <span className="text-fg-muted">{kind === 'local' ? 'Gone' : 'All'}</span>
+            ),
         filter: { kind: 'multi' },
         searchable: true,
         sortable: true,

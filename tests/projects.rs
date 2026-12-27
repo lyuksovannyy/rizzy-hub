@@ -333,15 +333,27 @@ async fn deleting_a_project_leads_back_to_the_list_as_it_was(app: Application) -
 #[laravel::test]
 async fn the_search_knows_everything_with_a_name_once_unlocked(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let project = create!(Project { name: "Website" }).await?;
+    let project = create!(Project {
+        name: "Website",
+        summary: Some("What visitors see".to_owned()),
+        icon: Some("star".to_owned()),
+        color: Some("pink".to_owned()),
+    })
+    .await?;
     let blog = service(&project).await?;
 
     app.get("/search").await.assert_redirect_to("/login");
     let answer = app.get("/search").with_cookies_from(&session).await;
 
     answer.assert_ok().assert_json(serde_json::json!({ "hits": [
-        { "kind": "service", "title": "Blog", "place": "Website", "href": format!("/services/{}", blog.uuid) },
-        { "kind": "project", "title": "Website", "place": "", "href": format!("/projects/{}", project.uuid) },
+        {
+            "kind": "service", "title": "Blog", "place": "Website", "href": format!("/services/{}", blog.uuid),
+            "summary": null, "icon": null, "color": null,
+        },
+        {
+            "kind": "project", "title": "Website", "place": "", "href": format!("/projects/{}", project.uuid),
+            "summary": "What visitors see", "icon": "star", "color": "pink",
+        },
     ] }));
     Ok(())
 }

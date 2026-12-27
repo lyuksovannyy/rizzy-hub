@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::models::{Database, Project, Server, Service, ServiceDomain};
+use crate::support::looks::AppIcons;
 
 /// Everything the owner named, for the panel's search: the browser matches what is typed, so it asks once.
 pub async fn show() -> laravel::Result<Json<Value>> {
@@ -18,6 +19,7 @@ pub async fn show() -> laravel::Result<Json<Value>> {
         .get()
         .await?;
 
+    let app_icons = AppIcons::load().await?;
     let project_names: HashMap<u64, &str> = projects.iter().map(|p| (p.id, p.name.as_str())).collect();
     let by_id: HashMap<u64, &Service> = services.iter().map(|service| (service.id, service)).collect();
     let project = |id: u64| project_names.get(&id).copied().unwrap_or_default();
@@ -29,6 +31,9 @@ pub async fn show() -> laravel::Result<Json<Value>> {
             "title": service.name,
             "place": project(service.project_id),
             "href": format!("/services/{}", service.uuid),
+            "summary": service.summary,
+            "icon": app_icons.or_own(service.id, service.icon.as_deref()),
+            "color": service.color,
         })
     }));
     hits.extend(projects.iter().map(|project| {
@@ -37,6 +42,9 @@ pub async fn show() -> laravel::Result<Json<Value>> {
             "title": project.name,
             "place": "",
             "href": format!("/projects/{}", project.uuid),
+            "summary": project.summary,
+            "icon": project.icon,
+            "color": project.color,
         })
     }));
     hits.extend(databases.iter().map(|database| {
@@ -56,6 +64,8 @@ pub async fn show() -> laravel::Result<Json<Value>> {
                 None => server.host.clone(),
             },
             "href": format!("/servers/{}", server.uuid),
+            "icon": server.icon,
+            "color": server.color,
         })
     }));
     // A name may answer on several ports.

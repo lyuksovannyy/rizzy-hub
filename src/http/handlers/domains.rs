@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::hosts::certificate_state;
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Proxy, Server};
 use crate::support::dns::{self, ProviderKind};
+use crate::support::looks;
 
 #[derive(Serialize)]
 struct KindOption {
@@ -86,7 +87,7 @@ async fn certificates() -> laravel::Result<Vec<Value>> {
             json!({
                 "kind": certificate.kind,
                 "names": certificate.domains.split(',').filter(|name| !name.is_empty()).collect::<Vec<_>>(),
-                "server": server.map(|server| json!({ "uuid": server.uuid, "name": server.name })),
+                "server": server.map(looks::machine),
                 "state": certificate_state(&certificate),
                 "expires_at": certificate.expires_at,
                 "error": certificate.error,
