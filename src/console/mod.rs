@@ -1,3 +1,4 @@
+mod backup_plans;
 mod hub_backup;
 mod hub_restore;
 mod sso_off;
