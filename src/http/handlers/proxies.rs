@@ -124,9 +124,21 @@ pub async fn update(
     })
     .await?;
 
+    // A DNS server passes names on once it is on a home network, and those that serve them have to
+    // know it by then.
+    let mut missed = match proxy.dns {
+        true => proxies::sync_served_through(&hub, &proxy).await?,
+        false => Vec::new(),
+    };
     match proxies::sync_affected(&hub, proxy.id).await? {
-        Ok(synced) if synced.missed.is_empty() => inertia::flash("toast", synced.output)?,
-        Ok(synced) => inertia::flash("error", format!("Saved. {}", synced.missed.join("\n")))?,
+        Ok(synced) => {
+            missed.extend(synced.missed);
+            if missed.is_empty() {
+                inertia::flash("toast", synced.output)?;
+            } else {
+                inertia::flash("error", format!("Saved. {}", missed.join("\n")))?;
+            }
+        }
         Err(error) => inertia::flash("error", format!("Saved, but the proxy didn't update: {error}"))?,
     }
 

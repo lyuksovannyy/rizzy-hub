@@ -36,6 +36,8 @@ interface DnsServer {
 interface LanAnswer {
     server: string;
     address: string | null;
+    /** Why there is none. */
+    reason: string | null;
 }
 
 interface LocalName {
@@ -115,14 +117,16 @@ function LanAnswers({ scope, lan }: LocalName) {
     const [first] = lan;
     if (first?.address && lan.every(({ address }) => address === first.address)) return first.address;
 
-    return lan.map(({ server, address }) => (
+    return lan.map(({ server, address, reason }) => (
         <span key={server} className="block">
             {address ? (
                 <>
                     {address} <span className="font-sans text-xs text-fg-muted">at {server}</span>
                 </>
             ) : (
-                <span className="font-sans text-fg-muted">Not reachable from {server}&apos;s network yet</span>
+                <span className="font-sans text-fg-muted">
+                    Not reachable from {server}&apos;s network{reason && `: ${reason}`}
+                </span>
             )}
         </span>
     ));

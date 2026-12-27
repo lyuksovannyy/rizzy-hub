@@ -2,11 +2,12 @@
 //! certificates it needs, the names its DNS server answers, and the DNS records that point a
 //! public domain at its proxy.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use hub_ops::proxy::{self, Dns, Protocol, Route, Scope, SignIn, Upstream};
+use hub_ops::proxy::{self, Dns, Protocol, Relay, Route, Scope, SignIn, Upstream};
 use hub_ops::wireguard::{self, Install};
 use laravel::model::{create, update};
 use laravel::task;
@@ -16,7 +17,8 @@ use tokio::sync::Notify;
 
 use crate::config::hub::Hub;
 use crate::models::{
-    DnsProvider, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard, ToldGuards,
+    DnsProvider, HeldPorts, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard,
+    ToldGuards,
 };
 use crate::support::dns::{self, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
@@ -136,7 +138,11 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
     let server = Server::find_or_fail(proxy.server_id).await?;
     guards::look_on(hub, proxy.id, no_answer).await?;
     let outcome = match config_with_guards(&proxy, &server).await? {
-        Ok((mut config, guards)) => {
+        Ok(Told {
+            mut config,
+            guards,
+            notes: left_out,
+        }) => {
             // A route may be older than the Authentik that has its address now. The others still go
             // out: they may close domains, and taking this one away closes the hole it is.
             let refused = guards::refused_routes(&config).await?;
@@ -154,7 +160,10 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
                     )
                 })
                 .collect();
+            notes.push_str(&left_out);
+            let mut held = HeldPorts::default();
             for (id, reason) in refused {
+                held.domains.push(id);
                 // A LAN port that also listened on that address keeps the LAN side...
                 if config.keep_off_wireguard(id) {
                     if let Some(route) = config.routes.iter().find(|route| route.id == id) {
@@ -179,11 +188,19 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
                 notes.push_str(&format!("access logs → Grafana's Loki at {}\n", logs.endpoint));
             }
             let applied = config.apply(&server.ssh(hub)).await;
-            if applied.is_ok() {
+            if let Ok(applied) = &applied {
                 record_guards(id, pusher, ToldGuards::took(guards)).await?;
+                held.domains.extend(&applied.off_wireguard);
+                held.domains.sort_unstable();
+                held.domains.dedup();
+                let turn = Proxy::query().filter(Proxy::id.eq(id)).filter(Proxy::pusher.eq(pusher));
+                update!(turn {
+                    off_wireguard: Some(held)
+                })
+                .await?;
             }
             applied
-                .map(|output| format!("{notes}{output}"))
+                .map(|applied| format!("{notes}{}", applied.output))
                 .map_err(|error| error.to_string())
         }
         Err(error) => Err(error),
@@ -269,7 +286,12 @@ pub async fn forget(hub: &Hub, proxy: Proxy) -> laravel::Result<()> {
         domain.delete().await?;
     }
     authentik::forget_guards_later(hub, removed)?;
+    let gone = proxy.clone();
     proxy.delete().await?;
+    if gone.dns {
+        // Those it passed names on to stop believing what it says about who asks.
+        let _ = sync_served_through(hub, &gone).await?;
+    }
     // It serves no names any more, so this drops what was signed for them.
     certificates::local(proxy_id, &[]).await?;
     let _ = sync_affected(hub, proxy_id).await?;
@@ -357,13 +379,17 @@ pub async fn detach(hub: &Hub, service: &Service) -> laravel::Result<()> {
 
 /// Everything the proxy on `server` is told. `Err` says in words why it can't be told anything.
 pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<proxy::Proxy, String>> {
-    Ok(config_with_guards(proxy, server).await?.map(|(config, _)| config))
+    Ok(config_with_guards(proxy, server).await?.map(|told| told.config))
 }
 
-async fn config_with_guards(
-    proxy: &Proxy,
-    server: &Server,
-) -> laravel::Result<Result<(proxy::Proxy, Vec<ToldGuard>), String>> {
+struct Told {
+    config: proxy::Proxy,
+    guards: Vec<ToldGuard>,
+    /// One line for each name of another proxy that this one can't pass on.
+    notes: String,
+}
+
+async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<Result<Told, String>> {
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy.id))
         .order_by(ServiceDomain::id.asc())
@@ -371,7 +397,7 @@ async fn config_with_guards(
         .await?;
 
     let mut routes = Vec::new();
-    let mut local_names = Vec::new();
+    let mut certified = Vec::new();
     let mut certificates = Vec::new();
     let mut guards = Vec::new();
     for domain in domains {
@@ -408,8 +434,8 @@ async fn config_with_guards(
                         certificates.push((wildcard.id, wildcard.for_proxy()));
                     }
                 }
-            } else if !local_names.contains(&domain.hostname) {
-                local_names.push(domain.hostname.clone());
+            } else if !certified.contains(&domain.hostname) {
+                certified.push(domain.hostname.clone());
             }
         }
         routes.push(Route {
@@ -427,17 +453,26 @@ async fn config_with_guards(
     }
 
     let mut certificates: Vec<proxy::Certificate> = certificates.into_iter().map(|(_, c)| c).collect();
-    for local in certificates::local(proxy.id, &local_names).await? {
+    for local in certificates::local(proxy.id, &certified).await? {
         certificates.push(local.for_proxy());
     }
-    let dns = if proxy.dns {
-        Some(Dns {
-            upstreams: proxy.upstreams(),
-            ..answers_for(proxy).await?
+    let names = local_names().await?;
+    let passed_on = PassedOn::by(proxy, &names).await?;
+    let dns = proxy.dns.then(|| Dns {
+        upstreams: proxy.upstreams(),
+        ..answers_with(proxy, &names, &passed_on)
+    });
+    let notes = passed_on
+        .left_out
+        .iter()
+        .filter_map(|(id, reason)| {
+            let name = names.iter().find(|name| name.domain.id == *id)?;
+            Some(format!(
+                "! {} isn't passed on to {}'s network: {reason}\n",
+                name.domain.hostname, server.name
+            ))
         })
-    } else {
-        None
-    };
+        .collect();
 
     let config = proxy::Proxy {
         acme_email: proxy.acme_email.clone(),
@@ -447,10 +482,12 @@ async fn config_with_guards(
         lan_address: proxy.lan_ip(),
         dns,
         access_logs: proxy_logs::for_proxy(server).await?,
+        relayed_by: relayed_by(server, &names).await?,
+        relays: passed_on.relays,
         ..proxy::Proxy::default()
     };
 
-    Ok(Ok((config, guards)))
+    Ok(Ok(Told { config, guards, notes }))
 }
 
 /// A local name and the proxy that serves it.
@@ -467,15 +504,142 @@ impl LocalName {
     }
 
     /// Where a device that asks the DNS server beside `asked` on its LAN address reaches it: on
-    /// the proxy that serves it, when that is in the same home network.
-    pub fn on_lan_of(&self, asked: &Proxy) -> Option<Ipv4Addr> {
+    /// the proxy that serves it when that is in the same home network, else on `asked` itself,
+    /// which passes it on.
+    pub fn on_lan_of(&self, asked: &Proxy, passed_on: &PassedOn) -> Option<Ipv4Addr> {
+        let here = lan_side(asked)?;
         if self.domain.scope_kind() != Scope::Lan {
             return None;
         }
+
+        self.in_the_home_of(asked).or_else(|| {
+            let hostname = &self.domain.hostname;
+            let passed = passed_on.relays.iter().any(|relay| relay.hostname == *hostname);
+            passed.then_some(here)
+        })
+    }
+
+    fn in_the_home_of(&self, asked: &Proxy) -> Option<Ipv4Addr> {
         let (here, serving) = (lan_side(asked)?, lan_side(&self.proxy)?);
 
         (asked.id == self.proxy.id || proxy::on_same_network(here, serving)).then_some(serving)
     }
+}
+
+/// The LAN names of other homes that the proxy beside a DNS server passes on for its own.
+#[derive(Default)]
+pub struct PassedOn {
+    pub relays: Vec<Relay>,
+    /// The domains, by id, that it can't, with the reason.
+    pub left_out: Vec<(u64, String)>,
+}
+
+impl PassedOn {
+    pub async fn by(proxy: &Proxy, names: &[LocalName]) -> laravel::Result<Self> {
+        let mut passed_on = Self::default();
+        if !proxy.dns || lan_side(proxy).is_none() {
+            return Ok(passed_on);
+        }
+        // What it serves itself comes first...
+        let place = |domain: &ServiceDomain| {
+            let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
+            match protocol {
+                Protocol::Http => (protocol, domain.hostname.clone(), 443),
+                _ => (protocol, String::new(), domain.public_port),
+            }
+        };
+        let own = ServiceDomain::query()
+            .filter(ServiceDomain::proxy_id.eq(proxy.id))
+            .get()
+            .await?;
+        let mut taken: Vec<(Protocol, String, i64)> = own.iter().map(place).collect();
+        for name in names {
+            if name.domain.scope_kind() != Scope::Lan || name.in_the_home_of(proxy).is_some() {
+                continue;
+            }
+            let place = place(&name.domain);
+            if taken.contains(&place) {
+                if place.0 != Protocol::Http {
+                    let reason = format!("port {} is taken there", place.2);
+                    passed_on.left_out.push((name.domain.id, reason));
+                }
+                continue;
+            }
+            let held = |ports: &HeldPorts| ports.domains.contains(&name.domain.id);
+            let (Some(to), Ok(public_port)) = (name.on_wireguard(), u16::try_from(place.2)) else {
+                let reason = format!("{} has no WireGuard address", name.server.name);
+                passed_on.left_out.push((name.domain.id, reason));
+                continue;
+            };
+            // Whoever is passed on would reach what holds the port, which was never opened for
+            // a home network.
+            if name.proxy.off_wireguard.as_ref().is_some_and(held) {
+                let reason = format!(
+                    "port {public_port} on {}'s WireGuard address belongs to something else",
+                    name.server.name
+                );
+                passed_on.left_out.push((name.domain.id, reason));
+                continue;
+            }
+            passed_on.relays.push(Relay {
+                id: name.domain.id,
+                hostname: name.domain.hostname.clone(),
+                protocol: place.0,
+                public_port,
+                to,
+            });
+            taken.push(place);
+        }
+
+        Ok(passed_on)
+    }
+}
+
+/// The proxies that pass web names of the one on `server` on to it, by their WireGuard address.
+async fn relayed_by(server: &Server, names: &[LocalName]) -> laravel::Result<BTreeSet<Ipv4Addr>> {
+    let Some(own) = server.wireguard_ip() else {
+        return Ok(BTreeSet::new());
+    };
+    let mut addresses = BTreeSet::new();
+    for other in Proxy::query().filter(Proxy::dns.eq(true)).get().await? {
+        let relays = PassedOn::by(&other, names).await?.relays;
+        if relays
+            .iter()
+            .any(|relay| relay.protocol == Protocol::Http && relay.to == own)
+        {
+            addresses.extend(Server::find_or_fail(other.server_id).await?.wireguard_ip());
+        }
+    }
+
+    Ok(addresses)
+}
+
+/// Tells every other proxy that serves names of a home network, before or after `proxy` starts or
+/// stops passing them on: each believes only those it knows of. Names those that didn't hear it.
+pub async fn sync_served_through(hub: &Hub, proxy: &Proxy) -> laravel::Result<Vec<String>> {
+    let mut missed = Vec::new();
+    for mut other in Proxy::query()
+        .filter(Proxy::id.ne(proxy.id))
+        .order_by(Proxy::id.asc())
+        .get()
+        .await?
+    {
+        let serves_lan = ServiceDomain::query()
+            .filter(ServiceDomain::proxy_id.eq(other.id))
+            .filter(ServiceDomain::scope.eq("lan"))
+            .filter(ServiceDomain::protocol.eq("http"))
+            .exists()
+            .await?;
+        if serves_lan && let Err(error) = sync(hub, &mut other).await? {
+            let server = Server::find_or_fail(other.server_id).await?;
+            missed.push(format!(
+                "The proxy on {} didn't hear of it, so its names may not open from every home network: {error}",
+                server.name
+            ));
+        }
+    }
+
+    Ok(missed)
 }
 
 /// A proxy's address on the home network. Its WireGuard address isn't one, whatever was entered.
@@ -510,19 +674,23 @@ pub async fn local_names() -> laravel::Result<Vec<LocalName>> {
 pub async fn answers_for(proxy: &Proxy) -> laravel::Result<Dns> {
     let names = local_names().await?;
 
-    Ok(Dns {
-        wireguard: answers(&names, LocalName::on_wireguard),
-        lan: answers(&names, |name| name.on_lan_of(proxy)),
-        upstreams: Vec::new(),
-    })
+    Ok(answers_with(proxy, &names, &PassedOn::by(proxy, &names).await?))
 }
 
-/// Whether a device on the home network can open a `.lan` or `.home` name that `serving` serves:
-/// some DNS server answers it there with an address such a device reaches.
+fn answers_with(proxy: &Proxy, names: &[LocalName], passed_on: &PassedOn) -> Dns {
+    Dns {
+        wireguard: answers(names, LocalName::on_wireguard),
+        lan: answers(names, |name| name.on_lan_of(proxy, passed_on)),
+        upstreams: Vec::new(),
+    }
+}
+
+/// Whether a device on a home network can open a `.lan` or `.home` name that `serving` serves. Any
+/// DNS server there will do: it leads to that proxy, or its own passes the name on. A raw port that
+/// is taken over there is the exception, which `/local-dns` names.
 pub async fn is_on_lan(serving: &Proxy) -> laravel::Result<bool> {
-    let Some(address) = lan_side(serving) else {
-        return Ok(false);
-    };
+    let reached_from_afar = Server::find_or_fail(serving.server_id).await?.wireguard_ip().is_some();
+    let own = lan_side(serving);
 
     Ok(Proxy::query()
         .filter(Proxy::dns.eq(true))
@@ -530,7 +698,7 @@ pub async fn is_on_lan(serving: &Proxy) -> laravel::Result<bool> {
         .await?
         .iter()
         .filter_map(lan_side)
-        .any(|asked| proxy::on_same_network(asked, address)))
+        .any(|asked| reached_from_afar || own.is_some_and(|own| proxy::on_same_network(asked, own))))
 }
 
 fn answers(names: &[LocalName], address: impl Fn(&LocalName) -> Option<Ipv4Addr>) -> Vec<(Ipv4Addr, String)> {

@@ -2,7 +2,7 @@
 //! `ssh`.
 
 use app::config::hub::Hub;
-use app::models::{Proxy, Server, ServiceDomain, User};
+use app::models::{HeldPorts, Proxy, Server, ServiceDomain, User};
 use app::support::proxies;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -137,7 +137,7 @@ async fn answered(proxy: &Proxy) -> laravel::Result<(Vec<String>, Vec<String>)> 
         lines.sort();
         lines
     };
-    let dns = proxies::answers_for(proxy).await?;
+    let dns = proxies::answers_for(&Proxy::find_or_fail(proxy.id).await?).await?;
 
     Ok((lines(dns.wireguard), lines(dns.lan)))
 }
@@ -168,18 +168,36 @@ async fn whoever_asks_gets_an_address_they_can_reach(app: Application) -> larave
         "10.213.7.3 films.home",
         "10.213.7.4 stove.lan",
     ];
+    // ...and on a home network a name leads to the proxy that serves it when that is there, else to
+    // the server's own proxy, which passes it on.
     for (proxy, on_lan) in [
-        (&home, vec!["192.168.1.5 blog.lan", "192.168.1.9 films.home"]),
-        (&cabin, vec!["192.168.50.5 stove.lan"]),
+        (
+            &home,
+            vec![
+                "192.168.1.5 blog.lan",
+                "192.168.1.5 stove.lan",
+                "192.168.1.5 wiki.lan",
+                "192.168.1.9 films.home",
+            ],
+        ),
+        (
+            &cabin,
+            vec![
+                "192.168.50.5 blog.lan",
+                "192.168.50.5 films.home",
+                "192.168.50.5 stove.lan",
+                "192.168.50.5 wiki.lan",
+            ],
+        ),
         (&vps, vec![]),
     ] {
         let (wireguard, lan) = answered(proxy).await?;
         assert_eq!(wireguard, on_wireguard);
         assert_eq!(lan, on_lan);
     }
-    // ...and nobody on a home network is sent to an address that isn't on it.
-    assert!(proxies::is_on_lan(&home).await? && proxies::is_on_lan(&nas).await?);
-    assert!(!proxies::is_on_lan(&vps).await?);
+    for proxy in [&home, &nas, &vps] {
+        assert!(proxies::is_on_lan(proxy).await?);
+    }
 
     proxies::sync(&hub(&app), &mut home).await?.unwrap();
     let told = at_home.routes();
@@ -195,7 +213,7 @@ async fn whoever_asks_gets_an_address_they_can_reach(app: Application) -> larave
         .equals("names.0.lan.0.server", "home")
         .equals("names.0.lan.0.address", "192.168.1.5")
         .equals("names.0.lan.1.server", "cabin")
-        .equals("names.0.lan.1.address", serde_json::Value::Null)
+        .equals("names.0.lan.1.address", "192.168.50.5")
         .equals("names.3.hostname", "wiki.internal")
         .has_count("names.3.lan", 0);
 
@@ -241,6 +259,90 @@ async fn a_dns_server_that_did_not_hear_of_a_name_is_named(app: Application) -> 
         .assert_redirect_back_with_errors(&["lan_address"]);
     home.refresh().await?;
     assert_eq!(home.lan_address.as_deref(), Some("192.168.1.5"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_second_home_network_is_passed_on_to_the_first(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (home, at_home) = proxy_on("home", "relay", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut cabin, in_the_cabin) = proxy_on("cabin", "relay", "10.213.7.4", None).await?;
+    let films = route(&home, "films.lan", "http", 443).await?;
+    let play = route(&home, "play.lan", "tcp", 25565).await?;
+    let clash = route(&home, "clash.lan", "tcp", 2222).await?;
+    route(&home, "wiki.internal", "http", 443).await?;
+    route(&cabin, "own.example.com", "tcp", 2222).await?;
+
+    // Both sides hear of it, the one that serves the names first.
+    for (path, form) in [
+        (
+            format!("/proxies/{}", cabin.uuid),
+            vec![("lan_address", "192.168.50.5")],
+        ),
+        (format!("/local-dns/{}", cabin.uuid), vec![("dns", "1")]),
+    ] {
+        app.put(path)
+            .with_cookies_from(&session)
+            .form(form)
+            .await
+            .assert_redirect();
+    }
+    cabin.refresh().await?;
+    assert!(cabin.dns);
+    assert!(
+        at_home.routes().contains("trustedIPs:\n      - 10.213.7.4"),
+        "{}",
+        at_home.routes()
+    );
+    let told = in_the_cabin.routes();
+    let relay = |domain: &ServiceDomain| format!("relay-{}:", domain.id);
+    assert!(
+        told.contains(&relay(&films)) && told.contains("address: 10.213.7.2:443"),
+        "{told}"
+    );
+    assert!(told.contains(&relay(&play)) && told.contains("address: 192.168.50.5:25565/tcp"));
+    assert!(!told.contains("HostSNI(`wiki.internal`)"));
+
+    // Its own route keeps its port, which costs the other one and nothing else.
+    assert!(!told.contains(&relay(&clash)));
+    assert_eq!(cabin.status, "running");
+    let detail = cabin.status_detail.clone().unwrap_or_default();
+    assert!(
+        detail.contains("! clash.lan isn't passed on to cabin's network: port 2222 is taken there"),
+        "{detail}"
+    );
+    let (_, lan) = answered(&cabin).await?;
+    assert_eq!(lan, ["192.168.50.5 films.lan", "192.168.50.5 play.lan"]);
+    app.get("/local-dns")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("names.0.hostname", "clash.lan")
+        .equals("names.0.lan.0.address", serde_json::Value::Null)
+        .equals("names.0.lan.0.reason", "port 2222 is taken there");
+
+    // Something else answers on that port over WireGuard, and nobody is let through to it.
+    let mut home = home.clone();
+    update!(home {
+        off_wireguard: Some(HeldPorts { domains: vec![play.id] })
+    })
+    .await?;
+    proxies::sync(&hub(&app), &mut cabin).await?.unwrap();
+    assert!(!in_the_cabin.routes().contains(&relay(&play)));
+    assert!(in_the_cabin.routes().contains(&relay(&films)));
+    // The next push finds out anew.
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert_eq!(home.off_wireguard, Some(HeldPorts::default()));
+
+    // Once it passes nothing on, nobody believes it any more.
+    app.put(format!("/local-dns/{}", cabin.uuid))
+        .with_cookies_from(&session)
+        .form([("dns_upstream", "1.1.1.1")])
+        .await
+        .assert_redirect();
+    assert!(!at_home.routes().contains("trustedIPs"));
+    assert!(!in_the_cabin.routes().contains("relay-"));
 
     Ok(())
 }

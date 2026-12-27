@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use hub_ops::proxy::{Certificate, DNS_IMAGE, Dns, IMAGE, Protocol, Proxy, Route, SCRIPT, Scope, SignIn};
+use hub_ops::proxy::{Certificate, DNS_IMAGE, Dns, IMAGE, Protocol, Proxy, Relay, Route, SCRIPT, Scope, SignIn};
 
 const PROBE: &str = "rizzy-probe-local-names";
 const TOOLS: &str = "localhost/rizzy-probe-local-names-tools";
@@ -344,7 +344,32 @@ fn proxy_at_home() -> Proxy {
             lan: local(HOME.lan),
             upstreams: vec![],
         }),
+        relayed_by: [CABIN.wireguard].into(),
         ..proxy_of(&HOME)
+    }
+}
+
+/// It serves nothing itself: it passes on what the one at home serves.
+fn proxy_in_the_cabin(at_home: &Proxy) -> Proxy {
+    Proxy {
+        dns: Some(Dns {
+            wireguard: at_home.dns.clone().unwrap().wireguard,
+            lan: NAMES.map(|name| (CABIN.lan, name.to_owned())).to_vec(),
+            upstreams: vec![],
+        }),
+        relays: at_home
+            .routes
+            .iter()
+            .filter(|route| route.scope == Scope::Lan)
+            .map(|route| Relay {
+                id: route.id,
+                hostname: route.hostname.clone(),
+                protocol: route.protocol,
+                public_port: route.public_port,
+                to: HOME.wireguard,
+            })
+            .collect(),
+        ..proxy_of(&CABIN)
     }
 }
 
@@ -389,16 +414,9 @@ async fn local_names_lead_somewhere_on_both_networks() {
     let lab = lab();
     let at_home = proxy_at_home();
     let certificate = at_home.certificates[0].clone();
-    let in_the_cabin = Proxy {
-        dns: Some(Dns {
-            wireguard: at_home.dns.clone().unwrap().wireguard,
-            ..Dns::default()
-        }),
-        ..proxy_of(&CABIN)
-    };
     serve(&HOME);
     install(&lab, &HOME, &at_home);
-    install(&lab, &CABIN, &in_the_cabin);
+    install(&lab, &CABIN, &proxy_in_the_cabin(&at_home));
     for device in ["home-device", "cabin-device", CABIN.name] {
         trust(device, &certificate);
     }
@@ -438,8 +456,37 @@ async fn local_names_lead_somewhere_on_both_networks() {
     let page = "curl -sSk --max-time 5 --resolve films.internal:443:192.168.151.5 https://films.internal/";
     assert_eq!(sh("home-device", page), "404 page not found");
 
-    // The other home is out of reach, so its server must not send anybody there.
+    // The other home is out of reach from the cabin...
     let direct = sh("cabin-device", "curl -sS --max-time 3 -k https://192.168.151.5/ 2>&1");
     assert!(direct.starts_with("curl:"), "{direct}");
-    assert_eq!(sh("cabin-device", "dig +short films.lan | grep -v '^;'"), "");
+
+    // ...so the cabin's own server is what its names lead to, and it passes them on: the
+    // certificate is the one from home, and so is whoever asks for the sign-in.
+    until("cabin-device", "dig +short films.lan", "192.168.152.5").await;
+    for (ask, wanted) in [
+        (FILMS, "the films themselves"),
+        (PLAY, "the game itself"),
+        (TALK, "the voices"),
+        (PHOTOS, "/sign-in"),
+    ] {
+        until("cabin-device", ask, wanted).await;
+    }
+    let photos = sh("cabin-device", PHOTOS);
+    assert!(
+        photos.starts_with("HTTP/2 302") && !photos.contains("films"),
+        "{photos}"
+    );
+
+    // A device there is not taken for a machine inside WireGuard: a WireGuard-only name stays
+    // shut, by its own name and behind one that is passed on.
+    let internal = sh("cabin-device", "dig films.internal");
+    assert!(internal.contains("status: REFUSED"), "{internal}");
+    for page in [
+        "curl -sSk --max-time 5 --resolve films.internal:443:192.168.152.5 https://films.internal/",
+        "curl -sSk --max-time 5 -H 'Host: films.internal' https://films.lan/",
+    ] {
+        assert_eq!(sh("cabin-device", page), "404 page not found", "{page}");
+    }
+    let from_wireguard = "curl -sSk --max-time 5 -H 'Host: films.internal' https://films.lan/";
+    assert_eq!(sh(CABIN.name, from_wireguard), "the films themselves");
 }

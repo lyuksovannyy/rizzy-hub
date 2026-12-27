@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server};
-use crate::support::{looks, proxies};
+use crate::support::looks;
+use crate::support::proxies::{self, PassedOn};
 
 /// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one,
 /// and the names themselves: where a WireGuard machine is sent, and where a device on the home
@@ -20,13 +21,15 @@ pub async fn index() -> laravel::Result<Page> {
         .order_by(Proxy::id.asc())
         .get()
         .await?;
-    let on_a_lan: Vec<&Proxy> = proxies
-        .iter()
-        .filter(|proxy| proxy.dns && proxies::lan_side(proxy).is_some())
-        .collect();
-
     let mut names: Vec<serde_json::Value> = Vec::new();
-    for name in proxies::local_names().await? {
+    let local_names = proxies::local_names().await?;
+    let mut homes = Vec::new();
+    for proxy in &proxies {
+        if proxy.dns && proxies::lan_side(proxy).is_some() {
+            homes.push((proxy, PassedOn::by(proxy, &local_names).await?));
+        }
+    }
+    for name in &local_names {
         let (domain, server) = (&name.domain, &name.server);
         // The same name on another port is one answer.
         let seen = |name: &serde_json::Value| {
@@ -35,10 +38,17 @@ pub async fn index() -> laravel::Result<Page> {
         if names.iter().any(seen) {
             continue;
         }
-        let lan: Vec<_> = on_a_lan
+        let lan: Vec<_> = homes
             .iter()
             .filter(|_| domain.scope_kind() == Scope::Lan)
-            .map(|asked| json!({ "server": asked.server.name, "address": name.on_lan_of(asked) }))
+            .map(|(asked, passed_on)| {
+                let reason = passed_on.left_out.iter().find(|(id, _)| *id == domain.id);
+                json!({
+                    "server": asked.server.name,
+                    "address": name.on_lan_of(asked, passed_on),
+                    "reason": reason.map(|(_, reason)| reason),
+                })
+            })
             .collect();
         names.push(json!({
             "hostname": domain.hostname,
@@ -114,8 +124,11 @@ pub async fn update(hub: Section<Hub>, mut proxy: Proxy, Valid(form): Valid<DnsS
     })
     .await?;
 
+    // First those whose names it will pass on: they have to know it by then.
+    let missed = proxies::sync_served_through(&hub, &proxy).await?;
     match proxies::sync(&hub, &mut proxy).await? {
-        Ok(output) => inertia::flash("toast", output)?,
+        Ok(output) if missed.is_empty() => inertia::flash("toast", output)?,
+        Ok(_) => inertia::flash("error", format!("Saved. {}", missed.join("\n")))?,
         Err(error) => inertia::flash("error", format!("Saved, but the proxy didn't update: {error}"))?,
     }
 

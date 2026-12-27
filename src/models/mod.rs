@@ -52,7 +52,7 @@ pub use outpost::{Outpost, OutpostRemoval, OutpostState};
 pub use panel::Panel;
 pub use passkey::Passkey;
 pub use project::Project;
-pub use proxy::{Asked, Proxy, ToldGuard, ToldGuards};
+pub use proxy::{Asked, HeldPorts, Proxy, ToldGuard, ToldGuards};
 pub use s3_destination::{S3Destination, endpoint_host};
 pub use server::Server;
 pub use server_sample::ServerSample;

@@ -290,6 +290,27 @@ pub struct DnsFiles {
     pub lan: String,
 }
 
+/// A LAN name that another proxy serves, passed on to it unopened for a home network that proxy
+/// isn't on. The certificate, the sign-in and everything else in front of it stay over there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relay {
+    pub id: u64,
+    pub hostname: String,
+    pub protocol: Protocol,
+    /// 443 for HTTP.
+    pub public_port: u16,
+    /// The WireGuard address of the proxy that serves it.
+    pub to: Ipv4Addr,
+}
+
+/// What a push did.
+#[derive(Debug, Clone, Default)]
+pub struct Applied {
+    pub output: String,
+    /// `Proxy::off_wireguard` as the server has it now.
+    pub off_wireguard: BTreeSet<u64>,
+}
+
 /// Whether devices of one home network reach both addresses. Only the addresses are known, so it
 /// goes by the size home networks have.
 pub fn on_same_network(one: Ipv4Addr, other: Ipv4Addr) -> bool {
@@ -322,18 +343,26 @@ pub struct Proxy {
     /// Raw LAN routes, by id, whose port on the WireGuard address belongs to something else.
     /// They answer on the LAN address alone.
     pub off_wireguard: BTreeSet<u64>,
+    /// What it passes on to other proxies for its own home network.
+    pub relays: Vec<Relay>,
+    /// The WireGuard addresses of the proxies that pass names on to this one. They say who is
+    /// asking, and only they are believed.
+    pub relayed_by: BTreeSet<Ipv4Addr>,
 }
 
 impl Proxy {
     /// Writes the config, creates the units on first use, opens the ports and (re)starts
     /// Traefik only when its entry points changed. Keys travel on stdin, never as arguments.
-    pub async fn apply(&self, ssh: &SshTarget) -> Result<String> {
+    pub async fn apply(&self, ssh: &SshTarget) -> Result<Applied> {
         let listeners = listening(ssh).await?;
         let mut config = self.clone();
         let notes = config.yield_to(&listeners);
         let output = config.apply_past(&listeners, ssh).await?;
 
-        Ok(format!("{notes}{output}"))
+        Ok(Applied {
+            output: format!("{notes}{output}"),
+            off_wireguard: config.off_wireguard,
+        })
     }
 
     async fn apply_past(&self, listeners: &[Listener], ssh: &SshTarget) -> Result<String> {
@@ -440,6 +469,12 @@ impl Proxy {
                     .map(|bind| (route.protocol, route.public_port, bind)),
             );
         }
+        if let Some(address) = self.lan_only_address() {
+            binds.extend(
+                self.raw_relays()
+                    .map(|relay| (relay.protocol, relay.public_port, Bind::Address(address))),
+            );
+        }
 
         binds
     }
@@ -477,7 +512,19 @@ impl Proxy {
                 "http": { "redirections": { "entryPoint": { "to": "websecure", "scheme": "https" } } },
             }),
         );
-        entry_points.insert("websecure".into(), json!({ "address": ":443" }));
+        let mut websecure = json!({ "address": ":443" });
+        if !self.relayed_by.is_empty() {
+            websecure["proxyProtocol"] = json!({ "trustedIPs": self.relayed_by });
+        }
+        entry_points.insert("websecure".into(), websecure);
+        if let Some(address) = self.lan_only_address() {
+            for relay in self.raw_relays() {
+                entry_points.insert(
+                    relay_entry_point(relay),
+                    json!({ "address": format!("{address}:{}/{}", relay.public_port, relay.protocol.slug()) }),
+                );
+            }
+        }
         for route in self.raw_routes() {
             for (name, bind) in self.entry_points(route) {
                 entry_points.insert(
@@ -572,6 +619,12 @@ impl Proxy {
                     section["services"][&name] = json!({ "loadBalancer": { "servers": [] } });
                 }
                 _ => {}
+            }
+        }
+
+        if self.lan_only_address().is_some() {
+            for relay in &self.relays {
+                add_relay(&mut config, relay);
             }
         }
 
@@ -692,6 +745,7 @@ impl Proxy {
     /// Leaves a raw LAN port on the WireGuard address to the program that holds it, so that it
     /// costs neither its LAN side nor the other routes. One line for each.
     pub fn yield_to(&mut self, listeners: &[Listener]) -> String {
+        let relays = self.drop_relays_held_by(listeners);
         let held: Vec<(u64, String)> = self
             .raw_routes()
             .filter(|route| route.scope == Scope::Lan)
@@ -713,7 +767,8 @@ impl Proxy {
             })
             .collect();
 
-        held.into_iter()
+        let routes: String = held
+            .into_iter()
             .map(|(id, label)| {
                 let left = if self.keep_off_wireguard(id) {
                     "answers on the LAN only"
@@ -722,7 +777,50 @@ impl Proxy {
                 };
                 format!("! {label} {left}: another program holds that port on the WireGuard address\n")
             })
-            .collect()
+            .collect();
+
+        relays + &routes
+    }
+
+    /// Gives up what is passed on through a port that another program holds. Its DNS server stops
+    /// answering the name on this side when nothing else of it is left there.
+    fn drop_relays_held_by(&mut self, listeners: &[Listener]) -> String {
+        let Some(address) = self.lan_only_address() else {
+            return String::new();
+        };
+        let is_held = |relay: &Relay| {
+            relay.protocol != Protocol::Http
+                && listeners.iter().any(|listener| {
+                    !listener.ours
+                        && listener.protocol == relay.protocol
+                        && listener.port == relay.public_port
+                        && Bind::Address(address).overlaps(listener)
+                })
+        };
+        let (dropped, kept): (Vec<Relay>, Vec<Relay>) = self.relays.drain(..).partition(is_held);
+        self.relays = kept;
+
+        let mut notes = String::new();
+        for relay in dropped {
+            notes.push_str(&format!(
+                "! {} on {} port {} isn't passed on to this network: another program holds that port\n",
+                relay.hostname,
+                relay.protocol.slug().to_uppercase(),
+                relay.public_port
+            ));
+            let still_there = self.relays.iter().any(|other| other.hostname == relay.hostname)
+                || self.routes.iter().any(|route| route.hostname == relay.hostname);
+            if let Some(dns) = self.dns.as_mut().filter(|_| !still_there) {
+                dns.lan
+                    .retain(|(answer, name)| *answer != address || *name != relay.hostname);
+            }
+        }
+
+        notes
+    }
+
+    fn raw_relays(&self) -> impl Iterator<Item = &Relay> {
+        self.relays.iter().filter(|relay| relay.protocol != Protocol::Http)
     }
 
     /// A service beside the proxy that publishes the very port its name is asked on answers there
@@ -836,6 +934,58 @@ fn tcp_rule(route: &Route) -> String {
         None => "HostSNI(`*`)".to_owned(),
     }
 }
+
+/// A web name is told by its SNI and passed on with who is asking: the proxy that serves it would
+/// otherwise take every device here for a machine inside WireGuard, and one that puts a
+/// WireGuard-only name in its Host header would get through.
+fn add_relay(config: &mut Map<String, Value>, relay: &Relay) {
+    let name = format!("relay-{}", relay.id);
+    let sources = allowed_sources(Scope::Lan).unwrap_or_default();
+    let address = format!("{}:{}", relay.to, relay.public_port);
+    let mut service = json!({ "loadBalancer": { "servers": [{ "address": address }] } });
+    let (section, router) = match relay.protocol {
+        Protocol::Http => {
+            service["loadBalancer"]["serversTransport"] = json!(SAYS_WHO_ASKS);
+            (
+                "tcp",
+                json!({
+                    "rule": format!("HostSNI(`{}`) && ({sources})", relay.hostname),
+                    "entryPoints": ["websecure"],
+                    "service": name,
+                    "tls": { "passthrough": true },
+                }),
+            )
+        }
+        Protocol::Tcp => (
+            "tcp",
+            json!({
+                "rule": format!("HostSNI(`*`) && ({sources})"),
+                "entryPoints": [relay_entry_point(relay)],
+                "service": name,
+            }),
+        ),
+        Protocol::Udp => (
+            "udp",
+            json!({ "entryPoints": [relay_entry_point(relay)], "service": name }),
+        ),
+    };
+
+    let section = config
+        .entry(section)
+        .or_insert_with(|| json!({ "routers": {}, "services": {} }));
+    section["routers"][&name] = router;
+    section["services"][&name] = service;
+    if relay.protocol == Protocol::Http {
+        section["serversTransports"] = json!({ SAYS_WHO_ASKS: { "proxyProtocol": { "version": 2 } } });
+    }
+}
+
+fn relay_entry_point(relay: &Relay) -> String {
+    format!("relay-{}-{}", relay.protocol.slug(), relay.public_port)
+}
+
+/// The transport that puts the PROXY protocol's header in front of what is passed on.
+const SAYS_WHO_ASKS: &str = "says-who-asks";
 
 /// Authentik's forward auth in front of a route, as its Traefik guide sets it up: a middleware
 /// asking the outpost about every request, and a higher-priority router sending the outpost's
@@ -1274,6 +1424,91 @@ mod tests {
         // The WireGuard address entered as the LAN one is still WireGuard, not a second side of it.
         vps.lan_address = vps.wg_address;
         assert_eq!(vps.dns_files().unwrap().corefile, corefile);
+    }
+
+    #[test]
+    fn a_name_of_another_home_is_passed_on_unopened() {
+        let relay = |id, hostname: &str, protocol, public_port| Relay {
+            id,
+            hostname: hostname.into(),
+            protocol,
+            public_port,
+            to: Ipv4Addr::new(10, 213, 7, 9),
+        };
+        let mut proxy = local_proxy();
+        proxy.relays = vec![
+            relay(12, "films.lan", Protocol::Http, 443),
+            relay(13, "play.lan", Protocol::Tcp, 25565),
+            relay(14, "talk.lan", Protocol::Udp, 9987),
+        ];
+        let lan = Ipv4Addr::new(192, 168, 1, 5);
+        for name in ["films.lan", "play.lan", "talk.lan"] {
+            proxy.dns.as_mut().unwrap().lan.push((lan, name.into()));
+        }
+        let config: Value = serde_norway::from_str(&proxy.dynamic_config()).unwrap();
+        let films = &config["tcp"]["routers"]["relay-12"];
+
+        assert!(
+            films["rule"]
+                .as_str()
+                .unwrap()
+                .starts_with("HostSNI(`films.lan`) && (ClientIP(`10.0.0.0/8`) ||")
+        );
+        assert_eq!(films["tls"], json!({ "passthrough": true }));
+        let balancer = &config["tcp"]["services"]["relay-12"]["loadBalancer"];
+        assert_eq!(balancer["servers"][0]["address"], "10.213.7.9:443");
+        assert_eq!(balancer["serversTransport"], SAYS_WHO_ASKS);
+        assert_eq!(
+            config["tcp"]["serversTransports"][SAYS_WHO_ASKS]["proxyProtocol"]["version"],
+            2
+        );
+        assert!(config["http"]["routers"]["relay-12"].is_null(), "it isn't opened here");
+        let static_config = proxy.static_config();
+        assert!(static_config.contains("address: 192.168.1.5:25565/tcp"));
+        assert!(static_config.contains("address: 192.168.1.5:9987/udp"));
+        assert!(
+            !static_config.contains("10.213.7.1:25565"),
+            "only its own network needs it"
+        );
+        assert!(proxy.ports().contains("tcp 25565\n"));
+
+        // One port that is taken costs that name and nothing else...
+        let held = [Listener {
+            protocol: Protocol::Tcp,
+            address: "0.0.0.0".into(),
+            port: 25565,
+            ours: false,
+        }];
+        let notes = proxy.yield_to(&held);
+        assert!(
+            notes.contains("! play.lan on TCP port 25565 isn't passed on"),
+            "{notes}"
+        );
+        assert_eq!(proxy.conflicts(&held), vec![]);
+        assert_eq!(proxy.relays.len(), 2);
+        let answers = proxy.dns_files().unwrap().lan;
+        assert!(
+            answers.contains("films.lan") && !answers.contains("play.lan"),
+            "{answers}"
+        );
+
+        // ...and without a home network there is nobody to pass anything on for.
+        proxy.lan_address = None;
+        assert!(!proxy.dynamic_config().contains("relay-") && !proxy.static_config().contains("relay-"));
+    }
+
+    #[test]
+    fn only_proxies_that_pass_names_on_may_say_who_asks() {
+        let mut proxy = local_proxy();
+        assert!(!proxy.static_config().contains("proxyProtocol"));
+
+        proxy.relayed_by.insert(Ipv4Addr::new(10, 213, 7, 9));
+        let config: Value = serde_norway::from_str(&proxy.static_config()).unwrap();
+        assert_eq!(
+            config["entryPoints"]["websecure"]["proxyProtocol"],
+            json!({ "trustedIPs": ["10.213.7.9"] })
+        );
+        assert!(config["entryPoints"]["web"]["proxyProtocol"].is_null());
     }
 
     #[test]

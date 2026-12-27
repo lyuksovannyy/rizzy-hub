@@ -38,11 +38,22 @@ pub struct Proxy {
     /// only `support::guards` decides by it.
     #[serde(skip)]
     pub guards: Option<ToldGuards>,
+    /// What of it something else holds on its WireGuard address. Only `support::proxies` writes
+    /// this, after a push.
+    #[serde(skip)]
+    pub off_wireguard: Option<HeldPorts>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
     #[belongs_to]
     pub server: BelongsTo<Server>,
+}
+
+/// The raw LAN domains, by id, whose port on a proxy's WireGuard address leads to something else,
+/// so other proxies must not pass anybody on to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, db::Json)]
+pub struct HeldPorts {
+    pub domains: Vec<u64>,
 }
 
 /// One guarded domain as a proxy is told about it.
