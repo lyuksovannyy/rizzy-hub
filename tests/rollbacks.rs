@@ -293,12 +293,15 @@ async fn ten_failures_in_a_row_leave_the_version_that_runs(app: Application) -> 
     let wiki = Wiki::new(&app).await?;
     let (one, first) = wiki.release("one").await?;
     let (two, _) = wiki.release("two").await?;
+    // The old ones go right after a deploy has ended.
+    let left = async |count: u64| until(async || Ok(Deployment::query().count().await? == count)).await;
     let failed = fail_to_deploy(&wiki, 9).await?;
-    assert_eq!(Deployment::query().count().await?, 11, "the second one is the tenth");
+    // The second one is the tenth.
+    left(11).await?;
 
     fail_to_deploy(&wiki, 2).await?;
 
-    assert_eq!(Deployment::query().count().await?, 12);
+    left(12).await?;
     assert!(Deployment::find(failed).await?.is_none(), "the oldest failure went");
     let current = rollbacks::current(&wiki.service().await?).await?;
     assert_eq!(current.map(|current| current.id), Some(two.id));
@@ -313,6 +316,8 @@ async fn ten_failures_in_a_row_leave_the_version_that_runs(app: Application) -> 
     let stop = deploys::start(&wiki.service().await?, Action::Stop, wiki.hub()).await?;
     assert_eq!(wiki.ended(stop.id).await?.status, "succeeded");
     fail_to_deploy(&wiki, 11).await?;
+    // Ten failures, the Stop and the two versions.
+    left(13).await?;
     assert!(Deployment::find(stop.id).await?.is_some());
     assert!(rollbacks::current(&wiki.service().await?).await?.is_none());
     let last = wiki.latest().await?.log.unwrap_or_default();
