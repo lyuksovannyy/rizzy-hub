@@ -20,7 +20,14 @@ export interface ProjectRow extends Look {
     tags: string[];
     summary: string | null;
     /** A service's icon is its app's logo where nobody chose one. */
-    services: ({ uuid: string; name: string; status: string; server: Machine } & Look)[];
+    services: ({
+        uuid: string;
+        name: string;
+        status: string;
+        /** An operation runs on it or waits, which the status may not say yet. */
+        busy: boolean;
+        server: Machine;
+    } & Look)[];
     /** Databases the hub runs on their own, not those inside a Compose file. */
     databases: number;
     created_at: string;

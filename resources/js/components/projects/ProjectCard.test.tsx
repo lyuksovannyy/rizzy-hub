@@ -15,6 +15,7 @@ const service = (name: string, status: string, server: typeof nas | null = null)
     uuid: name,
     name,
     status,
+    busy: false,
     server,
     ...plain,
 });

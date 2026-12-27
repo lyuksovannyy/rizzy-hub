@@ -12,7 +12,7 @@ import type { KnownTag, ProjectRow } from '@/types/inventories';
 
 export default function ProjectsIndex({ projects, known_tags }: { projects: ProjectRow[]; known_tags: KnownTag[] }) {
     const [editing, setEditing] = useState<ProjectRow | 'new' | null>(null);
-    const active = projects.some(({ services }) => services.some(({ status }) => isWorking(status)));
+    const active = projects.some(({ services }) => services.some(({ status, busy }) => busy || isWorking(status)));
     const { start, stop } = usePoll(2000, { only: ['projects'] }, { autoStart: false });
     useEffect(() => {
         if (active) start();

@@ -2,7 +2,7 @@ use app::config::hub::Hub;
 use app::models::{AppInstall, Deployment, InstallRole, Notification, Project, Server, Service, User};
 use app::support::deploys;
 use laravel::db::Json;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -468,6 +468,39 @@ async fn projects_come_with_the_looks_of_what_they_name_and_the_tags_in_use(app:
             "known_tags",
             json!([{ "tag": "home lab", "count": 1 }, { "tag": "infra", "count": 2 }]),
         );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn projects_say_which_services_have_a_deploy_under_way_or_waiting(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let blog = service(&project).await?;
+    create!(Service {
+        project: &project,
+        name: "Wiki",
+        app_name: "wiki-abc123",
+        compose: COMPOSE,
+        status: "running",
+    })
+    .await?;
+    let mut deploy = create!(Deployment {
+        service: &blog,
+        status: "waiting",
+    })
+    .await?;
+    let busy = async || app.get("/projects").with_cookies_from(&session).await.assert_inertia();
+
+    // Its own status says nothing yet while a deploy waits.
+    busy()
+        .await
+        .equals("projects.0.services.0.status", "new")
+        .equals("projects.0.services.0.busy", true)
+        .equals("projects.0.services.1.busy", false);
+
+    update!(deploy { status: "failed" }).await?;
+    busy().await.equals("projects.0.services.0.busy", false);
 
     Ok(())
 }

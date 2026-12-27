@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use laravel::db::{self, Json, col};
 use laravel::inertia::{self, Page, props};
@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::config::backups::DEFAULTS;
-use crate::models::{Database, Project, Server, Service, ServiceDomain};
+use crate::models::{Database, Deployment, Project, Server, Service, ServiceDomain};
 use crate::rules::{EntityColor, EntityIcon};
 use crate::support;
 use crate::support::backup_plans::{self, Plan};
@@ -127,6 +127,12 @@ pub async fn index() -> laravel::Result<Page> {
     let machines = machines().await?;
     let live = LiveStatuses::load().await?;
     let app_icons = AppIcons::load().await?;
+    let busy: HashSet<u64> = Deployment::query()
+        .filter(Deployment::is_unfinished())
+        .pluck(Deployment::service_id)
+        .await?
+        .into_iter()
+        .collect();
     let mut services: HashMap<u64, Vec<Value>> = HashMap::new();
     for service in service_lines(None).await? {
         services.entry(service.project_id).or_default().push(json!({
@@ -135,6 +141,8 @@ pub async fn index() -> laravel::Result<Page> {
             "icon": app_icons.or_own(service.id, service.icon.as_deref()),
             "color": service.color,
             "status": service.shown(&live).status,
+            // A deploy that waits doesn't show in the status yet...
+            "busy": busy.contains(&service.id),
             "server": service.server_id.and_then(|id| machines.get(&id)),
         }));
     }
