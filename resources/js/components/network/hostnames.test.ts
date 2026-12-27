@@ -17,6 +17,7 @@ const options = (rest: Partial<HostnameOptions> = {}): HostnameOptions => ({
     local_dns: true,
     serving: null,
     ports: [],
+    lacks_record: false,
     ...rest,
 });
 const blog = { uuid: 'blog', name: 'My Blog', internal_host: 'lab-my-blog-a1b2c3.internal' };
@@ -121,11 +122,22 @@ describe('problemWith', () => {
             'something.com is not under a domain you added. Use linky.you, or a name ending in .lan, .home or .internal.',
         );
         expect(problemWith('something.com', options({ domains: [] }), blog)).toMatch(/^No domain is added yet\./);
-        const away = options({ domains: [], unread: [{ account: 'Main', remembered: false }] });
+        const away = options({ domains: [], unread: [{ account: 'Main', remembered: false, refused: false }] });
         expect(problemWith('something.com', away, blog)).toBe(
             'Could not check something.com: Main did not answer. Try again.',
         );
+        const refused = { ...away, unread: [{ account: 'Main', remembered: false, refused: true }] };
+        expect(problemWith('something.com', refused, blog)).toMatch(/Main refused the hub's token\. Connect it again/);
         expect(problemWith('something.com', options(), blog, { anyDomain: true })).toBeNull();
+    });
+
+    test('keeps the names the engines give the machine itself', () => {
+        for (const typed of ['host.containers.internal', 'host.docker.internal']) {
+            expect(problemWith(typed, options(), blog)).toMatch(/means the machine itself/);
+            expect(problemWith(typed, options(), blog, { anyDomain: true })).toMatch(/means the machine itself/);
+            expect(names(typed)).toEqual([]);
+        }
+        expect(problemWith('mydocker.internal', options(), blog)).toBeNull();
     });
 
     test('has nothing against a good name or an unfinished one', () => {
@@ -180,13 +192,18 @@ describe('cloudflareFor', () => {
         expect(reason('web.linky.you', 'udp', options())).toMatch(/only web traffic/);
         expect(reason('web.linky.you', 'http', options(), { records: [] })).toMatch(/record yourself/);
         expect(cloudflareFor('web.linky.you', 'http', options(), { records: ['A web'] })).toEqual({ state: 'ready' });
+        const lacking = options({ lacks_record: true });
+        expect(cloudflareFor('web.linky.you', 'http', lacking, { records: [] })).toEqual({ state: 'ready' });
         const pending = options({ domains: [domain('linky.you', { active: false })] });
         expect(reason('web.linky.you', 'http', pending)).toMatch(/^linky\.you doesn’t use/);
         const away = options({
             domains: [domain('linky.you', { remembered: true })],
-            unread: [{ account: 'Main', remembered: true }],
+            unread: [{ account: 'Main', remembered: true, refused: false }],
         });
         expect(reason('web.linky.you', 'http', away)).toMatch(/^Main does not answer/);
+        expect(reason('web.linky.you', 'http', away, { records: [] })).toMatch(/^Main does not answer/);
+        const refused = { ...away, unread: [{ account: 'Main', remembered: true, refused: true }] };
+        expect(reason('web.linky.you', 'http', refused)).toMatch(/^Main refuses the hub’s token/);
     });
 
     test('knows how deep the free certificate reaches', () => {

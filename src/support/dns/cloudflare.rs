@@ -168,6 +168,7 @@ fn result<T: DeserializeOwned>(response: Response) -> Result<T, DnsError> {
 }
 
 fn envelope<T: DeserializeOwned>(response: Response) -> Result<Envelope<T>, DnsError> {
+    let refused = matches!(response.status().as_u16(), 401 | 403);
     let Ok(envelope) = response.json::<Envelope<T>>() else {
         return Err(DnsError::Api(format!("Cloudflare answered {}.", response.status())));
     };
@@ -183,11 +184,17 @@ fn envelope<T: DeserializeOwned>(response: Response) -> Result<Envelope<T>, DnsE
         .collect::<Vec<_>>()
         .join("; ");
 
-    Err(DnsError::Api(if message.is_empty() {
+    let message = if message.is_empty() {
         format!("Cloudflare answered {}.", response.status())
     } else {
         message
-    }))
+    };
+
+    Err(if refused {
+        DnsError::Refused(message)
+    } else {
+        DnsError::Api(message)
+    })
 }
 
 /// Cloudflare ids are 32 hex characters; refusing anything else keeps them out of the path...

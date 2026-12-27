@@ -76,24 +76,48 @@ async fn cloudflare(name: &str) -> laravel::Result<DnsProvider> {
 
 /// Cloudflare with these zones, `(name, status)`, in whichever account asks.
 fn holds(zones: &'static [(&'static str, &'static str)]) -> client::HttpFake {
+    holds_records(zones, &[])
+}
+
+/// The same with records somebody made there, `(type, name)`.
+fn holds_records(
+    zones: &'static [(&'static str, &'static str)],
+    records: &'static [(&'static str, &'static str)],
+) -> client::HttpFake {
     client::fake()
         .prevent_stray_requests()
         .with("api.cloudflare.com/*", move |request: &Request| {
-            let found: Vec<_> = zones
-                .iter()
-                .map(|(name, status)| json!({ "id": format!("zone-{name}"), "name": name, "status": status }))
-                .collect();
+            let found: Vec<_> = if request.url().to_string().contains("dns_records") {
+                records
+                    .iter()
+                    .map(|(kind, name)| json!({ "id": "own", "name": name, "type": kind, "ttl": 1 }))
+                    .collect()
+            } else {
+                zones
+                    .iter()
+                    .map(|(name, status)| json!({ "id": name.replace('.', ""), "name": name, "status": status }))
+                    .collect()
+            };
             let result = if *request.method() == laravel::http::Method::GET {
                 json!(found)
             } else {
                 let body: serde_json::Value = request.json().unwrap();
-                json!({ "id": "record", "name": body["name"], "type": body["type"], "ttl": 1 })
+                json!({ "id": format!("rec-{}", body["name"]), "name": body["name"], "type": body["type"], "ttl": 1 })
             };
             json!({
                 "success": true, "errors": [], "result": result,
                 "result_info": { "page": 1, "total_pages": 1 },
             })
         })
+}
+
+fn refuses_the_token() -> client::HttpFake {
+    client::fake().prevent_stray_requests().with(
+        "api.cloudflare.com/*",
+        client::response().status(401).json(json!({
+            "success": false, "errors": [{ "code": 1000, "message": "Invalid API Token" }], "result": null,
+        })),
+    )
 }
 
 fn is_away() -> client::HttpFake {
@@ -213,7 +237,7 @@ async fn an_account_that_does_not_answer_is_named_and_remembered(_app: Applicati
         json!(added),
         json!({
             "domains": [{ "name": "linky.you", "cloudflare": true, "active": true, "remembered": true }],
-            "unread": [{ "account": "Main", "remembered": true }],
+            "unread": [{ "account": "Main", "remembered": true, "refused": false }],
         })
     );
 
@@ -429,6 +453,15 @@ async fn a_name_must_be_under_an_added_domain_or_end_locally(app: Application) -
             &app,
             "something.com",
             "Could not check something.com: Main did not answer. Try again.",
+        )
+        .await;
+    }
+    {
+        let _http = refuses_the_token();
+        lab.refuses(
+            &app,
+            "something.com",
+            "Could not check something.com: Main refused the hub's token. Connect it again with a new one under Public DNS in Network.",
         )
         .await;
     }
@@ -952,6 +985,84 @@ async fn cloudflare_stands_only_before_a_name_it_holds(app: Application) -> lara
             .exists()
             .await?
     );
+
+    Ok(())
+}
+
+async fn keeps_record(hostname: &str) -> laravel::Result<bool> {
+    ManagedDnsRecord::query()
+        .filter(ManagedDnsRecord::owner.eq(named(hostname).await?.dns_owner()))
+        .exists()
+        .await
+}
+
+#[laravel::test]
+async fn a_name_added_while_cloudflare_was_away_gets_its_record_later(app: Application) -> laravel::Result<()> {
+    const ZONES: &[(&str, &str)] = &[("linky.you", "active")];
+    let lab = lab(&app).await?;
+    cloudflare("Main").await?;
+    {
+        let _http = holds(ZONES);
+        app::support::dns::added_domains().await?;
+    }
+    let cloud = [("port", "8080:80"), ("proxied", "1")];
+    let missing = async |hostname: &str| -> laravel::Result<serde_json::Value> {
+        let answer: serde_json::Value = app
+            .get(format!("/hostnames?domain={}", named(hostname).await?.uuid))
+            .with_cookies_from(&lab.session)
+            .await
+            .json();
+        Ok(answer["lacks_record"].clone())
+    };
+    {
+        let _http = is_away();
+        for hostname in ["blog.linky.you", "shop.linky.you", "own.linky.you", "x.wild.linky.you"] {
+            lab.add(&app, &lab.blog, hostname, &[("proxied", "1")])
+                .await
+                .assert_valid(&[]);
+            let told = lab.told(&app).await;
+            assert!(
+                told.contains("Main did not answer, so there is no record for"),
+                "{told}"
+            );
+            assert!(told.contains("Cloudflare stays off until then"), "{told}");
+            assert!(!named(hostname).await?.proxied);
+        }
+
+        lab.edit(&app, "blog.linky.you", &cloud)
+            .await?
+            .assert_invalid_messages(&[("proxied", "Main did not answer, so Cloudflare can't be set now.")]);
+        assert_eq!(missing("blog.linky.you").await?, false);
+    }
+
+    let _http = holds_records(
+        ZONES,
+        &[
+            ("A", "own.linky.you"),
+            ("CNAME", "*.wild.linky.you"),
+            ("TXT", "blog.linky.you"),
+        ],
+    );
+    assert_eq!(missing("blog.linky.you").await?, true);
+    lab.edit(&app, "blog.linky.you", &cloud).await?.assert_valid(&[]);
+    assert!(named("blog.linky.you").await?.proxied);
+    assert!(keeps_record("blog.linky.you").await?);
+    assert_eq!(missing("blog.linky.you").await?, false);
+
+    // Saving it as it is makes the record too.
+    lab.edit(&app, "shop.linky.you", &cloud[..1]).await?.assert_valid(&[]);
+    assert!(!named("shop.linky.you").await?.proxied);
+    assert!(keeps_record("shop.linky.you").await?);
+
+    // A record somebody made there is theirs, one for every name included.
+    for hostname in ["own.linky.you", "x.wild.linky.you"] {
+        assert_eq!(missing(hostname).await?, false);
+        lab.edit(&app, hostname, &cloud)
+            .await?
+            .assert_invalid_messages(&[("proxied", "You keep this name's DNS record yourself")]);
+        lab.edit(&app, hostname, &cloud[..1]).await?.assert_valid(&[]);
+        assert!(!keeps_record(hostname).await?);
+    }
 
     Ok(())
 }

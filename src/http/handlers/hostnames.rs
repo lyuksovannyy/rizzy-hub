@@ -2,7 +2,7 @@ use hub_ops::proxy::Scope;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::models::{Proxy, Server, Service};
+use crate::models::{Proxy, Server, Service, ServiceDomain};
 use crate::support::{dns, port_pairs, proxies, routing};
 
 #[laravel::query]
@@ -11,6 +11,8 @@ pub struct Asked {
     pub server: Option<String>,
     /// The service it will lead to, whose published ports are offered.
     pub service: Option<String>,
+    /// The domain being edited, when the hub keeps no DNS record for it.
+    pub domain: Option<String>,
 }
 
 /// What a host name field offers and refuses: the added domains, the names that are taken with who
@@ -30,6 +32,13 @@ pub async fn index(Query(asked): Query<Asked>) -> laravel::Result<Json<Value>> {
         }
         None => Vec::new(),
     };
+    let lacks_record = match asked.domain.as_deref() {
+        Some(domain) => match ServiceDomain::by_uuid(domain).await? {
+            Some(domain) => proxies::lacks_record(&domain).await?,
+            None => laravel::abort!(404),
+        },
+        None => false,
+    };
 
     Ok(Json(json!({
         "domains": added.domains,
@@ -38,6 +47,7 @@ pub async fn index(Query(asked): Query<Asked>) -> laravel::Result<Json<Value>> {
         "local_dns": Proxy::query().filter(Proxy::dns.eq(true)).exists().await?,
         "serving": serving,
         "ports": ports.iter().filter(|port| port.is_reached()).map(ToString::to_string).collect::<Vec<_>>(),
+        "lacks_record": lacks_record,
     })))
 }
 

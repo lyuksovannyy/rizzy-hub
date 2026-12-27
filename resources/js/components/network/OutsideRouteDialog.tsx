@@ -55,7 +55,7 @@ export function OutsideRouteForm({
     const [chosen, setChosen] = useState(host?.proxy ?? proxies[0]?.uuid ?? '');
     const proxy = proxies.find(({ uuid }) => uuid === chosen);
     const raw = protocol !== 'http';
-    const { options, failed } = useHostnames(null, null);
+    const { options, failed } = useHostnames(null, null, { host });
     const [proxiedError, setProxiedError] = useState<string>();
     const { mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
 

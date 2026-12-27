@@ -852,8 +852,9 @@ async fn not_added(hostname: &str) -> laravel::Result<Option<String>> {
     }
     if let Some(silent) = added.unread.iter().find(|account| !account.remembered) {
         return Ok(Some(format!(
-            "Could not check {hostname}: {} did not answer. Try again.",
-            silent.account
+            "Could not check {hostname}: {}. {}",
+            silent.did(),
+            silent.way_out()
         )));
     }
 
@@ -963,7 +964,11 @@ pub async fn attach(
         Target::Outside { address, https } => (None, Some(address.host()), https && protocol == Protocol::Http),
     };
     let public = scope == Scope::Public;
-    let zone = if public { find_zone(&hostname).await? } else { Ok(None) };
+    let zone = if public {
+        dns::find_zone(&hostname).await?
+    } else {
+        Ok(None)
+    };
     // Only Cloudflare can stand in front of a name, and only one whose record the hub makes there.
     let on_cloudflare = matches!(&zone, Ok(Some((account, _))) if account.provider_kind() == ProviderKind::Cloudflare);
     let domain = create!(ServiceDomain {
@@ -998,6 +1003,9 @@ pub async fn attach(
                 failed = true;
                 report.push(format!("DNS: {error}"));
             }
+        }
+        if zone.is_err() && route.proxied && protocol == Protocol::Http {
+            report.push("Cloudflare stays off until then: turn it on in the same place.".into());
         }
     }
     match sync_affected(hub, proxy.id).await? {
@@ -1109,9 +1117,25 @@ async fn change_now(
     domain.public_port = public_port;
     domain.srv_service = to.srv_service.filter(|name| public && raw && !name.is_empty());
     domain.proxied = public && !raw && to.proxied;
-    if domain.proxied && !before.proxied && !keeps_records(&before).await? {
-        invalid!(proxied => "You keep this name's DNS record yourself: change it at Cloudflare.");
+    // One the hub couldn't make when the name was added is made now. A proxy that leaves moves what
+    // is there and no more.
+    let lacking = if public && old == OldProxy::GoesOn && !keeps_records(&before).await? {
+        Some(dns::zone_without(&before.hostname).await?)
+    } else {
+        None
+    };
+    if domain.proxied && !before.proxied {
+        match &lacking {
+            Some(Ok(None)) => {
+                invalid!(proxied => "You keep this name's DNS record yourself: change it at Cloudflare.");
+            }
+            Some(Err(silent)) => {
+                invalid!(proxied => format!("{}, so Cloudflare can't be set now. {}", silent.did(), silent.way_out()));
+            }
+            _ => {}
+        }
     }
+    let lacking = lacking.and_then(Result::ok).flatten();
     if let Some((address, https)) = to.outside {
         domain.target_host = Some(address.host());
         domain.target_https = https && !raw;
@@ -1123,7 +1147,7 @@ async fn change_now(
             (domain.target_host.clone(), domain.target_https),
         )
     };
-    if settings(&domain) == settings(&before) {
+    if settings(&domain) == settings(&before) && lacking.is_none() {
         // The proxy never learns of the container's port...
         if domain.container_port != before.container_port {
             write(&domain).await?;
@@ -1143,10 +1167,11 @@ async fn change_now(
             || (domain.srv_service.is_some() && public_port != before.public_port));
     let hostname = &before.hostname;
     let refused = |error: String| format!("Nothing was changed: {hostname} stays as it was.\n{error}");
-    let zone = if dns_differs {
-        kept_zone(&before).await?
-    } else {
-        Ok(None)
+    let makes_record = lacking.is_some();
+    let zone = match lacking {
+        Some(found) => Ok(Some(found)),
+        None if dns_differs => kept_zone(&before).await?,
+        None => Ok(None),
     };
     let zone = match zone {
         Ok(zone) => zone,
@@ -1171,6 +1196,9 @@ async fn change_now(
             return Ok(Some((refused(format!("DNS: {error}")), true)));
         }
         report.push(format!("{} now routes {hostname}.", server.name));
+        if makes_record {
+            report.push(format!("DNS: created the record for {hostname}."));
+        }
         let left = match old {
             OldProxy::GoesOn => sync_affected(hub, before.proxy_id).await?,
             OldProxy::Leaves => Ok(Synced::default()),
@@ -1196,11 +1224,20 @@ async fn change_now(
                 report.push(format!("Saved, but the proxy didn't take it: {error}"));
             }
         }
-        if let Some(zone) = &zone
-            && let Err(error) = repoint_dns(&domain, &server, zone).await?
-        {
-            failed = true;
-            report.push(format!("DNS: {error}"));
+        if let Some(zone) = &zone {
+            match repoint_dns(&domain, &server, zone).await? {
+                Ok(()) if makes_record => report.push(format!("DNS: created the record for {hostname}.")),
+                Ok(()) => {}
+                Err(error) => {
+                    failed = true;
+                    report.push(format!("DNS: {error}"));
+                    // Without a record nothing goes through Cloudflare...
+                    if makes_record {
+                        domain.proxied = before.proxied;
+                        write(&domain).await?;
+                    }
+                }
+            }
         }
     }
     if public && moves && zone.is_none() {
@@ -1366,7 +1403,7 @@ pub async fn renew_certificates(hub: &Hub) -> laravel::Result<()> {
         if certificate.is_fresh() || hub.acme_directory.is_empty() {
             continue;
         }
-        if let Ok(Some((provider, zone))) = find_zone(&base).await? {
+        if let Ok(Some((provider, zone))) = dns::find_zone(&base).await? {
             changed |= matches!(
                 certificates::issue_wildcard(&hub.acme_directory, &provider, &zone, &base).await?,
                 Ok(())
@@ -1555,7 +1592,7 @@ fn is_public_name(host: &str) -> bool {
 async fn publish_dns(
     domain: &ServiceDomain,
     proxy_server: &Server,
-    zone: &FoundZone,
+    zone: &dns::FoundZone,
 ) -> laravel::Result<Result<Option<String>, String>> {
     let Some(address) = public_address(proxy_server) else {
         return Ok(Err(format!(
@@ -1566,10 +1603,11 @@ async fn publish_dns(
     let (provider, zone) = match zone {
         Ok(Some(found)) => found,
         Ok(None) => return Ok(Ok(None)),
-        Err(account) => {
+        Err(silent) => {
+            let hostname = &domain.hostname;
+            let (did, then) = (silent.did(), if silent.refused { "has a new one" } else { "answers" });
             return Ok(Err(format!(
-                "{account} did not answer, so there is no record for {} yet. Remove the domain and add it again.",
-                domain.hostname
+                "{did}, so there is no record for {hostname} yet. Once it {then}, open Edit on the domain and save to make it."
             )));
         }
     };
@@ -1583,6 +1621,14 @@ async fn publish_dns(
     }
 
     Ok(Ok(Some(created.join(", "))))
+}
+
+/// Whether saving the domain makes a DNS record that is missing: the hub couldn't make it when the
+/// name was added, and nobody else has.
+pub async fn lacks_record(domain: &ServiceDomain) -> laravel::Result<bool> {
+    Ok(domain.scope_kind() == Scope::Public
+        && !keeps_records(domain).await?
+        && matches!(dns::zone_without(&domain.hostname).await?, Ok(Some(_))))
 }
 
 async fn keeps_records(domain: &ServiceDomain) -> laravel::Result<bool> {
@@ -1694,38 +1740,6 @@ fn wanted_records(domain: &ServiceDomain, address: String) -> Vec<RecordInput> {
     }
 
     records
-}
-
-/// The zone that holds a name with its account, or the account that didn't answer when none of
-/// the others holds it.
-type FoundZone = Result<Option<(DnsProvider, Zone)>, String>;
-
-/// The connected zone with the longest name the hostname falls under.
-async fn find_zone(hostname: &str) -> laravel::Result<FoundZone> {
-    let mut best: Option<(DnsProvider, Zone)> = None;
-    let mut silent = None;
-
-    for provider in DnsProvider::query().get().await? {
-        if !provider.provider_kind().is_supported() {
-            continue;
-        }
-        let Ok(zones) = dns::zones(&provider).await else {
-            silent.get_or_insert(provider.name);
-            continue;
-        };
-        for zone in zones {
-            let holds = dns::holds(&zone.name, hostname);
-            let longer = best.as_ref().is_none_or(|(_, b)| zone.name.len() > b.name.len());
-            if holds && longer {
-                best = Some((provider.clone(), zone));
-            }
-        }
-    }
-
-    Ok(match (best, silent) {
-        (None, Some(account)) => Err(account),
-        (best, _) => Ok(best),
-    })
 }
 
 #[cfg(test)]

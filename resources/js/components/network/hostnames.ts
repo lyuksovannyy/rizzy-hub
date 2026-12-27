@@ -15,7 +15,7 @@ export interface AddedDomain {
 /** `GET /hostnames`: what a host name field offers and refuses. */
 export interface HostnameOptions {
     domains: AddedDomain[];
-    unread: { account: string; remembered: boolean }[];
+    unread: { account: string; remembered: boolean; /** Its token is no good any more. */ refused: boolean }[];
     /** Names somebody has. Without a protocol it is the .internal name kept for a service that no proxy serves yet. */
     claims: { hostname: string; protocol: Protocol | null; holder: string; service: string | null }[];
     /** Whether a DNS server of the hub is on. */
@@ -24,6 +24,8 @@ export interface HostnameOptions {
     serving: Record<Reach, { server?: string; on_lan?: boolean; problem?: string }> | null;
     /** What the service publishes, like `8080:80` or `53:53/udp`. */
     ports: string[];
+    /** The domain being edited has no DNS record yet, and saving it makes one. */
+    lacks_record: boolean;
 }
 
 /** What a name is for. Without a UUID it is something that has no names yet. */
@@ -195,6 +197,9 @@ export function problemWith(
     if (isBegun(name, typed, allowed)) return null;
 
     const silent = options.unread.find((account) => !account.remembered);
+    if (silent?.refused) {
+        return `Could not check ${name}: ${silent.account} refused the hub's token. Connect it again with a new one under Public DNS in Network.`;
+    }
     if (silent) return `Could not check ${name}: ${silent.account} did not answer. Try again.`;
     if (domains.length === 0) {
         return `No domain is added yet. Connect its DNS account under Public DNS in Network, or use ${local}.`;
@@ -218,12 +223,15 @@ export function cloudflareFor(
 
     const blocked = (reason: string) => ({ state: 'blocked', reason }) as const;
     if (protocol !== 'http') return blocked('Cloudflare carries only web traffic, not raw ports.');
-    if (host && host.records.length === 0) {
-        return blocked('You keep this name’s DNS record yourself: change it at Cloudflare.');
-    }
     if (domain.remembered) {
-        const silent = options?.unread.map(({ account }) => account).join(' and ') || 'Its DNS account';
-        return blocked(`${silent} does not answer, so Cloudflare can’t be set now.`);
+        const unread = options?.unread ?? [];
+        const silent = unread.map(({ account }) => account).join(' and ') || 'Its DNS account';
+        const does =
+            unread.length > 0 && unread.every(({ refused }) => refused) ? 'refuses the hub’s token' : 'does not answer';
+        return blocked(`${silent} ${does}, so Cloudflare can’t be set now.`);
+    }
+    if (host && host.records.length === 0 && !options?.lacks_record) {
+        return blocked('You keep this name’s DNS record yourself: change it at Cloudflare.');
     }
     if (!domain.active) return blocked(`${domain.name} doesn’t use Cloudflare’s name servers yet.`);
     return { state: 'ready' };

@@ -27,7 +27,9 @@ pub async fn store(Valid(form): Valid<NewProvider>) -> laravel::Result<Redirect>
 
     let zones = match dns::verify(kind, token).await {
         Ok(zones) => zones,
-        Err(DnsError::Api(message)) => invalid!(token => format!("Cloudflare refused this token: {message}")),
+        Err(DnsError::Api(message) | DnsError::Refused(message)) => {
+            invalid!(token => format!("Cloudflare refused this token: {message}"))
+        }
         Err(error) => invalid!(token => error.to_string()),
     };
 

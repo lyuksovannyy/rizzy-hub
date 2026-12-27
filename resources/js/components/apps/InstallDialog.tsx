@@ -137,7 +137,9 @@ export default function InstallDialog({
         }
     };
 
-    const { options, failed } = useHostnames(choice.hosts[0] ?? null, null, open && !several && proxies.length > 0);
+    const { options, failed } = useHostnames(choice.hosts[0] ?? null, null, {
+        open: open && !several && proxies.length > 0,
+    });
     const reach = reachFor(choice.hostname);
     const chosen = app.hosts.filter((host) => choice.hosts.includes(host.key));
     const steps: Record<Step, ReactNode> = {

@@ -52,6 +52,9 @@ pub enum DnsError {
     Unsupported(&'static str),
     #[error("{0}")]
     Api(String),
+    /// The account doesn't take the hub's token, for this or for anything.
+    #[error("{0}")]
+    Refused(String),
     #[error("Couldn't reach the DNS provider: {0}")]
     Http(#[from] laravel::http::client::Error),
 }
@@ -150,6 +153,36 @@ pub struct AddedDomain {
 pub struct UnreadAccount {
     pub account: String,
     pub remembered: bool,
+    /// It answered that the hub's token is no good, so asking again doesn't help.
+    pub refused: bool,
+}
+
+impl UnreadAccount {
+    fn new(provider: &DnsProvider, error: &DnsError, remembered: bool) -> Self {
+        Self {
+            account: provider.name.clone(),
+            remembered,
+            refused: matches!(error, DnsError::Refused(_)),
+        }
+    }
+
+    /// What it did, as the first half of a sentence.
+    pub fn did(&self) -> String {
+        if self.refused {
+            format!("{} refused the hub's token", self.account)
+        } else {
+            format!("{} did not answer", self.account)
+        }
+    }
+
+    /// What helps.
+    pub fn way_out(&self) -> &'static str {
+        if self.refused {
+            "Connect it again with a new one under Public DNS in Network."
+        } else {
+            "Try again."
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -169,12 +202,9 @@ pub async fn added_domains() -> laravel::Result<AddedDomains> {
         }
         let (zones, remembered) = match zones(&provider).await {
             Ok(zones) => (zones, false),
-            Err(_) => {
+            Err(error) => {
                 let known: Option<Vec<Zone>> = cache::get(&zones_key(&provider)).await.unwrap_or_default();
-                unread.push(UnreadAccount {
-                    account: provider.name.clone(),
-                    remembered: known.is_some(),
-                });
+                unread.push(UnreadAccount::new(&provider, &error, known.is_some()));
                 (known.unwrap_or_default(), true)
             }
         };
@@ -190,6 +220,63 @@ pub async fn added_domains() -> laravel::Result<AddedDomains> {
     domains.dedup_by(|later, kept| later.name == kept.name);
 
     Ok(AddedDomains { domains, unread })
+}
+
+/// The zone that holds a name with its account, or the account that couldn't be read when none of
+/// the others holds it.
+pub type FoundZone = Result<Option<(DnsProvider, Zone)>, UnreadAccount>;
+
+/// The connected zone with the longest name the hostname falls under.
+pub async fn find_zone(hostname: &str) -> laravel::Result<FoundZone> {
+    let mut best: Option<(DnsProvider, Zone)> = None;
+    let mut silent = None;
+
+    for provider in DnsProvider::query().get().await? {
+        if !provider.provider_kind().is_supported() {
+            continue;
+        }
+        let zones = match zones(&provider).await {
+            Ok(zones) => zones,
+            Err(error) => {
+                silent.get_or_insert(UnreadAccount::new(&provider, &error, false));
+                continue;
+            }
+        };
+        for zone in zones {
+            let longer = best.as_ref().is_none_or(|(_, b)| zone.name.len() > b.name.len());
+            if holds(&zone.name, hostname) && longer {
+                best = Some((provider.clone(), zone));
+            }
+        }
+    }
+
+    Ok(match (best, silent) {
+        (None, Some(account)) => Err(account),
+        (best, _) => Ok(best),
+    })
+}
+
+/// The zone that could answer a name and doesn't yet: no address stands there for it, nor one for
+/// every name around it. `None` when somebody made one, or no connected zone holds the name.
+pub async fn zone_without(hostname: &str) -> laravel::Result<FoundZone> {
+    let (provider, zone) = match find_zone(hostname).await? {
+        Ok(Some(found)) => found,
+        other => return Ok(other),
+    };
+    let records = match records(&provider, &zone).await {
+        Ok(records) => records,
+        Err(error) => return Ok(Err(UnreadAccount::new(&provider, &error, false))),
+    };
+    let answers = |record: &Record| {
+        let name = record.name.to_lowercase();
+        PROXIABLE_TYPES.contains(&record.record_type.as_str())
+            && match name.strip_prefix("*.") {
+                Some(parent) => parent != hostname && holds(parent, hostname),
+                None => name == hostname,
+            }
+    };
+
+    Ok(Ok((!records.iter().any(answers)).then_some((provider, zone))))
 }
 
 fn zones_key(provider: &DnsProvider) -> String {

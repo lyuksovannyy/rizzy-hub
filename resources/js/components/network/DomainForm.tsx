@@ -27,7 +27,7 @@ export function DomainForm({
     host?: Host;
     onClose: () => void;
 }) {
-    const { options, failed } = useHostnames(machine, service.uuid);
+    const { options, failed } = useHostnames(machine, service.uuid, { host });
     const [protocol, setProtocol] = useState<Protocol>(host?.protocol ?? 'http');
     const [hostname, setHostname] = useState(host?.hostname ?? '');
     // Until somebody types one it is the only port there is, if there is only one.

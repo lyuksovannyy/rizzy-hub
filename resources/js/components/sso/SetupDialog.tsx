@@ -57,7 +57,7 @@ function SetupForm({
 }) {
     const [server, setServer] = useState(hosts.find((host) => !host.reason)?.key ?? '');
     const [hostname, setHostname] = useState('');
-    const { options, failed } = useHostnames(server || null, null, hasProxy);
+    const { options, failed } = useHostnames(server || null, null, { open: hasProxy });
 
     return (
         <Form action="/sso" method="post" onSuccess={onClose} className="space-y-6">
