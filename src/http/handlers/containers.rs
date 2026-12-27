@@ -1,4 +1,4 @@
-use hub_ops::{Action, ContainerDetails};
+use hub_ops::{Action, ContainerDetails, Display};
 use laravel::config::Section;
 use laravel::inertia::{self, Props};
 use laravel::prelude::*;
@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::http::handlers::container_actions::refusal;
+use crate::support::displays::Displays;
 use crate::support::machines::{self, Busy, Machine, Owner, Owners};
 
 #[laravel::query]
@@ -20,6 +21,7 @@ pub struct ContainerFilters {
 struct Row {
     #[serde(flatten)]
     details: ContainerDetails,
+    display: Display,
     status: String,
     status_detail: Option<String>,
     owner: Option<Owner>,
@@ -55,7 +57,8 @@ pub async fn index(hub: Section<Hub>, Query(filters): Query<ContainerFilters>) -
 }
 
 async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
-    let owners = Owners::load().await?;
+    let displays = Displays::load().await?;
+    let owners = Owners::load(&displays).await?;
     let containers = machines::answer(machine.engine.details()).await;
     // After the machine answered, which can take a while.
     let busy = Busy::load().await?;
@@ -64,7 +67,7 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
         Ok(containers) => json!({
             "rows": containers
                 .into_iter()
-                .map(|container| row(machine, container, &owners, &busy))
+                .map(|container| row(machine, container, &displays, &owners, &busy))
                 .collect::<Vec<_>>(),
             "error": null,
         }),
@@ -72,12 +75,13 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
     })
 }
 
-fn row(machine: &Machine, details: ContainerDetails, owners: &Owners, busy: &Busy) -> Row {
+fn row(machine: &Machine, details: ContainerDetails, displays: &Displays, owners: &Owners, busy: &Busy) -> Row {
     let (status, status_detail) = details.condition();
 
     Row {
         status: status.to_owned(),
         status_detail,
+        display: displays.of(&details.name, &details.image, &details.labels),
         owner: owners.of(&details.name, &details.labels),
         busy: busy.reason(&details.labels),
         kept: refusal(machine, &details, Action::Remove),

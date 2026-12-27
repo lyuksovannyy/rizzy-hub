@@ -1,4 +1,4 @@
-use hub_ops::Image;
+use hub_ops::{Display, Image};
 use laravel::config::Section;
 use laravel::inertia::{self, Page, Props};
 use laravel::prelude::*;
@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::config::hub::Hub;
+use crate::support::displays::Displays;
 use crate::support::machines::{self, Machine, Owner, Owners};
 use crate::support::rollbacks;
 
@@ -29,6 +30,7 @@ struct Row {
 #[derive(Serialize)]
 struct User {
     container: String,
+    display: Display,
     owner: Option<Owner>,
 }
 
@@ -50,7 +52,8 @@ pub async fn index(hub: Section<Hub>) -> laravel::Result<Page> {
 }
 
 async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
-    let owners = Owners::load().await?;
+    let displays = Displays::load().await?;
+    let owners = Owners::load(&displays).await?;
     let for_rollbacks = rollbacks::kept_images(machine.server_id().await?).await?;
     let found = machines::answer(async {
         // Images first: a container started in between makes one look unused, not used, and
@@ -81,6 +84,7 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
                             .filter(|container| container.image_id == image.id)
                             .map(|container| User {
                                 container: container.name.clone(),
+                                display: displays.of(&container.name, &container.image, &container.labels),
                                 owner: owners.of(&container.name, &container.labels),
                             })
                             .collect(),

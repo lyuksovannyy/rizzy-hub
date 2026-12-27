@@ -218,6 +218,45 @@ async fn a_dead_container_of_a_running_service_is_told_and_links_to_it(_app: App
 }
 
 #[laravel::test]
+async fn a_container_with_a_name_of_its_own_is_told_by_it(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    let mut wiki = service(&nas, "Wiki").await?;
+    update!(wiki {
+        compose: "services: {web: {image: nginx, labels: {rizzy.name: Front page}}}"
+    })
+    .await?;
+
+    let worker = |state| ContainerSample {
+        name: "wiki-ab12cd-worker".into(),
+        ..of_wiki(state)
+    };
+    look(&nas, sample(40, &[of_wiki("running"), worker("running")])).await?;
+    for _ in 0..2 {
+        look(&nas, sample(40, &[of_wiki("exited"), worker("running")])).await?;
+    }
+    let seen = LiveStatuses::load().await?.of(&wiki).seen.unwrap();
+    assert_eq!(
+        seen.detail.as_deref(),
+        Some("1 of 2 containers in trouble (Front page)")
+    );
+    for _ in 0..2 {
+        look(&nas, sample(40, &[of_wiki("running"), worker("running")])).await?;
+    }
+    assert_eq!(
+        told().await?,
+        [
+            one("failed", "Front page is down on nas"),
+            one("running", "Front page runs again on nas"),
+        ]
+    );
+    for alert in Notification::query().get().await? {
+        assert!(alert.body.unwrap().ends_with(" The container is wiki-ab12cd-web."));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn containers_that_are_down_on_purpose_are_left_alone(_app: Application) -> laravel::Result<()> {
     let nas = server("nas").await?;
     let mut wiki = service(&nas, "Wiki").await?;

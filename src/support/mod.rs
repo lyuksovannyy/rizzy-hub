@@ -10,6 +10,7 @@ pub mod colors;
 pub mod database_backups;
 pub mod databases;
 pub mod deploys;
+pub mod displays;
 pub mod dns;
 pub mod engine_icons;
 pub mod env_edits;

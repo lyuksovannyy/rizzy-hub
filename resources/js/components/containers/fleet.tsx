@@ -2,6 +2,7 @@ import { router, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import Button from '@/components/ui/Button';
+import EntityName from '@/components/ui/EntityName';
 import type { Answer, Machine } from '@/types/containers';
 
 /** Something found on a machine, with the machine it is on. */
@@ -105,6 +106,9 @@ export function failures(
 
 export const machineOptions = (machines: Machine[]) =>
     machines.map((machine) => ({ value: machine.id, label: machine.name }));
+
+/** A machine as its owner made it look, in a column or in a group's header. */
+export const machineName = (machine: Machine) => <EntityName name={machine.name} look={machine} fallback="servers" />;
 
 /** The groups of a list by server. One that could not be read keeps its header. */
 export const serverGroups = (machines: Machine[], failed: Fleet<unknown>['failed']) =>

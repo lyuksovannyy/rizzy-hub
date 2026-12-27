@@ -9,6 +9,7 @@ import Dialog from '@/components/ui/Dialog';
 import WholeRows from '@/components/home/WholeRows';
 import WidgetMenu from '@/components/home/WidgetMenu';
 import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
+import EntityIcon from '@/components/ui/EntityIcon';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
@@ -1419,6 +1420,7 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
                                     title={`${service.name}\n${service.url}`}
                                     className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 text-sm font-medium hover:bg-hover"
                                 >
+                                    <EntityIcon icon={service.icon} fallback="containers" size={20} />
                                     <span className="min-w-0">
                                         <span className="block truncate">{service.name}</span>
                                         <span className="block text-xs font-normal text-fg-muted">

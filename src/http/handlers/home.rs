@@ -1,5 +1,5 @@
 use hub_ops::host::Usage;
-use hub_ops::{Service, host};
+use hub_ops::{Container, Service, host};
 use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Bookmark, Database, Deployment, HomeWidget, Panel, Project, Server, Service as HubService, User};
+use crate::support::displays::{self, Displays};
 use crate::support::live_status::LiveStatuses;
 use crate::support::unlock;
 
@@ -54,10 +55,7 @@ pub async fn show(
     };
     let (services, services_error) = match reveals(&["services"]) {
         true => match hub.containers().containers().await {
-            Ok(containers) => (
-                Some(containers.iter().filter_map(|c| c.service()).collect::<Vec<Service>>()),
-                None,
-            ),
+            Ok(containers) => (Some(service_links(&containers).await?), None),
             Err(error) => (Some(Vec::new()), Some(error.to_string())),
         },
         false => (None, None),
@@ -89,6 +87,24 @@ pub async fn show(
             widgets,
         },
     ))
+}
+
+/// The containers that advertise a web address, by the names and icons every other page has for them.
+async fn service_links(containers: &[Container]) -> laravel::Result<Vec<Service>> {
+    let displays = Displays::load().await?;
+
+    Ok(containers
+        .iter()
+        .filter(|container| !displays::is_on_trial(&container.name))
+        .filter_map(|container| {
+            let display = displays.of(&container.name, &container.image, &container.labels);
+            Some(Service {
+                name: display.name.unwrap_or_else(|| container.name.clone()),
+                icon: display.icon,
+                ..container.service()?
+            })
+        })
+        .collect())
 }
 
 /// The hub's clock and zone, read once; the page keeps it ticking from there.

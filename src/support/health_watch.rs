@@ -13,6 +13,7 @@ use laravel::time::Timestamp;
 
 use crate::config::hub::Hub;
 use crate::models::{Certificate, Database, HealthProblem, Outpost, Server, ServerSample, Service};
+use crate::support::displays::Displays;
 use crate::support::notifications::{self, Kind, Message};
 use crate::support::{backups, database_backups};
 
@@ -271,20 +272,31 @@ impl Machine {
             }
             seen.insert(container.name.clone());
 
+            let Some(news) = self.problems.look(Kind::Containers, &container.name, look).await? else {
+                continue;
+            };
             let path = owner.map_or("/containers".into(), Subject::path);
-            let (status, (title, body)) = match self.problems.look(Kind::Containers, &container.name, look).await? {
-                Some(News::Broke { again }) => {
-                    let title = format!("{} {} on {}", container.name, trouble.says, self.name);
-                    (trouble.status, broke(again, title, Some(trouble.detail)))
+            // Its raw name is told too: two services may both have a "Web".
+            let shown = Displays::load().await?.named(&container.name);
+            let (called, which) = match shown.and_then(|display| display.name) {
+                Some(name) => (name, format!(" The container is {}.", container.name)),
+                None => (container.name.clone(), String::new()),
+            };
+            let (status, (title, body)) = match news {
+                News::Broke { again } => {
+                    let title = format!("{called} {} on {}", trouble.says, self.name);
+                    (
+                        trouble.status,
+                        broke(again, title, Some(format!("{}{which}", trouble.detail))),
+                    )
                 }
-                Some(News::Over { lasted }) => (
+                News::Over { lasted } => (
                     "running",
                     (
-                        format!("{} runs again on {}", container.name, self.name),
-                        Some(over("The trouble lasted", lasted)),
+                        format!("{called} runs again on {}", self.name),
+                        Some(format!("{}{which}", over("The trouble lasted", lasted))),
                     ),
                 ),
-                None => continue,
             };
             self.tell_at(Kind::Containers, status, title, body, path).await?;
         }
@@ -377,9 +389,13 @@ impl Machine {
         seen.insert(key);
         let (status, (title, body)) = match news {
             Some(News::Broke { again }) => {
+                let displays = Displays::load().await?;
                 let ends: Vec<_> = own
                     .iter()
-                    .map(|container| format!("{} {}", container.name, container.exit_code))
+                    .map(|container| {
+                        let part = displays.part(subject.container_name(), &container.name);
+                        format!("{part} {}", container.exit_code)
+                    })
                     .collect();
                 let body = format!(
                     "None of its containers runs, and their restart policy does not start them again. Exit codes: {}.",

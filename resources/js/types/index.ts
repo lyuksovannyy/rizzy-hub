@@ -46,7 +46,6 @@ export interface Container {
     image: string;
     state: string;
     status: string;
-    labels: Record<string, string>;
     ports: string[];
 }
 

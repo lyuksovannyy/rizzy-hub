@@ -104,6 +104,7 @@ export default function TableView<T>({
                                     <GroupHeader
                                         group={header.group}
                                         continued={header.continued}
+                                        title={grouping?.title?.(header.group)}
                                         detail={grouping?.detail?.(header.group)}
                                         onFold={onFold}
                                     />

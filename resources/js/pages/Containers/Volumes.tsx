@@ -1,11 +1,13 @@
 import { Form } from '@inertiajs/react';
 import { useState } from 'react';
 
+import ContainerName from '@/components/containers/ContainerName';
 import {
     answerOf,
     askAgain,
     failures,
     isFailed,
+    machineName,
     machineOptions,
     notRead,
     serverGroups,
@@ -67,12 +69,16 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             value: useOf,
             cell: (row) =>
                 row.used_by.length > 0 ? (
-                    <Breakable>{row.used_by.join(', ')}</Breakable>
+                    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        {row.used_by.map(({ container, display }) => (
+                            <ContainerName key={container} name={container} display={display} lines="one" />
+                        ))}
+                    </span>
                 ) : (
                     <span className="text-fg-muted">{uses.unused}</span>
                 ),
             filter: { kind: 'select', options: Object.entries(uses).map(([value, label]) => ({ value, label })) },
-            searchable: (row) => row.used_by.join(' '),
+            searchable: (row) => row.used_by.map((user) => `${user.display.name ?? ''} ${user.container}`).join(' '),
             sortable: true,
             mobile: 'secondary',
         },
@@ -103,6 +109,7 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             id: 'server',
             label: 'Server',
             value: (row) => row.machine.id,
+            cell: (row) => machineName(row.machine),
             filter: { kind: 'multi', options: machineOptions(machines) },
             searchable: (row) => row.machine.name,
             sortable: true,
@@ -122,6 +129,7 @@ export default function VolumesIndex() {
             label: 'Server',
             key: (row) => row.machine.id,
             groups: serverGroups(machines, failed),
+            title: ({ key }) => machines.filter((machine) => machine.id === key).map(machineName)[0],
             detail: (group) => {
                 if (isFailed(group.key, failed)) return notRead;
                 const sizes = rows.filter((row) => row.machine.id === group.key).map((row) => row.size ?? 0);

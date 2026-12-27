@@ -44,6 +44,8 @@ pub struct Container {
     pub image_id: String,
     pub state: String,
     pub status: String,
+    /// Not for the pages: a label can hold a password hash.
+    #[serde(skip)]
     pub labels: BTreeMap<String, String>,
     pub ports: Vec<String>,
     /// How its last run ended; 0 while it runs.

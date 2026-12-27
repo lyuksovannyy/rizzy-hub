@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::models::{Database, HealthProblem, ServerSample, Service};
+use crate::support::displays::Displays;
 use crate::support::health_watch::{idle, missing};
 use crate::support::notifications::Kind;
 
@@ -20,6 +21,8 @@ pub struct LiveStatuses {
     machines: HashMap<Option<u64>, Machine>,
     /// Containers the watch found in trouble, already without the ones that are down on purpose.
     troubled: HashSet<(Option<u64>, String)>,
+    /// Empty while nothing is in trouble: only trouble names a container.
+    displays: Displays,
 }
 
 struct Machine {
@@ -42,7 +45,7 @@ pub struct Seen {
     pub at: Timestamp,
     /// Too long ago to pass for now, so the page has to say when it was.
     pub stale: bool,
-    /// What is wrong, by the names in the Compose file.
+    /// What is wrong, by the display names or else the services in the Compose file.
     pub detail: Option<String>,
 }
 
@@ -66,7 +69,7 @@ impl LiveStatuses {
                 (sample.server_id, Machine { at, containers })
             })
             .collect();
-        let troubled = HealthProblem::query()
+        let troubled: HashSet<_> = HealthProblem::query()
             .filter(HealthProblem::kind.eq(Kind::Containers))
             // One that looked fine since is kept to see whether that lasts.
             .filter(HealthProblem::good_samples.eq(0))
@@ -75,8 +78,16 @@ impl LiveStatuses {
             .into_iter()
             .map(|problem| (problem.server_id, problem.subject))
             .collect();
+        let displays = match troubled.is_empty() {
+            true => Displays::default(),
+            false => Displays::load().await?,
+        };
 
-        Ok(Self { machines, troubled })
+        Ok(Self {
+            machines,
+            troubled,
+            displays,
+        })
     }
 
     pub fn of(&self, service: &Service) -> Shown {
@@ -133,7 +144,7 @@ impl LiveStatuses {
         let bad: Vec<_> = own.iter().filter(|container| has_trouble(&container.name)).collect();
         let names = bad
             .iter()
-            .map(|container| part(name, &container.name))
+            .map(|container| self.displays.part(name, &container.name))
             .collect::<Vec<_>>()
             .join(", ");
         // A database is its one container, whose name says nothing new.
@@ -146,7 +157,7 @@ impl LiveStatuses {
                 .containers
                 .iter()
                 .filter(|container| is_own(container))
-                .map(|container| part(name, &container.name))
+                .map(|container| self.displays.part(name, &container.name))
                 .collect();
             ("down", Some(ended.join(", ")).filter(|names| names != name))
         } else if bad.is_empty() {
@@ -179,12 +190,4 @@ impl LiveStatuses {
             }),
         }
     }
-}
-
-/// `web` for `wiki-ab12cd-web`.
-fn part<'a>(name: &str, container: &'a str) -> &'a str {
-    container
-        .strip_prefix(name)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .unwrap_or(container)
 }

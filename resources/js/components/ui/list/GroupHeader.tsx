@@ -9,11 +9,13 @@ import { cn } from '@/lib/utils';
 export default function GroupHeader({
     group,
     continued,
+    title,
     detail,
     onFold,
 }: {
     group: Group;
     continued: boolean;
+    title?: ReactNode;
     detail?: ReactNode;
     onFold: (key: string, folded: boolean) => void;
 }) {
@@ -36,7 +38,7 @@ export default function GroupHeader({
                         group.count === 0 && 'invisible',
                     )}
                 />
-                <span className="min-w-0 wrap-anywhere">{group.label}</span>
+                <span className="min-w-0 wrap-anywhere">{title ?? group.label}</span>
                 <span className="rounded-full bg-surface-2 px-2 text-xs/5 font-medium text-fg-muted tabular-nums">
                     {group.count}
                 </span>

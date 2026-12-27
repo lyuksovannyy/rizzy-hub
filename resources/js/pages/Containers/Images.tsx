@@ -1,12 +1,14 @@
-import { Link, router } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
+import ContainerName from '@/components/containers/ContainerName';
 import CleanupDialog, { imageCount } from '@/components/containers/CleanupDialog';
 import {
     answerOf,
     askAgain,
     failures,
     isFailed,
+    machineName,
     machineOptions,
     notRead,
     serverGroups,
@@ -14,6 +16,7 @@ import {
     Waiting,
 } from '@/components/containers/fleet';
 import type { Placed } from '@/components/containers/fleet';
+import OwnerName from '@/components/containers/OwnerName';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
@@ -22,6 +25,7 @@ import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
+import { calledName } from '@/lib/containers';
 import { humanSize } from '@/lib/history';
 import type { Image, Machine } from '@/types/containers';
 
@@ -67,7 +71,10 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
                 kind: 'multi',
                 options: Object.entries(uses).map(([value, label]) => ({ value, label })),
             },
-            searchable: (row) => row.used_by.map((user) => `${user.container} ${user.owner?.name ?? ''}`).join(' '),
+            searchable: (row) =>
+                row.used_by
+                    .map((user) => `${user.display.name ?? ''} ${user.container} ${user.owner?.name ?? ''}`)
+                    .join(' '),
             sortable: true,
             mobile: 'secondary',
         },
@@ -93,6 +100,7 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             id: 'server',
             label: 'Server',
             value: (row) => row.machine.id,
+            cell: (row) => machineName(row.machine),
             filter: { kind: 'multi', options: machineOptions(machines) },
             searchable: (row) => row.machine.name,
             sortable: true,
@@ -113,29 +121,23 @@ function Users({ row }: { row: Row }) {
     const kind = useOf(row);
     if (kind !== 'used') return <span className="text-fg-muted">{uses[kind]}</span>;
 
-    const seen = new Map(
-        row.used_by.map(({ container, owner }) => [
-            owner?.key ?? container,
-            { name: owner?.name ?? container, href: owner?.href },
-        ]),
-    );
-    const users = [...seen];
+    const users = [...new Map(row.used_by.map((user) => [user.owner?.key ?? user.container, user])).values()];
 
     return (
-        <span title={row.used_by.map((user) => user.container).join('\n')}>
-            {users.slice(0, 3).map(([key, { name, href }], index) => (
-                <span key={key}>
-                    {index > 0 && ', '}
-                    {href ? (
-                        <Link href={href} className="text-accent-ink hover:underline">
-                            {name}
-                        </Link>
+        <span
+            title={row.used_by.map((user) => calledName(user.container, user.display)).join('\n')}
+            className="inline-flex flex-wrap items-center gap-x-3 gap-y-0.5"
+        >
+            {users
+                .slice(0, 3)
+                .map(({ container, display, owner }) =>
+                    owner ? (
+                        <OwnerName key={owner.key} owner={owner} />
                     ) : (
-                        name
-                    )}
-                </span>
-            ))}
-            {users.length > 3 && <span className="text-fg-muted"> and {users.length - 3} more</span>}
+                        <ContainerName key={container} name={container} display={display} lines="one" />
+                    ),
+                )}
+            {users.length > 3 && <span className="text-fg-muted">and {users.length - 3} more</span>}
         </span>
     );
 }
@@ -169,6 +171,7 @@ export default function ImagesIndex() {
             label: 'Server',
             key: (row) => row.machine.id,
             groups: serverGroups(machines, failed),
+            title: ({ key }) => machines.filter((machine) => machine.id === key).map(machineName)[0],
             detail: (group) => {
                 if (isFailed(group.key, failed)) return notRead;
                 const machine = machines.find(({ id }) => id === group.key);

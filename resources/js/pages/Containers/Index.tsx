@@ -2,11 +2,13 @@ import { Link, router } from '@inertiajs/react';
 import { useEffect, useMemo, useState } from 'react';
 
 import ContainerDetails from '@/components/containers/ContainerDetails';
+import ContainerName from '@/components/containers/ContainerName';
 import {
     answerOf,
     askAgain,
     failures,
     isFailed,
+    machineName,
     machineOptions,
     notRead,
     serverGroups,
@@ -18,12 +20,14 @@ import OwnerName, { ownerLabel } from '@/components/containers/OwnerName';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowAction } from '@/components/ui/list/DataList';
 import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
+import { calledName, shownName } from '@/lib/containers';
 import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
 import type { Container, Machine, Owner } from '@/types/containers';
 
@@ -49,9 +53,12 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             id: 'name',
             label: 'Container',
             value: (row) => row.name,
+            name: (row) => calledName(row.name, row.display),
+            cell: (row) => <ContainerName name={row.name} display={row.display} />,
             visibility: 'required',
-            searchable: (row) => `${row.name} ${row.owner?.name ?? ''}`,
+            searchable: (row) => `${row.display.name ?? ''} ${row.name} ${row.owner?.name ?? ''}`,
             sortable: true,
+            sortValue: (row) => shownName(row.name, row.display),
         },
         {
             id: 'state',
@@ -88,6 +95,7 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             id: 'server',
             label: 'Server',
             value: (row) => row.machine.id,
+            cell: (row) => machineName(row.machine),
             filter: { kind: 'multi', options: machineOptions(machines) },
             searchable: (row) => row.machine.name,
             sortable: true,
@@ -179,6 +187,14 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
                     collapsed: !rows.some((row) => row.owner?.kind === 'hub' && !isUp(row)),
                 },
             ],
+            title: ({ key, label }) => {
+                const owner = rows.find((row) => stackKey(row) === key)?.owner;
+                return owner ? (
+                    <OwnerName owner={owner} label={label} linked={false} />
+                ) : (
+                    <EntityName name={label} fallback="containers" />
+                );
+            },
             detail: ({ key }) => {
                 const stack = stacks.get(key);
                 const ill = troubles.get(key) ?? [];
@@ -205,6 +221,7 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
             label: 'Server',
             key: (row) => row.machine.id,
             groups: serverGroups(machines, failed),
+            title: ({ key }) => machines.filter((machine) => machine.id === key).map(machineName)[0],
             detail: ({ key }) =>
                 isFailed(key, failed) ? notRead : machines.find((machine) => machine.id === key)?.runtime,
         },
@@ -270,9 +287,10 @@ export default function ContainersIndex() {
     }, [busy]);
 
     const actions = (row: Row): { primary: RowAction; menu: RowAction[] } => {
+        const called = calledName(row.name, row.display);
         const restart: RowAction = {
             label: 'Restart',
-            confirm: `Restart ${row.name}? It doesn't answer until it is up again.`,
+            confirm: `Restart ${called}? It doesn't answer until it is up again.`,
             reason: row.busy ?? row.no_restart,
             onSelect: () => act(row, 'restart'),
         };
@@ -297,7 +315,7 @@ export default function ContainersIndex() {
                               label: 'Stop',
                               icon: 'close' as const,
                               danger: true,
-                              confirm: `Stop ${row.name}? What it serves is unreachable until it is started again.`,
+                              confirm: `Stop ${called}? What it serves is unreachable until it is started again.`,
                               reason: row.kept ?? row.busy,
                               onSelect: () => act(row, 'stop'),
                           },
@@ -309,8 +327,8 @@ export default function ContainersIndex() {
                     danger: true,
                     confirm:
                         row.owner?.kind === 'service'
-                            ? `Remove ${row.name}? ${row.owner.name} runs without it until its next deploy. Named volumes stay.`
-                            : `Remove ${row.name}? It is stopped first. Named volumes stay, anything else it wrote is lost.`,
+                            ? `Remove ${called}? ${row.owner.name} runs without it until its next deploy. Named volumes stay.`
+                            : `Remove ${called}? It is stopped first. Named volumes stay, anything else it wrote is lost.`,
                     reason: row.kept ?? row.busy,
                     onSelect: () => act(row, 'remove'),
                 },

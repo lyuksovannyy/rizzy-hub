@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use app::models::{Backup, Database, DatabaseBackup, Deployment, Project, Server, Service, User};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -228,6 +228,63 @@ async fn every_machine_answers_for_itself(app: Application) -> laravel::Result<(
             error.starts_with("ssh: connect") && error.ends_with("Connection timed out")
         });
     assert!(!serde_json::to_string(&page.page().props)?.contains("hunter2"));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_container_goes_by_the_name_its_service_gives_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut service = service().await?;
+    // Saved, not deployed: the container itself carries neither label.
+    update!(service {
+        compose: "services:\n  web:\n    image: alpine\n    labels: {rizzy.name: Probe web, rizzy.icon: star, secret: s3cret}\n",
+        color: Some("teal".to_owned()),
+    })
+    .await?;
+
+    for (path, container) in [
+        ("/containers", "on_local.rows.0"),
+        ("/images", "on_local.rows.1.used_by.0"),
+        ("/volumes", "on_local.rows.0.used_by.0"),
+    ] {
+        let page = app
+            .get(path)
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .load_deferred_props()
+            .await;
+        page.equals(&format!("{container}.display.name"), "Probe web")
+            .equals(&format!("{container}.display.icon"), "star");
+        let sent = serde_json::to_string(&page.page().props)?;
+        for label in ["rizzy.stack", "rizzy.name", "a,b=c", "s3cret"] {
+            assert!(!sent.contains(label), "{label} reached {path}");
+        }
+        if path != "/volumes" {
+            assert!(sent.contains(r#""color":"teal""#), "{path}");
+        }
+    }
+
+    // The engine isn't asked about a container the hub deployed.
+    for (path, component) in [("logs", "Containers/Logs"), ("terminal", "Containers/Terminal")] {
+        app.get(format!("/containers/local/{STACK}-web/{path}"))
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .component(component)
+            .equals("name", format!("{STACK}-web"))
+            .equals("display.name", "Probe web");
+        let page = app
+            .get(format!("/containers/local/gone/{path}"))
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia();
+        page.missing("display").deferred("default", &["display"]);
+        page.load_deferred_props()
+            .await
+            .equals("display", Option::<String>::None);
+    }
 
     Ok(())
 }
@@ -500,7 +557,7 @@ async fn a_volume_goes_alone_and_only_once_its_name_is_typed(app: Application) -
         .await;
     page.component("Containers/Volumes")
         .equals("on_local.rows.0.name", &data)
-        .equals("on_local.rows.0.used_by.0", format!("{STACK}-web"))
+        .equals("on_local.rows.0.used_by.0.container", format!("{STACK}-web"))
         .equals("on_local.rows.0.owner.kind", "removed")
         .equals("on_local.rows.1.size", 190_400)
         .equals("on_local.rows.1.anonymous", true)

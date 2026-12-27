@@ -5,6 +5,7 @@ use laravel::inertia;
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
+use crate::support::displays::{self, Displays};
 use crate::support::guards;
 use crate::support::machines::{self, Busy, Machine};
 
@@ -49,9 +50,13 @@ pub async fn store(
         return Ok(Redirect::back());
     }
 
+    let display = Displays::load()
+        .await?
+        .of(&container.name, &container.image, &container.labels);
+    let called = displays::called(&container.name, &display);
     match guards::act(&hub, &machine, &container, action).await {
-        Ok(()) => inertia::flash("toast", format!("{} {}.", container.name, done(action)))?,
-        Err(error) => inertia::flash("error", format!("{} on {}: {error}", container.name, machine.name))?,
+        Ok(()) => inertia::flash("toast", format!("{called} {}.", done(action)))?,
+        Err(error) => inertia::flash("error", format!("{called} on {}: {error}", machine.name))?,
     }
 
     Ok(Redirect::back())

@@ -1173,6 +1173,21 @@ pub fn images(yaml: &str, env: &BTreeMap<String, String>) -> Vec<String> {
         .collect()
 }
 
+/// The image each Compose service names, in the file's order and as it is written there, variables
+/// and all. For recognising what a service runs, not for running it.
+pub fn images_by_service(yaml: &str) -> Vec<(String, String)> {
+    let Ok(root) = serde_norway::from_str::<Value>(yaml) else {
+        return Vec::new();
+    };
+
+    root.get("services")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, service)| Some((scalar(name)?, service.get("image").and_then(scalar)?)))
+        .collect()
+}
+
 /// Compose's `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:?error}` and `$$`.
 pub fn interpolate(text: &str, env: &BTreeMap<String, String>, warnings: &mut Vec<String>) -> Result<String> {
     let mut out = String::with_capacity(text.len());

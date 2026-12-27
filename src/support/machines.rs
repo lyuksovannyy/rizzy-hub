@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, Database, DatabaseBackup, Deployment, Server, Service};
+use crate::support::displays::{self, Displays};
 use crate::support::{backups, database_backups, databases, deploys};
 
 /// A machine that doesn't answer in this time is shown as an error, not waited for.
@@ -26,6 +27,8 @@ const COMPOSE_LABELS: [&str; 2] = ["com.docker.compose.project", "io.podman.comp
 pub struct Machine {
     pub id: String,
     pub name: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
     pub runtime: &'static str,
     #[serde(skip)]
     pub engine: Containers,
@@ -34,10 +37,16 @@ pub struct Machine {
 impl Machine {
     fn local(row: Option<Server>, hub: &Hub) -> Self {
         let engine = hub.containers();
+        let (icon, color) = row
+            .as_ref()
+            .map(|server| (server.icon.clone(), server.color.clone()))
+            .unwrap_or_default();
 
         Self {
             id: "local".into(),
             name: row.map_or_else(|| "This machine".to_owned(), |server| server.name),
+            icon,
+            color,
             runtime: engine.runtime().label(),
             engine,
         }
@@ -49,6 +58,8 @@ impl Machine {
         Self {
             id: server.uuid.to_string(),
             name: server.name.clone(),
+            icon: server.icon.clone(),
+            color: server.color.clone(),
             runtime: engine.runtime().label(),
             engine,
         }
@@ -175,6 +186,9 @@ pub struct Owner {
     pub key: String,
     pub name: String,
     pub href: Option<String>,
+    /// What its owner chose, else the logo of the app or database it is.
+    pub icon: Option<String>,
+    pub color: Option<String>,
 }
 
 /// Every service and database the hub knows, by the name their containers carry.
@@ -184,9 +198,11 @@ pub struct Owners {
 }
 
 impl Owners {
-    pub async fn load() -> laravel::Result<Self> {
+    pub async fn load(displays: &Displays) -> laravel::Result<Self> {
         let services = Service::query().get().await?.into_iter().map(|service| {
             let owner = Owner {
+                icon: service.icon.or_else(|| displays.app_brand(&service.app_name)),
+                color: service.color,
                 kind: "service",
                 key: service.app_name.clone(),
                 name: service.name,
@@ -201,6 +217,8 @@ impl Owners {
             .into_iter()
             .map(|database| {
                 let owner = Owner {
+                    icon: database.kind().map(displays::brand),
+                    color: None,
                     kind: "database",
                     key: database.container.clone(),
                     name: database.name,
@@ -223,6 +241,8 @@ impl Owners {
                 key: "rizzy-hub".into(),
                 name: "Rizzy Hub".into(),
                 href: None,
+                icon: None,
+                color: None,
             });
         }
         if let Some(stack) = labels.get(STACK_LABEL) {
@@ -245,6 +265,8 @@ impl Owners {
                 key: format!("compose/{project}"),
                 name: project.clone(),
                 href: None,
+                icon: None,
+                color: None,
             })
     }
 }
@@ -326,6 +348,8 @@ fn removed(name: &str) -> Owner {
         key: name.to_owned(),
         name: name.to_owned(),
         href: None,
+        icon: None,
+        color: None,
     }
 }
 

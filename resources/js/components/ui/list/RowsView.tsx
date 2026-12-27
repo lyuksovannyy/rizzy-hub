@@ -79,6 +79,7 @@ export default function RowsView<T>({
                             <GroupHeader
                                 group={header.group}
                                 continued={header.continued}
+                                title={grouping?.title?.(header.group)}
                                 detail={grouping?.detail?.(header.group)}
                                 onFold={onFold}
                             />

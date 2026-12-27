@@ -1,6 +1,8 @@
 import { router } from '@inertiajs/react';
 import { useDeferredValue, useMemo, useState } from 'react';
 
+import ContainerName from '@/components/containers/ContainerName';
+import { machineName } from '@/components/containers/fleet';
 import { useLogStream } from '@/components/containers/useLogStream';
 import type { LogState } from '@/components/containers/useLogStream';
 import { Checkbox } from '@/components/ui/base/checkbox';
@@ -13,13 +15,17 @@ import SearchField from '@/components/ui/SearchField';
 import { StatusIcon } from '@/components/ui/Status';
 import type { State } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
+import { shownName } from '@/lib/containers';
 import { searchLines, showLine } from '@/lib/logs';
 import { requestUnlock } from '@/lib/unlock';
 import type { Machine } from '@/types/containers';
+import type { Display } from '@/types/look';
 
 interface Props {
     machine: Machine;
     name: string;
+    /** Missing until its machine answered, for a container the hub did not deploy. */
+    display?: Display | null;
     /** How many of the older lines it starts with. */
     tail: number;
     since: number | null;
@@ -44,7 +50,8 @@ const states: Record<LogState, State> = {
 
 const counted = (lines: number) => `${lines} ${lines === 1 ? 'line' : 'lines'}`;
 
-export default function ContainerLogs({ machine, name, tail, since }: Props) {
+export default function ContainerLogs({ machine, name, display, tail, since }: Props) {
+    const known = shownName(name, display);
     const path = `/containers/${machine.id}/${encodeURIComponent(name)}`;
     const query = since === null ? '' : `?since=${since}`;
     const { lines, dropped, state, again } = useLogStream(`${path}/logs/stream${query}`);
@@ -68,6 +75,7 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
     const written = options.find((option) => option.value === span)!.label;
     const reopen = (next: string) =>
         router.get(`${path}/logs`, next ? { since: next } : {}, {
+            only: ['since'],
             preserveState: true,
             preserveScroll: true,
             replace: true,
@@ -81,13 +89,14 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
         .join(', ');
 
     return (
-        <AppLayout title={`${name} logs`} crumbs={[{ label: name }, { label: 'Logs' }]}>
+        <AppLayout title={`${known} logs`} crumbs={[{ label: known }, { label: 'Logs' }]}>
             <PageHeader
                 icon="containers"
                 title="Logs"
                 description={
                     <span className="wrap-anywhere">
-                        <span className="font-mono">{name}</span> on {machine.name}
+                        <ContainerName name={name} display={display} lines="one" />
+                        {known !== name && <span className="font-mono text-xs"> {name}</span>} on {machineName(machine)}
                     </span>
                 }
                 actions={

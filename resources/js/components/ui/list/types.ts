@@ -30,6 +30,8 @@ export interface ListGrouping<T> extends Grouping<T> {
      * column with the grouping's own id. Give `[]` when that column says more than the header does.
      */
     hides?: string[];
+    /** Draws a group's name in its header, such as with an icon; `label` stays its name everywhere else. */
+    title?: (group: Group) => ReactNode;
     /** Shown at the end of a group's header: a note, an error or a button about the whole group. */
     detail?: (group: Group) => ReactNode;
 }
