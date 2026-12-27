@@ -1506,7 +1506,8 @@ pub async fn upstream(service: &Service) -> laravel::Result<Option<std::net::Ipv
 }
 
 /// The address the internet reaches the proxy's server on: its public WireGuard endpoint if
-/// set, otherwise its SSH host. Private and loopback addresses don't count.
+/// set, otherwise its SSH host. Addresses and names that mean something only at home or inside a
+/// private network such as Tailscale don't count.
 pub fn public_address(server: &Server) -> Option<String> {
     let fallback = (!server.local).then_some(server.host.as_str());
 
@@ -1522,10 +1523,23 @@ fn public_host(value: &str) -> Option<String> {
         .trim_end_matches(']');
 
     match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) if ip.is_private() || ip.is_loopback() || ip.is_link_local() => None,
+        Ok(IpAddr::V4(ip)) if ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() => None,
+        // Shared by a provider's customers, and what Tailscale gives out: 100.64.0.0/10.
+        Ok(IpAddr::V4(ip)) if ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64 => None,
         Ok(IpAddr::V6(ip)) if ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local() => None,
-        _ => Some(host.to_owned()),
+        Ok(_) => Some(host.to_owned()),
+        Err(_) => is_public_name(host).then(|| host.to_owned()),
     }
+}
+
+fn is_public_name(host: &str) -> bool {
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+
+    name.contains('.')
+        && !certificates::is_local_name(&name)
+        && ![".local", ".localdomain", ".localhost", ".ts.net"]
+            .iter()
+            .any(|ending| name.ends_with(ending))
 }
 
 /// Creates the records a domain needs in the zone that holds it: the hostname pointing at the
@@ -1730,5 +1744,19 @@ mod tests {
         assert_eq!(public_host("vps.example.com:51820").as_deref(), Some("vps.example.com"));
         assert_eq!(public_host("[2001:db8::1]:51820").as_deref(), Some("2001:db8::1"));
         assert_eq!(public_host("fd00::1"), None);
+        for local in [
+            "nas",
+            "homelab.lan",
+            "Homelab.LAN.",
+            "homelab.local",
+            "nas.home.arpa",
+            "vps.tail1234.ts.net",
+            "100.64.0.1",
+            "100.127.255.254",
+            "0.0.0.0",
+        ] {
+            assert_eq!(public_host(local), None, "{local}");
+        }
+        assert_eq!(public_host("100.128.0.1").as_deref(), Some("100.128.0.1"));
     }
 }

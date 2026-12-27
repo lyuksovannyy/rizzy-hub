@@ -289,6 +289,30 @@ async fn the_reach_and_the_machine_choose_the_proxy(_app: Application) -> larave
 }
 
 #[laravel::test]
+async fn a_home_server_added_by_a_local_name_is_not_on_the_internet(_app: Application) -> laravel::Result<()> {
+    let mut vps = server("vps", "10.213.7.1", Some("203.0.113.1")).await?;
+    update!(vps { wg_gateway: true }).await?;
+    create!(Proxy { server: &vps }).await?;
+    let mut home = server("home", "10.213.7.2", None).await?;
+    create!(Proxy { server: &home }).await?;
+
+    for (host, serving) in [
+        ("homelab.lan", "vps"),
+        ("nas", "vps"),
+        ("homelab.local", "vps"),
+        ("100.101.102.103", "vps"),
+        ("home.tail1234.ts.net", "vps"),
+        ("home.example.net", "home"),
+        ("203.0.113.2", "home"),
+    ] {
+        update!(home { host }).await?;
+        assert_eq!(serves(&home, Scope::Public).await?, serving, "{host}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_second_port_goes_where_the_name_is_served(_app: Application) -> laravel::Result<()> {
     let old = server("old", "10.213.7.1", Some("203.0.113.1")).await?;
     let near = server("near", "10.213.7.2", Some("203.0.113.2")).await?;
