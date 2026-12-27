@@ -20,7 +20,7 @@ import { usePending } from '@/lib/pending';
 import { byUrgency, isOff, isWorking, workloadStatusOptions } from '@/lib/workload';
 import type { ServiceRow } from '@/types/inventories';
 
-const deployStates = ['failed', 'waiting', 'queued', 'running', 'succeeded'];
+const deployStates = ['failed', 'cancelled', 'waiting', 'queued', 'running', 'succeeded'];
 
 /** Something is being done to it, so the page keeps asking how it goes. */
 export const isBusy = ({ status, last_deploy }: ServiceRow) =>
