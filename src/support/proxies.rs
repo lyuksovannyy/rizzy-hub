@@ -799,6 +799,12 @@ pub async fn check_new_name(hostname: &str, wanted_by: NameFor<'_>) -> laravel::
     if !proxy::is_valid_hostname(&hostname) {
         invalid!(hostname => "Use a full hostname such as web.example.com.");
     }
+    if ["containers.internal", "docker.internal"]
+        .iter()
+        .any(|engine| dns::holds(engine, &hostname))
+    {
+        invalid!(hostname => format!("{hostname} means the machine itself to Podman and Docker. Use another name."));
+    }
     let mut claims = routing::claims().await?;
     claims.retain(|claim| claim.hostname == hostname);
     if let Some(holder) = other_holder(&claims, wanted_by) {

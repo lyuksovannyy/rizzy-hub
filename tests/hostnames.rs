@@ -611,6 +611,38 @@ async fn a_chosen_internal_name_stands_beside_the_hubs_own(app: Application) -> 
 }
 
 #[laravel::test]
+async fn names_of_the_engines_are_nobodys(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+
+    for hostname in [
+        "host.containers.internal",
+        "host.docker.internal",
+        "a.gateway.docker.internal",
+    ] {
+        let reason = format!("{hostname} means the machine itself to Podman and Docker. Use another name.");
+        lab.refuses(&app, hostname, &reason).await;
+        app.post(format!("/proxies/{}/routes", lab.on_vps.uuid))
+            .with_cookies_from(&lab.session)
+            .from("/hosts")
+            .form([
+                ("hostname", hostname),
+                ("protocol", "http"),
+                ("target", "127.0.0.1:9000"),
+            ])
+            .await
+            .assert_invalid_messages(&[("hostname", &reason)]);
+    }
+    lab.add(&app, &lab.blog, "docker.internal", &[])
+        .await
+        .assert_invalid(&["hostname"]);
+    lab.add(&app, &lab.blog, "mydocker.internal", &[])
+        .await
+        .assert_valid(&[]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_edit_keeps_the_proxy_of_a_domain(app: Application) -> laravel::Result<()> {
     let lab = lab(&app).await?;
     lab.add(&app, &lab.blog, "journal.internal", &[])

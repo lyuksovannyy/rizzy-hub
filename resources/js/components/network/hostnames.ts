@@ -58,6 +58,9 @@ const localEndings = ['lan', 'home', 'internal'];
 /** As the hub keeps a name. */
 export const cleaned = (typed: string) => typed.trim().replace(/\.+$/, '').toLowerCase();
 
+/** What Podman and Docker call the machine itself inside a container. */
+const engineEndings = ['containers.internal', 'docker.internal'];
+
 const isUnder = (hostname: string, domain: string) => hostname === domain || hostname.endsWith(`.${domain}`);
 
 /** The longest added domain that holds a name. */
@@ -128,7 +131,8 @@ export function suggest(
         ];
     }
 
-    const offered = [...new Set(names)].filter(isHostname).map((hostname): Suggestion => {
+    const free = (name: string) => isHostname(name) && !engineEndings.some((ending) => isUnder(name, ending));
+    const offered = [...new Set(names)].filter(free).map((hostname): Suggestion => {
         const claims = options.claims.filter((claim) => claim.hostname === hostname);
         const own = claims.filter(
             (claim) => claim.service !== null && claim.service === service.uuid && claim.protocol,
@@ -169,6 +173,9 @@ export function problemWith(
     if (!name.split('.').every(isLabel))
         return 'Use letters, digits and dashes, with dots between them, like web.example.com.';
 
+    if (engineEndings.some((ending) => isUnder(name, ending))) {
+        return `${name} means the machine itself to Podman and Docker. Use another name.`;
+    }
     const claims = options.claims.filter((claim) => claim.hostname === name);
     const other = claims.find((claim) => claim.service === null || claim.service !== service.uuid);
     if (other && isHeld(other, anyDomain)) {
