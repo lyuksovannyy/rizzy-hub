@@ -1,11 +1,13 @@
 //! Whether the containers a deploy started stay up. The engine calls a start a success as soon as
 //! the process exists, also when it exits at once and the restart policy starts it over and over.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::compose::{Condition, SERVICE_LABEL};
+use crate::compose::Condition;
+use crate::rollout::{TRIAL, TRIAL_RESTARTS};
 use crate::{Container, Containers, Health, Result, Stack};
 
 const POLL: Duration = Duration::from_secs(1);
@@ -29,10 +31,11 @@ pub struct Fallen {
 /// One service whose container is watched.
 struct Watched {
     service: String,
+    container: String,
     /// It may also exit with code 0, and won't be started again after that.
     may_finish: bool,
-    /// A failure is final: nothing starts it again.
-    stays_down: bool,
+    /// How often a failure is followed by another start; `None` when there is no end to it.
+    tries: Option<i64>,
     run: Option<Run>,
     last_exit: Option<i64>,
 }
@@ -51,9 +54,9 @@ enum Verdict {
     Fallen(String),
 }
 
-/// The services nothing else has vouched for: one with a check of its own was waited for until it
-/// was healthy, and one that others wait for until it finished.
-fn watched(stack: &Stack) -> Vec<Watched> {
+/// Those of `containers`, by service, that nothing else has vouched for: one with a check of its
+/// own was waited for until it was healthy, and one that others wait for until it finished.
+fn watched(stack: &Stack, containers: &BTreeMap<String, String>) -> Vec<Watched> {
     let finishes = |name: &str| {
         stack
             .services
@@ -68,12 +71,23 @@ fn watched(stack: &Stack) -> Vec<Watched> {
         .services
         .iter()
         .filter(|service| !matches!(service.health, Some(Health::Check(_))) && !finishes(&service.name))
-        .map(|service| Watched {
-            service: service.name.clone(),
-            may_finish: service.restart == "no" || service.restart.starts_with("on-failure"),
-            stays_down: service.restart == "no",
-            run: None,
-            last_exit: None,
+        .filter_map(|service| {
+            let container = containers.get(&service.name)?;
+            // A trial that ended well says nothing about how the real one, which is started again
+            // then, would go on.
+            let is_trial = container.starts_with(TRIAL);
+            Some(Watched {
+                service: service.name.clone(),
+                container: container.clone(),
+                may_finish: is_trial || service.restart == "no" || service.restart.starts_with("on-failure"),
+                tries: match service.restart.as_str() {
+                    "no" => Some(0),
+                    _ if is_trial => Some(TRIAL_RESTARTS),
+                    _ => None,
+                },
+                run: None,
+                last_exit: None,
+            })
         })
         .collect()
 }
@@ -109,7 +123,9 @@ impl Watched {
 
         match container.exit_code {
             0 if self.may_finish => Verdict::Steady,
-            _ if self.stays_down => Verdict::Fallen(self.reason(Some(container))),
+            _ if self.tries.is_some_and(|tries| container.restarts >= tries) => {
+                Verdict::Fallen(self.reason(Some(container)))
+            }
             _ => Verdict::Waiting,
         }
     }
@@ -135,17 +151,17 @@ impl Watched {
     }
 }
 
-fn container_of<'a>(service: &str, containers: &'a [Container]) -> Option<&'a Container> {
-    containers
-        .iter()
-        .find(|container| container.labels.get(SERVICE_LABEL).is_some_and(|name| name == service))
-}
-
 impl Containers {
-    /// Watches what a deploy of `stack` started until every container ran for `needs` without
-    /// being started again, and answers with the first that doesn't get there.
-    pub async fn stay_up(&self, stack: &Stack, needs: Duration) -> Result<Option<Fallen>> {
-        let mut left = watched(stack);
+    /// Watches `started`, the container by service of what a deploy of `stack` started, until each
+    /// ran for `needs` without being started again, and answers with the first that doesn't get
+    /// there.
+    pub async fn stay_up(
+        &self,
+        stack: &Stack,
+        started: &BTreeMap<String, String>,
+        needs: Duration,
+    ) -> Result<Option<Fallen>> {
+        let mut left = watched(stack, started);
         let deadline = Instant::now() + needs * PATIENCE;
         let mut failures = 0;
 
@@ -156,7 +172,7 @@ impl Containers {
                     let now = Instant::now();
                     let mut waiting = Vec::new();
                     for mut service in left {
-                        let container = container_of(&service.service, &containers);
+                        let container = containers.iter().find(|c| c.name == service.container);
                         let reason = match service.look(container, needs, now) {
                             Verdict::Steady => continue,
                             Verdict::Waiting if now < deadline => {
@@ -167,7 +183,7 @@ impl Containers {
                             Verdict::Fallen(reason) => reason,
                         };
                         return Ok(Some(Fallen {
-                            container: container.map(|c| c.name.clone()).unwrap_or_default(),
+                            container: service.container,
                             service: service.service,
                             reason,
                         }));
@@ -193,8 +209,6 @@ impl Containers {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
 
     const NEEDS: Duration = Duration::from_secs(5);
@@ -203,11 +217,13 @@ mod tests {
         Stack::parse("s", yaml, &BTreeMap::new()).unwrap()
     }
 
+    fn named(container: &str, restart: &str) -> Watched {
+        let stack = stack(&format!("services: {{web: {{image: x, restart: '{restart}'}}}}"));
+        watched(&stack, &BTreeMap::from([("web".to_owned(), container.to_owned())])).remove(0)
+    }
+
     fn one(restart: &str) -> Watched {
-        watched(&stack(&format!(
-            "services: {{web: {{image: x, restart: '{restart}'}}}}"
-        )))
-        .remove(0)
+        named("next.s-web", restart)
     }
 
     fn container(state: &str, exit_code: i64, restarts: i64) -> Container {
@@ -232,8 +248,18 @@ mod tests {
             "services:\n  db: {image: x, healthcheck: {test: [CMD, 'true']}}\n  seed: {image: x, restart: 'no'}\n  web:\n    image: x\n    depends_on:\n      seed: {condition: service_completed_successfully}\n",
         );
 
-        let services: Vec<String> = watched(&stack).into_iter().map(|w| w.service).collect();
-        assert_eq!(services, ["web"]);
+        let started = |services: &[&str]| -> BTreeMap<String, String> {
+            services
+                .iter()
+                .map(|name| ((*name).to_owned(), format!("next.s-{name}")))
+                .collect()
+        };
+        let watched = |services: &[&str]| -> Vec<String> {
+            let watched = super::watched(&stack, &started(services));
+            watched.into_iter().map(|w| w.container).collect()
+        };
+        assert_eq!(watched(&["db", "seed", "web"]), ["next.s-web"]);
+        assert!(watched(&["db"]).is_empty(), "one that was left alone is not watched");
     }
 
     #[test]
@@ -279,6 +305,25 @@ mod tests {
         assert_eq!(
             web.reason(Some(&container("running", 0, 1))),
             "exited with code 1 and was started again 1 time"
+        );
+    }
+
+    #[test]
+    fn a_trial_ends_with_its_last_try() {
+        let (trial, start) = (|| named("try.s-web", "always"), Instant::now());
+
+        assert_eq!(
+            trial().look(Some(&container("exited", 1, 4)), NEEDS, start),
+            Verdict::Waiting
+        );
+        assert_eq!(
+            trial().look(Some(&container("exited", 1, 5)), NEEDS, start),
+            Verdict::Fallen("exited with code 1 and was started again 5 times".into())
+        );
+        // Its real policy would start it again...
+        assert_eq!(
+            trial().look(Some(&container("exited", 0, 0)), NEEDS, start),
+            Verdict::Steady
         );
     }
 

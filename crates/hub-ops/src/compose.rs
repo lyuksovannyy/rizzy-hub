@@ -2,8 +2,9 @@
 //!
 //! There is no `podman compose` here on purpose: it shells out to a separate provider
 //! (docker-compose or podman-compose) that a server may not have, and it would hide the
-//! volumes the hub needs to know about for backups. Every service becomes one `podman run`
-//! on a network named after the stack, reachable from its siblings by its Compose name.
+//! volumes the hub needs to know about for backups. Every service becomes one container on a
+//! network named after the stack, reachable from its siblings by its Compose name. What replaces
+//! which container, and when, is `rollout`'s to say.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -12,7 +13,9 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_norway::{Mapping, Value};
 
+use crate::database::Engine;
 use crate::health::{Health, Until, WAIT_CAP, Wait};
+use crate::labels::{ICON_LABEL, NAME_LABEL, UPDATE_LABEL};
 use crate::{OpsError, Result, Runtime, is_valid_name, run_env};
 
 use crate::labels::RESERVED;
@@ -71,8 +74,9 @@ pub struct Build {
 pub struct StackService {
     pub name: String,
     pub image: String,
-    /// The image is one the machine already has, named by its ID: never pulled and never built.
-    pub pinned: bool,
+    /// What names an image the machine already has, by its ID, and runs in place of `image`:
+    /// never pulled and never built.
+    pub pinned: Option<String>,
     pub build: Option<Build>,
     pub command: Vec<String>,
     pub entrypoint: Option<Vec<String>>,
@@ -139,19 +143,13 @@ pub struct StreamedBuild {
 pub struct Step {
     pub title: String,
     pub args: Vec<String>,
-    /// The environment of the container a `run` step starts. It holds secrets, and every
+    /// The environment of the container a `run` or `create` step makes. It holds secrets, and every
     /// process list shows arguments, so it reaches the engine on stdin.
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
     /// Cleanup that may fail without failing the whole run, such as removing a network
     /// that is already gone.
     pub may_fail: bool,
-    /// Whether the step takes away or starts one of the stack's containers. Until the first of
-    /// these, what ran before the deploy still runs.
-    pub replaces: bool,
-    /// The step only makes sense right after the one before it: the container that one removed
-    /// is down until this one starts its successor.
-    pub finishes: bool,
     /// Set on a step that polls a container instead of running `args`.
     pub wait: Option<Wait>,
 }
@@ -164,21 +162,17 @@ impl Step {
             env: Vec::new(),
             timeout: STEP_TIMEOUT,
             may_fail: false,
-            replaces: false,
-            finishes: false,
             wait: None,
         }
     }
 
-    fn wait(wait: Wait) -> Self {
+    pub(crate) fn wait(wait: Wait) -> Self {
         Self {
             title: format!("{}: {}", wait.service, wait.until.waiting()),
             args: Vec::new(),
             env: Vec::new(),
             timeout: wait.limit,
             may_fail: false,
-            replaces: false,
-            finishes: false,
             wait: Some(wait),
         }
     }
@@ -192,15 +186,17 @@ impl Step {
         self.may_fail = true;
         self
     }
-
-    fn replacing(mut self) -> Self {
-        self.replaces = true;
-        self
-    }
 }
 
 fn args<const N: usize>(items: [&str; N]) -> Vec<String> {
     items.into_iter().map(str::to_owned).collect()
+}
+
+impl StackService {
+    /// What names its image on the machine.
+    pub fn image_to_run(&self) -> &str {
+        self.pinned.as_deref().unwrap_or(&self.image)
+    }
 }
 
 impl Stack {
@@ -398,7 +394,7 @@ impl Stack {
         Ok(StackService {
             name: name.to_owned(),
             image,
-            pinned: false,
+            pinned: None,
             build,
             command: command(body.get("command"))?,
             entrypoint: body.get("entrypoint").map(|e| command(Some(e))).transpose()?,
@@ -502,17 +498,67 @@ impl Stack {
     /// Makes every service run exactly the image with the ID that `images` has under its name,
     /// for a rollback. Set `runtime` first: the engines spell an ID differently.
     pub fn pin_images(&mut self, images: &BTreeMap<String, String>) -> Result<()> {
+        if let Some(missing) = self.services.iter().find(|s| !images.contains_key(&s.name)) {
+            return Err(invalid("image ID", &format!("{} has none on record", missing.name)));
+        }
+
+        self.pin_some(images)
+    }
+
+    /// `pin_images` for the services in `images` alone. The others keep the image they name.
+    pub fn pin_some(&mut self, images: &BTreeMap<String, String>) -> Result<()> {
         for service in &mut self.services {
-            let id = images
-                .get(&service.name)
-                .filter(|id| is_image_id(id))
-                .ok_or_else(|| invalid("image ID", &format!("{} has none on record", service.name)))?;
-            service.image = self.runtime.image_reference(id);
-            service.pinned = true;
+            let Some(id) = images.get(&service.name) else { continue };
+            if !is_image_id(id) {
+                return Err(invalid("image ID", &format!("{} has none on record", service.name)));
+            }
+            service.pinned = Some(self.runtime.image_reference(id));
             service.build = None;
         }
 
         Ok(())
+    }
+
+    /// What a service's container is made from, apart from its image, in a form two deploys can
+    /// be compared by. Without the labels only the hub reads, which change nothing in it. A
+    /// database is called and calls nobody by the hub's names, so those don't count for one.
+    pub fn settings_of(&self, service: &str) -> Option<serde_json::Value> {
+        const ONLY_READ: [&str; 3] = [NAME_LABEL, ICON_LABEL, UPDATE_LABEL];
+        let service = self.services.iter().find(|s| s.name == service)?;
+        let labels: BTreeMap<&str, &str> = service
+            .labels
+            .iter()
+            .filter(|(key, _)| !ONLY_READ.contains(&key.as_str()))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let env: BTreeMap<&str, &str> = service.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let sorted = |items: &[String]| items.iter().cloned().collect::<BTreeSet<_>>();
+        let hosts: BTreeSet<&(String, String)> = match Engine::detect(&service.image) {
+            Some(_) => BTreeSet::new(),
+            None => self.extra_hosts.iter().collect(),
+        };
+
+        Some(serde_json::json!({
+            "command": service.command,
+            "entrypoint": service.entrypoint,
+            "env": env,
+            "extra_hosts": hosts,
+            "health": service.health,
+            "labels": labels,
+            "mounts": sorted(&service.mounts),
+            "networks": sorted(&self.shared_networks),
+            "ports": sorted(&service.ports),
+            "restart": self.runtime.restart_policy(&service.restart),
+            "user": service.user,
+            "working_dir": service.working_dir,
+        }))
+    }
+
+    /// The names of the images the services run, as `Containers::image_ids` takes them.
+    pub fn image_references(&self) -> Vec<String> {
+        let references: BTreeSet<&str> = self.services.iter().map(StackService::image_to_run).collect();
+
+        references.into_iter().map(str::to_owned).collect()
     }
 
     /// Whether deploying needs the repository on the target machine.
@@ -665,10 +711,9 @@ impl Stack {
         Ok(builds)
     }
 
-    /// The commands that bring the stack up, replacing whatever runs under the same names.
-    /// `existing` are the stack's containers as they are now; ones the file no longer
-    /// lists are removed at the end.
-    pub fn deploy_steps(&self, existing: &[String]) -> Vec<Step> {
+    /// What a deploy does before it makes a container: networks, volumes and images. Nothing that
+    /// runs is touched.
+    pub fn prepare_steps(&self) -> Vec<Step> {
         let label = format!("{STACK_LABEL}={}", self.name);
         let mut steps = vec![self.runtime.create_network(&self.name, Some(&label))];
         for network in &self.shared_networks {
@@ -694,7 +739,7 @@ impl Stack {
         let images: BTreeSet<&str> = self
             .services
             .iter()
-            .filter(|s| !s.pinned)
+            .filter(|s| s.pinned.is_none())
             .map(|s| s.image.as_str())
             .filter(|image| !built.contains(image))
             .collect();
@@ -725,57 +770,11 @@ impl Stack {
             );
         }
 
-        let mut waited: BTreeSet<(&str, Until)> = BTreeSet::new();
-        let mut started: Vec<String> = Vec::new();
-        for service in &self.services {
-            for dependency in &service.depends_on {
-                let until = match dependency.condition {
-                    Condition::ServiceStarted => continue,
-                    Condition::ServiceHealthy => Until::Healthy,
-                    Condition::ServiceCompletedSuccessfully => Until::Finished,
-                };
-                if waited.insert((&dependency.service, until)) {
-                    steps.push(Step::wait(self.wait_for(&dependency.service, until, &started)));
-                }
-            }
-
-            let name = self.container_name(&service.name);
-            // `run --replace` would leave the old container's anonymous volumes behind.
-            let replaced = existing.contains(&name);
-            if replaced {
-                steps.push(Step::new(format!("Replace {}", service.name), remove_args(&name)).replacing());
-            }
-            let mut start = Step::new(format!("Start {}", service.name), self.run_args(service))
-                .with_env(service.env.clone())
-                .replacing();
-            start.finishes = replaced;
-            steps.push(start);
-            started.push(service.name.clone());
-        }
-
-        // A deploy has succeeded only once every service with a check of its own is healthy,
-        // including one already waited for: it may have turned unhealthy since.
-        for service in &self.services {
-            if matches!(service.health, Some(Health::Check(_))) {
-                steps.push(Step::wait(self.wait_for(&service.name, Until::Healthy, &started)));
-            }
-        }
-
-        let wanted: BTreeSet<String> = self.services.iter().map(|s| self.container_name(&s.name)).collect();
-        for name in existing.iter().filter(|name| !wanted.contains(*name)) {
-            steps.push(
-                Step::new(
-                    format!("Remove {name}"),
-                    vec!["rm".into(), "--force".into(), name.clone()],
-                )
-                .replacing(),
-            );
-        }
-
         steps
     }
 
-    fn wait_for(&self, service: &str, until: Until, started: &[String]) -> Wait {
+    /// A wait for `container`, which runs `service`.
+    pub(crate) fn wait_for(&self, service: &str, container: String, until: Until) -> Wait {
         let check = self
             .services
             .iter()
@@ -792,10 +791,9 @@ impl Stack {
 
         Wait {
             service: service.to_owned(),
-            container: self.container_name(service),
+            container,
             until,
             limit,
-            left_running: started.to_vec(),
         }
     }
 
@@ -816,26 +814,24 @@ impl Stack {
         command
     }
 
-    fn run_args(&self, service: &StackService) -> Vec<String> {
-        let mut run = self.runtime.run_detached();
-        run.extend(["--name".into(), self.container_name(&service.name)]);
+    /// The arguments of the command `verb` that makes a container for `service`.
+    pub(crate) fn container_args(&self, verb: &[&str], service: &StackService, role: Role<'_>) -> Vec<String> {
+        let mut run: Vec<String> = verb.iter().map(|&word| word.to_owned()).collect();
+        run.extend(["--name".into(), role.name.to_owned()]);
         let networks: Vec<&str> = std::iter::once(self.name.as_str())
             .chain(self.shared_networks.iter().map(String::as_str))
             .collect();
-        run.extend(self.runtime.networks(&networks, &service.name));
+        run.extend(self.runtime.networks(&networks, role.alias));
         for (name, address) in &self.extra_hosts {
             run.extend(["--add-host".into(), format!("{name}:{address}")]);
         }
-        run.extend([
-            "--restart".into(),
-            self.runtime.restart_policy(&service.restart).to_owned(),
-        ]);
+        run.extend(["--restart".into(), role.restart.to_owned()]);
         run.extend(["--label".into(), format!("{STACK_LABEL}={}", self.name)]);
         run.extend(["--label".into(), format!("{SERVICE_LABEL}={}", service.name)]);
         for (key, value) in &service.labels {
             run.extend(["--label".into(), format!("{key}={value}")]);
         }
-        for port in &service.ports {
+        for port in service.ports.iter().filter(|_| role.publishes) {
             run.extend(["--publish".into(), port.clone()]);
         }
         for mount in &service.mounts {
@@ -856,14 +852,23 @@ impl Stack {
             run.extend(flag);
             command_prefix = rest;
         }
-        if service.pinned {
+        if service.pinned.is_some() {
             run.extend(args(["--pull", "never"]));
         }
-        run.push(service.image.clone());
+        run.push(service.image_to_run().to_owned());
         run.extend(command_prefix);
         run.extend(service.command.iter().cloned());
         run
     }
+}
+
+/// What sets a container apart from another one of the same service.
+pub(crate) struct Role<'a> {
+    pub name: &'a str,
+    /// What the stack's other containers reach it by.
+    pub alias: &'a str,
+    pub restart: &'a str,
+    pub publishes: bool,
 }
 
 /// Stops every container of a stack and keeps it stopped through a reboot. Podman older than
@@ -900,11 +905,6 @@ pub fn remove_steps(stack: &str, containers: &[String], volumes: &[String]) -> V
         steps.push(Step::new(format!("Volume {volume}"), args(["volume", "rm", volume])).tolerant());
     }
     steps
-}
-
-/// `--volumes` takes the container's anonymous volumes with it; named volumes stay.
-fn remove_args(name: &str) -> Vec<String> {
-    args(["rm", "--force", "--volumes", name])
 }
 
 /// An image's full ID as `Container::image_id` has it.
@@ -1314,6 +1314,11 @@ volumes:
         Stack::parse("blog-x1y2z3", APP, &env()).unwrap()
     }
 
+    /// The steps of a first deploy.
+    fn every_step(stack: &Stack) -> Vec<Step> {
+        crate::rollout::tests::steps_of(stack, &[])
+    }
+
     #[test]
     fn a_volume_is_known_by_the_name_the_file_gives_it() {
         let stack = stack();
@@ -1342,7 +1347,7 @@ volumes:
 
         let images = BTreeMap::from([("web".to_owned(), web.clone()), ("db".to_owned(), db)]);
         stack.pin_images(&images).unwrap();
-        let steps = stack.deploy_steps(&["blog-web".to_owned()]);
+        let steps = every_step(&stack);
 
         assert!(!stack.builds());
         assert!(
@@ -1350,29 +1355,54 @@ volumes:
                 .iter()
                 .all(|step| !matches!(step.args[0].as_str(), "pull" | "build"))
         );
-        let start = steps.iter().find(|step| step.title == "Start web").unwrap();
+        let web_step = steps.iter().find(|step| step.title == "Create web").unwrap();
         let end = ["--pull".to_owned(), "never".to_owned(), format!("sha256:{web}")];
-        assert!(start.args.ends_with(&end), "{:?}", start.args);
+        assert!(web_step.args.ends_with(&end), "{:?}", web_step.args);
     }
 
     #[test]
-    fn only_steps_on_containers_replace_and_a_start_finishes_its_removal() {
-        let compose = "services:\n  web:\n    image: nginx\n  new:\n    image: nginx\n";
-        let stack = Stack::parse("blog", compose, &BTreeMap::new()).unwrap();
-        let steps = stack.deploy_steps(&["blog-web".to_owned(), "blog-old".to_owned()]);
+    fn only_the_named_services_are_pinned() {
+        let compose = "services:\n  web:\n    build: .\n  db:\n    image: mariadb:11\n";
+        let mut stack = Stack::parse("blog", compose, &BTreeMap::new()).unwrap();
+        let web = "a".repeat(64);
+        stack
+            .pin_some(&BTreeMap::from([("web".to_owned(), web.clone())]))
+            .unwrap();
 
-        let titles = |chosen: fn(&Step) -> bool| -> Vec<&str> {
-            steps
-                .iter()
-                .filter(|step| chosen(step))
-                .map(|step| step.title.as_str())
-                .collect()
+        assert!(!stack.builds());
+        assert_eq!(stack.image_references(), [web, "mariadb:11".to_owned()]);
+        let titles: Vec<String> = stack.prepare_steps().into_iter().map(|step| step.title).collect();
+        assert_eq!(titles, ["Network blog", "Pull mariadb:11"]);
+    }
+
+    #[test]
+    fn settings_tell_what_a_container_is_made_from() {
+        let of = |yaml: &str, hosts: &[(&str, &str)]| {
+            let mut stack = Stack::parse("s", yaml, &BTreeMap::new()).unwrap();
+            stack.extra_hosts = hosts.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect();
+            stack.settings_of("web").unwrap()
         };
-        assert_eq!(
-            titles(|step| step.replaces),
-            ["Replace web", "Start web", "Start new", "Remove blog-old"]
-        );
-        assert_eq!(titles(|step| step.finishes), ["Start web"]);
+        let web = "services: {web: {image: x, ports: ['80:80'], environment: {A: 1, B: 2}}}";
+        let same = [
+            "services: {web: {image: 'x:2', ports: ['80:80'], environment: [B=2, A=1]}}",
+            "services: {web: {image: x, ports: ['80:80'], environment: {A: 1, B: 2}, labels: {rizzy.name: Shop, rizzy.icon: cart, rizzy.update: 'true'}}}",
+        ];
+        for yaml in same {
+            assert_eq!(of(yaml, &[]), of(web, &[]), "{yaml}");
+        }
+        let other = [
+            "services: {web: {image: x, ports: ['81:80'], environment: {A: 1, B: 2}}}",
+            "services: {web: {image: x, ports: ['80:80'], environment: {A: 1, B: 3}}}",
+            "services: {web: {image: x, ports: ['80:80'], environment: {A: 1, B: 2}, labels: {rizzy.url: 'http://a'}}}",
+            "services: {web: {image: x, ports: ['80:80'], environment: {A: 1, B: 2}, command: x}}",
+        ];
+        for yaml in other {
+            assert_ne!(of(yaml, &[]), of(web, &[]), "{yaml}");
+        }
+        let hosts = [("a.internal", "10.0.0.1")];
+        assert_ne!(of(web, &hosts), of(web, &[]));
+        let database = "services: {web: {image: 'postgres:17'}}";
+        assert_eq!(of(database, &hosts), of(database, &[]), "a database calls nobody");
     }
 
     #[test]
@@ -1449,7 +1479,7 @@ volumes:
     #[test]
     fn deploy_creates_owned_volumes_pulls_then_runs_in_order() {
         let stack = stack();
-        let steps = stack.deploy_steps(&["blog-x1y2z3-old".to_owned(), "blog-x1y2z3-db".to_owned()]);
+        let steps = every_step(&stack);
         let titles: Vec<_> = steps.iter().map(|s| s.title.as_str()).collect();
 
         assert_eq!(
@@ -1460,22 +1490,25 @@ volumes:
                 "Volume blog-x1y2z3_site",
                 "Pull docker.io/library/mariadb:11",
                 "Pull docker.io/library/nginx:1.27",
-                "Replace db",
+                "Create db",
+                "Create web",
+                "Let db start with the machine",
                 "Start db",
+                "Let web start with the machine",
                 "Start web",
                 "web: waiting to be healthy",
-                "Remove blog-x1y2z3-old",
+                "web: waiting to be healthy",
             ]
         );
-        assert!(steps[8].wait.is_some() && steps[8].args.is_empty());
+        assert!(steps[11].wait.is_some() && steps[11].args.is_empty());
 
-        let web = &steps[7].args;
+        let web = &steps[6].args;
         assert!(web.windows(2).any(|w| w == ["--network-alias", "web"]));
         assert!(web.windows(2).any(|w| w == ["--publish", "8443:443/tcp"]));
         assert_eq!(web[web.len() - 1], "docker.io/library/nginx:1.27");
 
         // Secrets go to the engine apart from the arguments, which show in process lists.
-        assert!(steps[7].env.contains(&("DB_PASSWORD".into(), "hunter2".into())));
+        assert!(steps[6].env.contains(&("DB_PASSWORD".into(), "hunter2".into())));
         assert!(steps.iter().flat_map(|s| &s.args).all(|arg| !arg.contains("hunter2")));
     }
 
@@ -1483,10 +1516,10 @@ volumes:
     fn containers_also_join_shared_networks() {
         let mut stack = stack();
         stack.shared_networks = vec!["rizzy-project-1".into()];
-        let steps = stack.deploy_steps(&[]);
+        let steps = every_step(&stack);
 
         assert_eq!(steps[1].args, ["network", "create", "--ignore", "rizzy-project-1"]);
-        let web = &steps.iter().find(|s| s.title == "Start web").unwrap().args;
+        let web = &steps.iter().find(|s| s.title == "Create web").unwrap().args;
         assert!(web.windows(2).any(|w| w == ["--network", "blog-x1y2z3"]));
         assert!(web.windows(2).any(|w| w == ["--network", "rizzy-project-1"]));
     }
@@ -1498,17 +1531,20 @@ volumes:
         let mut stack = Stack::parse("blog", yaml, &BTreeMap::new()).unwrap();
         stack.shared_networks = vec!["rizzy-project-1".into()];
         stack.runtime = Runtime::Docker;
-        let steps = stack.deploy_steps(&[]);
+        let steps = every_step(&stack);
 
         assert_eq!(
             steps[0].args,
             ["network", "create", "--label", "rizzy.stack=blog", "blog"]
         );
         assert!(steps[0].may_fail && steps[1].may_fail);
-        let run = steps.last().unwrap().args.join(" ");
-        assert!(run.starts_with("run --detach --name blog-web --network name=blog,alias=web"));
+        let create = steps.iter().find(|s| s.title == "Create web").unwrap();
+        let run = create.args.join(" ");
+        assert!(run.starts_with("create --name next.blog-web --network name=blog,alias=web"));
         assert!(run.contains("--network name=rizzy-project-1,alias=web"));
-        assert!(run.contains("--restart unless-stopped"));
+        assert!(run.contains("--restart no"));
+        let policy = steps.iter().find(|s| s.args[0] == "update").unwrap();
+        assert_eq!(policy.args, ["update", "--restart", "unless-stopped", "next.blog-web"]);
         assert!(run.ends_with("--entrypoint sh nginx -c nginx"));
         assert!(!run.contains("--replace") && !run.contains("--network-alias"));
     }
@@ -1517,8 +1553,8 @@ volumes:
     fn containers_resolve_the_extra_hosts() {
         let mut stack = stack();
         stack.extra_hosts = vec![("grafana-abc123.internal".into(), "10.213.7.1".into())];
-        let steps = stack.deploy_steps(&[]);
-        let web = &steps.iter().find(|s| s.title == "Start web").unwrap().args;
+        let steps = every_step(&stack);
+        let web = &steps.iter().find(|s| s.title == "Create web").unwrap().args;
 
         assert!(
             web.windows(2)
@@ -1534,15 +1570,18 @@ volumes:
             &BTreeMap::new(),
         )
         .unwrap();
-        let steps = stack.deploy_steps(&[]);
-        let policy = |title: &str| {
-            let run = &steps.iter().find(|s| s.title == title).unwrap().args;
-            run.windows(2).find(|w| w[0] == "--restart").unwrap()[1].clone()
+        let steps = every_step(&stack);
+        let policy = |name: &str| {
+            let container = format!("next.s-{name}");
+            let update = steps
+                .iter()
+                .find(|s| s.args[0] == "update" && s.args.contains(&container));
+            update.map(|step| step.args[2].clone())
         };
 
-        assert_eq!(policy("Start a"), "always");
-        assert_eq!(policy("Start b"), "no");
-        assert_eq!(policy("Start c"), "on-failure");
+        assert_eq!(policy("a").as_deref(), Some("always"));
+        assert_eq!(policy("b"), None, "made with that policy already");
+        assert_eq!(policy("c").as_deref(), Some("on-failure"));
         assert!(stack.warnings.iter().any(|w| w.starts_with("c: restart")));
     }
 
@@ -1574,7 +1613,7 @@ services:
         let mut stack = Stack::parse("blog", yaml, &env).unwrap();
         assert!(stack.builds());
         stack.locate_builds("/vol/_data/", "deploy").unwrap();
-        let steps = stack.deploy_steps(&[]);
+        let steps = every_step(&stack);
         let titles: Vec<&str> = steps.iter().map(|s| s.title.as_str()).collect();
 
         assert!(titles.contains(&"Pull redis:7"));
@@ -1614,7 +1653,7 @@ services:
             "/vol/_data/deploy"
         );
         let removed = titles.iter().position(|t| *t == "Remove the repository copy").unwrap();
-        assert!(removed < titles.iter().position(|t| *t == "Start web").unwrap());
+        assert!(removed < titles.iter().position(|t| *t == "Create web").unwrap());
         assert!(steps[removed].args.contains(&"blog-source".to_owned()));
     }
 
@@ -1631,8 +1670,7 @@ services:
             "build --pull --tag localhost/blog-web:latest --label rizzy.stack=blog --file docker/Dockerfile --target prod -"
         );
         assert!(
-            stack
-                .deploy_steps(&[])
+            every_step(&stack)
                 .iter()
                 .all(|step| step.args[0] != "build" && step.args[0] != "pull")
         );
@@ -1711,13 +1749,16 @@ services:
     #[test]
     fn dependents_wait_for_their_conditions_and_the_deploy_for_every_check() {
         let stack = Stack::parse("s", CONDITIONS, &BTreeMap::new()).unwrap();
-        let steps = stack.deploy_steps(&[]);
-        let titles: Vec<&str> = steps.iter().skip(1).map(|s| s.title.as_str()).collect();
+        let steps = every_step(&stack);
+        let titles: Vec<&str> = steps
+            .iter()
+            .map(|s| s.title.as_str())
+            .filter(|title| title.starts_with("Start") || title.contains("waiting"))
+            .collect();
 
         assert_eq!(
             titles,
             [
-                "Pull x",
                 "Start db",
                 "Start cache",
                 "Start plain",
@@ -1734,28 +1775,25 @@ services:
 
         let wait = |title: &str| steps.iter().find(|s| s.title == title).unwrap().wait.clone().unwrap();
         let db = wait("db: waiting to be healthy");
-        assert_eq!((db.container.as_str(), db.until), ("s-db", Until::Healthy));
+        assert_eq!((db.container.as_str(), db.until), ("next.s-db", Until::Healthy));
         assert_eq!(db.limit, Duration::from_secs(2 * 3 + 30));
-        assert_eq!(db.left_running, ["db", "cache", "plain"]);
-        let last = steps.last().unwrap().wait.as_ref().unwrap();
-        assert_eq!(last.left_running.len(), 6);
         assert_eq!(wait("migrate: waiting to finish").limit, WAIT_CAP);
 
         let run = |title: &str| steps.iter().find(|s| s.title == title).unwrap().args.join(" ");
         assert!(
-            run("Start db")
+            run("Create db")
                 .contains("--health-cmd pg_isready --health-interval 1s --health-timeout 1s --health-retries 2 x")
         );
-        assert!(run("Start plain").contains("--no-healthcheck"));
-        assert!(!run("Start web").contains("--health"));
+        assert!(run("Create plain").contains("--no-healthcheck"));
+        assert!(!run("Create web").contains("--health"));
     }
 
     #[test]
     fn docker_gets_the_check_as_a_shell_line() {
         let mut stack = Stack::parse("s", CONDITIONS, &BTreeMap::new()).unwrap();
         stack.runtime = Runtime::Docker;
-        let steps = stack.deploy_steps(&[]);
-        let db = &steps.iter().find(|s| s.title == "Start db").unwrap().args;
+        let steps = every_step(&stack);
+        let db = &steps.iter().find(|s| s.title == "Create db").unwrap().args;
 
         assert!(db.windows(2).any(|w| w == ["--health-cmd", "pg_isready"]));
     }
@@ -1772,13 +1810,15 @@ services:
   b: {image: x, depends_on: {job: {condition: service_completed_successfully}}}
 ";
         let stack = Stack::parse("s", yaml, &BTreeMap::new()).unwrap();
-        let titles: Vec<String> = stack.deploy_steps(&[]).into_iter().map(|s| s.title).collect();
+        let titles: Vec<String> = every_step(&stack)
+            .into_iter()
+            .map(|s| s.title)
+            .filter(|title| title.starts_with("Start") || title.contains("waiting"))
+            .collect();
 
         assert_eq!(
             titles,
             [
-                "Network s",
-                "Pull x",
                 "Start job",
                 "job: waiting to be healthy",
                 "Start a",
@@ -1793,19 +1833,24 @@ services:
     fn an_images_own_check_gets_the_hubs_cap() {
         let yaml = "services: {db: {image: x}, web: {image: x, depends_on: {db: {condition: service_healthy}}}}";
         let stack = Stack::parse("s", yaml, &BTreeMap::new()).unwrap();
-        let steps = stack.deploy_steps(&[]);
+        let steps = every_step(&stack);
 
-        assert_eq!(steps[3].wait.as_ref().unwrap().limit, WAIT_CAP);
-        assert_eq!(steps.len(), 5, "no final wait for a check the file doesn't name");
+        let waits: Vec<&Wait> = steps.iter().filter_map(|step| step.wait.as_ref()).collect();
+        assert_eq!(waits.len(), 1, "no final wait for a check the file doesn't name");
+        assert_eq!(waits[0].limit, WAIT_CAP);
     }
 
     #[test]
     fn the_list_form_and_a_bare_mapping_only_order() {
         let yaml = "services: {a: {image: x, depends_on: {b: {}}}, b: {image: x, depends_on: [c]}, c: {image: x}}";
         let stack = Stack::parse("s", yaml, &BTreeMap::new()).unwrap();
-        let titles: Vec<String> = stack.deploy_steps(&[]).into_iter().map(|s| s.title).collect();
+        let titles: Vec<String> = every_step(&stack)
+            .into_iter()
+            .map(|s| s.title)
+            .filter(|title| title.starts_with("Start") || title.contains("waiting"))
+            .collect();
 
-        assert_eq!(titles, ["Network s", "Pull x", "Start c", "Start b", "Start a"]);
+        assert_eq!(titles, ["Start c", "Start b", "Start a"]);
     }
 
     #[test]

@@ -4,14 +4,15 @@
 //! Background work, not a queued job: the hub runs no queue worker. A deploy cut short by a hub
 //! restart is marked failed the next time anyone looks, and is simply deployed again. One that
 //! still waited then is not lost: `resume_waiting` starts it.
+//!
+//! What a deploy does with the containers, and how it is undone, is in `rollouts`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use hub_ops::archive;
 use hub_ops::compose::{self, Step};
-use hub_ops::{Container, Containers, Stack, VolumeKind};
+use hub_ops::{Containers, Stack, VolumeKind};
 use laravel::db::{self, Builder, Json};
 use laravel::model::{create, update};
 use laravel::task;
@@ -19,13 +20,12 @@ use laravel::time::Timestamp;
 
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
-use crate::http::handlers::operation_logs;
-use crate::models::{Deployment, Server, Service};
+use crate::models::{Deployment, ImageChange, Server, Service};
 use crate::support::git::{self, Reader};
-use crate::support::notifications::{self, Kind, Message};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::rollbacks::{self, Rollback};
+use crate::support::rollouts::{self, Phase, Way};
 use crate::support::{
     agents, authentik, backups, catalog, container_icons, databases, forgejo, guards, outposts, proxies, proxy_logs,
     sso_wiring,
@@ -34,7 +34,7 @@ use crate::support::{
 const MAX_LOG: usize = 256 * 1024;
 
 /// How much of the log of a container that didn't stay up a deploy's own log keeps.
-const LAST_LINES: u32 = 10;
+pub(crate) const LAST_LINES: u32 = 10;
 
 const NOT_AFTER_FAILED_RESTORE: &str =
     "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.";
@@ -79,7 +79,7 @@ pub enum Trigger {
     Push,
     /// The hub itself, to follow up on something else.
     Hub,
-    /// Someone, or the hub after a deploy that failed, returned to an earlier deployment.
+    /// Someone returned to an earlier deployment.
     Rollback,
     /// The hub found newer images for services that asked for them.
     Update,
@@ -219,6 +219,25 @@ pub async fn start_rollback(service: &Service, to: &Deployment, hub: Hub) -> lar
     Ok(Some(deployment))
 }
 
+/// Records an automatic update of the services in `images`, for the caller to do with `running`. It
+/// starts from what runs, not from what is saved. `None` when something else is going on with the
+/// service.
+pub async fn claim_update(
+    service: &Service,
+    images: BTreeMap<String, ImageChange>,
+) -> laravel::Result<Option<Deployment>> {
+    let claimed = claim(service, Action::Deploy.name(), Trigger::Update).await?;
+    let Some(mut deployment) = claimed else {
+        return Ok(None);
+    };
+    update!(deployment {
+        updated_images: Some(Json(images))
+    })
+    .await?;
+
+    Ok(Some(deployment))
+}
+
 /// What asking a deploy to stop did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cancellation {
@@ -251,7 +270,8 @@ pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation
         ),
         false => ("Cancelled before it started.".to_owned(), None),
     };
-    if record_end(not_started, deployment, End::Cancelled(reason), String::new(), status).await? {
+    let ending = Ending::with_status(End::Cancelled(reason), status);
+    if record_end(not_started, deployment, ending, String::new()).await? {
         return Ok(Cancellation::Ended);
     }
     let asked = update!(running {
@@ -409,7 +429,7 @@ pub fn running(
 
 /// The operation's row for as long as its runner has not finished it. Everything a running
 /// operation writes to it goes through here.
-fn owned(deployment: &Deployment) -> Builder<Deployment> {
+pub(crate) fn owned(deployment: &Deployment) -> Builder<Deployment> {
     started_by_its_runner(deployment).filter(Deployment::status.is_in(ACTIVE))
 }
 
@@ -457,7 +477,7 @@ pub(crate) async fn keep(deployment: &Deployment) -> Result<(), String> {
 }
 
 /// Shows the log so far. An error once the operation was given up, so it stops there.
-async fn save_log(deployment: &Deployment, log: &str) -> Result<(), String> {
+pub(crate) async fn save_log(deployment: &Deployment, log: &str) -> Result<(), String> {
     update!(owned(deployment) { log: Some(tail(log)) })
         .await
         .map_err(|e| e.to_string())?;
@@ -588,17 +608,31 @@ pub async fn give_up(mut deployment: Deployment) -> laravel::Result<bool> {
 
 /// How an operation ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum End {
+pub(crate) enum End {
     Succeeded,
-    Failed(String),
+    Failed {
+        reason: String,
+        /// How it left the containers. Empty when there is nothing to say.
+        left: String,
+        /// What ran before goes on as if nothing happened.
+        still_runs: bool,
+    },
     Cancelled(String),
 }
 
 impl End {
+    fn failed(reason: String) -> Self {
+        End::Failed {
+            reason,
+            left: String::new(),
+            still_runs: false,
+        }
+    }
+
     fn status(&self) -> &'static str {
         match self {
             End::Succeeded => "succeeded",
-            End::Failed(_) => "failed",
+            End::Failed { .. } => "failed",
             End::Cancelled(_) => "cancelled",
         }
     }
@@ -608,8 +642,55 @@ impl From<Result<(), String>> for End {
     fn from(outcome: Result<(), String>) -> Self {
         match outcome {
             Ok(()) => End::Succeeded,
-            Err(error) => End::Failed(error),
+            Err(error) => End::failed(error),
         }
+    }
+}
+
+/// An end and what it makes of the service and of the row.
+pub(crate) struct Ending {
+    pub end: End,
+    /// `None` leaves the service's status as it is.
+    pub service_status: Option<String>,
+    /// What `Deployment.changed` becomes, if anything else.
+    pub changed: Option<bool>,
+}
+
+impl Ending {
+    fn with_status(end: End, status: Option<&str>) -> Self {
+        Self {
+            end,
+            service_status: status.map(str::to_owned),
+            changed: None,
+        }
+    }
+}
+
+/// Two sentences as one text, the first with a full stop.
+pub(crate) fn sentences(first: &str, second: &str) -> String {
+    let first = first.trim();
+    let stop = if first.ends_with(['.', '!', '?', ':']) { "" } else { "." };
+
+    format!("{first}{stop} {second}").trim_end().to_owned()
+}
+
+/// Why a deploy failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    /// The Compose service it came from, when there is one.
+    pub service: Option<String>,
+    pub reason: String,
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Self { service: None, reason }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
     }
 }
 
@@ -642,25 +723,39 @@ async fn finish(
         (Ok(()), _) => Some("stopped"),
     };
 
-    record_end(unfinished, deployment, outcome.into(), log, service_status).await
+    record_end(
+        unfinished,
+        deployment,
+        Ending::with_status(outcome.into(), service_status),
+        log,
+    )
+    .await
 }
 
 /// Ends an operation that never touched the service, which goes on as it was.
 async fn refuse(deployment: &mut Deployment, reason: String) -> laravel::Result<()> {
-    record_end(owned(deployment), deployment, End::Failed(reason), String::new(), None).await?;
+    let ending = Ending::with_status(End::failed(reason), None);
+    record_end(owned(deployment), deployment, ending, String::new()).await?;
 
     Ok(())
 }
 
-async fn record_end(
+pub(crate) async fn record_end(
     unfinished: Builder<Deployment>,
     deployment: &mut Deployment,
-    end: End,
+    ending: Ending,
     mut log: String,
-    service_status: Option<&str>,
 ) -> laravel::Result<bool> {
-    if let End::Failed(reason) | End::Cancelled(reason) = &end {
-        log.push_str(&format!("\n✗ {reason}\n"));
+    let Ending {
+        end,
+        service_status,
+        changed,
+    } = ending;
+    match &end {
+        End::Succeeded => {}
+        End::Failed { reason, left, .. } if left.is_empty() => log.push_str(&format!("\n✗ {reason}\n")),
+        End::Failed { reason, left, .. } => log.push_str(&format!("\n✗ {}\n", sentences(reason, left))),
+        End::Cancelled(reason) => log.push_str(&format!("\n✗ {reason}\n")),
     }
 
     // Together: the next deploy may start the moment this one has ended, and its "deploying" must
@@ -669,9 +764,13 @@ async fn record_end(
         let ended = update!(unfinished {
             status: end.status(),
             log: Some(tail(&log)),
+            held: None::<String>,
             finished_at: laravel::now(),
         })
         .await?;
+        if ended > 0 && changed.is_some() {
+            update!(Deployment::query().filter(Deployment::id.eq(deployment.id)) { changed }).await?;
+        }
         if ended > 0
             && let Some(status) = service_status
         {
@@ -697,7 +796,19 @@ async fn record_end(
         let subject = Some(service.uuid);
         match end {
             End::Succeeded => operations::announce(kind, subject, &service.name, &Ok(Vec::new())).await,
-            End::Failed(error) => operations::announce(kind, subject, &service.name, &Err(error)).await,
+            End::Failed {
+                reason,
+                still_runs: true,
+                ..
+            } => operations::announce_undone(kind, subject, &service.name, &reason).await,
+            End::Failed { reason, left, .. } => {
+                let error = if left.is_empty() {
+                    reason
+                } else {
+                    sentences(&reason, &left)
+                };
+                operations::announce(kind, subject, &service.name, &Err(error)).await;
+            }
             End::Cancelled(_) => operations::announce_cancelled(kind, subject, &service.name).await,
         }
     }
@@ -706,16 +817,13 @@ async fn record_end(
 }
 
 /// How far an operation has come.
-#[derive(Default)]
-struct Progress {
-    log: String,
-    /// The titles of the steps that took away or started a container.
-    changes: Vec<String>,
+pub(crate) struct Progress {
+    pub log: String,
+    /// The service's status before the operation set its own.
+    pub status_before: String,
     /// Nothing asks any more whether a cancel came, so what fails now has failed.
-    past_cancelling: bool,
-    cancelled: bool,
-    /// What a cancelled deploy that touched no container leaves.
-    left: Option<Left>,
+    pub past_cancelling: bool,
+    pub cancelled: bool,
 }
 
 async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::Result<()> {
@@ -737,10 +845,18 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
     if !begin(&deployment).await? {
         return Ok(());
     }
-    let status_before = service.status.clone();
-    update!(service { status: "deploying" }).await?;
+    let mut progress = Progress {
+        log: String::new(),
+        status_before: service.status.clone(),
+        past_cancelling: false,
+        cancelled: false,
+    };
+    let status = match deployment.trigger.as_deref() == Some(Trigger::Update.name()) {
+        true => "updating",
+        false => "deploying",
+    };
+    update!(service { status }).await?;
 
-    let mut progress = Progress::default();
     let outcome = Box::pin(attempt(
         &mut service,
         action,
@@ -750,72 +866,141 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
         &mut progress,
     ))
     .await;
-    let outcome = match outcome {
-        // It would have stopped after that step anyway, and whoever cancelled it expects no alarm...
-        Err(error) if !progress.cancelled && !progress.past_cancelling && is_cancelled(&deployment).await => {
-            Err(cancelled_by_failure(&deployment, &mut progress, &error).await?)
+    let way = match (outcome, action) {
+        (Ok(()), Action::Deploy) => {
+            deployment.refresh().await?;
+            Box::pin(rollouts::settle(&hub, &mut deployment, progress.log)).await?
         }
-        outcome => outcome,
-    };
-    let succeeded = outcome.is_ok();
-    if restores.is_some() && !succeeded && progress.changes.is_empty() {
-        progress
-            .log
-            .push_str("▸ The Compose file and variables stay as they were before the rollback\n");
-    }
-    let ended = if progress.cancelled {
-        let status = match status_before.as_str() {
-            _ if progress.left == Some(Left::Down) => "stopped",
-            before if progress.changes.is_empty() && before != "deploying" => before,
-            _ => "failed",
-        };
-        let end = End::Cancelled(outcome.err().unwrap_or_default());
-        record_end(owned(&deployment), &mut deployment, end, progress.log, Some(status)).await?
-    } else {
-        let follow_up = match &outcome {
-            Err(_) if action == Action::Deploy && !progress.changes.is_empty() => {
-                Box::pin(prepare_rollback(&service, &deployment, &mut progress.log)).await?
+        (Err(failure), Action::Deploy) => {
+            let way = Box::pin(call_off(&hub, &service, &mut deployment, failure, progress)).await?;
+            if way != Way::Lost {
+                return Ok(());
             }
-            _ => None,
-        };
-        let ended = end(&mut deployment, outcome, progress.log).await?;
-        if let Some(rollback) = follow_up {
-            if ended {
-                return Box::pin(roll_back(&service, &deployment, rollback, hub)).await;
-            }
-            rollback.delete().await?;
+            way
         }
-        ended
+        (outcome, _) => {
+            let outcome = outcome.map_err(|failure| failure.reason);
+            let succeeded = outcome.is_ok();
+            let ended = end(&mut deployment, outcome, progress.log).await?;
+            if ended && !succeeded {
+                return Ok(());
+            }
+            if ended { Way::Ended } else { Way::Lost }
+        }
     };
-    if !ended {
-        tracing::warn!(
-            deployment = deployment.id,
-            succeeded,
-            "An operation ended after it had been given up as cut off"
-        );
-        return Ok(());
+    match way {
+        Way::Ended => {}
+        Way::LetGo => return Ok(()),
+        Way::Lost => {
+            tracing::warn!(
+                deployment = deployment.id,
+                "An operation ended after it had been given up as cut off"
+            );
+            return Ok(());
+        }
     }
 
-    if succeeded && matches!(action, Action::Remove { .. }) {
-        let removed = service.clone();
-        sso_wiring::removing(&removed).await?;
-        outposts::delete_service(&hub, service).await?;
-        // Another T3 Code takes over when that was the main one...
-        agents::main_or_oldest().await?;
-        authentik::forget_removed_later(&hub, &removed)?;
-        proxy_logs::grafana_changed(&hub, &removed).await?;
-        return Ok(());
-    }
-    service.refresh().await?;
-    if succeeded && matches!(action, Action::Deploy) {
-        Box::pin(follow_up(&hub, &service, &mut deployment)).await?;
+    match action {
+        Action::Remove { .. } => {
+            let removed = service.clone();
+            sso_wiring::removing(&removed).await?;
+            outposts::delete_service(&hub, service).await?;
+            // Another T3 Code takes over when that was the main one...
+            agents::main_or_oldest().await?;
+            authentik::forget_removed_later(&hub, &removed)?;
+            proxy_logs::grafana_changed(&hub, &removed).await?;
+        }
+        Action::Deploy => {
+            service.refresh().await?;
+            Box::pin(follow_up(&hub, &service, &mut deployment)).await?;
+        }
+        Action::Stop => {}
     }
 
     Ok(())
 }
 
+/// Ends a deploy that failed or was cancelled: with the containers it found, whatever it had done
+/// to them by then.
+async fn call_off(
+    hub: &Hub,
+    service: &Service,
+    deployment: &mut Deployment,
+    failure: Failure,
+    mut progress: Progress,
+) -> laravel::Result<Way> {
+    let mut reason = failure.reason;
+    // It would have stopped after that step anyway, and whoever cancelled it expects no alarm...
+    if !progress.cancelled && !progress.past_cancelling && is_cancelled(deployment).await {
+        progress.cancelled = true;
+        reason = format!("Cancelled. The step that still ran failed: {reason}");
+    }
+    deployment.refresh().await?;
+    if keep(deployment).await.is_err() {
+        return Ok(Way::Lost);
+    }
+    if deployment.restores_id.is_some() {
+        progress
+            .log
+            .push_str("▸ The Compose file and variables stay as they were before the rollback\n");
+    }
+
+    match rollouts::held(deployment).map(|held| held.phase) {
+        Some(Phase::Switch) => {
+            if rollouts::call_off(deployment, &reason, progress.cancelled)
+                .await
+                .is_err()
+            {
+                return Ok(Way::Lost);
+            }
+            return rollouts::undo(hub, deployment, progress.log).await;
+        }
+        // The new containers are good and somebody will finish it...
+        Some(Phase::Commit) => return rollouts::settle(hub, deployment, progress.log).await,
+        Some(Phase::Prepare) => {
+            let cleared = match containers(service, hub).await {
+                Ok(containers) => rollouts::drop_trials(&containers, &service.app_name).await,
+                Err(error) => Err(error.to_string()),
+            };
+            if let Err(error) = cleared {
+                progress.log.push_str(&format!(
+                    "! The next deploy removes the containers this one made: {error}\n"
+                ));
+            }
+        }
+        None => {}
+    }
+
+    let left = left_by_the_last(deployment).await?;
+    let before = progress.status_before.as_str();
+    let status = match (left, progress.cancelled) {
+        (Left::Down, true) => "stopped".to_owned(),
+        // A restore took the containers away...
+        (Left::Down, false) if before != "stopped" => "failed".to_owned(),
+        (_, true) if before == "new" => before.to_owned(),
+        _ => rollouts::status_after(before, false),
+    };
+    let end = match progress.cancelled {
+        true => End::Cancelled(sentences(&reason, left.words())),
+        false => End::Failed {
+            reason,
+            left: left.words().to_owned(),
+            still_runs: left == Left::Running,
+        },
+    };
+    let ended = record_end(
+        owned(deployment),
+        deployment,
+        Ending::with_status(end, Some(&status)),
+        progress.log,
+    )
+    .await?;
+
+    Ok(if ended { Way::Ended } else { Way::Lost })
+}
+
 /// What the rest of the hub does once a deploy worked, each with a line in the log.
-async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Deployment) -> laravel::Result<()> {
+pub(crate) async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Deployment) -> laravel::Result<()> {
     match proxies::ensure_internal(hub, service).await {
         Ok(Some(report)) => append_log(deployment, &report).await?,
         Ok(None) => {}
@@ -856,70 +1041,6 @@ async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Deployment) ->
     Ok(())
 }
 
-/// Records the rollback that follows a deploy that failed over replaced containers, for a service
-/// that asks for it. Before that deploy ends, so nobody finds the service free in between. A
-/// rollback that fails is not followed by another.
-async fn prepare_rollback(
-    service: &Service,
-    failed: &Deployment,
-    log: &mut String,
-) -> laravel::Result<Option<Deployment>> {
-    // It may have been switched meanwhile, and one that was given up has lost the service...
-    let wanted = Service::find(service.id)
-        .await?
-        .is_some_and(|service| service.auto_rollback);
-    if !wanted || failed.restores_id.is_some() || keep(failed).await.is_err() {
-        return Ok(None);
-    }
-    let last_good = match rollbacks::last_good(service, failed).await? {
-        Ok(last_good) => last_good,
-        Err(reason) => {
-            log.push_str(&format!("! No automatic rollback. {reason}\n"));
-            return Ok(None);
-        }
-    };
-
-    let mut rollback = record_queued(service, Action::Deploy.name(), Trigger::Rollback).await?;
-    update!(rollback {
-        restores_id: Some(last_good.id)
-    })
-    .await?;
-    log.push_str(
-        "▸ Rolling back to the last good deployment. The Compose file and variables of this one stay with it: \
-         \u{201c}Bring back its settings\u{201d} in its menu brings them back.\n",
-    );
-
-    Ok(Some(rollback))
-}
-
-/// Does the rollback that follows a failed deploy and tells of it. Not in the background, for the
-/// same reason as `run_waiting`.
-async fn roll_back(service: &Service, failed: &Deployment, rollback: Deployment, hub: Hub) -> laravel::Result<()> {
-    let id = rollback.id;
-    running(id, Action::Deploy, hub).await?;
-
-    // One that didn't work has been told of like any other operation that failed...
-    if Deployment::find(id)
-        .await?
-        .is_some_and(|rollback| rollback.status == "succeeded")
-    {
-        let why = operation_logs::reason(failed.log.as_deref()).unwrap_or_default();
-        notifications::send(Message {
-            kind: Kind::Deploys,
-            status: "needs-attention",
-            title: format!("{}: rolled back to the last good deployment", service.name),
-            body: Some(format!(
-                "The deploy failed after it had replaced containers: {why}\nIts Compose file and variables stay with \
-                 that deployment, where \u{201c}Bring back its settings\u{201d} brings them back."
-            )),
-            path: Some(format!("/services/{}?tab=deployments", service.uuid)),
-        })
-        .await?;
-    }
-
-    Ok(())
-}
-
 async fn attempt(
     service: &mut Service,
     action: Action,
@@ -927,60 +1048,73 @@ async fn attempt(
     deployment: &Deployment,
     restores: Option<&Deployment>,
     progress: &mut Progress,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
+    keep(deployment).await?;
+    if action != Action::Deploy {
+        guards::close_before(hub, service, action, None).await?;
+        let plan = plan(service, action, hub).await?;
+        Box::pin(execute(plan, deployment, progress)).await?;
+        if matches!(action, Action::Remove { .. }) {
+            // Last, so a removal that fails leaves a service that still has its domains...
+            proxies::detach(hub, service).await.map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+
     let mut rollback = None;
-    match (action, restores) {
-        (Action::Deploy, Some(to)) => {
-            keep(deployment).await?;
-            rollback = Some(Box::pin(Rollback::begin(service, to, deployment)).await?);
+    let trigger = deployment.trigger.as_deref();
+    if let Some(to) = restores {
+        rollback = Some(Box::pin(Rollback::begin(service, to, deployment)).await?);
+    } else if trigger == Some(Trigger::Update.name()) {
+        start_from_what_runs(service, deployment).await?;
+    } else {
+        Box::pin(bring_up_to_date(service, hub, &mut progress.log))
+            .await
+            .map_err(|e| e.to_string())?;
+        // What a restore brought back belongs to the file as it is saved.
+        if service.source().is_some() && trigger != Some(Trigger::Restore.name()) {
+            stop_if_asked(deployment, progress, "the fetch from Git").await?;
+            Box::pin(pull(service, hub, deployment, &mut progress.log)).await?;
         }
-        (Action::Deploy, None) => {
-            keep(deployment).await?;
-            Box::pin(bring_up_to_date(service, hub, &mut progress.log))
-                .await
-                .map_err(|e| e.to_string())?;
-            if service.source().is_some() {
-                stop_if_asked(deployment, progress, "the fetch from Git").await?;
-                Box::pin(pull(service, hub, deployment, &mut progress.log)).await?;
-            }
-        }
-        _ => {}
     }
     keep(deployment).await?;
-    if action == Action::Deploy {
-        remember(service, deployment).await?;
-        stop_if_asked(deployment, progress, "the first step").await?;
-    }
-    let stack = match action {
-        Action::Deploy => Some(stack_to_deploy(service).await?),
-        _ => None,
-    };
-    guards::close_before(hub, service, action, stack.as_ref()).await?;
+    remember(service, deployment).await?;
+    stop_if_asked(deployment, progress, "the first step").await?;
+    let stack = stack_to_deploy(service).await?;
+    guards::close_before(hub, service, action, Some(&stack)).await?;
 
-    let plan = Box::pin(plan(
+    Box::pin(rollouts::roll_out(
         service,
-        action,
         stack,
         hub,
         deployment,
         rollback.as_ref(),
         progress,
     ))
-    .await?;
-    Box::pin(execute(
-        service,
-        action,
-        plan,
-        hub,
-        deployment,
-        rollback.as_ref(),
-        progress,
-    ))
-    .await?;
-    if matches!(action, Action::Remove { .. }) {
-        // Last, so a removal that fails leaves a service that still has its domains...
-        proxies::detach(hub, service).await.map_err(|e| e.to_string())?;
+    .await
+}
+
+/// Gives `service` the Compose file, variables and commit that run, here and not in the database.
+/// What is saved may hold an edit nobody deployed, or a fetch whose deploy failed.
+async fn start_from_what_runs(service: &mut Service, deployment: &Deployment) -> Result<(), String> {
+    const DEPLOY_ONCE: &str = "The hub doesn't know what runs. Deploy it once more, then the hub can update it.";
+    let current = rollbacks::current(service).await.map_err(|e| e.to_string())?;
+    let Some(current) = current.filter(|current| current.server_id == service.server_id) else {
+        return Err(DEPLOY_ONCE.into());
+    };
+    let (Some(compose), false) = (current.compose.clone(), rollouts::placement(&current).is_empty()) else {
+        return Err(DEPLOY_ONCE.into());
+    };
+    if deployment
+        .updated_images
+        .as_ref()
+        .is_none_or(|images| images.0.is_empty())
+    {
+        return Err("There is nothing to update.".into());
     }
+    service.compose = compose;
+    service.env = current.env;
+    service.commit = current.commit;
 
     Ok(())
 }
@@ -998,54 +1132,15 @@ async fn is_cancelled(deployment: &Deployment) -> bool {
         })
 }
 
-/// Makes a deploy whose step failed after it was cancelled a cancelled one, and answers with what
-/// it says of itself.
-async fn cancelled_by_failure(
-    deployment: &Deployment,
-    progress: &mut Progress,
-    error: &str,
-) -> laravel::Result<String> {
-    progress.cancelled = true;
-    let left = if progress.changes.is_empty() {
-        let left = left_by_the_last(deployment).await?;
-        progress.left = Some(left);
-        left.words()
-    } else {
-        "Some containers were already replaced, so check what runs."
-    };
-
-    Ok(format!("Cancelled. {left} The step that still ran failed: {error}"))
-}
-
 /// Asked between two steps of a deploy: an error, and `cancelled` set, once someone wants it
 /// stopped.
-async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &str) -> Result<(), String> {
+pub(crate) async fn stop_if_asked(deployment: &Deployment, progress: &mut Progress, next: &str) -> Result<(), Failure> {
     if !is_cancelled(deployment).await {
         return Ok(());
     }
-
     progress.cancelled = true;
-    let started: Vec<&str> = progress
-        .changes
-        .iter()
-        .filter_map(|title| title.strip_prefix("Start "))
-        .collect();
-    let left = if started.is_empty() {
-        let left = left_by_the_last(deployment).await.map_err(|e| e.to_string())?;
-        progress.left = Some(left);
-        left.words().to_owned()
-    } else if deployment.restores_id.is_some() {
-        format!(
-            "Already on the older version: {}. The rest is as it was. The saved Compose file and variables are the older ones.",
-            started.join(", ")
-        )
-    } else {
-        format!(
-            "Already on the new version: {}. The rest is as it was.",
-            started.join(", ")
-        )
-    };
-    Err(format!("Cancelled before {next}. {left}"))
+
+    Err(format!("Cancelled before {next}.").into())
 }
 
 /// Keeps what is about to be deployed on the deployment's row, for a rollback.
@@ -1147,7 +1242,7 @@ fn changed_since(path: &str) -> String {
 
 /// Copies the repository, at the commit just fetched, to the machine that builds the images.
 /// The hub downloads it with its token and hands the server only the files.
-async fn upload_source(
+pub(crate) async fn upload_source(
     service: &Service,
     containers: &Containers,
     stack: &mut Stack,
@@ -1236,62 +1331,31 @@ async fn stack_to_deploy(service: &Service) -> Result<Stack, String> {
     Ok(stack)
 }
 
-/// What an operation is about to do on the service's machine.
+/// What a stop or a removal is about to do on the service's machine.
 struct Plan {
     containers: Containers,
-    /// The service's containers as they were.
-    before: Vec<Container>,
     steps: Vec<Step>,
-    /// What a deploy starts.
-    stack: Option<Stack>,
 }
 
-/// Decides the steps of an operation. No container of the service is touched yet.
-async fn plan(
-    service: &Service,
-    action: Action,
-    stack: Option<Stack>,
-    hub: &Hub,
-    deployment: &Deployment,
-    rollback: Option<&Rollback<'_>>,
-    progress: &mut Progress,
-) -> Result<Plan, String> {
+/// Decides the steps of a stop or a removal. No container of the service is touched yet.
+async fn plan(service: &Service, action: Action, hub: &Hub) -> Result<Plan, String> {
     let containers = containers(service, hub).await.map_err(|e| e.to_string())?;
-    let before = containers
+    let existing: Vec<String> = containers
         .stack_containers(&service.app_name)
         .await
-        .map_err(|e| e.to_string())?;
-    let existing: Vec<String> = before.iter().map(|c| c.name.clone()).collect();
-
-    let mut deployed = None;
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|container| container.name)
+        .collect();
     let steps = match action {
-        Action::Deploy => {
-            let mut stack = stack.ok_or("There is nothing to deploy.")?;
-            fit_to_machine(&mut stack, service, &containers, &mut progress.log).await?;
-            if let Some(rollback) = rollback {
-                rollback.pin(&mut stack)?;
-            }
-            if stack.builds() {
-                stop_if_asked(deployment, progress, "the download of the source").await?;
-                upload_source(service, &containers, &mut stack, hub, deployment, &mut progress.log).await?;
-            }
-            let steps = stack.deploy_steps(&existing);
-            deployed = Some(stack);
-            steps
-        }
-        Action::Stop => compose::stop_steps(&existing),
         Action::Remove { volumes } => {
             let owned = if volumes { owned_volumes(service) } else { Vec::new() };
             compose::remove_steps(&service.app_name, &existing, &owned)
         }
+        _ => compose::stop_steps(&existing),
     };
 
-    Ok(Plan {
-        containers,
-        before,
-        steps,
-        stack: deployed,
-    })
+    Ok(Plan { containers, steps })
 }
 
 /// The volumes a removal takes along. None when the Compose file can't be read.
@@ -1308,93 +1372,20 @@ fn owned_volumes(service: &Service) -> Vec<String> {
         .collect()
 }
 
-async fn execute(
-    service: &Service,
-    action: Action,
-    plan: Plan,
-    hub: &Hub,
-    deployment: &Deployment,
-    rollback: Option<&Rollback<'_>>,
-    progress: &mut Progress,
-) -> Result<(), String> {
-    let containers = &plan.containers;
-
+async fn execute(plan: Plan, deployment: &Deployment, progress: &mut Progress) -> Result<(), String> {
+    let log = &mut progress.log;
     keep(deployment).await?;
-    let last_question = plan.steps.iter().rposition(|step| !step.finishes);
-    for (place, step) in plan.steps.into_iter().enumerate() {
-        if action == Action::Deploy && !step.finishes {
-            stop_if_asked(deployment, progress, &format!("\u{201c}{}\u{201d}", step.title)).await?;
-        }
-        progress.past_cancelling = last_question.is_none_or(|last| place >= last);
-        if step.replaces && progress.changes.is_empty() {
-            if let Some(rollback) = rollback {
-                Box::pin(rollback.save(service, &mut progress.log)).await?;
-            }
-            update!(owned(deployment) { changed: Some(true) })
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        progress.log.push_str(&format!("▸ {}\n", step.title));
-        // A wait can take minutes; show what it is waiting for while it does.
-        if step.wait.is_some() {
-            save_log(deployment, &progress.log).await?;
-        }
-        if step.replaces {
-            progress.changes.push(step.title.clone());
-        }
-        run_step(containers, &step, &mut progress.log).await?;
-        save_log(deployment, &progress.log).await?;
-    }
-    if let Some(stack) = plan.stack {
-        progress.past_cancelling = true;
-        let log = &mut progress.log;
-        log.push_str("▸ Check that the containers stay up\n");
-        save_log(deployment, log).await?;
-        watch(containers, &stack, hub, log).await?;
-        let services: Vec<String> = stack.services.into_iter().map(|service| service.name).collect();
-        match containers.stack_containers(&service.app_name).await {
-            Ok(after) => {
-                if let Some(images) = rollbacks::ran(&services, &after, log) {
-                    update!(owned(deployment) { images: Some(Json(images)) })
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                Box::pin(rollbacks::tidy(containers, service, &plan.before, &after, log)).await;
-            }
-            Err(error) => log.push_str(&format!(
-                "! Could not read back what runs now, so old images stay and this deployment can't be returned to later: {error}\n"
-            )),
-        }
+    for step in plan.steps {
+        log.push_str(&format!("▸ {}\n", step.title));
+        run_step(&plan.containers, &step, log).await?;
         save_log(deployment, log).await?;
     }
 
     Ok(())
 }
 
-/// Fails a deploy whose containers don't stay up. Not one whose containers can't be looked at any
-/// more: every step of it worked.
-async fn watch(containers: &Containers, stack: &Stack, hub: &Hub, log: &mut String) -> Result<(), String> {
-    let needs = Duration::from_secs(hub.deploy_watch_seconds.into());
-    let fallen = match containers.stay_up(stack, needs).await {
-        Ok(None) => return Ok(()),
-        Ok(Some(fallen)) => fallen,
-        Err(error) => {
-            log.push_str(&format!("! Could not see whether they do: {error}\n"));
-            return Ok(());
-        }
-    };
-    if let Ok(output) = containers.logs(&fallen.container, LAST_LINES).await
-        && !output.trim().is_empty()
-    {
-        log.push_str(&format!("  The last lines of {}:\n", fallen.container));
-        push_output(log, &output);
-    }
-
-    Err(format!("{} doesn't stay up: it {}.", fallen.service, fallen.reason))
-}
-
 /// Adds what depends on the machine the stack goes to, and tells what the owner should know.
-async fn fit_to_machine(
+pub(crate) async fn fit_to_machine(
     stack: &mut Stack,
     service: &Service,
     containers: &Containers,
@@ -1432,7 +1423,7 @@ async fn run_step(containers: &Containers, step: &Step, log: &mut String) -> Res
     }
 }
 
-fn push_output(log: &mut String, output: &str) {
+pub(crate) fn push_output(log: &mut String, output: &str) {
     for line in output.lines().filter(|l| !l.trim().is_empty()) {
         log.push_str("  ");
         log.push_str(line);

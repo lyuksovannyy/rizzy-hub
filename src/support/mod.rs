@@ -42,6 +42,7 @@ pub mod public_ids;
 pub mod registry;
 pub mod removals;
 pub mod rollbacks;
+pub mod rollouts;
 pub mod routing;
 pub mod s3;
 pub mod sso_wiring;

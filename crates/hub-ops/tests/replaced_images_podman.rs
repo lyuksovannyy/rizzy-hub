@@ -39,15 +39,10 @@ async fn deploy(engine: &Containers, name: &str, image: &str) -> Vec<(String, Im
     let mut stack = Stack::parse(name, &compose, &BTreeMap::new()).unwrap();
     stack.runtime = engine.runtime();
     let before = engine.stack_containers(name).await.unwrap();
-    let existing: Vec<String> = before.iter().map(|c| c.name.clone()).collect();
 
-    for step in stack.deploy_steps(&existing) {
-        if let Err(error) = engine.step(&step).await
-            && !step.may_fail
-        {
-            panic!("{}: {error}", step.title);
-        }
-    }
+    common::deploy(engine, &stack)
+        .await
+        .unwrap_or_else(|(title, error)| panic!("{title}: {error}"));
 
     let after = engine.stack_containers(name).await.unwrap();
     let mut removals = Vec::new();

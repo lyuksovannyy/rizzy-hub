@@ -37,16 +37,10 @@ fn stack(engine: &Containers) -> Stack {
 
 /// Brings the stack up and answers which image each service runs.
 async fn start(engine: &Containers, stack: &Stack) -> BTreeMap<String, String> {
-    let existing = names(engine).await;
     // The images are only here, so there is nowhere to pull them from.
-    let steps = stack.deploy_steps(&existing);
-    for step in steps.iter().filter(|step| !step.title.starts_with("Pull ")) {
-        if let Err(error) = engine.step(step).await
-            && !step.may_fail
-        {
-            panic!("{}: {error}", step.title);
-        }
-    }
+    common::replace(engine, stack)
+        .await
+        .unwrap_or_else(|(title, error)| panic!("{title}: {error}"));
 
     let containers = engine.stack_containers(NAME).await.unwrap();
     containers

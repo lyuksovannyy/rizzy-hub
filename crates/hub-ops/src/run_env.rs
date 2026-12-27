@@ -1,4 +1,4 @@
-//! Hands a container's environment to `podman run` or `docker run` without putting it in the
+//! Hands a container's environment to an engine's `run` or `create` without putting it in the
 //! arguments, which every user of the machine can read in the process list. Both engines take
 //! an `--env-file`, and reading that from stdin leaves no file behind when a run is cut off.
 //!
@@ -12,7 +12,7 @@ use crate::{OpsError, Result};
 /// Longer lines than this may be cut off: both engines read them with a 64 KiB limit.
 const MAX_LINE: usize = 32 * 1024;
 
-/// One `run` command with everything secret taken out of its arguments.
+/// One `run` or `create` command with everything secret taken out of its arguments.
 pub(crate) struct Run {
     pub args: Vec<String>,
     /// The `--env-file` the engine reads from stdin.
@@ -43,10 +43,11 @@ pub(crate) fn check(env: &[(String, String)]) -> Result<()> {
         .try_for_each(|(key, value)| is_exported(key, value).map(drop))
 }
 
-/// `args` starts with `run`.
+/// `args` starts with the engine's verb, `run` or `create`.
 pub(crate) fn prepare(args: &[String], env: &[(String, String)]) -> Result<Run> {
+    let verb = args.first().cloned().unwrap_or_default();
     let mut run = Run {
-        args: vec!["run".into(), "--env-file".into(), "/dev/stdin".into()],
+        args: vec![verb, "--env-file".into(), "/dev/stdin".into()],
         file: String::new(),
         exports: Vec::new(),
     };
@@ -213,6 +214,14 @@ mod tests {
                 "nginx"
             ]
         );
+    }
+
+    #[test]
+    fn a_container_that_is_only_created_gets_its_environment_the_same_way() {
+        let run = prepare(&["create".into(), "nginx".into()], &pairs(&[("A", "b")])).unwrap();
+
+        assert_eq!(run.args, ["create", "--env-file", "/dev/stdin", "nginx"]);
+        assert_eq!(run.file, "A=b\n");
     }
 
     #[test]

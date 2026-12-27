@@ -167,6 +167,30 @@ pub(crate) async fn announce(
     .await;
 }
 
+/// `announce` for a deploy that failed and changed nothing. That what ran before still runs matters
+/// more than the end of a long reason, so it is never cut off.
+pub(crate) async fn announce_undone(kind: OperationKind, subject: Option<Uuid>, name: &str, reason: &str) {
+    publish(OperationFinished {
+        kind,
+        subject,
+        outcome: Outcome::Failed,
+        summary: undone(&format!("{name}: {} failed: {reason}", kind.label())),
+    })
+    .await;
+}
+
+fn undone(text: &str) -> String {
+    const STILL_RUNS: &str = "The version before it still runs.";
+    let reason = shortened(text, MAX_SUMMARY - STILL_RUNS.len() - 2);
+    let stop = if reason.ends_with(['.', '…', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+
+    format!("{reason}{stop} {STILL_RUNS}")
+}
+
 /// `announce` for an operation that someone stopped.
 pub(crate) async fn announce_cancelled(kind: OperationKind, subject: Option<Uuid>, name: &str) {
     publish(OperationFinished {
@@ -201,16 +225,20 @@ async fn tell(event: OperationFinished) -> laravel::Result<()> {
 /// URL is left out, because an S3 address carries its signature there and a summary may be sent
 /// to other services.
 fn one_line(text: &str) -> String {
+    shortened(text, MAX_SUMMARY)
+}
+
+fn shortened(text: &str, longest: usize) -> String {
     let words = text.split_whitespace().map(|word| match word.split_once('?') {
         Some((address, _)) if address.contains("://") => address,
         _ => word,
     });
     let line = words.collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= MAX_SUMMARY {
+    if line.chars().count() <= longest {
         return line;
     }
 
-    line.chars().take(MAX_SUMMARY - 1).chain(['…']).collect()
+    line.chars().take(longest - 1).chain(['…']).collect()
 }
 
 #[cfg(test)]
@@ -228,6 +256,17 @@ mod tests {
             "could not reach http://s3.lan/a/b timed out"
         );
         assert_eq!(one_line(&"ж".repeat(1000)).chars().count(), MAX_SUMMARY);
+    }
+
+    #[test]
+    fn a_deploy_that_was_undone_always_says_that_the_old_version_runs() {
+        assert_eq!(
+            undone("Wiki: deploy failed: no such image"),
+            "Wiki: deploy failed: no such image. The version before it still runs."
+        );
+        let long = undone(&"ж".repeat(1000));
+        assert!(long.ends_with("… The version before it still runs."), "{long}");
+        assert!(long.chars().count() <= MAX_SUMMARY);
     }
 
     #[test]

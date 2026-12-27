@@ -409,18 +409,40 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
     let containers = hub_ops::Containers::local();
     let stack = service.stack().unwrap();
     let container = stack.container_name("app");
-    // Pulls are skipped: a registry's rate limit isn't what this test is about...
-    for step in stack.deploy_steps(&[]).iter().filter(|s| !s.title.starts_with("Pull")) {
-        containers.step(step).await.unwrap();
-    }
+    // Not through a deploy: it would pull, and a registry's rate limit isn't what this test is about...
+    let volume = format!("{}:/data", stack.backed_up_volumes()[0]);
+    let stack_label = format!("{}={}", hub_ops::compose::STACK_LABEL, stack.name);
+    containers
+        .step(&hub_ops::Step {
+            title: "app".into(),
+            args: [
+                "run",
+                "--detach",
+                "--name",
+                &container,
+                "--label",
+                &stack_label,
+                "--volume",
+                &volume,
+                "docker.io/library/alpine:3",
+                "sleep",
+                "600",
+            ]
+            .map(String::from)
+            .to_vec(),
+            timeout: std::time::Duration::from_secs(120),
+            may_fail: false,
+            wait: None,
+            env: Vec::new(),
+        })
+        .await
+        .unwrap();
     let exec = |script: &'static str| {
         let step = hub_ops::Step {
             title: script.into(),
             args: ["exec", &container, "sh", "-c", script].map(String::from).to_vec(),
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
-            replaces: false,
-            finishes: false,
             wait: None,
             env: Vec::new(),
         };
@@ -452,7 +474,6 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
     }
 
     // The redeploy that follows a restore pulls the image, so read the volume directly...
-    let volume = format!("{}:/data", stack.backed_up_volumes()[0]);
     let read = |script: &'static str| {
         let step = hub_ops::Step {
             title: script.into(),
@@ -472,8 +493,6 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
             .to_vec(),
             timeout: std::time::Duration::from_secs(120),
             may_fail: false,
-            replaces: false,
-            finishes: false,
             wait: None,
             env: Vec::new(),
         };

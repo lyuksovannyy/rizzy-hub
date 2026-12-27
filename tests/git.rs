@@ -455,11 +455,11 @@ async fn a_signed_push_to_the_branch_redeploys_from_the_new_commit(app: Applicat
     assert_eq!(service.commit.as_deref(), Some(SECOND));
 
     let calls = podman_calls(&app);
-    let started: Vec<&String> = calls.iter().filter(|call| call.starts_with("run ")).collect();
+    let made: Vec<&String> = calls.iter().filter(|call| call.starts_with("create ")).collect();
     assert_eq!(
-        started,
+        made,
         [concat!(
-            "run --detach --replace --name blog-abc123-web --network blog-abc123 --network-alias web --restart always ",
+            "create --name next.blog-abc123-web --network blog-abc123 --network-alias web --restart no ",
             "--label rizzy.stack=blog-abc123 --label rizzy.service=web docker.io/library/nginx:1.28"
         )],
         "{calls:?}"

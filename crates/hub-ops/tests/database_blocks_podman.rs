@@ -6,10 +6,9 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-use hub_ops::compose::remove_steps;
 use hub_ops::compose_database::add_database;
 use hub_ops::labels::Update;
-use hub_ops::{Containers, Engine, Stack, Step};
+use hub_ops::{Containers, Engine, Stack};
 
 mod common;
 
@@ -63,13 +62,9 @@ impl Database {
     }
 
     async fn remove(&self) {
-        for step in remove_steps(
-            &self.stack.name,
-            std::slice::from_ref(&self.container),
-            &self.stack.backed_up_volumes(),
-        ) {
-            let _ = self.engine.step(&Step { may_fail: true, ..step }).await;
-        }
+        let volumes = self.stack.backed_up_volumes();
+        let volumes: Vec<&str> = volumes.iter().map(String::as_str).collect();
+        common::clear(&self.engine, &self.stack.name, &volumes).await;
     }
 }
 
@@ -112,14 +107,12 @@ async fn deploy(kind: Engine) -> Database {
     database.remove().await;
 
     // Its last step waits until the container reports healthy.
-    for step in database.stack.deploy_steps(&[]) {
-        if let Err(error) = database.engine.step(&step).await
-            && !step.may_fail
-        {
-            let log = database.cli(&["logs", "--tail", "40", &database.container]).1;
-            database.remove().await;
-            panic!("{}: {error}\n{log}", step.title);
-        }
+    if let Err((title, error)) = common::deploy(&database.engine, &database.stack).await {
+        let log = database
+            .cli(&["logs", "--tail", "40", &format!("next.{}", database.container)])
+            .1;
+        database.remove().await;
+        panic!("{title}: {error}\n{log}");
     }
 
     database

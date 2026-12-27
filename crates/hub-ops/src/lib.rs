@@ -19,6 +19,7 @@ pub mod inventory;
 pub mod labels;
 pub mod outpost;
 pub mod proxy;
+pub mod rollout;
 mod run_env;
 mod runtime;
 pub mod setup;

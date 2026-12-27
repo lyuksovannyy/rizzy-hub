@@ -1,0 +1,1340 @@
+//! How a deploy replaces a stack's containers without giving up the ones that run before the new
+//! ones are good. The new ones are made beside them under names of their own; whatever holds a
+//! port or data they need is stopped, never removed, before they start.
+//!
+//! One rule about restarts: of an old container and a new one that share a port or data, at most
+//! one has a restart policy other than `no` at any moment. A machine that reboots halfway then
+//! starts one of them, never both. This module only plans; who runs the steps also decides when
+//! the old containers go.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::compose::{Condition, Role, Step};
+use crate::containers::{bare_id, check_name};
+use crate::health::Until;
+use crate::{Containers, Health, OpsError, Result, Runtime, Stack, StackService};
+
+/// In front of a container's name while it waits for its deploy to succeed.
+pub const NEXT: &str = "next.";
+/// In front of the name of one that is only tried out.
+pub const TRIAL: &str = "try.";
+
+/// How often a container on trial is started again after a failure, when its own policy would.
+pub(crate) const TRIAL_RESTARTS: i64 = 5;
+
+/// Whether a container belongs to a deploy that has not succeeded yet.
+pub fn is_on_trial(name: &str) -> bool {
+    name.starts_with(NEXT) || name.starts_with(TRIAL)
+}
+
+/// A container a deploy finds or has made, as far as replacing it goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Existing {
+    pub id: String,
+    pub name: String,
+    pub image_id: String,
+    /// It runs, or its engine is about to start it again.
+    pub running: bool,
+    pub paused: bool,
+    /// As `update --restart` takes it.
+    pub restart: String,
+    pub mounts: Vec<Mounted>,
+    pub ports: Vec<HostPort>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mounted {
+    pub kind: MountKind,
+    /// The volume's name, or the path on the machine.
+    pub source: String,
+    pub target: String,
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountKind {
+    Volume,
+    /// A volume without a name belongs to its container and goes with it.
+    Unnamed,
+    Path,
+}
+
+/// A port of the machine that a container holds while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPort {
+    address: String,
+    port: u16,
+    protocol: String,
+}
+
+impl HostPort {
+    fn collides_with(&self, other: &Self) -> bool {
+        let everywhere = |address: &str| matches!(address, "" | "0.0.0.0" | "::");
+
+        self.port == other.port
+            && self.protocol == other.protocol
+            && (self.address == other.address || everywhere(&self.address) || everywhere(&other.address))
+    }
+}
+
+impl Mounted {
+    fn is_shared_with(&self, other: &Self) -> bool {
+        let same = match (self.kind, other.kind) {
+            (MountKind::Volume, MountKind::Volume) => self.source == other.source,
+            (MountKind::Path, MountKind::Path) => {
+                contains(&self.source, &other.source) || contains(&other.source, &self.source)
+            }
+            _ => false,
+        };
+
+        same && (self.writable || other.writable)
+    }
+}
+
+/// Whether the folder `outer` is `inner` or has it somewhere inside.
+fn contains(outer: &str, inner: &str) -> bool {
+    let parts = |path: &str| -> Vec<String> {
+        path.split('/')
+            .filter(|part| !matches!(*part, "" | "."))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    parts(inner).starts_with(&parts(outer))
+}
+
+impl Existing {
+    fn is_in_the_way_of(&self, new: &Self) -> bool {
+        let same_port = self
+            .ports
+            .iter()
+            .any(|ours| new.ports.iter().any(|theirs| ours.collides_with(theirs)));
+
+        same_port
+            || self
+                .mounts
+                .iter()
+                .any(|ours| new.mounts.iter().any(|theirs| ours.is_shared_with(theirs)))
+    }
+
+    /// Where it keeps data that nobody gave a name, and that goes with it.
+    pub fn unnamed_volumes(&self) -> impl Iterator<Item = &str> {
+        self.mounts
+            .iter()
+            .filter(|mount| mount.kind == MountKind::Unnamed)
+            .map(|mount| mount.target.as_str())
+    }
+
+    /// Reads what `inspect --type container` printed.
+    fn parse(json: &str) -> std::result::Result<Vec<Self>, serde_json::Error> {
+        let raw: Vec<Raw> = serde_json::from_str(json)?;
+
+        Ok(raw.into_iter().map(Self::from).collect())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Raw {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    image: String,
+    #[serde(default)]
+    state: RawState,
+    #[serde(default)]
+    host_config: RawHostConfig,
+    #[serde(default)]
+    mounts: Option<Vec<RawMount>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawState {
+    status: String,
+    running: bool,
+    /// Podman's.
+    stopped_by_user: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawHostConfig {
+    restart_policy: RawRestart,
+    port_bindings: Option<BTreeMap<String, Option<Vec<RawBinding>>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawRestart {
+    name: String,
+    maximum_retry_count: u32,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawBinding {
+    host_ip: String,
+    host_port: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawMount {
+    #[serde(rename = "Type")]
+    kind: String,
+    name: String,
+    source: String,
+    destination: String,
+    #[serde(rename = "RW")]
+    writable: bool,
+}
+
+impl From<Raw> for Existing {
+    fn from(raw: Raw) -> Self {
+        let policy = raw.host_config.restart_policy;
+        let restart = match (policy.name.as_str(), policy.maximum_retry_count) {
+            ("", _) => "no".to_owned(),
+            (name, 0) => name.to_owned(),
+            (name, times) => format!("{name}:{times}"),
+        };
+        // Podman says "exited" between two starts of a container that keeps crashing.
+        let comes_back = matches!(restart.as_str(), "always" | "unless-stopped")
+            && matches!(raw.state.status.as_str(), "exited" | "stopped")
+            && !raw.state.stopped_by_user;
+        let paused = raw.state.status == "paused";
+
+        Self {
+            id: raw.id,
+            name: raw.name.trim_start_matches('/').to_owned(),
+            image_id: bare_id(&raw.image),
+            running: raw.state.running || paused || raw.state.status == "restarting" || comes_back,
+            paused,
+            restart,
+            mounts: raw
+                .mounts
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(Mounted::read)
+                .collect(),
+            ports: raw
+                .host_config
+                .port_bindings
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|(inside, bindings)| {
+                    let protocol = inside
+                        .split_once('/')
+                        .map_or("tcp", |(_, protocol)| protocol)
+                        .to_owned();
+                    bindings.unwrap_or_default().into_iter().filter_map(move |binding| {
+                        Some(HostPort {
+                            // Docker leaves a port it is to pick empty, and that one is always free.
+                            port: binding.host_port.parse().ok().filter(|port| *port > 0)?,
+                            address: binding.host_ip,
+                            protocol: protocol.clone(),
+                        })
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Mounted {
+    fn read(raw: RawMount) -> Option<Self> {
+        let unnamed = raw.name.len() == 64 && raw.name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let (kind, source) = match raw.kind.as_str() {
+            "volume" if unnamed => (MountKind::Unnamed, raw.name),
+            "volume" => (MountKind::Volume, raw.name),
+            "bind" => (MountKind::Path, raw.source),
+            _ => return None,
+        };
+
+        Some(Self {
+            kind,
+            source,
+            target: raw.destination,
+            writable: raw.writable,
+        })
+    }
+}
+
+/// What a good deploy left running for one service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    pub id: String,
+    /// `Stack::settings_of` when it was made.
+    pub settings: serde_json::Value,
+}
+
+pub type Placement = BTreeMap<String, Placed>;
+
+/// What decides which services a deploy changes.
+pub struct Known<'a> {
+    /// The stack's containers as they are.
+    pub old: &'a [Existing],
+    /// What the deploy they are from left.
+    pub placed: &'a Placement,
+    /// The ID behind each of `Stack::image_references`.
+    pub images: &'a BTreeMap<String, String>,
+    /// Changes exactly these and compares nothing.
+    pub only: Option<&'a BTreeSet<String>>,
+}
+
+/// What a deploy does with each service of a stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rollout {
+    /// Left alone: their containers go on running.
+    pub unchanged: Vec<String>,
+    /// In the order they start.
+    pub changes: Vec<Change>,
+    /// Containers of services the file no longer lists.
+    pub dropped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub service: String,
+    /// The old container has to stop before the new one starts: they would share a port of the
+    /// machine or data, or the work is to be done once.
+    pub exclusive: bool,
+    pub rehearsal: Rehearsal,
+}
+
+/// Whether a new container is tried out, out of reach of its neighbours, before anything stops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rehearsal {
+    Wanted,
+    /// It can't be, or nothing runs that it could protect.
+    None,
+    /// Its neighbours are not the ones it will have: "db changes too".
+    Skipped(String),
+}
+
+/// One service's turn in the switch from the old containers to the new ones.
+#[derive(Debug, Clone)]
+pub struct Turn {
+    pub service: String,
+    /// The new one, which starts here.
+    pub container: String,
+    /// The old ones that have to stop for it, as they were.
+    pub aside: Vec<Existing>,
+    /// Until what it depends on is there.
+    pub waits: Vec<Step>,
+    /// Stops what is in the way and keeps it stopped through a reboot.
+    pub hold: Vec<Step>,
+    /// Starts the new one and waits for its check.
+    pub start: Vec<Step>,
+}
+
+impl Rollout {
+    pub fn plan(stack: &Stack, known: &Known<'_>) -> Self {
+        let old = |service: &str| {
+            let name = stack.container_name(service);
+            known.old.iter().find(|container| container.name == name)
+        };
+        let is_unchanged = |service: &StackService| {
+            if let Some(only) = known.only {
+                return !only.contains(&service.name);
+            }
+            let (Some(old), Some(placed)) = (old(&service.name), known.placed.get(&service.name)) else {
+                return false;
+            };
+
+            old.running
+                && old.id == placed.id
+                && known.images.get(service.image_to_run()) == Some(&old.image_id)
+                && stack.settings_of(&service.name).as_ref() == Some(&placed.settings)
+        };
+        let (unchanged, changed): (Vec<&StackService>, Vec<&StackService>) =
+            stack.services.iter().partition(|service| is_unchanged(service));
+        let added = stack
+            .services
+            .iter()
+            .find(|service| old(&service.name).is_none())
+            .map(|service| service.name.as_str());
+
+        let changes = changed
+            .iter()
+            .map(|service| Change {
+                service: service.name.clone(),
+                exclusive: is_one_shot(stack, service) || writes(service) || has_fixed_port(service),
+                rehearsal: match service
+                    .depends_on
+                    .iter()
+                    .find(|dependency| changed.iter().any(|other| other.name == dependency.service))
+                {
+                    _ if is_one_shot(stack, service) || writes(service) => Rehearsal::None,
+                    _ if !old(&service.name).is_some_and(|old| old.running) => Rehearsal::None,
+                    Some(dependency) => Rehearsal::Skipped(format!("{} changes too", dependency.service)),
+                    None => match added {
+                        Some(added) => Rehearsal::Skipped(format!("{added} is new")),
+                        None => Rehearsal::Wanted,
+                    },
+                },
+            })
+            .collect();
+        let wanted: BTreeSet<String> = stack.services.iter().map(|s| stack.container_name(&s.name)).collect();
+
+        Self {
+            unchanged: unchanged.iter().map(|service| service.name.clone()).collect(),
+            changes,
+            dropped: known
+                .old
+                .iter()
+                .map(|container| container.name.clone())
+                .filter(|name| !wanted.contains(name) && !is_on_trial(name))
+                .collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.dropped.is_empty()
+    }
+
+    fn changes(&self, service: &str) -> bool {
+        self.changes.iter().any(|change| change.service == service)
+    }
+
+    /// The container that runs a service once the deploy has switched, by the name it has until then.
+    pub fn container_of(&self, stack: &Stack, service: &str) -> String {
+        let name = stack.container_name(service);
+        if self.changes(service) {
+            format!("{NEXT}{name}")
+        } else {
+            name
+        }
+    }
+
+    /// The new containers by service.
+    pub fn new_containers(&self, stack: &Stack) -> BTreeMap<String, String> {
+        self.changes
+            .iter()
+            .map(|change| (change.service.clone(), self.container_of(stack, &change.service)))
+            .collect()
+    }
+
+    /// Makes the new container of a service without starting it. Until its turn comes nothing
+    /// starts it, not even a reboot, where the engine lets its policy be changed then.
+    pub fn create_step(&self, stack: &Stack, service: &str, can_change_restart: bool) -> Option<Step> {
+        let service = stack.services.iter().find(|s| s.name == service)?;
+        let restart = match can_change_restart {
+            true => "no",
+            false => stack.runtime.restart_policy(&service.restart),
+        };
+        let args = stack.container_args(
+            &["create"],
+            service,
+            Role {
+                name: &self.container_of(stack, &service.name),
+                alias: &service.name,
+                restart,
+                publishes: true,
+            },
+        );
+
+        Some(Step::new(format!("Create {}", service.name), args).with_env(service.env.clone()))
+    }
+
+    /// The turns of the changed services, in the order they start. `old` and `new` are the
+    /// containers as they are once every new one is made.
+    pub fn turns(&self, stack: &Stack, old: &[Existing], new: &[Existing], can_change_restart: bool) -> Vec<Turn> {
+        let kept: BTreeSet<String> = self.unchanged.iter().map(|name| stack.container_name(name)).collect();
+        let replaceable: Vec<&Existing> = old.iter().filter(|container| !kept.contains(&container.name)).collect();
+        let mut held: BTreeSet<&str> = BTreeSet::new();
+        let mut waited: BTreeSet<(&str, Until)> = BTreeSet::new();
+        let mut turns = Vec::new();
+
+        for (place, change) in self.changes.iter().enumerate() {
+            let Some(service) = stack.services.iter().find(|s| s.name == change.service) else {
+                continue;
+            };
+            let container = self.container_of(stack, &service.name);
+            let own = stack.container_name(&service.name);
+            let made = new.iter().find(|new| new.name == container);
+            let aside: Vec<&Existing> = replaceable
+                .iter()
+                .copied()
+                .filter(|old| !held.contains(old.name.as_str()))
+                .filter(|old| {
+                    change.exclusive && old.name == own || made.is_some_and(|made| old.is_in_the_way_of(made))
+                })
+                .collect();
+            held.extend(aside.iter().map(|old| old.name.as_str()));
+
+            let waits = service
+                .depends_on
+                .iter()
+                .filter_map(|dependency| {
+                    let until = match dependency.condition {
+                        Condition::ServiceStarted => return None,
+                        Condition::ServiceHealthy => Until::Healthy,
+                        Condition::ServiceCompletedSuccessfully => Until::Finished,
+                    };
+                    waited
+                        .insert((&dependency.service, until))
+                        .then(|| self.wait(stack, &dependency.service, until))
+                })
+                .collect();
+
+            let mut start = Vec::new();
+            if can_change_restart {
+                let policy = stack.runtime.restart_policy(&service.restart);
+                start.extend((policy != "no").then(|| restart_step(&service.name, &container, policy)));
+            }
+            start.push(start_step(&format!("Start {}", service.name), &container));
+            // One that asks a service whose turn is yet to come would wait in vain for a neighbour
+            // that isn't there. The last waits see to it then.
+            let later_ones_answer = self.changes[place + 1..].iter().all(|later| {
+                let name = stack.container_name(&later.service);
+                !held.contains(name.as_str()) && old.iter().any(|old| old.name == name && old.running)
+            });
+            if later_ones_answer && has_check(service) {
+                start.push(self.wait(stack, &service.name, Until::Healthy));
+            }
+
+            turns.push(Turn {
+                service: service.name.clone(),
+                hold: aside
+                    .iter()
+                    .flat_map(|old| hold_steps(old, &stack.name, can_change_restart))
+                    .collect(),
+                aside: aside.into_iter().cloned().collect(),
+                container,
+                waits,
+                start,
+            });
+        }
+
+        turns
+    }
+
+    /// A deploy has succeeded only once every new service with a check of its own is healthy,
+    /// including one already waited for: it may have turned unhealthy since.
+    pub fn last_waits(&self, stack: &Stack) -> Vec<Step> {
+        stack
+            .services
+            .iter()
+            .filter(|service| has_check(service) && self.changes(&service.name))
+            .map(|service| self.wait(stack, &service.name, Until::Healthy))
+            .collect()
+    }
+
+    fn wait(&self, stack: &Stack, service: &str, until: Until) -> Step {
+        Step::wait(stack.wait_for(service, self.container_of(stack, service), until))
+    }
+}
+
+/// A try of a service's new version beside the old one: without its ports, and under an alias
+/// none of its neighbours asks for.
+#[derive(Debug, Clone)]
+pub struct Trial {
+    pub container: String,
+    pub start: Step,
+    /// Without a check of its own it only has to stay up.
+    pub check: Option<Step>,
+}
+
+impl Trial {
+    pub fn of(stack: &Stack, service: &str) -> Option<Self> {
+        let service = stack.services.iter().find(|s| s.name == service)?;
+        let container = format!("{TRIAL}{}", stack.container_name(&service.name));
+        let restart = match service.restart.as_str() {
+            "no" => "no".to_owned(),
+            _ => format!("on-failure:{TRIAL_RESTARTS}"),
+        };
+        let args = stack.container_args(
+            &["run", "--detach"],
+            service,
+            Role {
+                name: &container,
+                alias: &format!("try-{}", service.name),
+                restart: &restart,
+                publishes: false,
+            },
+        );
+
+        Some(Self {
+            start: Step::new(format!("Try {} out beside the old one", service.name), args)
+                .with_env(service.env.clone()),
+            check: has_check(service)
+                .then(|| Step::wait(stack.wait_for(&service.name, container.clone(), Until::Healthy))),
+            container,
+        })
+    }
+}
+
+fn has_check(service: &StackService) -> bool {
+    matches!(service.health, Some(Health::Check(_)))
+}
+
+/// Whether a service does its work once and ends.
+pub fn is_one_shot(stack: &Stack, service: &StackService) -> bool {
+    service.restart == "no"
+        || stack.services.iter().flat_map(|s| &s.depends_on).any(|dependency| {
+            dependency.service == service.name && dependency.condition == Condition::ServiceCompletedSuccessfully
+        })
+}
+
+/// Whether a service can write to data that outlives its container.
+pub fn writes(service: &StackService) -> bool {
+    service.mounts.iter().any(|mount| {
+        let mut parts = mount.splitn(3, ':');
+        let (_, target, options) = (parts.next(), parts.next(), parts.next());
+
+        target.is_some() && !options.is_some_and(|options| options.split(',').any(|option| option == "ro"))
+    })
+}
+
+fn has_fixed_port(service: &StackService) -> bool {
+    service.ports.iter().any(|port| {
+        let mapping = port.split('/').next().unwrap_or_default();
+        // An IPv6 address has colons of its own.
+        let (address, mapping) = mapping.rsplit_once(']').unwrap_or(("", mapping));
+        let mapping = mapping
+            .strip_prefix(':')
+            .filter(|_| !address.is_empty())
+            .unwrap_or(mapping);
+
+        mapping
+            .rsplit_once(':')
+            .is_some_and(|(outside, _)| !outside.is_empty() && !outside.ends_with(':'))
+    })
+}
+
+/// Stops an old container and keeps it stopped through a reboot.
+fn hold_steps(old: &Existing, stack: &str, can_change_restart: bool) -> Vec<Step> {
+    let label = old_one(&old.name, stack);
+    let mut steps = Vec::new();
+    if old.paused {
+        // Podman can't stop a paused one.
+        steps.push(Step::new(
+            format!("Wake {label}"),
+            vec!["unpause".into(), old.name.clone()],
+        ));
+    }
+    if old.running {
+        steps.push(Step::new(
+            format!("Stop {label}"),
+            vec!["stop".into(), old.name.clone()],
+        ));
+    }
+    if can_change_restart && old.restart != "no" {
+        steps.push(restart_step(&label, &old.name, "no"));
+    }
+
+    steps
+}
+
+/// What a step's title calls an old container.
+fn old_one(container: &str, stack: &str) -> String {
+    let service = container
+        .strip_prefix(stack)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .unwrap_or(container);
+
+    format!("the old {service}")
+}
+
+fn restart_step(what: &str, container: &str, policy: &str) -> Step {
+    let title = match policy {
+        "no" => format!("Keep {what} stopped"),
+        _ => format!("Let {what} start with the machine"),
+    };
+
+    Step::new(
+        title,
+        ["update", "--restart", policy, container].map(str::to_owned).to_vec(),
+    )
+}
+
+fn start_step(title: &str, container: &str) -> Step {
+    Step::new(title, vec!["start".into(), container.to_owned()])
+}
+
+/// What brings an old container back to how it was. `now` is how it stands.
+pub fn return_steps(now: &Existing, stack: &str, restart: &str, was_running: bool) -> Vec<Step> {
+    let label = old_one(&now.name, stack);
+    let mut steps = Vec::new();
+    if now.restart != restart {
+        steps.push(restart_step(&label, &now.name, restart));
+    }
+    if was_running {
+        // Harmless on one that never stopped.
+        steps.push(start_step(&format!("Start {label} again"), &now.name));
+    }
+
+    steps
+}
+
+impl Containers {
+    /// These containers as they stand; one that is gone is left out.
+    pub async fn standing(&self, names: &[String]) -> Result<Vec<Existing>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        names.iter().try_for_each(|name| check_name(name))?;
+        let mut args = vec!["inspect", "--type", "container"];
+        args.extend(names.iter().map(String::as_str));
+
+        let output = self.exec(&args).await?;
+        let complaint = String::from_utf8_lossy(&output.stderr);
+        // Both engines print what they found before they complain about the rest.
+        if !output.status.success() && !self.runtime().no_such_container(&complaint) {
+            return Err(OpsError::Failed {
+                program: self.runtime().program().into(),
+                stderr: complaint.trim().to_owned(),
+            });
+        }
+
+        let found = String::from_utf8_lossy(&output.stdout);
+        let found = if found.trim().is_empty() { "[]" } else { &found };
+        Existing::parse(found).map_err(|error| OpsError::Parse {
+            program: format!("{} inspect", self.runtime().program()),
+            message: error.to_string(),
+        })
+    }
+
+    /// The ID behind each image reference the machine has.
+    pub async fn image_ids(&self, references: &[String]) -> Result<BTreeMap<String, String>> {
+        let mut ids = BTreeMap::new();
+        for reference in references {
+            match self.run(&["image", "inspect", "--format", "{{.Id}}", reference]).await {
+                Ok(id) => {
+                    ids.insert(reference.clone(), bare_id(id.trim()));
+                }
+                Err(OpsError::Failed { stderr, .. }) if self.runtime().no_such_image(&stderr) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok(ids)
+    }
+
+    /// Whether the machine's engine can change a container's restart policy.
+    pub async fn can_change_restart(&self) -> Result<bool> {
+        Ok(match self.runtime() {
+            Runtime::Docker => true,
+            Runtime::Podman => self.runtime().can_change_restart(&self.version().await?),
+        })
+    }
+
+    /// Removes a container and its unnamed volumes. One that is gone already is fine.
+    pub async fn discard(&self, name: &str) -> Result<()> {
+        check_name(name)?;
+        match self.run(&["rm", "--force", "--volumes", name]).await {
+            Ok(_) => Ok(()),
+            Err(OpsError::Failed { stderr, .. }) if self.runtime().no_such_container(&stderr) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn rename(&self, container: &str, name: &str) -> Result<()> {
+        check_name(container)?;
+        check_name(name)?;
+
+        self.run(&["rename", container, name]).await.map(drop)
+    }
+
+    /// Gives the container with this ID the `name`, and removes what had it before. Can be asked
+    /// again after it was cut off anywhere. Answers false when that container is gone.
+    pub async fn take_over(&self, name: &str, id: &str) -> Result<bool> {
+        let found = self.standing(&[id.to_owned(), name.to_owned()]).await?;
+        match found.iter().find(|container| container.id == id) {
+            None => return Ok(false),
+            Some(new) if new.name == name => return Ok(true),
+            Some(_) => {}
+        }
+        if found.iter().any(|container| container.name == name) {
+            self.discard(name).await?;
+        }
+        self.rename(id, name).await?;
+
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// What the engine of a test's machine has.
+    #[derive(Default)]
+    struct Machine {
+        containers: BTreeMap<String, Existing>,
+    }
+
+    fn argument<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].as_str())
+    }
+
+    fn arguments<'a>(args: &'a [String], flag: &'a str) -> impl Iterator<Item = &'a str> {
+        args.windows(2)
+            .filter(move |pair| pair[0] == flag)
+            .map(|pair| pair[1].as_str())
+    }
+
+    fn mounted(mount: &str) -> Mounted {
+        let parts: Vec<&str> = mount.splitn(3, ':').collect();
+        let (kind, source, target) = match parts[..] {
+            [target] => (MountKind::Unnamed, "f".repeat(64), target),
+            [source, target, ..] if source.starts_with('/') => (MountKind::Path, source.to_owned(), target),
+            [source, target, ..] => (MountKind::Volume, source.to_owned(), target),
+            [] => unreachable!(),
+        };
+        Mounted {
+            kind,
+            source,
+            target: target.to_owned(),
+            writable: parts.get(2) != Some(&"ro"),
+        }
+    }
+
+    fn host_port(spec: &str) -> HostPort {
+        HostPort {
+            address: String::new(),
+            port: spec.split(':').next().unwrap().parse().unwrap(),
+            protocol: "tcp".into(),
+        }
+    }
+
+    impl Machine {
+        fn run(&mut self, step: &Step) {
+            let Some(verb) = step.args.first() else { return };
+            let last = step.args.last().unwrap();
+            match verb.as_str() {
+                "create" => {
+                    let name = argument(&step.args, "--name").unwrap().to_owned();
+                    let container = Existing {
+                        id: format!("id-of-{name}-{}", self.containers.len()),
+                        name: name.clone(),
+                        image_id: "new".into(),
+                        restart: argument(&step.args, "--restart").unwrap().to_owned(),
+                        mounts: arguments(&step.args, "--volume").map(mounted).collect(),
+                        ports: arguments(&step.args, "--publish").map(host_port).collect(),
+                        ..Existing::default()
+                    };
+                    assert!(
+                        self.containers.insert(name.clone(), container).is_none(),
+                        "{name} is there"
+                    );
+                }
+                "start" | "stop" => self.containers.get_mut(last).unwrap().running = verb == "start",
+                "update" => self.containers.get_mut(last).unwrap().restart = step.args[2].clone(),
+                "network" | "volume" | "pull" | "build" => {}
+                other => panic!("{other}"),
+            }
+        }
+
+        fn all(&self) -> Vec<Existing> {
+            self.containers.values().cloned().collect()
+        }
+
+        fn named(&self, names: &BTreeSet<String>) -> Vec<Existing> {
+            self.all().into_iter().filter(|c| names.contains(&c.name)).collect()
+        }
+
+        fn get(&self, name: &str) -> &Existing {
+            &self.containers[name]
+        }
+
+        /// A deploy that works, from the first step to the renaming.
+        fn deploy(&mut self, stack: &Stack) {
+            let old = self.all();
+            let rollout = plan(stack, &old);
+            let (steps, _) = switch(self, stack, &rollout, &old);
+            steps.iter().for_each(|step| self.run(step));
+            for (service, next) in rollout.new_containers(stack) {
+                let mut container = self.containers.remove(&next).unwrap();
+                container.name = stack.container_name(&service);
+                self.containers.insert(container.name.clone(), container);
+            }
+            for name in rollout.dropped {
+                self.containers.remove(&name);
+            }
+        }
+    }
+
+    fn stack(yaml: &str) -> Stack {
+        Stack::parse("s", yaml, &BTreeMap::new()).unwrap()
+    }
+
+    fn plan(stack: &Stack, old: &[Existing]) -> Rollout {
+        Rollout::plan(
+            stack,
+            &Known {
+                old,
+                placed: &Placement::new(),
+                images: &BTreeMap::new(),
+                only: None,
+            },
+        )
+    }
+
+    /// Makes the new containers and answers the steps of the switch, and the turns they are from.
+    fn switch(machine: &mut Machine, stack: &Stack, rollout: &Rollout, old: &[Existing]) -> (Vec<Step>, Vec<Turn>) {
+        for change in &rollout.changes {
+            let step = rollout.create_step(stack, &change.service, true).unwrap();
+            machine.run(&step);
+        }
+        let new = machine.named(&rollout.new_containers(stack).into_values().collect());
+        let turns = rollout.turns(stack, old, &new, true);
+        let steps = turns
+            .iter()
+            .flat_map(|turn| [&turn.waits, &turn.hold, &turn.start])
+            .flatten()
+            .cloned()
+            .collect();
+
+        (steps, turns)
+    }
+
+    /// Every step of a deploy but the renaming, for a machine that has these containers.
+    pub(crate) fn steps_of(stack: &Stack, old: &[Existing]) -> Vec<Step> {
+        let rollout = plan(stack, old);
+        let creates = rollout
+            .changes
+            .iter()
+            .filter_map(|change| rollout.create_step(stack, &change.service, true));
+        let mut steps = stack.prepare_steps();
+        steps.extend(creates);
+        let mut machine = Machine::default();
+        steps.extend(switch(&mut machine, stack, &rollout, old).0);
+        steps.extend(rollout.last_waits(stack));
+        steps
+    }
+
+    /// Deploys `before`, then takes the switch to `after` step by step: whenever the machine
+    /// loses its power, it must not start an old and a new container that share something, and
+    /// two of them must never run at once.
+    fn never_both(before: &str, after: &str) -> Vec<String> {
+        let mut machine = Machine::default();
+        machine.deploy(&stack(before));
+        let old = machine.all();
+        let stack = stack(after);
+        let rollout = plan(&stack, &old);
+        let (steps, turns) = switch(&mut machine, &stack, &rollout, &old);
+        let mut titles = Vec::new();
+
+        for step in &steps {
+            machine.run(step);
+            titles.push(step.title.clone());
+            for new in machine.all().iter().filter(|c| is_on_trial(&c.name)) {
+                for old in machine.all().iter().filter(|c| !is_on_trial(&c.name)) {
+                    if !old.is_in_the_way_of(new) {
+                        continue;
+                    }
+                    let after = &step.title;
+                    assert!(old.restart == "no" || new.restart == "no", "{after}: {old:?} {new:?}");
+                    assert!(!(old.running && new.running), "{after}: {old:?} {new:?}");
+                }
+            }
+        }
+
+        // Back again: every old one is as it was.
+        for name in rollout.new_containers(&stack).values() {
+            machine.containers.remove(name);
+        }
+        for was in turns.iter().flat_map(|turn| &turn.aside) {
+            for step in return_steps(machine.get(&was.name), "s", &was.restart, was.running) {
+                machine.run(&step);
+            }
+        }
+        assert_eq!(machine.all(), old);
+
+        titles
+    }
+
+    const DATA: &str = "\nvolumes: {data: {}, other: {}}";
+
+    #[test]
+    fn a_new_container_without_a_port_or_data_starts_beside_the_old_one() {
+        let titles = never_both("services: {web: {image: 'x:1'}}", "services: {web: {image: 'x:2'}}");
+
+        assert_eq!(titles, ["Let web start with the machine", "Start web"]);
+    }
+
+    #[test]
+    fn a_port_or_data_makes_the_old_one_stop_first() {
+        for part in ["ports: ['80:80']", "volumes: ['data:/d']", "volumes: ['/srv/d:/d']"] {
+            let of = |tag: u8| format!("services: {{web: {{image: 'x:{tag}', {part}}}}}{DATA}");
+            assert_eq!(
+                never_both(&of(1), &of(2)),
+                [
+                    "Stop the old web",
+                    "Keep the old web stopped",
+                    "Let web start with the machine",
+                    "Start web"
+                ],
+                "{part}"
+            );
+        }
+        for part in ["ports: ['80']", "volumes: ['data:/d:ro']", "volumes: ['/d']"] {
+            let stack = stack(&format!("services: {{web: {{image: x, {part}}}}}{DATA}"));
+            assert!(!plan(&stack, &[]).changes[0].exclusive, "{part}");
+        }
+    }
+
+    #[test]
+    fn whatever_holds_what_a_new_one_needs_stops_first() {
+        let moved = [
+            // The service got another name.
+            (
+                "services: {db: {image: x, volumes: ['data:/d']}, web: {image: x, depends_on: [db]}}",
+                "services: {postgres: {image: x, volumes: ['data:/d']}, web: {image: x, depends_on: [postgres]}}",
+                "Stop the old db",
+            ),
+            // The volume went to a service that starts before the one that had it.
+            (
+                "services: {a: {image: x, volumes: ['other:/d']}, b: {image: x, volumes: ['data:/d']}}",
+                "services: {a: {image: x, volumes: ['data:/d']}, b: {image: x, volumes: ['other:/d']}}",
+                "Stop the old b",
+            ),
+            // One only reads what the other writes.
+            (
+                "services: {a: {image: x}, b: {image: x, volumes: ['data:/d']}}",
+                "services: {a: {image: x, volumes: ['data:/d:ro']}, b: {image: x}}",
+                "Stop the old b",
+            ),
+            // A folder inside another one.
+            (
+                "services: {a: {image: x}, b: {image: x, volumes: ['/srv/media/films/:/d']}}",
+                "services: {a: {image: x, volumes: ['/srv/media:/d']}, b: {image: x}}",
+                "Stop the old b",
+            ),
+            // The port moved.
+            (
+                "services: {a: {image: x}, b: {image: x, ports: ['80:80']}}",
+                "services: {a: {image: x, ports: ['80:80']}, b: {image: x}}",
+                "Stop the old b",
+            ),
+        ];
+
+        for (before, after, stops) in moved {
+            let titles = never_both(&format!("{before}{DATA}"), &format!("{after}{DATA}"));
+            let at = |title: &str| {
+                titles
+                    .iter()
+                    .position(|t| t == title)
+                    .unwrap_or_else(|| panic!("{title}: {titles:?}"))
+            };
+            let first = titles.iter().position(|t| t.starts_with("Start ")).unwrap();
+            assert!(at(stops) < first, "{titles:?}");
+            assert_eq!(titles.iter().filter(|t| *t == stops).count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_folder_beside_another_one_is_not_inside_it() {
+        assert!(contains("/srv/media", "/srv/media/films"));
+        assert!(contains("/", "/srv"));
+        assert!(contains("/srv/./media/", "/srv/media"));
+        assert!(!contains("/srv/media", "/srv/media2"));
+        assert!(!contains("/srv/media/films", "/srv/media"));
+    }
+
+    #[test]
+    fn a_reader_beside_a_reader_stays() {
+        let of = |tag: u8| format!("services: {{web: {{image: 'x:{tag}', volumes: ['data:/d:ro']}}}}{DATA}");
+
+        assert!(!never_both(&of(1), &of(2)).iter().any(|title| title.starts_with("Stop")));
+    }
+
+    const PAIR: &str = "
+services:
+  db:
+    image: postgres:17
+    volumes: ['data:/d']
+    healthcheck: {test: [CMD, 'true']}
+  web:
+    image: x
+    ports: ['80:80']
+    depends_on: {db: {condition: service_healthy}}
+volumes: {data: {}}
+";
+
+    /// The placement a good deploy of `stack` left on `machine`, and the images it found.
+    fn known(stack: &Stack, machine: &Machine) -> (Placement, BTreeMap<String, String>) {
+        let placed = stack
+            .services
+            .iter()
+            .map(|service| {
+                let placed = Placed {
+                    id: machine.get(&stack.container_name(&service.name)).id.clone(),
+                    settings: stack.settings_of(&service.name).unwrap(),
+                };
+                (service.name.clone(), placed)
+            })
+            .collect();
+        let images = stack
+            .image_references()
+            .into_iter()
+            .map(|reference| (reference, "new".to_owned()))
+            .collect();
+
+        (placed, images)
+    }
+
+    #[test]
+    fn what_did_not_change_is_left_alone() {
+        let mut machine = Machine::default();
+        machine.deploy(&stack(PAIR));
+        let (placed, images) = known(&stack(PAIR), &machine);
+        let old = machine.all();
+        let decide = |stack: &Stack, images: &BTreeMap<String, String>, old: &[Existing]| {
+            Rollout::plan(
+                stack,
+                &Known {
+                    old,
+                    placed: &placed,
+                    images,
+                    only: None,
+                },
+            )
+        };
+
+        assert!(decide(&stack(PAIR), &images, &old).is_empty());
+
+        // The web server waits for the database that goes on running...
+        let changed = stack(&PAIR.replace("80:80", "81:80"));
+        let rollout = decide(&changed, &images, &old);
+        assert_eq!(rollout.unchanged, ["db"]);
+        assert_eq!(rollout.changes[0].rehearsal, Rehearsal::Wanted);
+        let (_, turns) = switch(&mut machine, &changed, &rollout, &old);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].waits[0].wait.as_ref().unwrap().container, "s-db");
+        assert!(rollout.last_waits(&changed).is_empty(), "nothing new has a check");
+
+        // ...unless its image moved on, or it isn't the container that deploy left, or is down.
+        let mut newer = images.clone();
+        newer.insert("postgres:17".into(), "newer".into());
+        let mut other = old.clone();
+        other[0].id = "somebody made it again".into();
+        let mut down = old.clone();
+        down[0].running = false;
+        for (images, old) in [(&newer, &old), (&images, &other), (&images, &down)] {
+            let rollout = decide(&stack(PAIR), images, old);
+            assert_eq!(rollout.unchanged, ["web"]);
+            assert_eq!(rollout.changes[0].service, "db");
+        }
+    }
+
+    #[test]
+    fn an_update_changes_what_it_names_and_compares_nothing() {
+        let mut machine = Machine::default();
+        machine.deploy(&stack(PAIR));
+        let old = machine.all();
+        let changed = stack(&PAIR.replace("80:80", "81:80"));
+
+        let rollout = Rollout::plan(
+            &changed,
+            &Known {
+                old: &old,
+                placed: &Placement::new(),
+                images: &BTreeMap::new(),
+                only: Some(&BTreeSet::from(["db".to_owned()])),
+            },
+        );
+
+        assert_eq!(rollout.unchanged, ["web"]);
+        assert_eq!(rollout.changes.len(), 1);
+    }
+
+    #[test]
+    fn a_trial_needs_the_neighbours_it_will_have() {
+        let mut machine = Machine::default();
+        machine.deploy(&stack(PAIR));
+        let old = machine.all();
+        let rehearsal = |yaml: &str, service: &str| {
+            let rollout = plan(&stack(yaml), &old);
+            let change = rollout.changes.into_iter().find(|change| change.service == service);
+            change.unwrap().rehearsal
+        };
+
+        assert_eq!(rehearsal(PAIR, "db"), Rehearsal::None, "it would write to the data");
+        assert_eq!(rehearsal(PAIR, "web"), Rehearsal::Skipped("db changes too".into()));
+        let added = PAIR
+            .replace("    depends_on: {db: {condition: service_healthy}}\n", "")
+            .replace("volumes: {data", "  cache: {image: x}\nvolumes: {data");
+        assert_eq!(rehearsal(&added, "web"), Rehearsal::Skipped("cache is new".into()));
+        assert_eq!(rehearsal(&added, "cache"), Rehearsal::None);
+        assert!(
+            plan(&stack(PAIR), &[])
+                .changes
+                .iter()
+                .all(|change| change.rehearsal == Rehearsal::None)
+        );
+    }
+
+    #[test]
+    fn a_trial_is_out_of_reach() {
+        let mut stack = stack("services: {web: {image: x, ports: ['80:80'], environment: {A: b}}}");
+        stack.runtime = Runtime::Docker;
+        let trial = Trial::of(&stack, "web").unwrap();
+        let args = trial.start.args.join(" ");
+
+        assert_eq!(trial.container, "try.s-web");
+        assert!(
+            args.starts_with("run --detach --name try.s-web --network name=s,alias=try-web --restart on-failure:5")
+        );
+        assert!(!args.contains("--publish"));
+        assert_eq!(trial.start.env, [("A".to_owned(), "b".to_owned())]);
+        assert!(trial.check.is_none());
+    }
+
+    #[test]
+    fn a_job_runs_again_after_the_old_one() {
+        let of = |tag: u8| {
+            format!(
+                "services: {{seed: {{image: 'x:{tag}', restart: 'no'}}, web: {{image: x, depends_on: {{seed: {{condition: service_completed_successfully}}}}}}}}"
+            )
+        };
+        let mut machine = Machine::default();
+        machine.deploy(&stack(&of(1)));
+        machine.containers.get_mut("s-seed").unwrap().running = false;
+        let old = machine.all();
+        let after = stack(&of(2));
+        let rollout = plan(&after, &old);
+
+        assert!(rollout.changes[0].exclusive);
+        assert_eq!(rollout.changes[0].rehearsal, Rehearsal::None);
+        let (_, turns) = switch(&mut machine, &after, &rollout, &old);
+        assert!(turns[0].hold.is_empty(), "it has ended");
+        assert_eq!(turns[0].aside[0].name, "s-seed");
+        assert_eq!(turns[1].waits[0].wait.as_ref().unwrap().container, "next.s-seed");
+        assert!(
+            return_steps(&old[0], "s", "no", false).is_empty(),
+            "a finished job isn't run again"
+        );
+    }
+
+    #[test]
+    fn a_check_is_not_waited_for_while_a_neighbour_is_yet_to_come() {
+        let yaml = "services: {a: {image: x, healthcheck: {test: [CMD, 'true']}}, b: {image: x}}";
+        let waits = |old: &[Existing]| {
+            let stack = stack(yaml);
+            let mut machine = Machine::default();
+            let rollout = plan(&stack, old);
+            let (_, turns) = switch(&mut machine, &stack, &rollout, old);
+            turns[0].start.iter().filter(|step| step.wait.is_some()).count()
+        };
+        let mut machine = Machine::default();
+        machine.deploy(&stack(yaml));
+
+        assert_eq!(waits(&[]), 0, "nothing answers for b yet");
+        assert_eq!(waits(&machine.all()), 1);
+        machine.containers.get_mut("s-b").unwrap().running = false;
+        assert_eq!(waits(&machine.all()), 0);
+    }
+
+    #[test]
+    fn an_engine_that_cannot_change_policies_is_not_asked_to() {
+        let mut machine = Machine::default();
+        machine.deploy(&stack(PAIR));
+        let old = machine.all();
+        let stack = stack(PAIR);
+        let rollout = plan(&stack, &old);
+        let create = rollout.create_step(&stack, "db", false).unwrap();
+        assert_eq!(argument(&create.args, "--restart"), Some("always"));
+        let steps: Vec<Step> = rollout
+            .turns(&stack, &old, &[], false)
+            .into_iter()
+            .flat_map(|turn| [turn.hold, turn.start].concat())
+            .collect();
+
+        assert!(steps.iter().any(|step| step.title == "Stop the old db"));
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.args.first().is_none_or(|verb| verb != "update"))
+        );
+    }
+
+    #[test]
+    fn a_paused_container_is_woken_before_it_is_stopped() {
+        let paused = Existing {
+            name: "s-web".into(),
+            running: true,
+            paused: true,
+            restart: "always".into(),
+            ..Existing::default()
+        };
+
+        let verbs: Vec<String> = hold_steps(&paused, "s", true)
+            .into_iter()
+            .map(|s| s.args[0].clone())
+            .collect();
+        assert_eq!(verbs, ["unpause", "stop", "update"]);
+    }
+
+    #[test]
+    fn both_engines_tell_what_a_container_holds() {
+        let podman = r#"[{"Id":"a1","Name":"s-web","Image":"8464","State":{"Status":"exited","Running":false},
+          "HostConfig":{"RestartPolicy":{"Name":"always","MaximumRetryCount":0},
+            "PortBindings":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}],"53/udp":[{"HostIp":"","HostPort":"53"}]}},
+          "Mounts":[{"Type":"volume","Name":"6b91937d7359808594a6a940bf8a1fd18091b65f00c640dc6bc3ca960a18455f","Source":"/v/_data","Destination":"/anon","RW":true},
+            {"Type":"volume","Name":"s_data","Source":"/w/_data","Destination":"/data","RW":true},
+            {"Type":"bind","Source":"/srv","Destination":"/srv","RW":false},{"Type":"tmpfs","Destination":"/tmp"}]}]"#;
+        let web = Existing::parse(podman).unwrap().remove(0);
+        assert!(web.running, "between two starts of a crash loop");
+        assert_eq!(web.unnamed_volumes().collect::<Vec<_>>(), ["/anon"]);
+        let mounts: Vec<_> = web
+            .mounts
+            .iter()
+            .map(|m| (m.kind, m.source.as_str(), m.writable))
+            .collect();
+        assert_eq!(
+            mounts[1..],
+            [(MountKind::Volume, "s_data", true), (MountKind::Path, "/srv", false)]
+        );
+        assert_eq!(web.ports.len(), 2);
+
+        let docker = r#"[{"Id":"b2","Name":"/s-web","Image":"sha256:dead","State":{"Status":"exited","StoppedByUser":true},
+          "HostConfig":{"RestartPolicy":{"Name":"on-failure","MaximumRetryCount":5},
+            "PortBindings":{"81/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}},"Mounts":null}]"#;
+        let web = Existing::parse(docker).unwrap().remove(0);
+        assert_eq!((web.name.as_str(), web.image_id.as_str()), ("s-web", "dead"));
+        assert_eq!(web.restart, "on-failure:5");
+        assert!(!web.running && web.ports.is_empty() && web.mounts.is_empty());
+    }
+
+    #[test]
+    fn ports_collide_on_one_address_or_on_all_of_them() {
+        let port = |address: &str, port: u16, protocol: &str| HostPort {
+            address: address.into(),
+            port,
+            protocol: protocol.into(),
+        };
+
+        assert!(port("10.0.0.1", 80, "tcp").collides_with(&port("0.0.0.0", 80, "tcp")));
+        assert!(port("10.0.0.1", 80, "tcp").collides_with(&port("10.0.0.1", 80, "tcp")));
+        assert!(!port("10.0.0.1", 80, "tcp").collides_with(&port("127.0.0.1", 80, "tcp")));
+        assert!(!port("", 80, "tcp").collides_with(&port("", 80, "udp")));
+        assert!(!port("", 80, "tcp").collides_with(&port("", 81, "tcp")));
+    }
+
+    #[test]
+    fn a_fixed_port_is_one_with_a_host_half() {
+        for (port, fixed) in [
+            ("80", false),
+            ("80/udp", false),
+            ("8080:80", true),
+            ("10.0.0.1::80", false),
+            ("10.0.0.1:8080:80/tcp", true),
+            ("8000-8010:8000-8010", true),
+            ("[::1]:8080:80", true),
+            ("[::1]::80", false),
+        ] {
+            let mut stack = stack("services: {web: {image: x}}");
+            stack.services[0].ports = vec![port.to_owned()];
+            assert_eq!(has_fixed_port(&stack.services[0]), fixed, "{port}");
+        }
+    }
+}

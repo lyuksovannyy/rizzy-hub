@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 /// `<host>.routes` is the last proxy configuration a server took, `<host>.commands` every other
-/// command it ran, `<host>.inspect` what its engine knows about any container and `<host>.ps` the
+/// command it ran, `<host>.inspect` what its engine knows about any container but a deploy's new ones, and `<host>.ps` the
 /// containers it lists. A server with
 /// `<host>.down` can't be reached, and one with `<host>.refuses` takes no proxy configuration. While `<host>.stall` exists, the first proxy push waits right
 /// before writing its routes, and says so with `<host>.stalled`. `<host>.hasty` lists the containers
@@ -22,6 +22,19 @@ case "$command" in
     *traefik:v*) ;;
     *) printf '%s\n' "$command" >> "$dir/$host.commands"
         case "$command" in
+            *"'inspect' '--type' 'container' 'next."*)
+                # What a deploy has just made, under its name for an ID.
+                printf '['
+                separator=
+                for word in ${command#*"'container' "}; do
+                    word=${word#\'}
+                    word=${word%\'}
+                    case "$word" in next.*) ;; *) continue ;; esac
+                    printf '%s{"Id":"%s","Name":"%s"}' "$separator" "$word" "$word"
+                    separator=,
+                done
+                echo ']' ;;
+            *"'podman' 'version'"*) echo 5.4.2 ;;
             *"'inspect'"*) cat "$dir/$host.inspect" 2> /dev/null ;;
             *"'podman' 'rm'"*|*"'podman' 'stop'"*)
                 [ -n "$(find "$dir/$host.routes" -newermt '2 seconds ago' 2> /dev/null)" ] && printf '%s\n' "$command" >> "$dir/$host.hasty" ;;

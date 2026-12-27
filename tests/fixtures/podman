@@ -1,6 +1,203 @@
 #!/bin/sh
-# Stands in for podman in tests (src/testing.rs): notes the command and claims it worked.
-echo "$*" >>"$(dirname "$0")/calls"
-case "$*" in
-    ps\ *) echo '[]' ;;
+# Stands in for podman in tests (src/testing.rs). It notes every command in `calls` beside itself and
+# keeps containers as folders under `containers`, so a deploy finds what it made. A container is
+# made of files: id, image, state, restart, stack, service, ports, mounts, starts.
+#
+# A test may leave these files beside it, or in a folder named after a stack, for that stack alone:
+#   fail     lines of patterns; a command that matches one is refused
+#   hold     the same; a command that matches waits until the file is gone
+#   crashes  image IDs whose containers exit with code 2 as soon as they start
+#   sick     image IDs whose containers run and turn unhealthy
+#   image-<service>  the ID the image of that service leads to (in a stack's folder)
+#   gone     image IDs that are not on the machine (beside the script only)
+#   version  what `version` answers instead of 5.4.2 (beside the script only)
+here=$(dirname "$0")
+all="$*"
+last=
+for last; do :; done
+mkdir -p "$here/containers"
+
+dirs=$here
+for dir in "$here"/*/; do
+    app=${dir%/}
+    app=${app##*/}
+    [ "$app" = containers ] && continue
+    case "$all" in *"$app"*) dirs="$dir $dirs" ;; esac
+done
+own=${dirs%% *}
+echo "$all" >>"$own/calls"
+
+refuse() {
+    echo "Error: $1" >&2
+    exit 125
+}
+for dir in $dirs; do
+    while [ -e "$dir/hold" ] && echo "$all" | grep -qf "$dir/hold"; do sleep 0.02; done
+    if [ -e "$dir/fail" ] && echo "$all" | grep -qf "$dir/fail"; then
+        refuse "refused by the test"
+    fi
+done
+
+# The folder of the container with this name or ID.
+find_container() {
+    if [ -d "$here/containers/$1" ]; then
+        echo "$here/containers/$1"
+        return
+    fi
+    for found in "$here"/containers/*/; do
+        [ -e "$found/id" ] && [ "$(cat "$found/id")" = "$1" ] && echo "${found%/}" && return
+    done
+}
+must_find() {
+    found=$(find_container "$1")
+    [ -n "$found" ] || refuse "no container with name or ID \"$1\" found: no such container"
+}
+# An image's ID: its own when it is named by that, else the one its service's name leads to.
+image_id() {
+    case "$1" in
+        *[!0-9a-f]*) ;;
+        ????????????????????????????????????????????????????????????????) echo "$1"; return ;;
+    esac
+    for dir in $dirs; do
+        for file in "$dir"/image-*; do
+            [ -e "$file" ] || continue
+            service=${file##*/image-}
+            case "$1" in *-"$service":* | *-"$service") cat "$file"; return ;; esac
+        done
+    done
+    printf '%s' "$1" | sha256sum | cut -c1-64
+}
+listed_in() {
+    for place in $dirs; do
+        [ -e "$place/$1" ] && grep -qxF -- "$2" "$place/$1" && return 0
+    done
+    return 1
+}
+start_container() {
+    echo x >>"$1/starts"
+    if listed_in crashes "$(cat "$1/image")"; then echo exited >"$1/state"; else echo running >"$1/state"; fi
+}
+make_container() {
+    name= restart=no stack= service= ports= mounts= image=
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --detach | --replace | --rm | --interactive | --no-healthcheck) shift; continue ;;
+            --name) name=$2 ;;
+            --restart) restart=$2 ;;
+            --label)
+                case "$2" in
+                    rizzy.stack=*) stack=${2#*=} ;;
+                    rizzy.service=*) service=${2#*=} ;;
+                esac ;;
+            --publish) ports="$ports $2" ;;
+            --volume) mounts="$mounts $2" ;;
+            --*=*) shift; continue ;;
+            --*) ;;
+            *) image=$1; break ;;
+        esac
+        shift 2
+    done
+    [ -n "$name" ] || return
+    [ ! -d "$here/containers/$name" ] || refuse "the container name \"$name\" is already in use"
+    made=$here/containers/$name
+    mkdir "$made"
+    # Its own process ID makes it unlike any other.
+    printf 'c%s-%s' "$$" "$name" | sha256sum | cut -c1-64 >"$made/id"
+    image_id "$image" >"$made/image"
+    echo created >"$made/state"
+    echo "$restart" >"$made/restart"
+    echo "$stack" >"$made/stack"
+    echo "$service" >"$made/service"
+    echo "$ports" >"$made/ports"
+    echo "$mounts" >"$made/mounts"
+    cat "$made/id"
+}
+describe() {
+    box=$1
+    name=$(basename "$box")
+    image=$(cat "$box/image")
+    state=$(cat "$box/state")
+    running=false
+    [ "$state" = running ] && running=true
+    health=healthy
+    listed_in sick "$image" && health=unhealthy
+    bindings= comma=
+    for port in $(cat "$box/ports"); do
+        case "$port" in *:*:*) address=${port%%:*}; port=${port#*:} ;; *) address= ;; esac
+        [ -n "${port%%:*}" ] || continue
+        bindings="$bindings$comma\"${port#*:}/tcp\":[{\"HostIp\":\"$address\",\"HostPort\":\"${port%%:*}\"}]"
+        comma=,
+    done
+    mounts= comma=
+    for mount in $(cat "$box/mounts"); do
+        source=${mount%%:*} target=${mount#*:} writable=true
+        case "$target" in *:*ro*) writable=false ;; esac
+        target=${target%%:*}
+        case "$mount" in
+            /*:*) mounts="$mounts$comma{\"Type\":\"bind\",\"Source\":\"$source\",\"Destination\":\"$target\",\"RW\":$writable}" ;;
+            *:*) mounts="$mounts$comma{\"Type\":\"volume\",\"Name\":\"$source\",\"Destination\":\"$target\",\"RW\":$writable}" ;;
+            *) mounts="$mounts$comma{\"Type\":\"volume\",\"Name\":\"$(cat "$box/id")\",\"Destination\":\"$mount\",\"RW\":true}" ;;
+        esac
+        comma=,
+    done
+    # A crash loop is not over: the engine would start it again.
+    printf '{"Id":"%s","Name":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Labels":{"rizzy.stack":"%s","rizzy.service":"%s"}}}' \
+        "$(cat "$box/id")" "$name" "$image" "$state" "$running" \
+        "$([ "$state" = exited ] && echo 2 || echo 0)" "$([ "$state" = stopped ] && echo true || echo false)" "$health" \
+        "$(cat "$box/restart")" "$bindings" "$mounts" "$(cat "$box/stack")" "$(cat "$box/service")"
+}
+
+case "$1" in
+    version) cat "$here/version" 2>/dev/null || echo 5.4.2 ;;
+    ps)
+        wanted=
+        case "$all" in *label=rizzy.stack=*) wanted=${all#*label=rizzy.stack=}; wanted=${wanted%% *} ;; esac
+        case "$all" in *label=rizzy.helper*) echo '[]'; exit ;; esac
+        separator=
+        printf '['
+        for container in "$here"/containers/*/; do
+            [ -e "$container/service" ] || continue
+            stack=$(cat "$container/stack")
+            [ -z "$wanted" ] || [ "$wanted" = "$stack" ] || continue
+            state=$(cat "$container/state")
+            exit=0 restarts=0
+            [ "$state" = exited ] && exit=2 restarts=8
+            [ "$state" = stopped ] && state=exited
+            printf '%s{"Id":"%s","Names":["%s"],"Image":"i","ImageID":"%s","State":"%s","ExitCode":%s,"Restarts":%s,"Labels":{"rizzy.stack":"%s","rizzy.service":"%s"}}' \
+                "$separator" "$(cat "$container/id")" "$(basename "$container")" "$(cat "$container/image")" \
+                "$state" "$exit" "$restarts" "$stack" "$(cat "$container/service")"
+            separator=,
+        done
+        echo ']' ;;
+    create) make_container "$@" ;;
+    run)
+        make_container "$@"
+        [ -z "$name" ] || start_container "$made" ;;
+    start) must_find "$last"; start_container "$found" ;;
+    stop) must_find "$last"; [ "$(cat "$found/state")" = created ] || echo stopped >"$found/state" ;;
+    restart) must_find "$last"; start_container "$found" ;;
+    update) must_find "$last"; echo "$3" >"$found/restart" ;;
+    rename) must_find "$2"; [ ! -d "$here/containers/$3" ] || refuse "name in use"; mv "$found" "$here/containers/$3" ;;
+    rm) found=$(find_container "$last"); [ -z "$found" ] || rm -rf "$found" ;;
+    inspect)
+        shift
+        [ "$1" = --type ] && shift 2
+        separator= missing=
+        printf '['
+        for name; do
+            found=$(find_container "$name")
+            if [ -z "$found" ]; then missing=$name; continue; fi
+            printf '%s' "$separator"
+            describe "$found"
+            separator=,
+        done
+        echo ']'
+        [ -z "$missing" ] || refuse "no such container \"$missing\"" ;;
+    image)
+        id=$(image_id "$last")
+        grep -qxF -- "$id" "$here/gone" 2>/dev/null && refuse "$last: image not known"
+        echo "$id" ;;
+    rmi) echo "$last" >>"$here/gone" ;;
+    logs) echo "unknown flag: --no-such-flag" ;;
 esac

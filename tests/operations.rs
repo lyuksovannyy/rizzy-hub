@@ -48,8 +48,14 @@ for dir in "$here"/*/; do
     case "$*" in
         ps\ *) cat "$dir/ps"; exit ;;
         inspect\ *)
-            for name; do :; done
-            echo "[{\"Id\":\"$name\",\"Name\":\"$name\",\"State\":{\"Status\":\"exited\"},\"Config\":{\"Labels\":{\"rizzy.stack\":\"$app\"}}}]" ;;
+            shift 3
+            separator=[
+            for name; do
+                printf '%s{"Id":"%s","Name":"%s","State":{"Status":"exited"},"Config":{"Labels":{"rizzy.stack":"%s"}}}' "$separator" "$name" "$name" "$app"
+                separator=,
+            done
+            echo ']' ;;
+        version\ *) echo 5.4.2 ;;
         volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
         exec\ *) while [ -e "$dir/hold-exec" ]; do sleep 0.02; done ;;
         *\ --extract\ *) cat > /dev/null ;;

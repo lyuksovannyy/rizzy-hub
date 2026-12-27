@@ -1,233 +1,17 @@
-//! Snapshots, rollbacks and cancelled deploys, against a stand-in for `podman` that remembers
-//! which image every container was started from.
-
-use std::path::PathBuf;
-use std::sync::LazyLock;
-use std::time::Duration;
+//! Snapshots, rollbacks and cancelled deploys, against a stand-in for `podman`.
 
 use app::config::hub::Hub;
-use app::models::{Backup, Deployment, Notification, Project, Server, Service, User};
+use app::models::{Backup, Deployment, Notification, Project, Server, Service};
 use app::support::deploys::{self, Action};
 use app::support::{git, operations, rollbacks};
 use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
-use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
-/// Each service has a directory named after its `app_name`, and its images carry that name too.
-/// `image-<service>` holds the ID its image name leads to, `containers/` the ID each container
-/// runs, `calls` every command. A command that matches a line of `fail` fails, and one that
-/// matches `hold` waits until that file is gone. A container of an image in `crashes` exits at once,
-/// again and again. `gone` beside them lists the images that are not
-/// on the machine.
-const PODMAN: &str = r#"#!/bin/sh
-here=$(dirname "$0")
-for image; do :; done
-case "$*" in
-    "image inspect --format {{.Id}} "*)
-        grep -qxF -- "$image" "$here/gone" 2>/dev/null || { echo "$image"; exit; }
-        echo "Error: $image: image not known" >&2; exit 125 ;;
-    "rmi "*) echo "$image" >> "$here/gone"; exit ;;
-esac
-for dir in "$here"/*/; do
-    app=$(basename "$dir")
-    case "$*" in *"$app"*) ;; *) continue ;; esac
-    echo "$*" >> "$dir/calls"
-    while [ -e "$dir/hold" ] && echo "$*" | grep -qf "$dir/hold"; do sleep 0.02; done
-    if [ -e "$dir/fail" ] && echo "$*" | grep -qf "$dir/fail"; then
-        echo "Error: refused by the test" >&2
-        exit 125
-    fi
-    case "$*" in
-        "ps "*)
-            separator=
-            printf '['
-            for container in "$dir"/containers/*; do
-                [ -e "$container" ] || continue
-                service=$(basename "$container")
-                state='"State":"running"'
-                grep -qxF -- "$(cat "$container")" "$dir/crashes" 2>/dev/null && state='"State":"exited","ExitCode":2,"Restarts":8'
-                printf '%s{"Id":"%s","Names":["%s-%s"],"Image":"i","ImageID":"%s",%s,"Labels":{"rizzy.stack":"%s","rizzy.service":"%s"}}' \
-                    "$separator" "$service" "$app" "$service" "$(cat "$container")" "$state" "$app" "$service"
-                separator=,
-            done
-            echo ']' ;;
-        "run "*)
-            service=$(echo "$*" | sed 's/.*--label rizzy.service=\([a-z]*\).*/\1/')
-            case "$image" in *"$app"*) image=$(cat "$dir/image-$service") ;; esac
-            echo "$image" > "$dir/containers/$service" ;;
-        "logs "*) echo "unknown flag: --no-such-flag" ;;
-        "rm "*) rm -f "$dir/containers/${image#"$app"-}" ;;
-    esac
-    exit 0
-done
-case "$*" in "ps "*) echo '[]' ;; esac
-"#;
+mod wiki;
 
-static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = std::env::temp_dir().join(format!("rizzy-rollback-podman-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("podman"), PODMAN).unwrap();
-    std::fs::set_permissions(dir.join("podman"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    dir
-});
-
-fn hub() -> Application {
-    app::testing::configure()
-        .with_env("HUB_PODMAN", BIN.join("podman").to_string_lossy())
-        .create()
-}
-
-async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
-    create!(User {
-        name: "Egor",
-        email: "egor@example.test",
-        password: "correct-horse"
-    })
-    .await?;
-    let login = app
-        .post("/login")
-        .form([("email", "egor@example.test"), ("password", "correct-horse")])
-        .await;
-
-    Ok(app
-        .post("/unlock")
-        .with_cookies_from(&login)
-        .form([("password", "correct-horse")])
-        .await)
-}
-
-async fn until(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel::Result<()> {
-    for _ in 0..1500 {
-        if done().await? {
-            return Ok(());
-        }
-        laravel::task::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("it never happened");
-}
-
-/// A service with a `db` and a `web` container on the stand-in's machine.
-struct Wiki {
-    app: Application,
-    service: Service,
-    dir: PathBuf,
-}
-
-impl Wiki {
-    async fn new(app: &Application) -> laravel::Result<Self> {
-        let project = create!(Project { name: "Lab" }).await?;
-        let app_name = Service::app_name_for("Wiki");
-        let dir = BIN.join(&app_name);
-        std::fs::create_dir_all(dir.join("containers"))?;
-        let service = create!(Service {
-            project: &project,
-            name: "Wiki",
-            compose: "",
-            app_name,
-        })
-        .await?;
-        let wiki = Self {
-            app: app.clone(),
-            service,
-            dir,
-        };
-        std::fs::write(wiki.dir.join("image-db"), hub_ops::hex(32))?;
-
-        Ok(wiki)
-    }
-
-    fn hub(&self) -> Hub {
-        self.app.config().section::<Hub>().clone()
-    }
-
-    /// Saves another version of the service: its Compose file and variables name it, and the
-    /// `web` image's name leads to another image, whose ID this answers.
-    async fn save(&self, version: &str) -> laravel::Result<String> {
-        let id = hub_ops::hex(32);
-        std::fs::write(self.dir.join("image-web"), &id)?;
-        let app_name = &self.service.app_name;
-        let mut service = self.service().await?;
-        update!(service {
-            compose: format!(
-                "# {version}\nservices:\n  db:\n    image: registry.test/{app_name}-db:1\n  web:\n    image: registry.test/{app_name}-web:latest\n    depends_on: [db]\n"
-            ),
-            env: Some(format!("VERSION={version}\nPASSWORD=secret-of-{version}\n")),
-        })
-        .await?;
-
-        Ok(id)
-    }
-
-    async fn deploy(&self) -> laravel::Result<Deployment> {
-        let deployment = deploys::start(&self.service().await?, Action::Deploy, self.hub()).await?;
-        self.ended(deployment.id).await
-    }
-
-    /// Saves and deploys a version: the deployment and the ID of its `web` image.
-    async fn release(&self, version: &str) -> laravel::Result<(Deployment, String)> {
-        let id = self.save(version).await?;
-        let deployment = self.deploy().await?;
-        assert_eq!(deployment.status, "succeeded", "{}", deployment.log.unwrap_or_default());
-
-        Ok((deployment, id))
-    }
-
-    async fn ended(&self, id: u64) -> laravel::Result<Deployment> {
-        until(async || Ok(!Deployment::find_or_fail(id).await?.is_active())).await?;
-        Deployment::find_or_fail(id).await
-    }
-
-    async fn service(&self) -> laravel::Result<Service> {
-        Service::find_or_fail(self.service.id).await
-    }
-
-    async fn latest(&self) -> laravel::Result<Deployment> {
-        let latest = Deployment::query().order_by(Deployment::id.desc()).first().await?;
-        Ok(latest.expect("something was deployed"))
-    }
-
-    fn runs(&self, service: &str) -> Option<String> {
-        let id = std::fs::read_to_string(self.dir.join("containers").join(service)).ok()?;
-        Some(id.trim().to_owned())
-    }
-
-    fn calls(&self) -> Vec<String> {
-        let calls = std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
-        calls.lines().map(str::to_owned).collect()
-    }
-
-    fn put(&self, file: &str, text: &str) {
-        std::fs::write(self.dir.join(file), format!("{text}\n")).unwrap();
-    }
-
-    fn take(&self, file: &str) {
-        std::fs::remove_file(self.dir.join(file)).unwrap();
-    }
-
-    async fn until_called(&self, part: &str) -> laravel::Result<()> {
-        until(async || Ok(self.calls().iter().any(|call| call.contains(part)))).await
-    }
-
-    async fn post(&self, session: &TestResponse, path: &str) {
-        self.app
-            .post(path)
-            .with_cookies_from(session)
-            .from(&format!("/services/{}?tab=deployments", self.service.uuid))
-            .await
-            .assert_redirect();
-    }
-}
-
-fn is_gone(image: &str) -> bool {
-    std::fs::read_to_string(BIN.join("gone"))
-        .unwrap_or_default()
-        .lines()
-        .any(|line| line == image)
-}
+use wiki::{Wiki, hub, is_gone, remove_image, unlocked, until};
 
 #[laravel::test(app = crate::hub)]
 async fn a_deploy_keeps_what_it_deployed(app: Application) -> laravel::Result<()> {
@@ -271,7 +55,7 @@ async fn a_deploy_keeps_what_it_deployed(app: Application) -> laravel::Result<()
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_deploy_that_failed_early_keeps_what_ran_before_current(app: Application) -> laravel::Result<()> {
+async fn a_deploy_that_failed_keeps_what_ran_before_current(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let wiki = Wiki::new(&app).await?;
     wiki.release("one").await?;
@@ -289,9 +73,9 @@ async fn a_deploy_that_failed_early_keeps_what_ran_before_current(app: Applicati
     assert_eq!(wiki.deploy().await?.status, "failed");
     row(1, true).await;
 
-    wiki.put("fail", "^run .*-web ");
+    wiki.put("fail", "^start next");
     assert_eq!(wiki.deploy().await?.status, "failed");
-    row(2, false).await;
+    row(2, true).await;
 
     Ok(())
 }
@@ -330,7 +114,7 @@ async fn a_rollback_runs_the_old_images_and_brings_their_settings_back(app: Appl
     assert!(!calls.iter().any(|call| call.starts_with("pull")), "{calls:?}");
     let start = calls
         .iter()
-        .find(|call| call.contains("-web ") && call.starts_with("run"));
+        .find(|call| call.contains("-web ") && call.starts_with("create"));
     assert!(
         start.is_some_and(|start| start.ends_with(&format!("--pull never {good_web}"))),
         "{calls:?}"
@@ -411,8 +195,7 @@ async fn a_rollback_is_refused_when_it_cannot_work(app: Application) -> laravel:
     refused(&good, "sign-in through Authentik").await?;
     update!(service { env }).await?;
 
-    let known = std::fs::read_to_string(BIN.join("gone")).unwrap_or_default();
-    std::fs::write(BIN.join("gone"), format!("{known}{web}\n"))?;
+    remove_image(&web);
     refused(&good, "images are gone").await?;
     app.get(format!("/services/{}", wiki.service.uuid))
         .with_cookies_from(&session)
@@ -454,8 +237,7 @@ async fn an_image_that_went_meanwhile_leaves_the_service_as_it_is(app: Applicati
     let wiki = Wiki::new(&app).await?;
     let (good, old_web) = wiki.release("one").await?;
     let (_, web) = wiki.release("two").await?;
-    let known = std::fs::read_to_string(BIN.join("gone")).unwrap_or_default();
-    std::fs::write(BIN.join("gone"), format!("{known}{old_web}\n"))?;
+    remove_image(&old_web);
 
     let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
     let rollback = wiki.ended(started.expect("nothing else is going on").id).await?;
@@ -481,7 +263,7 @@ async fn the_images_of_the_last_two_good_versions_stay(app: Application) -> lara
     assert!(!is_gone(&first));
 
     wiki.save("broken").await?;
-    wiki.put("fail", "^run .*-web ");
+    wiki.put("fail", "^start next");
     assert_eq!(wiki.deploy().await?.status, "failed");
     wiki.take("fail");
     assert!(!is_gone(&first), "a failed deploy removes nothing");
@@ -535,8 +317,6 @@ async fn a_deploy_can_be_cancelled_before_it_touches_a_container(app: Applicatio
 async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     let (_, web) = wiki.release("one").await?;
-    let mut service = wiki.service().await?;
-    update!(service { auto_rollback: true }).await?;
     let cancelled = async |held: &str| -> laravel::Result<String> {
         wiki.save("two").await?;
         wiki.put("hold", held);
@@ -559,12 +339,14 @@ async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Applica
     let log = cancelled("^pull .*-db").await?;
     assert!(log.contains("refused by the test"), "{log}");
     assert!(log.contains("what ran before still runs"), "{log}");
-    assert_eq!(wiki.runs("web"), Some(web));
+    assert_eq!(wiki.runs("web"), Some(web.clone()));
     assert_eq!(wiki.service().await?.status, "running");
 
-    let log = cancelled("^run .*-db:").await?;
-    assert!(log.contains("Some containers were already replaced"), "{log}");
-    assert_eq!(wiki.service().await?.status, "failed");
+    let log = cancelled("^start next.*-web").await?;
+    assert!(log.contains("refused by the test"), "{log}");
+    assert!(log.contains("The version before it runs again."), "{log}");
+    assert_eq!(wiki.runs("web"), Some(web));
+    assert_eq!(wiki.service().await?.status, "running");
 
     // A deploy that ends after them and is told of, so theirs would have been by now.
     wiki.put("fail", "^pull");
@@ -577,71 +359,37 @@ async fn a_cancelled_deploy_whose_step_fails_is_cancelled_and_quiet(app: Applica
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_cancel_that_comes_too_late_hides_no_failure(app: Application) -> laravel::Result<()> {
-    let wiki = Wiki::new(&app).await?;
-    let (_, good) = wiki.release("one").await?;
-    let mut service = wiki.service().await?;
-    update!(service { auto_rollback: true }).await?;
-    // Cancelled while its last container starts, after which nothing asks for a cancel any more.
-    let too_late = async || -> laravel::Result<String> {
-        wiki.put("hold", "^run .*-web:");
-        let before = wiki.calls().len();
-        let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
-        let starts_web = |call: &String| call.starts_with("run ") && call.contains("-web:");
-        until(async || Ok(wiki.calls()[before..].iter().any(starts_web))).await?;
-        assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
-        wiki.take("hold");
-        let deployment = wiki.ended(deployment.id).await?;
-
-        let log = deployment.log.unwrap_or_default();
-        assert_eq!(deployment.status, "failed", "{log}");
-        let rollback = wiki.latest().await?;
-        assert!(rollback.restores_id.is_some(), "{log}");
-        assert_eq!(wiki.ended(rollback.id).await?.status, "succeeded");
-        assert_eq!(wiki.runs("web").as_ref(), Some(&good));
-        Ok(log)
-    };
-
-    wiki.save("two").await?;
-    wiki.put("fail", "^run .*-web:");
-    let log = too_late().await?;
-    assert!(log.contains("refused by the test"), "{log}");
-    wiki.take("fail");
-
-    let crashing = wiki.save("three").await?;
-    wiki.put("crashes", &crashing);
-    let log = too_late().await?;
-    assert!(log.contains("web doesn't stay up"), "{log}");
-    let failures = async || {
-        Notification::query()
-            .filter(Notification::title.eq("Wiki: deploy failed"))
-            .count()
-            .await
-    };
-    until(async || Ok(failures().await? == 2)).await?;
-
-    Ok(())
-}
-
-#[laravel::test(app = crate::hub)]
-async fn a_cancelled_deploy_leaves_no_container_taken_down(app: Application) -> laravel::Result<()> {
+async fn a_cancel_counts_until_the_old_containers_go(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     let (_, web) = wiki.release("one").await?;
+    let cancelled_during = async |step: &str| -> laravel::Result<Deployment> {
+        wiki.put("hold", step);
+        let before = wiki.calls().len();
+        let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+        let is_held = |call: &String| call.starts_with(step.trim_start_matches('^'));
+        until(async || Ok(wiki.calls()[before..].iter().any(is_held))).await?;
+        assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
+        wiki.take("hold");
+        wiki.ended(deployment.id).await
+    };
+
+    // The last container starts...
     wiki.save("two").await?;
-    wiki.put("hold", "^rm .*-db$");
-
-    let mut deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
-    wiki.until_called("rm --force").await?;
-    assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::Asked);
-    wiki.take("hold");
-    let mut deployment = wiki.ended(deployment.id).await?;
-
+    let deployment = cancelled_during("^start next").await?;
     assert_eq!(deployment.status, "cancelled");
-    let log = deployment.log.clone().unwrap_or_default();
-    assert!(log.contains("Cancelled before “Replace web”"), "{log}");
-    assert!(log.contains("Already on the new version: db."), "{log}");
-    assert!(wiki.runs("db").is_some(), "started again before it stopped");
+    let log = deployment.log.unwrap_or_default();
+    assert!(
+        log.contains("Cancelled before the old containers were removed. The version before it runs again."),
+        "{log}"
+    );
     assert_eq!(wiki.runs("web"), Some(web));
+    assert_eq!(wiki.containers(), ["db", "web"]);
+
+    // ...and the old one is gone already.
+    let newer = wiki.save("three").await?;
+    let mut deployment = cancelled_during("^rename").await?;
+    assert_eq!(deployment.status, "succeeded", "{:?}", deployment.log);
+    assert_eq!(wiki.runs("web"), Some(newer));
     assert_eq!(deploys::cancel(&mut deployment).await?, deploys::Cancellation::TooLate);
 
     Ok(())
@@ -736,8 +484,8 @@ async fn a_rollback_never_overwrites_what_was_saved_while_it_began(app: Applicat
 
 /// What a restore leaves behind: no container, and a status that is up to the next deploy.
 async fn restored(wiki: &Wiki) -> laravel::Result<()> {
-    std::fs::remove_file(wiki.dir.join("containers/web"))?;
-    std::fs::remove_file(wiki.dir.join("containers/db"))?;
+    wiki.forget("web");
+    wiki.forget("db");
     create!(Deployment {
         service: &wiki.service,
         action: "restore",
@@ -803,7 +551,7 @@ async fn the_settings_of_a_failed_deploy_can_be_loaded_again(app: Application) -
     let wiki = Wiki::new(&app).await?;
     let (good, web) = wiki.release("one").await?;
     wiki.save("two").await?;
-    wiki.put("fail", "^run .*-web:latest$");
+    wiki.put("fail", "^create .*-web:latest$");
     let failed = wiki.deploy().await?;
     assert_eq!(failed.status, "failed");
     let undeployed = async |expected: bool| {
@@ -856,30 +604,26 @@ async fn the_settings_of_a_failed_deploy_can_be_loaded_again(app: Application) -
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_rollback_cancelled_halfway_says_what_runs_the_older_version(app: Application) -> laravel::Result<()> {
+async fn a_rollback_cancelled_halfway_leaves_the_newer_version(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
     let (good, _) = wiki.release("one").await?;
     let (_, web) = wiki.release("two").await?;
-    let removals = || {
-        let calls = wiki.calls();
-        calls
-            .iter()
-            .filter(|call| call.starts_with("rm ") && call.ends_with("-db"))
-            .count()
-    };
-    let before = removals();
-    wiki.put("hold", "^rm .*-db$");
+    let before = wiki.calls().len();
+    wiki.put("hold", "^start next");
 
     let started = deploys::start_rollback(&wiki.service().await?, &good, wiki.hub()).await?;
     let mut rollback = started.expect("nothing else is going on");
-    until(async || Ok(removals() > before)).await?;
+    until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with("start next")))).await?;
     assert_eq!(deploys::cancel(&mut rollback).await?, deploys::Cancellation::Asked);
     wiki.take("hold");
     let rollback = wiki.ended(rollback.id).await?;
 
     let log = rollback.log.unwrap_or_default();
-    assert!(log.contains("Already on the older version: db."), "{log}");
+    assert_eq!(rollback.status, "cancelled");
+    assert!(log.contains("stay as they were before the rollback"), "{log}");
+    assert!(log.contains("The version before it runs again."), "{log}");
     assert_eq!(wiki.runs("web"), Some(web));
+    assert!(wiki.service().await?.compose.starts_with("# two"));
 
     Ok(())
 }
@@ -935,60 +679,45 @@ async fn only_a_deploy_can_be_cancelled(app: Application) -> laravel::Result<()>
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_failed_deploy_rolls_back_once_where_that_is_wanted(app: Application) -> laravel::Result<()> {
+async fn a_failed_deploy_is_undone_and_no_rollback_follows(app: Application) -> laravel::Result<()> {
     let _http = client::fake();
-    let session = unlocked(&app).await?;
     let wiki = Wiki::new(&app).await?;
     let (good, web) = wiki.release("one").await?;
-    app.put(format!("/services/{}/auto-rollback", wiki.service.uuid))
-        .with_cookies_from(&session)
-        .from(&format!("/services/{}", wiki.service.uuid))
-        .json(json!({ "enabled": true }))
-        .await
-        .assert_redirect();
+    let started = wiki.about("web", "starts");
 
-    // Nothing was replaced yet, so there is nothing to roll back...
-    wiki.save("two").await?;
-    wiki.put("fail", "^pull");
-    assert_eq!(wiki.deploy().await?.status, "failed");
-    assert_eq!(wiki.latest().await?.trigger.as_deref(), Some("manual"));
+    for fail in ["^pull", "^create", "^start next", "^update"] {
+        wiki.save("two").await?;
+        wiki.put("fail", fail);
+        let failed = wiki.deploy().await?;
 
-    wiki.put("fail", "^run .*-web:latest$");
-    let failed = wiki.deploy().await?;
-    assert_eq!(failed.status, "failed");
-    until(async || Notification::query().exists().await).await?;
-    let rollback = wiki.ended(wiki.latest().await?.id).await?;
-    assert_eq!(rollback.restores_id, Some(good.id));
-    assert_eq!(rollback.status, "succeeded", "{:?}", rollback.log);
-    assert_eq!(wiki.runs("web"), Some(web));
-    assert!(wiki.service().await?.compose.starts_with("# one"));
-    until(async || {
-        Notification::query()
-            .filter(Notification::title.eq("Wiki: rolled back to the last good deployment"))
-            .exists()
-            .await
-    })
-    .await?;
+        let log = failed.log.unwrap_or_default();
+        assert_eq!(failed.status, "failed", "{log}");
+        assert!(log.contains("refused by the test"), "{log}");
+        assert!(failed.held.is_none() && failed.changed == Some(false));
+        assert_eq!(wiki.latest().await?.id, failed.id);
+        let service = wiki.service().await?;
+        assert_eq!(service.status, "running", "{fail}");
+        assert!(service.compose.starts_with("# two"), "what was saved stays saved");
+        assert_eq!(wiki.runs("web").as_ref(), Some(&web));
+        assert_eq!(wiki.about("web", "starts"), started, "it never stopped");
+        assert_eq!(wiki.containers(), ["db", "web"]);
+        let current = rollbacks::current(&service).await?;
+        assert_eq!(current.map(|current| current.id), Some(good.id));
+    }
 
-    // A rollback that fails as well ends there.
-    wiki.save("three").await?;
-    wiki.put("fail", "^run .*-web ");
-    let count = Deployment::query().count().await?;
-    wiki.deploy().await?;
-    let rollback = wiki.ended(wiki.latest().await?.id).await?;
-    assert_eq!(rollback.status, "failed");
-    laravel::task::sleep(Duration::from_millis(300)).await;
-    assert_eq!(Deployment::query().count().await?, count + 2);
+    until(async || Ok(Notification::query().count().await? == 4)).await?;
+    let told = Notification::query().pluck(Notification::body).await?;
+    for body in told.into_iter().flatten() {
+        assert!(body.ends_with("The version before it still runs."), "{body}");
+    }
 
     Ok(())
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_deploy_whose_container_keeps_exiting_fails_and_rolls_back(app: Application) -> laravel::Result<()> {
+async fn a_deploy_whose_container_keeps_exiting_is_undone(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
-    let (good, good_web) = wiki.release("one").await?;
-    let mut service = wiki.service().await?;
-    update!(service { auto_rollback: true }).await?;
+    let (_, good_web) = wiki.release("one").await?;
 
     let bad_web = wiki.save("two").await?;
     wiki.put("crashes", &bad_web);
@@ -1002,26 +731,25 @@ async fn a_deploy_whose_container_keeps_exiting_fails_and_rolls_back(app: Applic
         "{log}"
     );
     assert!(failed.images.is_none(), "never one to return to");
-    let rollback = wiki.latest().await?;
-    assert_eq!(rollback.restores_id, Some(good.id));
-    assert_eq!(wiki.ended(rollback.id).await?.status, "succeeded");
+    assert_eq!(wiki.latest().await?.id, failed.id);
     assert_eq!(wiki.runs("web"), Some(good_web));
 
     Ok(())
 }
 
 #[laravel::test(app = crate::hub)]
-async fn a_failed_deploy_stays_as_it_is_unless_asked(app: Application) -> laravel::Result<()> {
+async fn a_first_deploy_that_fails_leaves_no_container(app: Application) -> laravel::Result<()> {
     let wiki = Wiki::new(&app).await?;
-    wiki.release("one").await?;
-    wiki.save("two").await?;
-    wiki.put("fail", "^run .*-web ");
+    wiki.save("one").await?;
+    wiki.put("fail", "^start next.*-web");
 
     let failed = wiki.deploy().await?;
 
     assert_eq!(failed.status, "failed");
-    assert_eq!(wiki.latest().await?.id, failed.id);
+    let log = failed.log.unwrap_or_default();
+    assert!(!log.contains("version before it"), "{log}");
     assert_eq!(wiki.service().await?.status, "failed");
+    assert!(wiki.containers().is_empty());
 
     Ok(())
 }

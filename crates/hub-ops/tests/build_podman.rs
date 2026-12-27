@@ -73,13 +73,9 @@ async fn a_service_is_built_from_its_repository_and_started() {
     overlay(&archive, &overlaid, &own).unwrap();
 
     podman.prepare_builds(&mut stack, "deploy", &overlaid).await.unwrap();
-    for step in stack.deploy_steps(&[]) {
-        if let Err(error) = podman.step(&step).await
-            && !step.may_fail
-        {
-            panic!("{}: {error}", step.title);
-        }
-    }
+    common::deploy(&podman, &stack)
+        .await
+        .unwrap_or_else(|(title, error)| panic!("{title}: {error}"));
 
     let mut logs = String::new();
     for _ in 0..20 {
@@ -97,8 +93,6 @@ async fn a_service_is_built_from_its_repository_and_started() {
         args: vec!["volume".into(), "ls".into(), "--quiet".into()],
         timeout: std::time::Duration::from_secs(30),
         may_fail: false,
-        replaces: false,
-        finishes: false,
         wait: None,
         env: Vec::new(),
     };

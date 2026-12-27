@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use hub_ops::compose::{SERVICE_LABEL, is_image_id};
+use hub_ops::compose::is_image_id;
 use hub_ops::containers::replaced_images;
 use hub_ops::{Container, Containers, ImageRemoval, Stack};
 use laravel::crypt::Encrypted;
 use laravel::db::{self, Json, Raw};
 use laravel::model::update;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, Server, Service, parse_env};
@@ -279,6 +280,32 @@ impl Settings {
             commit: service.commit.clone(),
         }
     }
+
+    /// What `deployment` keeps of the service it deployed.
+    fn on(deployment: &Deployment) -> Self {
+        Self {
+            compose: deployment.compose.clone().unwrap_or_default(),
+            env: deployment.env.clone(),
+            commit: deployment.commit.clone(),
+        }
+    }
+
+    /// Tells two of them apart. It covers the variables, so it is only ever kept encrypted.
+    fn fingerprint(&self) -> String {
+        let parts = [
+            Some(self.compose.as_str()),
+            self.env.as_deref().map(String::as_str),
+            self.commit.as_deref(),
+        ];
+        let mut hash = Sha256::new();
+        for part in parts {
+            // The length keeps two parts from passing for one another.
+            hash.update(part.map_or(0, |part| part.len() as u64 + 1).to_le_bytes());
+            hash.update(part.unwrap_or_default());
+        }
+
+        hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
 }
 
 /// A rollback under way.
@@ -290,7 +317,7 @@ pub(crate) struct Rollback<'a> {
 
 impl<'a> Rollback<'a> {
     /// Gives `service` the Compose file, variables and commit of that deploy, here and not yet in
-    /// the database: until `save`, a rollback that ends early leaves the service as it was.
+    /// the database: until its commit (`save`), a rollback that ends leaves the service as it was.
     pub(crate) async fn begin(
         service: &mut Service,
         to: &'a Deployment,
@@ -327,28 +354,55 @@ impl<'a> Rollback<'a> {
         stack.pin_images(&images(self.to)).map_err(|e| e.to_string())
     }
 
-    /// Saves what the service went back to, so the next deploy doesn't bring back what this one
-    /// leaves. Refuses when somebody saved something else since the rollback began.
-    pub(crate) async fn save(&self, service: &Service, log: &mut String) -> Result<(), String> {
-        let mut saved = Service::find_or_fail(service.id).await.map_err(|e| e.to_string())?;
+    /// Refuses when somebody saved something else since the rollback began.
+    pub(crate) async fn check(&self, service: &Service) -> Result<(), String> {
+        let saved = Service::find_or_fail(service.id).await.map_err(|e| e.to_string())?;
         if Settings::of(&saved) != self.replaces {
             return Err("Its Compose file or variables were changed while this began. Roll back again.".into());
         }
-        update!(saved {
-            compose: service.compose.clone(),
-            env: service.env.clone(),
-            commit: service.commit.clone(),
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        log.push_str("▸ Restored its Compose file and variables\n");
-        if let Some(commit) = &service.commit {
-            log.push_str(&format!("  commit {}\n", commit.get(..12).unwrap_or(commit)));
-        }
-        databases::adopt_detected(service).await.map_err(|e| e.to_string())?;
 
         Ok(())
     }
+
+    /// The fingerprint of what the service had saved, for `save`.
+    pub(crate) fn replaces(&self) -> String {
+        self.replaces.fingerprint()
+    }
+}
+
+/// Saves what the service went back to, so the next deploy doesn't bring back what this one left.
+/// What somebody saved since the rollback began stays instead. Can be asked again.
+pub(crate) async fn save(
+    service: &Service,
+    deployment: &Deployment,
+    replaces: &str,
+    log: &mut String,
+) -> Result<(), String> {
+    let mut saved = Service::find_or_fail(service.id).await.map_err(|e| e.to_string())?;
+    let (now, then) = (Settings::of(&saved), Settings::on(deployment));
+    if now == then {
+        return Ok(());
+    }
+    if now.fingerprint() != replaces {
+        log.push_str(
+            "! Its Compose file or variables were changed while this ran, so those stay saved. Deploy to apply them.\n",
+        );
+        return Ok(());
+    }
+    update!(saved {
+        compose: then.compose,
+        env: then.env,
+        commit: then.commit.clone(),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    log.push_str("▸ Restored its Compose file and variables\n");
+    if let Some(commit) = &then.commit {
+        log.push_str(&format!("  commit {}\n", commit.get(..12).unwrap_or(commit)));
+    }
+    databases::adopt_detected(&saved).await.map_err(|e| e.to_string())?;
+
+    Ok(())
 }
 
 /// Saves the Compose file and variables of a deployment as the service's own, without deploying
@@ -378,23 +432,18 @@ pub async fn load_settings(service: &mut Service, from: &Deployment) -> laravel:
     Ok(Ok(()))
 }
 
-/// Reads back which image every service of the stack came up on. `None`, with a line in the log,
-/// when one can't be told, and then there is no way back to this deploy.
-pub(crate) fn ran(stack: &[String], after: &[Container], log: &mut String) -> Option<Images> {
+/// The image every service of the stack came up on. `None`, with a line in the log, when one can't
+/// be told, and then there is no way back to this deploy.
+pub(crate) fn ran(found: Vec<(String, Option<String>)>, log: &mut String) -> Option<Images> {
     let mut images = Images::new();
-    for service in stack {
-        let container = after
-            .iter()
-            .find(|container| container.labels.get(SERVICE_LABEL) == Some(service));
-        match container.map(|container| &container.image_id) {
-            Some(id) if is_image_id(id) => images.insert(service.clone(), id.clone()),
-            _ => {
-                log.push_str(&format!(
-                    "! Could not read which image {service} runs, so this deployment can't be returned to later.\n"
-                ));
-                return None;
-            }
+    for (service, id) in found {
+        let Some(id) = id.filter(|id| is_image_id(id)) else {
+            log.push_str(&format!(
+                "! Could not read which image {service} runs, so this deployment can't be returned to later.\n"
+            ));
+            return None;
         };
+        images.insert(service, id);
     }
 
     Some(images)
@@ -535,27 +584,6 @@ async fn remove_old(
     }
 
     Ok(())
-}
-
-/// The newest deploy before `failed` that the service can return to, for an automatic rollback.
-/// Goes no further back than the last good one: `Err` says why that one won't do.
-pub(crate) async fn last_good(service: &Service, failed: &Deployment) -> laravel::Result<Result<Deployment, String>> {
-    let last = Deployment::query()
-        .filter(Deployment::service_id.eq(service.id))
-        .filter(Deployment::action.eq("deploy"))
-        .filter(Deployment::status.eq("succeeded"))
-        .filter(Deployment::id.lt(failed.id))
-        .order_by(Deployment::id.desc())
-        .first()
-        .await?;
-
-    Ok(match last {
-        None => Err("No earlier deploy succeeded.".into()),
-        Some(last) => match Snapshot::of(&last, service).refusal() {
-            Some(reason) => Err(reason.into()),
-            None => Ok(last),
-        },
-    })
 }
 
 #[cfg(test)]

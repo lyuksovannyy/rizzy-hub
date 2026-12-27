@@ -34,6 +34,12 @@ async fn run(podman: &Containers, steps: &[Step]) {
     }
 }
 
+async fn deploy(engine: &Containers, stack: &Stack) {
+    common::deploy(engine, stack)
+        .await
+        .unwrap_or_else(|(title, error)| panic!("{title}: {error}"));
+}
+
 async fn names(podman: &Containers, stack: &str) -> Vec<String> {
     let mut names: Vec<_> = podman
         .stack_containers(stack)
@@ -54,7 +60,7 @@ async fn a_stack_deploys_redeploys_stops_and_goes_away() {
     let mut stack = Stack::parse("rizzy-it-stack", COMPOSE, &env).unwrap();
     stack.runtime = podman.runtime();
 
-    run(&podman, &stack.deploy_steps(&[])).await;
+    deploy(&podman, &stack).await;
     assert_eq!(
         names(&podman, &stack.name).await,
         ["rizzy-it-stack-db", "rizzy-it-stack-web"]
@@ -67,7 +73,6 @@ async fn a_stack_deploys_redeploys_stops_and_goes_away() {
         "web reaches db by its service name: {logs}"
     );
 
-    let existing = names(&podman, &stack.name).await;
     let mut smaller = Stack::parse(
         "rizzy-it-stack",
         "services: {db: {image: docker.io/library/alpine:3, command: sleep 600}}",
@@ -75,7 +80,7 @@ async fn a_stack_deploys_redeploys_stops_and_goes_away() {
     )
     .unwrap();
     smaller.runtime = podman.runtime();
-    run(&podman, &smaller.deploy_steps(&existing)).await;
+    deploy(&podman, &smaller).await;
     assert_eq!(
         names(&podman, &stack.name).await,
         ["rizzy-it-stack-db"],
@@ -113,9 +118,8 @@ services:
 "#;
     let mut stack = Stack::parse("rizzy-it-env", compose, &env).unwrap();
     stack.runtime = engine.runtime();
-    let existing = names(&engine, &stack.name).await;
 
-    run(&engine, &stack.deploy_steps(&existing)).await;
+    deploy(&engine, &stack).await;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let output = engine
         .step(&Step {
@@ -124,8 +128,6 @@ services:
             env: Vec::new(),
             timeout: std::time::Duration::from_secs(30),
             may_fail: false,
-            replaces: false,
-            finishes: false,
             wait: None,
         })
         .await

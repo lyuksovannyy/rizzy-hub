@@ -4,30 +4,23 @@
 
 use std::collections::BTreeMap;
 
-use hub_ops::compose::remove_steps;
 use hub_ops::{Containers, Stack, Step};
 
 mod common;
 
 /// Runs a deploy the way the hub does and returns each step's title and output, or the step
 /// that failed and why.
-async fn deploy(engine: &Containers, stack: &Stack) -> Result<Vec<(String, String)>, (String, String)> {
-    let mut done = Vec::new();
-    for step in stack.deploy_steps(&[]) {
-        match engine.step(&step).await {
-            Ok(output) => done.push((step.title.clone(), output.trim().to_owned())),
-            Err(_) if step.may_fail => {}
-            Err(error) => return Err((step.title.clone(), error.to_string())),
-        }
-    }
-    Ok(done)
+async fn deploy(engine: &Containers, stack: &Stack) -> common::Done {
+    let done = common::deploy(engine, stack).await?;
+
+    Ok(done
+        .into_iter()
+        .map(|(title, output)| (title, output.trim().to_owned()))
+        .collect())
 }
 
 async fn clean_up(engine: &Containers, stack: &Stack) {
-    let containers: Vec<String> = stack.services.iter().map(|s| stack.container_name(&s.name)).collect();
-    for step in remove_steps(&stack.name, &containers, &[]) {
-        let _ = engine.step(&Step { may_fail: true, ..step }).await;
-    }
+    common::clear(engine, &stack.name, &[]).await;
 }
 
 async fn stack(name: &str, yaml: &str, engine: &Containers) -> Stack {
@@ -149,8 +142,6 @@ services:
             .to_vec(),
             timeout: std::time::Duration::from_secs(30),
             may_fail: false,
-            replaces: false,
-            finishes: false,
             wait: None,
             env: Vec::new(),
         })

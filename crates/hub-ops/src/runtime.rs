@@ -83,6 +83,17 @@ impl Runtime {
         flags.iter().map(|flag| (*flag).to_owned()).collect()
     }
 
+    /// Whether `update --restart` is there: Podman has it since 5.1. An unreadable version says no.
+    pub fn can_change_restart(self, version: &str) -> bool {
+        let mut parts = version.trim().split('.').map(|part| {
+            let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+            part[..digits].parse::<u32>().unwrap_or(0)
+        });
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+
+        self == Self::Docker || (major, minor) >= (5, 1)
+    }
+
     /// Joins every network under one alias. Docker takes `--network-alias` for a single
     /// network only, so there each network carries its own; several `--network` on one `run`
     /// is why the preflight asks for Docker 25.
@@ -291,6 +302,21 @@ mod tests {
             "Error response from daemon: conflict: unable to delete 3f2a (must be forced) - image is being used by stopped container 9e8d"
         ));
         assert!(!Runtime::Podman.no_such_image("Error: image used by 9e8d: image is in use by a container"));
+    }
+
+    #[test]
+    fn podman_changes_a_restart_policy_since_5_1() {
+        for (version, can) in [
+            ("4.9.3", false),
+            ("5.0.3", false),
+            ("5.1.0", true),
+            ("5.4.2-dev", true),
+            ("6.2.1\n", true),
+            ("", false),
+        ] {
+            assert_eq!(Runtime::Podman.can_change_restart(version), can, "{version}");
+        }
+        assert!(Runtime::Docker.can_change_restart("25.0.1"));
     }
 
     #[test]

@@ -183,20 +183,14 @@ pub struct Wait {
     pub container: String,
     pub until: Until,
     pub limit: Duration,
-    /// The services this deploy has started by the time of the wait, which a failure leaves
-    /// running.
-    pub left_running: Vec<String>,
 }
 
 impl Wait {
-    /// The error for a wait that can't succeed, saying what the deploy leaves behind.
+    /// The error for a wait that can't succeed.
     pub(crate) fn failed(&self, reason: &str) -> OpsError {
         OpsError::Unhealthy {
             service: self.service.clone(),
-            reason: format!(
-                "{reason}. Containers this deploy had started by then: {}",
-                self.left_running.join(", ")
-            ),
+            reason: reason.to_owned(),
         }
     }
 
@@ -618,13 +612,12 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_wait_says_what_is_left_and_why_it_ran_out() {
+    fn a_failed_wait_says_why_it_ran_out() {
         let wait = Wait {
             service: "db".into(),
             container: "s-db".into(),
             until: Until::Healthy,
             limit: WAIT_CAP,
-            left_running: vec!["db".into(), "cache".into()],
         };
         let never_checked =
             state(r#"{"Status": "running", "Running": true, "Health": {"Status": "starting", "Log": []}}"#);
@@ -635,7 +628,6 @@ mod tests {
             "{podman}"
         );
         assert!(podman.contains("no health check ever ran") && podman.contains("click Check server on its page"));
-        assert!(podman.ends_with("started by then: db, cache"), "{podman}");
         assert!(
             !wait
                 .timed_out(Some(&never_checked), Runtime::Docker)
