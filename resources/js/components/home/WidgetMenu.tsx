@@ -3,6 +3,7 @@ import { Fragment, useId, useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
+import { ContextMenu } from '@/components/ui/Menu';
 import { cn } from '@/lib/utils';
 
 export type MenuEntry =
@@ -66,40 +67,25 @@ export default function WidgetMenu({
                 given[index - 1].type !== 'separator' &&
                 given.slice(index + 1).some((later) => later.type !== 'separator')),
     );
-    const virtual =
-        anchor && !(anchor instanceof HTMLElement)
-            ? { getBoundingClientRect: () => DOMRect.fromRect({ x: anchor.x, y: anchor.y, width: 0, height: 0 }) }
-            : anchor;
 
     return (
-        <Menu.Root open={anchor !== null} onOpenChange={(open) => !open && onClose()} modal={false}>
-            <Menu.Portal>
-                <Menu.Positioner
-                    anchor={virtual}
-                    side="bottom"
-                    align="start"
-                    sideOffset={4}
-                    collisionPadding={8}
-                    className="z-50 outline-none"
-                >
-                    <Menu.Popup
-                        aria-label={title}
-                        aria-describedby={about ? aboutId : undefined}
-                        className="popover max-h-[min(40rem,var(--available-height))] w-56 overflow-y-auto overscroll-contain rounded-xl p-1 text-[0.8125rem]/6 outline-none transition-[opacity,scale] duration-100 ease-out data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0"
-                    >
-                        <div className={cn('truncate px-2.5 pt-1.5 font-semibold', !about && 'pb-1')}>{title}</div>
-                        {about && (
-                            <p id={aboutId} className="px-2.5 pb-1.5 text-xs/[1.35] text-fg-muted">
-                                {about}
-                            </p>
-                        )}
-                        {entries.map((entry, index) => (
-                            <Fragment key={index}>{render(entry)}</Fragment>
-                        ))}
-                    </Menu.Popup>
-                </Menu.Positioner>
-            </Menu.Portal>
-        </Menu.Root>
+        <ContextMenu
+            at={anchor}
+            onClose={onClose}
+            label={title}
+            describedBy={about ? aboutId : undefined}
+            className="max-h-[min(40rem,var(--available-height))] w-56"
+        >
+            <div className={cn('truncate px-2.5 pt-1.5 font-semibold', !about && 'pb-1')}>{title}</div>
+            {about && (
+                <p id={aboutId} className="px-2.5 pb-1.5 text-xs/[1.35] text-fg-muted">
+                    {about}
+                </p>
+            )}
+            {entries.map((entry, index) => (
+                <Fragment key={index}>{render(entry)}</Fragment>
+            ))}
+        </ContextMenu>
     );
 }
 

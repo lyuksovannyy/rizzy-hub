@@ -13,6 +13,7 @@ import type { RowParts } from '@/components/ui/list/cells';
 import type { Column, DataListProps, View } from '@/components/ui/list/types';
 import { useColumnFit } from '@/components/ui/list/useColumnFit';
 import { useFocusAfterRemoval } from '@/components/ui/list/useFocusAfterRemoval';
+import { useRowMenu } from '@/components/ui/list/useRowMenu';
 import { useListState } from '@/components/ui/list/useListState';
 import { arrange, arrangeServer, givingWay, nextSort, PAGE_SIZES } from '@/lib/list';
 import type { PageSize, Query, Spec } from '@/lib/list';
@@ -62,6 +63,7 @@ export default function DataList<T>({
     order,
     views = ['table'],
     renderCard,
+    cardPrimary,
     href,
     actions,
     pending,
@@ -216,6 +218,9 @@ export default function DataList<T>({
         },
     };
 
+    const rowMenu = useRowMenu(parts, page.lines);
+    parts.marked = rowMenu.marked;
+
     const onFold = (key: string, collapsed: boolean) => {
         setAppearing(collapsed ? null : { group: key });
         fold(key, collapsed);
@@ -358,6 +363,7 @@ export default function DataList<T>({
                 <div className="card p-0">{none}</div>
             ) : (
                 <div
+                    onContextMenu={rowMenu.onContextMenu}
                     className={cn(
                         // Held back a moment, so a quick answer never flickers.
                         'transition-opacity duration-(--motion-fast)',
@@ -376,10 +382,17 @@ export default function DataList<T>({
                             none={page.lines.length === 0 ? none : undefined}
                         />
                     ) : (
-                        <RowsView {...shared} cards={shownView === 'cards'} compact={compact} renderCard={renderCard} />
+                        <RowsView
+                            {...shared}
+                            cards={shownView === 'cards'}
+                            compact={compact}
+                            renderCard={renderCard}
+                            cardPrimary={cardPrimary}
+                        />
                     )}
                 </div>
             )}
+            {rowMenu.menu}
 
             <Pagination
                 label={label}

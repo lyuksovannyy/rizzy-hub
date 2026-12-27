@@ -29,6 +29,8 @@ export interface RowParts<T> {
     /** Whether the reader opened it a moment ago, so only then it fades in. */
     wasToggled: (id: string) => boolean;
     onToggle: (row: T) => void;
+    /** The row whose menu is open at the pointer; it looks hovered until then. */
+    marked?: string | null;
     order?: { label?: string; total: number; onMove?: (row: T, to: number) => void; blocked: boolean };
 }
 
@@ -171,9 +173,66 @@ export function hasMenu<T>(parts: RowParts<T>, row: T): boolean {
     return !!given && (!!given.primary || (given.menu ?? []).some((action) => !!action));
 }
 
+/** A row's actions as they can be used now: while something is done to the row, they all wait for it. */
+function actionsOf<T>(parts: RowParts<T>, row: T, index?: number) {
+    const placed = index === undefined ? [] : moves(parts, row, index);
+    const given = parts.actions?.(row) ?? {};
+    const pending = parts.pending?.(row);
+    const wait = (action: RowAction): RowAction => (pending ? { ...action, reason: statusLabel(pending) } : action);
+
+    return {
+        primary: given.primary ? wait(given.primary) : null,
+        rest: [...placed, ...(given.menu ?? []).filter((action) => !!action)].map(wait),
+    };
+}
+
+/** What a row's menu lists, from its button and at the pointer: destructive ones last. */
+export function ActionItems<T>({
+    parts,
+    row,
+    folded = false,
+    index,
+    newTab,
+}: {
+    parts: RowParts<T>;
+    row: T;
+    /** The primary action is in the menu too, first. */
+    folded?: boolean;
+    /** The row's place: an ordered list's moves are in the menu too. */
+    index?: number;
+    /** Only at the pointer, where this menu takes the place of the browser's for a link. */
+    newTab?: string | null;
+}) {
+    const { primary, rest } = actionsOf(parts, row, index);
+    const items = folded && primary ? [primary, ...rest] : rest;
+    const indent = !!newTab || items.some((action) => action.icon);
+    const safe = items.filter((action) => !action.danger);
+    const dangerous = items.filter((action) => action.danger);
+
+    return (
+        <>
+            {newTab && (
+                <>
+                    <MenuItem icon="link" href={newTab} external>
+                        Open in new tab
+                    </MenuItem>
+                    {items.length > 0 && <MenuSeparator />}
+                </>
+            )}
+            {safe.map((action) => (
+                <Item key={action.label} action={action} indent={indent} />
+            ))}
+            {safe.length > 0 && dangerous.length > 0 && <MenuSeparator />}
+            {dangerous.map((action) => (
+                <Item key={action.label} action={action} indent={indent} />
+            ))}
+        </>
+    );
+}
+
 /**
- * One visible action and a menu for the rest, destructive ones last. `folded` puts them all in the menu,
- * and with the row's `index` an ordered list's moves are in it too.
+ * One visible action and a menu for the rest. `folded` puts them all in the menu, and with the row's
+ * `index` an ordered list's moves are in it too.
  */
 export function ActionCell<T>({
     parts,
@@ -186,35 +245,15 @@ export function ActionCell<T>({
     folded?: boolean;
     index?: number;
 }) {
-    const placed = index === undefined ? [] : moves(parts, row, index);
-    const given = parts.actions?.(row) ?? (placed.length > 0 ? {} : null);
-    if (!given) return null;
-
-    const pending = parts.pending?.(row);
-    const wait = (action: RowAction): RowAction => (pending ? { ...action, reason: statusLabel(pending) } : action);
-    const primary = given.primary && wait(given.primary);
-    const rest = [...placed, ...(given.menu ?? []).filter((action) => !!action)].map(wait);
-    const items = folded && primary ? [primary, ...rest] : rest;
-    const indent = items.some((action) => action.icon);
-    const safe = items.filter((action) => !action.danger);
-    const dangerous = items.filter((action) => action.danger);
+    const { primary, rest } = actionsOf(parts, row, index);
+    if (!primary && rest.length === 0) return null;
 
     return (
         <span className="inline-flex items-center justify-end gap-1">
             {primary && !folded && <PrimaryAction action={primary} name={nameOf(parts.name, row)} />}
-            {items.length > 0 && (
+            {(rest.length > 0 || (folded && primary)) && (
                 <Menu label={`Actions for ${nameOf(parts.name, row)}`}>
-                    {() => (
-                        <>
-                            {safe.map((action) => (
-                                <Item key={action.label} action={action} indent={indent} />
-                            ))}
-                            {safe.length > 0 && dangerous.length > 0 && <MenuSeparator />}
-                            {dangerous.map((action) => (
-                                <Item key={action.label} action={action} indent={indent} />
-                            ))}
-                        </>
-                    )}
+                    {() => <ActionItems parts={parts} row={row} folded={folded} index={index} />}
                 </Menu>
             )}
         </span>

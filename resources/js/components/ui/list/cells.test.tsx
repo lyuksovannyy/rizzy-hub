@@ -1,8 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vite-plus/test';
 
+import { DropdownMenu } from '@/components/ui/base/dropdown-menu';
+
 import TableView from './TableView';
-import { ActionCell, Cell, nameOf } from './cells';
+import { ActionCell, ActionItems, Cell, nameOf } from './cells';
 import type { RowParts } from './cells';
 
 const name = { id: 'name', label: 'Zone', value: (row: string) => row, filter: { kind: 'text' as const } };
@@ -57,4 +59,54 @@ test('a date is shown as people read it, with or without a filter', () => {
         expect(text).toMatch(/^<time /);
         expect(text.replace(/<[^>]*>/g, '')).not.toContain('2026-11');
     }
+});
+
+/** The labels of a menu's lines in order, `|` for a hairline, `(…)` around what can't be used. */
+function menuOf(given: Partial<RowParts<string>>, props: { folded?: boolean; index?: number; newTab?: string } = {}) {
+    const html = renderToStaticMarkup(
+        <DropdownMenu open>
+            <ActionItems parts={{ ...parts, ...given }} row="blog" {...props} />
+        </DropdownMenu>,
+    );
+    const items = html.match(/<(a|div) [^>]*data-slot="dropdown-menu-[^"]*"[^>]*>.*?(?=<(?:a|div) [^>]*data-slot=|$)/g);
+    return (items ?? []).map((item) => {
+        if (item.includes('dropdown-menu-separator')) return '|';
+        const text = item.replace('<span class="block text-xs', ': $&').replace(/<[^>]*>/g, '');
+        return item.includes('aria-disabled="true"') ? `(${text})` : text;
+    });
+}
+const some = {
+    actions: () => ({
+        primary: { label: 'Open', href: 'https://blog.example.com', external: true },
+        menu: [{ label: 'Remove', danger: true, confirm: 'Remove blog?' }, false as const, { label: 'Edit' }],
+    }),
+};
+
+test('a menu puts what destroys last, and the primary action first where it has no button', () => {
+    expect(menuOf(some)).toEqual(['Edit', '|', 'Remove']);
+    expect(menuOf(some, { folded: true })).toEqual(['Open', 'Edit', '|', 'Remove']);
+});
+
+test('"Open in new tab" leads the menu at the pointer, and only for a link', () => {
+    expect(menuOf(some, { folded: true, newTab: '/services/1' })).toEqual([
+        'Open in new tab',
+        '|',
+        'Open',
+        'Edit',
+        '|',
+        'Remove',
+    ]);
+    // The button's own menu, for a row that has a page all the same.
+    expect(menuOf({ ...some, href: () => '/services/1' }, { folded: true })).not.toContain('Open in new tab');
+});
+
+test('an action that is unavailable says why, and all of them wait for one that is running', () => {
+    const kept = { actions: () => ({ menu: [{ label: 'Edit' }, { label: 'Remove', reason: 'Kept by the hub.' }] }) };
+    expect(menuOf(kept)).toEqual(['Edit', '(Remove: Kept by the hub.)']);
+    expect(menuOf({ ...kept, pending: () => 'removing' })).toEqual(['(Edit: Removing)', '(Remove: Removing)']);
+});
+
+test('an ordered list moves its rows from the same menu', () => {
+    const order = { total: 2, onMove: () => {}, blocked: false };
+    expect(menuOf({ actions: undefined, order }, { index: 0 })).toEqual(['(Move up: Already the first)', 'Move down']);
 });

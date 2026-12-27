@@ -36,6 +36,7 @@ export default function RowsView<T>({
     cards,
     compact,
     renderCard,
+    cardPrimary = false,
     grouping,
     onFold,
     fades,
@@ -48,6 +49,7 @@ export default function RowsView<T>({
     /** Too narrow for more than a menu beside the name. */
     compact: boolean;
     renderCard?: (row: T, actions: ReactNode) => ReactNode;
+    cardPrimary?: boolean;
     grouping?: ListGrouping<T>;
     onFold: (key: string, folded: boolean) => void;
     fades: (key: string) => boolean;
@@ -56,7 +58,7 @@ export default function RowsView<T>({
 }) {
     const card = (row: T, index: number) =>
         renderCard ? (
-            renderCard(row, <ActionCell parts={parts} row={row} folded />)
+            renderCard(row, <ActionCell parts={parts} row={row} folded={!cardPrimary} />)
         ) : (
             <Item parts={parts} row={row} index={index} compact card />
         );
@@ -91,7 +93,15 @@ export default function RowsView<T>({
                             )}
                         >
                             {rows.map(({ row, index }) => (
-                                <li key={parts.rowId(row)} data-row={parts.rowId(row)} className="min-w-0">
+                                <li
+                                    key={parts.rowId(row)}
+                                    data-row={parts.rowId(row)}
+                                    className={cn(
+                                        'min-w-0',
+                                        parts.marked === parts.rowId(row) &&
+                                            (cards ? '*:border-line-strong' : 'bg-hover'),
+                                    )}
+                                >
                                     {cards ? (
                                         card(row, index)
                                     ) : (
@@ -132,7 +142,13 @@ function Item<T>({
     const values = detail.length > 0 && <Values columns={detail} row={row} />;
 
     return (
-        <div className={cn('relative space-y-3', card ? 'card h-full' : 'px-4 py-2.5')}>
+        <div
+            className={cn(
+                'relative space-y-3',
+                card ? 'card h-full' : 'px-4 py-2.5',
+                card && parts.href?.(row) && 'card-interactive',
+            )}
+        >
             <div className="flex items-start gap-2">
                 {parts.order && (
                     <span className="min-w-4 shrink-0 text-sm text-fg-muted tabular-nums">
@@ -180,6 +196,7 @@ function Item<T>({
             {open && (
                 <div
                     id={details}
+                    data-row-details
                     className={cn('relative z-1 space-y-3', parts.wasToggled(parts.rowId(row)) && 'animate-fade')}
                 >
                     {!card && values}

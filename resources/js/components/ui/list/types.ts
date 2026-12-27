@@ -86,6 +86,8 @@ export interface DataListProps<T> {
     views?: View[];
     /** Draws a card its own way; `actions` is the row's button and menu. */
     renderCard?: (row: T, actions: ReactNode) => ReactNode;
+    /** With `renderCard`: the primary action is a button on the card, instead of the first line of its menu. */
+    cardPrimary?: boolean;
     /** Where the row's name leads: its own page, or with `https://` another site, in a new tab. */
     href?: (row: T) => string | null;
     actions?: (row: T) => RowActions;

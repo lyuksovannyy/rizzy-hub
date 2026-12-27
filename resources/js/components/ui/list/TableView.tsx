@@ -119,6 +119,7 @@ export default function TableView<T>({
                                         data-row={id}
                                         className={cn(
                                             'hover:bg-hover',
+                                            parts.marked === id && 'bg-hover',
                                             header && fades(header.group.key) && 'animate-fade',
                                         )}
                                     >

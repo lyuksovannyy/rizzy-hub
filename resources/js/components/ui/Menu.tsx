@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { buttonVariants } from '@/components/ui/base/button';
@@ -62,6 +62,57 @@ export default function Menu({
         </DropdownMenu>
     );
 }
+
+/**
+ * The same panel without a trigger, for a right click: at the pointer, or under an element when a button
+ * or the keyboard opened it. `at` is null while it is closed. The page behind stays in use, so a right
+ * click somewhere else moves on to there.
+ */
+export function ContextMenu({
+    at,
+    onClose,
+    label,
+    describedBy,
+    className,
+    children,
+}: {
+    at: { x: number; y: number } | HTMLElement | null;
+    onClose: () => void;
+    label: string;
+    /** The id of a text in it that says more about its subject. */
+    describedBy?: string;
+    className?: string;
+    children: ReactNode;
+}) {
+    // What it showed stays in it while it fades out.
+    const last = useRef({ at, label, children });
+    if (at) last.current = { at, label, children };
+    const shown = last.current;
+    const anchor = useMemo(
+        () =>
+            shown.at && !(shown.at instanceof HTMLElement)
+                ? { getBoundingClientRect: pointAt(shown.at.x, shown.at.y) }
+                : shown.at,
+        [shown.at],
+    );
+
+    return (
+        <DropdownMenu open={at !== null} onOpenChange={(open) => !open && onClose()} modal={false}>
+            <DropdownMenuContent
+                anchor={anchor}
+                align="start"
+                aria-label={shown.label}
+                aria-describedby={describedBy}
+                className={className}
+                onClick={(event) => event.stopPropagation()}
+            >
+                {shown.children}
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
+}
+
+const pointAt = (x: number, y: number) => () => DOMRect.fromRect({ x, y, width: 0, height: 0 });
 
 export function MenuItem({
     icon,
