@@ -594,6 +594,19 @@ async fn a_chosen_internal_name_stands_beside_the_hubs_own(app: Application) -> 
     assert!(proxies::ensure_internal(&hub, &wiki).await?.is_none());
     assert!(!named(&own).await?.managed);
 
+    // As a raw port it is no address for links, so the one on HTTPS still comes.
+    let mail = service(&lab.project, &lab.home, "Mail").await?;
+    let own = proxies::internal_host(&mail).await?;
+    lab.add(&app, &mail, &own, &[("protocol", "tcp"), ("port", "2525")])
+        .await
+        .assert_valid(&[]);
+    assert!(proxies::ensure_internal(&hub, &mail).await?.is_some());
+    assert!(proxies::ensure_internal(&hub, &mail).await?.is_none());
+    assert_eq!(
+        app::support::agents::link_address(&mail).await?,
+        Some(format!("https://{own}"))
+    );
+
     Ok(())
 }
 

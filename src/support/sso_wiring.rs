@@ -218,7 +218,7 @@ pub async fn connection_of(service: &Service) -> laravel::Result<Option<Connecti
 fn breaks_links(domain: &ServiceDomain, domains: &[ServiceDomain], agents: usize) -> Option<String> {
     let has_internal = domains
         .iter()
-        .any(|other| other.service_id == domain.service_id && other.scope == "internal");
+        .any(|other| other.service_id == domain.service_id && other.scope == "internal" && other.protocol == "http");
 
     (agents > 1 && !has_internal).then(|| {
         "The other T3 Codes reach it by this name, so a sign-in in front would cut their link. Deploy it once \

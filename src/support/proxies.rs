@@ -1454,7 +1454,7 @@ pub fn internal_name(project: &str, service: &str, hash: &str) -> String {
 /// Gives a freshly deployed service its WireGuard-only HTTPS name on the first port it
 /// publishes, served by the proxy on its own machine or else the gateway's. Does nothing when
 /// it already has one, publishes nothing, or no proxy is in reach. Another .internal name somebody
-/// chose for it doesn't count: links between the hub's own parts need this one.
+/// chose for it doesn't count, nor its own one on a raw port: links between the hub's own parts need this one.
 pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
     // Only the proxy beside an outpost talks to it, without any name.
     if Outpost::find_for(service).await?.is_some() {
@@ -1467,6 +1467,7 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     if ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
         .filter(ServiceDomain::hostname.eq(hostname.as_str()))
+        .filter(ServiceDomain::protocol.eq("http"))
         .exists()
         .await?
     {

@@ -1077,6 +1077,13 @@ async fn t3_code_is_guarded_on_a_public_name_only(app: Application) -> laravel::
     .await?;
     let nameless = t3_code(&lab.project, &second, "T3 Code second", false).await?;
     let internal = domain(&lab.proxy, &nameless, "ai-second.internal", "internal").await?;
+    // A raw port on an .internal name is no address the other one can use.
+    let mut raw = domain(&lab.proxy, &lab.agent, "ai-raw.internal", "internal").await?;
+    update!(raw {
+        protocol: "tcp",
+        public_port: 3000
+    })
+    .await?;
     lab.ready().await?;
 
     lab.wire(&app, None).await;
