@@ -89,9 +89,12 @@ describe('suggest', () => {
         expect(names('', options(), { internal: false })).not.toContain(blog.internal_host);
     });
 
-    test('offers eight of each kind at most', () => {
+    test('offers every added domain, however many there are', () => {
         const many = options({ domains: Array.from({ length: 12 }, (_, index) => domain(`d${index}.example`)) });
-        expect(names('page', many)).toHaveLength(8 + 3);
+        for (const { name } of many.domains) {
+            expect(names('', many)).toContain(name);
+            expect(names('page', many)).toContain(`page.${name}`);
+        }
     });
 
     test('says who has a name, and lets nobody else pick it', () => {

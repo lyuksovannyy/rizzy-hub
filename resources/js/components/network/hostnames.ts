@@ -54,7 +54,6 @@ export interface Suggestion {
     taken: boolean;
 }
 
-const MOST = 8;
 const localEndings = ['lan', 'home', 'internal'];
 
 /** As the hub keeps a name. */
@@ -101,7 +100,7 @@ function completed(typed: string, ending: string): string | null {
 
 /**
  * The names to offer for what is typed so far: finished where an ending has begun, else with every
- * ending there is. At most eight under added domains and eight local ones, in that order.
+ * ending there is. Those under added domains come first, all of them: the list scrolls.
  */
 export function suggest(
     typed: string,
@@ -150,7 +149,7 @@ export function suggest(
     });
     const isPublic = ({ reach }: Suggestion) => reach === 'public';
 
-    return [...offered.filter(isPublic).slice(0, MOST), ...offered.filter((name) => !isPublic(name)).slice(0, MOST)];
+    return [...offered.filter(isPublic), ...offered.filter((name) => !isPublic(name))];
 }
 
 /** One place outside may answer on several ports of one name, and only the hub knows if it is the same place. */
