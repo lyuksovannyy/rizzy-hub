@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::path::PathBuf;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use hub_ops::Stack;
+use hub_ops::archive::overlay;
 use hub_ops::compose::remove_steps;
 
 mod common;
@@ -54,8 +56,23 @@ async fn a_service_is_built_from_its_repository_and_started() {
     std::fs::create_dir_all(&dir).unwrap();
     let archive = dir.join("source.tar.gz");
     repository_archive(&archive);
+    // The hub's own versions of two files: one the repository has, and one it doesn't.
+    let overlaid = dir.join("overlaid.tar.gz");
+    let own = BTreeMap::from([
+        (
+            PathBuf::from("app/Containerfile"),
+            CONTAINERFILE
+                .replace(
+                    "CMD [",
+                    "COPY app/extra.txt /extra.txt\nRUN cat /extra.txt >> /hello.txt\nCMD [",
+                )
+                .into_bytes(),
+        ),
+        (PathBuf::from("app/extra.txt"), b"from the hub\n".to_vec()),
+    ]);
+    overlay(&archive, &overlaid, &own).unwrap();
 
-    podman.prepare_builds(&mut stack, "deploy", &archive).await.unwrap();
+    podman.prepare_builds(&mut stack, "deploy", &overlaid).await.unwrap();
     for step in stack.deploy_steps(&[]) {
         if let Err(error) = podman.step(&step).await
             && !step.may_fail
@@ -64,10 +81,17 @@ async fn a_service_is_built_from_its_repository_and_started() {
         }
     }
 
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    let logs = podman.logs("rizzy-it-build-web", 10).await.unwrap();
+    let mut logs = String::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        logs = podman.logs("rizzy-it-build-web", 10).await.unwrap();
+        if !logs.is_empty() {
+            break;
+        }
+    }
     assert!(logs.contains("from the repo"), "{logs}");
     assert!(logs.contains("and the build arg"), "{logs}");
+    assert!(logs.contains("from the hub"), "{logs}");
     let volumes = hub_ops::Step {
         title: "volumes".into(),
         args: vec!["volume".into(), "ls".into(), "--quiet".into()],
