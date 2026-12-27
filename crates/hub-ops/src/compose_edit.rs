@@ -826,8 +826,16 @@ impl Lines {
         self.lines.concat()
     }
 
+    pub fn count(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn set_line(&mut self, at: usize, new: &str) {
+        self.replace(at..at + 1, vec![new.to_owned()]);
+    }
+
     /// A line without its end.
-    fn line(&self, at: usize) -> &str {
+    pub fn line(&self, at: usize) -> &str {
         self.lines[at].trim_end_matches(['\n', '\r'])
     }
 
@@ -1088,7 +1096,7 @@ fn token_at(line: &str, from: usize) -> Range<usize> {
 }
 
 /// The end of the quoted text `text` begins with, if it ends on this line.
-fn quoted_end(text: &str) -> Option<usize> {
+pub(crate) fn quoted_end(text: &str) -> Option<usize> {
     let quote = text.chars().next()?;
     let mut chars = text.char_indices().skip(1).peekable();
     while let Some((at, c)) = chars.next() {

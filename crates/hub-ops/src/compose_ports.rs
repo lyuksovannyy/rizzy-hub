@@ -3,7 +3,7 @@
 use serde_norway::Value;
 
 use crate::compose::{pair_of, scalar};
-use crate::compose_edit::{Lines, accept};
+use crate::compose_edit::{Lines, accept, quoted_end};
 
 /// The file with every single port under `ports:` written as a pair, as `Stack::parse` reads it
 /// anyway. Variables, long forms and anything unusual stay as they are.
@@ -17,16 +17,13 @@ pub fn fill_ports(text: &str) -> String {
         let Some((at, ports)) = file.child(&service, "ports") else {
             continue;
         };
-        if let Some(entries) = ports.value.strip_prefix('[').and_then(|value| value.strip_suffix(']')) {
-            if !entries.replace("${", "").contains(['[', '{']) {
-                let filled: Vec<String> = entries.split(',').map(filled_entry).collect();
-                file.rewrite(at..at + 1, ports.token, &format!("[{}]", filled.join(",")));
-            }
+        if ports.value.starts_with('[') {
+            fill_brackets(&mut file, at, ports.token.start);
             continue;
         }
         for item in file.items(&file.place(at)) {
-            if let Some(pair) = item.value.as_deref().and_then(pair_of) {
-                file.rewrite(item.at..item.end, item.token, &format!("\"{pair}\""));
+            if let Some(pair) = filled(&file.line(item.at)[item.token.clone()]) {
+                file.rewrite(item.at..item.end, item.token, &pair);
             }
         }
     }
@@ -35,31 +32,90 @@ pub fn fill_ports(text: &str) -> String {
     if after == text {
         return after;
     }
+    let Ok(written) = serde_norway::from_str::<Value>(&after) else {
+        return text.to_owned();
+    };
 
-    accept(before, after, fill).unwrap_or_else(|_| text.to_owned())
+    accept(before, after, |root| take_pairs(root, &written)).unwrap_or_else(|_| text.to_owned())
 }
 
-/// One entry of a list on one line, with the spaces around it.
-fn filled_entry(entry: &str) -> String {
-    let port = entry.trim();
-    let bare = ["\"", "'"]
-        .into_iter()
-        .find_map(|quote| port.strip_prefix(quote)?.strip_suffix(quote))
-        .unwrap_or(port);
+/// Fills the entries of the `[…]` that begins at `from`, on as many lines as it takes.
+fn fill_brackets(file: &mut Lines, mut at: usize, mut from: usize) {
+    let mut depth = 0_usize;
+    loop {
+        let line = file.line(at).to_owned();
+        let mut new = line[..from].to_owned();
+        let (mut start, mut end) = (from, from);
+        // What stands between two commas of the list itself.
+        let entry = |depth: usize, text: &str| match filled(text.trim()) {
+            Some(pair) if depth == 1 => text.replacen(text.trim(), &pair, 1),
+            _ => text.to_owned(),
+        };
+        while let Some(c) = line[end..].chars().next() {
+            match c {
+                '"' | '\'' => match quoted_end(&line[end..]) {
+                    Some(length) => {
+                        end += length;
+                        continue;
+                    }
+                    None => return,
+                },
+                '#' if end == 0 || line[..end].ends_with([' ', '\t']) => break,
+                ',' | '[' | '{' | ']' | '}' => {
+                    new += &entry(depth, &line[start..end]);
+                    new.push(c);
+                    start = end + 1;
+                    match c {
+                        '[' | '{' => depth += 1,
+                        ']' | '}' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        end = start;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            end += c.len_utf8();
+        }
+        new += &entry(depth, &line[start..end]);
+        new += &line[end..];
+        file.set_line(at, &new);
 
-    match pair_of(bare) {
-        Some(pair) => entry.replacen(port, &format!("\"{pair}\""), 1),
-        None => entry.to_owned(),
+        (at, from) = (at + 1, 0);
+        if depth == 0 || at == file.count() {
+            return;
+        }
     }
 }
 
-fn fill(root: &mut Value) {
+/// The pair for a single port as it is written, with or without quotes.
+fn filled(port: &str) -> Option<String> {
+    let bare = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| port.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(port);
+    // YAML reads some digits as another number.
+    let read = serde_norway::from_str::<Value>(port).ok()?;
+
+    pair_of(bare)
+        .filter(|_| scalar(&read).as_deref() == Some(bare))
+        .map(|pair| format!("\"{pair}\""))
+}
+
+/// Takes over from `written` every port that is there as the pair of the one here.
+fn take_pairs(root: &mut Value, written: &Value) {
     let services = root.get_mut("services").and_then(Value::as_mapping_mut);
-    for (_, service) in services.into_iter().flatten() {
+    for (name, service) in services.into_iter().flatten() {
         let ports = service.get_mut("ports").and_then(Value::as_sequence_mut);
-        for port in ports.into_iter().flatten() {
-            if let Some(pair) = scalar(port).as_deref().and_then(pair_of) {
-                *port = pair.into();
+        let new = written
+            .get("services")
+            .and_then(|services| services.get(name)?.get("ports")?.as_sequence());
+        for (port, new) in ports.into_iter().flatten().zip(new.into_iter().flatten()) {
+            let pair = scalar(port).as_deref().and_then(pair_of);
+            if pair.is_some() && pair.as_deref() == new.as_str() {
+                *port = new.clone();
             }
         }
     }
@@ -106,13 +162,48 @@ services:
 
     #[test]
     fn a_file_it_does_not_understand_stays() {
-        for text in [
-            "",
-            "services: [",
-            "services: {web: {image: x, ports: [80]}}\n",
-            "services:\n  a:\n    image: x\n    ports:\n      - &p 80\n  b:\n    image: x\n    ports:\n      - 81\n      - *p\n",
-        ] {
+        for text in ["", "services: [", "services: {web: {image: x, ports: [80]}}\n"] {
             assert_eq!(fill_ports(text), text);
         }
+    }
+
+    #[test]
+    fn an_entry_it_can_not_write_out_keeps_no_other_from_it() {
+        let text = r#"services:
+  web:
+    image: x
+    ports:
+      - 8080
+      - 0x50
+      - !!str 81
+      - &p 82
+      - *p
+  one-line: {image: x, ports: [80]}
+  api:
+    image: x
+    ports: [9000, {target: 9, published: 10}, "9001", 0x51]
+  spread:
+    image: x
+    ports: [ # the page
+      8080, '81', # 82, 83
+      {target: 84,
+       published: 85}, 86
+    ]
+  last:
+    image: x
+    ports:
+      - "53/udp"
+"#;
+        let filled = text
+            .replace("- 8080\n", "- \"8080:8080\"\n")
+            .replace("[9000,", "[\"9000:9000\",")
+            .replace("\"9001\"", "\"9001:9001\"")
+            .replace("8080, '81',", "\"8080:8080\", \"81:81\",")
+            .replace(" 86\n", " \"86:86\"\n")
+            .replace("\"53/udp\"", "\"53:53/udp\"");
+
+        assert_eq!(fill_ports(text), filled);
+        assert_eq!(fill_ports(&filled), filled);
+        assert_eq!(fill_ports(&text.replace('\n', "\r\n")), filled.replace('\n', "\r\n"));
     }
 }
