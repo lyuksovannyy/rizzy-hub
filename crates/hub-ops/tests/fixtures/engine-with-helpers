@@ -1,0 +1,63 @@
+#!/bin/sh
+# Stands in for podman, or for docker where it is called that. A file in `helpers/` beside it is a
+# helper container, named by its ID and holding its volume's name. `busy/<id>` holds how often one
+# refuses to go. One in `ending/` ends by itself right after it was listed.
+dir=$(dirname "$0")
+echo "$*" >>"$dir/calls"
+
+refuse() {
+    echo "$1" >&2
+    exit 1
+}
+
+listed() {
+    volume=
+    for arg in "$@"; do
+        case "$arg" in label=rizzy.helper=*) volume=${arg#label=rizzy.helper=} ;; esac
+    done
+    for helper in "$dir"/helpers/*; do
+        [ -e "$helper" ] || continue
+        [ -z "$volume" ] || [ "$volume" = "$(cat "$helper")" ] || continue
+        basename "$helper"
+    done
+}
+
+case "$(basename "$0") $1" in
+    'podman ps')
+        separator=
+        printf '['
+        for id in $(listed "$@"); do
+            printf '%s{"Id":"%s","State":"running","Labels":{"rizzy.helper":"%s"}}' \
+                "$separator" "$id" "$(cat "$dir/helpers/$id")"
+            separator=','
+        done
+        echo ']'
+        ;;
+    'docker ps')
+        for id in $(listed "$@"); do
+            echo "$id|Up 2 seconds"
+            [ ! -e "$dir/ending/$id" ] || rm "$dir/helpers/$id"
+        done
+        ;;
+    'docker inspect')
+        shift 3
+        separator=
+        found=
+        for id in "$@"; do
+            [ -e "$dir/helpers/$id" ] || refuse "Error: No such container: $id"
+            found="$found$separator{\"Id\":\"$id\",\"Name\":\"/$id\",\"Image\":\"\",\"RestartCount\":0,
+                \"State\":{\"Status\":\"running\",\"ExitCode\":0,\"StartedAt\":\"\"},\"NetworkSettings\":{},
+                \"Config\":{\"Image\":\"\",\"Labels\":{\"rizzy.helper\":\"$(cat "$dir/helpers/$id")\"}}}"
+            separator=','
+        done
+        echo "[$found]"
+        ;;
+    *' rm')
+        times=$(cat "$dir/busy/$3" 2>/dev/null || echo 0)
+        if [ "$times" -gt 0 ]; then
+            echo $((times - 1)) >"$dir/busy/$3"
+            refuse "Error: removal of container $3 is already in progress"
+        fi
+        rm "$dir/helpers/$3"
+        ;;
+esac

@@ -19,8 +19,9 @@ const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// `t3 environment link` probes the peer and signs in to it, which can take a while.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const HEALTH_POLL: Duration = Duration::from_secs(1);
-/// Looks for helper containers before the hub gives up on removing them.
+/// Rounds of removing helper containers before the hub gives up on them.
 const HELPER_ATTEMPTS: u32 = 4;
+const HELPER_PAUSE: Duration = Duration::from_millis(500);
 /// Inspects of a waited-on container that may fail in a row before the wait gives up.
 const INSPECT_ATTEMPTS: u32 = 5;
 
@@ -341,40 +342,48 @@ impl Containers {
     /// Ends every helper container (`rizzy.helper`) on these volumes, and with it the files or
     /// terminal somebody has open there. Once it returns `Ok`, none of them can write any more.
     pub async fn remove_helpers(&self, volumes: &[String]) -> Result<()> {
-        let filter = format!("label={HELPER_LABEL}");
         let mut refusal = None;
 
-        for _ in 0..HELPER_ATTEMPTS {
-            let helpers: Vec<Container> = self
-                .list(Some(&filter))
-                .await?
-                .into_iter()
-                .filter(|container| {
-                    container
-                        .labels
-                        .get(HELPER_LABEL)
-                        .is_some_and(|volume| volumes.contains(volume))
-                })
-                .collect();
+        for attempt in 0..=HELPER_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(HELPER_PAUSE).await;
+            }
+            let helpers = match self.helpers_on(volumes).await {
+                Ok(helpers) => helpers,
+                // One ended by itself between Docker's two answers.
+                Err(OpsError::Failed { stderr, .. }) if self.runtime.no_such_container(&stderr) => continue,
+                Err(error) => return Err(error),
+            };
             if helpers.is_empty() {
                 return Ok(());
             }
-            if refusal.is_some() {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            if attempt == HELPER_ATTEMPTS {
+                break;
             }
+            refusal = None;
             for helper in helpers {
                 // One that ends by itself meanwhile can't be removed; the next look tells.
-                refusal = self.act(&helper.id, Action::Remove).await.err();
+                if let Err(error) = self.act(&helper.id, Action::Remove).await {
+                    refusal = Some(error);
+                }
             }
         }
 
-        match refusal {
-            Some(error) => Err(error),
-            None => Err(OpsError::Failed {
-                program: self.runtime.program().into(),
-                stderr: "a helper container on the volume could not be removed".into(),
-            }),
+        Err(refusal.unwrap_or_else(|| OpsError::Failed {
+            program: self.runtime.program().into(),
+            stderr: "a helper container on the volume could not be removed".into(),
+        }))
+    }
+
+    /// Asked volume by volume, so helpers on other volumes that come and go don't matter.
+    async fn helpers_on(&self, volumes: &[String]) -> Result<Vec<Container>> {
+        let mut helpers = Vec::new();
+        for volume in volumes {
+            check_name(volume)?;
+            helpers.extend(self.list(Some(&format!("label={HELPER_LABEL}={volume}"))).await?);
         }
+
+        Ok(helpers)
     }
 
     /// Removes an image unless anything still uses it. Never forced, so the engine refuses an
@@ -1004,36 +1013,90 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "/dev/null");
     }
 
-    #[tokio::test]
-    async fn helpers_are_removed_from_the_named_volumes_only() {
-        let dir = std::env::temp_dir().join(format!("rizzy-helpers-{}", std::process::id()));
+    /// The stand-in engine in a folder of its own, with these helper containers.
+    fn engine_with_helpers(runtime: Runtime, name: &str, helpers: &[(&str, &str)]) -> (Containers, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rizzy-helpers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for folder in ["helpers", "busy"] {
+        for folder in ["helpers", "busy", "ending"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
         }
-        // A link: a script written here could still be open for writing when it is run.
-        let podman = dir.join("podman");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/podman-with-helpers");
-        std::os::unix::fs::symlink(script, &podman).unwrap();
-        for (id, volume) in [("a1", "wiki_data"), ("b2", "wiki_data"), ("c3", "shop_data")] {
+        for (id, volume) in helpers {
             std::fs::write(dir.join("helpers").join(id), volume).unwrap();
         }
-        std::fs::write(dir.join("busy/b2"), "").unwrap();
+        // A link: a script written here could still be open for writing when it is run.
+        let program = dir.join(runtime.program());
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/engine-with-helpers");
+        std::os::unix::fs::symlink(script, &program).unwrap();
+        let engine = Containers {
+            runtime,
+            ..Containers::local_through(program)
+        };
 
-        let engine = Containers::local_through(&podman);
-        engine
-            .remove_helpers(&["wiki_data".into(), "wiki_cache".into()])
-            .await
-            .unwrap();
+        (engine, dir)
+    }
 
-        let left: Vec<_> = std::fs::read_dir(dir.join("helpers"))
+    fn helpers_left(dir: &Path) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(dir.join("helpers"))
             .unwrap()
-            .map(|entry| entry.unwrap().file_name())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(left, ["c3"]);
-        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
-        let removals: Vec<&str> = calls.lines().filter(|call| call.starts_with("rm")).collect();
-        assert_eq!(removals, ["rm --force a1", "rm --force b2", "rm --force b2"]);
+        left.sort();
+        left
+    }
+
+    #[tokio::test]
+    async fn helpers_are_removed_from_the_named_volumes_only() {
+        for runtime in [Runtime::Podman, Runtime::Docker] {
+            let helpers = [("a1", "wiki_data"), ("b2", "wiki_data"), ("c3", "shop_data")];
+            let (engine, dir) = engine_with_helpers(runtime, &format!("named-{}", runtime.program()), &helpers);
+            // The last round of removals still counts.
+            std::fs::write(dir.join("busy/a1"), "3").unwrap();
+
+            engine
+                .remove_helpers(&["wiki_data".into(), "wiki_cache".into()])
+                .await
+                .unwrap();
+
+            assert_eq!(helpers_left(&dir), ["c3"]);
+            let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+            let removals: Vec<&str> = calls.lines().filter(|call| call.starts_with("rm")).collect();
+            assert_eq!(
+                removals,
+                [
+                    "rm --force a1",
+                    "rm --force b2",
+                    "rm --force a1",
+                    "rm --force a1",
+                    "rm --force a1"
+                ]
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_ends_by_itself_stops_nothing() {
+        let helpers = [("a1", "wiki_data"), ("b2", "wiki_data"), ("c3", "shop_data")];
+        let (engine, dir) = engine_with_helpers(Runtime::Docker, "ending", &helpers);
+        for id in ["a1", "c3"] {
+            std::fs::write(dir.join("ending").join(id), "").unwrap();
+        }
+
+        engine.remove_helpers(&["wiki_data".into()]).await.unwrap();
+
+        assert_eq!(helpers_left(&dir), ["c3"], "another volume's helper was looked at");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_stays_is_reported_with_the_engines_reason() {
+        let (engine, dir) = engine_with_helpers(Runtime::Podman, "stays", &[("a1", "wiki_data"), ("b2", "wiki_data")]);
+        std::fs::write(dir.join("busy/a1"), "99").unwrap();
+
+        let error = engine.remove_helpers(&["wiki_data".into()]).await.unwrap_err();
+
+        assert!(error.to_string().contains("already in progress"), "{error}");
+        assert_eq!(helpers_left(&dir), ["a1"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
