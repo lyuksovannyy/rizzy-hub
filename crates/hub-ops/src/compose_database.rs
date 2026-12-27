@@ -360,13 +360,12 @@ fn block_end<S: AsRef<str>>(lines: &[S], at: usize) -> usize {
     let mut end = at + 1;
     for (i, line) in lines.iter().enumerate().skip(at + 1) {
         let line = line.as_ref();
-        if !is_content(line) {
-            continue;
-        }
-        if indent(line) <= own {
+        // Further in, a comment belongs to the block, and may be a line of a script...
+        if !line.trim().is_empty() && indent(line) > own {
+            end = i + 1;
+        } else if is_content(line) {
             break;
         }
-        end = i + 1;
     }
     end
 }
@@ -477,6 +476,15 @@ volumes:
                 .contains("  app:\n    environment:\n      DATABASE_URL: \"postgres://")
         );
         assert!(draft.compose.ends_with("volumes:\n  db-data:\n"));
+    }
+
+    #[test]
+    fn a_script_at_the_end_keeps_its_last_line() {
+        let text = "services:\n  app:\n    image: x\n    command: |\n      run\n      # done\n\n# mine\n";
+        let draft = add(text, &BTreeMap::new(), Engine::Postgres, None).unwrap();
+
+        assert!(draft.compose.contains("      run\n      # done\n  db:\n"));
+        assert!(draft.compose.contains("\n# mine\n"));
     }
 
     #[test]
