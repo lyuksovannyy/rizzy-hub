@@ -679,7 +679,8 @@ async fn saving_backup_settings_leaves_a_dead_service_down(app: Application) -> 
         disk: None,
         containers: Ok(vec![ended]),
     };
-    health_watch::record(Some(nas), Ok(seen), laravel::now().timestamp()).await?;
+    let engine = laravel::config().section::<Hub>().containers();
+    health_watch::record(Some(nas), &engine, Ok(seen), laravel::now().timestamp()).await?;
     app.travel(1.minutes());
 
     app.put(format!("{page}/backup-schedule"))

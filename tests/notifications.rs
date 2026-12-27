@@ -1,6 +1,7 @@
 //! What the hub notices, whom it tells, and how: the health watch with made-up samples, and
 //! each kind of channel against a receiver faked in-process.
 
+use app::config::hub::Hub;
 use app::events::{OperationFinished, OperationKind, Outcome};
 use app::listeners::notify_about_operation;
 use app::models::{
@@ -98,9 +99,15 @@ fn sample(disk_percent: i64, containers: &[ContainerSample]) -> Result<Sample, S
     })
 }
 
+/// The stand-in for the hub's own Podman. No test has a machine of its own behind `nas`.
+fn engine() -> hub_ops::Containers {
+    laravel::config().section::<Hub>().containers()
+}
+
 async fn look(server: &Server, sample: Result<Sample, String>) -> laravel::Result<()> {
     health_watch::record(
         Some(Server::find_or_fail(server.id).await?),
+        &engine(),
         sample,
         laravel::now().timestamp(),
     )
@@ -308,6 +315,49 @@ async fn a_container_nobody_deployed_is_told_when_it_stops_but_not_when_it_is_re
     look(&nas, sample(40, &[])).await?;
     assert_eq!(told().await?.len(), 1);
     assert_eq!(HealthProblem::query().count().await?, 0);
+
+    Ok(())
+}
+
+/// Knows one container, whose labels name it.
+fn app_with_plex() -> Application {
+    use std::os::unix::fs::PermissionsExt;
+
+    let podman = std::env::temp_dir().join(format!("rizzy-plex-podman-{}", std::process::id()));
+    std::fs::write(
+        &podman,
+        r#"#!/bin/sh
+[ "$*" = "inspect --type container plex" ] || exit 125
+echo '[{"Id":"1","Name":"plex","State":{"Status":"exited"},"Config":{"Labels":{"rizzy.name":"Plex at home"}}}]'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    app::testing::configure()
+        .with_env("HUB_PODMAN", podman.to_string_lossy())
+        .create()
+}
+
+#[laravel::test(app = app_with_plex)]
+async fn a_container_nobody_deployed_is_told_by_the_name_in_its_labels(_app: Application) -> laravel::Result<()> {
+    let nas = server("nas").await?;
+    let both = |state| sample(40, &[container("plex", state), container("sonarr", state)]);
+
+    look(&nas, both("running")).await?;
+    look(&nas, both("exited")).await?;
+    look(&nas, both("exited")).await?;
+
+    assert_eq!(
+        told().await?,
+        [
+            one("failed", "Plex at home is down on nas"),
+            // Its machine has no answer about this one.
+            one("failed", "sonarr is down on nas"),
+        ]
+    );
+    let first = Notification::query().order_by(Notification::id.asc()).first().await?;
+    assert!(first.unwrap().body.unwrap().ends_with(" The container is plex."));
 
     Ok(())
 }
@@ -523,6 +573,7 @@ async fn samples_make_a_history_and_only_the_last_keeps_its_containers(_app: App
     let nas = server("nas").await?;
     health_watch::record(
         None,
+        &engine(),
         sample(10, &[container("here", "running")]),
         laravel::now().timestamp(),
     )

@@ -5,8 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hub_ops::Runtime;
 use hub_ops::host::{self, ContainerSample, Sample, Usage};
+use hub_ops::{Containers, Runtime};
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -15,7 +15,7 @@ use crate::config::hub::Hub;
 use crate::models::{Certificate, Database, HealthProblem, Outpost, Server, ServerSample, Service};
 use crate::support::displays::Displays;
 use crate::support::notifications::{self, Kind, Message};
-use crate::support::{backups, database_backups};
+use crate::support::{backups, database_backups, machines};
 
 const AT_ONCE: usize = 4;
 const BAD_LOOKS: i64 = 2;
@@ -51,13 +51,13 @@ pub async fn watch(hub: &Hub) -> laravel::Result<()> {
         let sample = host::sample(&engine)
             .await
             .map_err(|error| one_line(&error.to_string()));
-        Ok::<_, laravel::Error>((server, sample, looked_at))
+        Ok::<_, laravel::Error>((server, engine, sample, looked_at))
     })
     .await?;
 
-    for (server, sample, looked_at) in samples {
+    for (server, engine, sample, looked_at) in samples {
         // One machine's trouble, such as a row deleted meanwhile, is not the next one's...
-        if let Err(error) = record(server, sample, looked_at).await {
+        if let Err(error) = record(server, &engine, sample, looked_at).await {
             laravel::report(error);
         }
     }
@@ -65,9 +65,11 @@ pub async fn watch(hub: &Hub) -> laravel::Result<()> {
     ServerSample::prune().await
 }
 
-/// Keeps one look at a machine and tells what changed. No server is the hub's own machine.
+/// Keeps one look at a machine and tells what changed. No server is the hub's own machine. The
+/// engine is only asked for the name of a container there is news about.
 pub async fn record(
     server: Option<Server>,
+    engine: &Containers,
     mut sample: Result<Sample, String>,
     looked_at: Timestamp,
 ) -> laravel::Result<()> {
@@ -90,6 +92,7 @@ pub async fn record(
     };
     let mut machine = Machine {
         id,
+        engine,
         looked_at,
         name: row.as_ref().map_or("the hub's machine".into(), |row| row.name.clone()),
         path: row
@@ -129,9 +132,10 @@ impl Before {
     }
 }
 
-struct Machine {
+struct Machine<'a> {
     /// None for the hub's own, also when it has a row.
     id: Option<u64>,
+    engine: &'a Containers,
     looked_at: Timestamp,
     name: String,
     path: String,
@@ -139,7 +143,7 @@ struct Machine {
     problems: Problems,
 }
 
-impl Machine {
+impl Machine<'_> {
     async fn kept_silent(&mut self, why: &str) -> laravel::Result<()> {
         if let Some(row) = &mut self.row {
             update!(row {
@@ -290,8 +294,7 @@ impl Machine {
             };
             let path = owner.map_or("/containers".into(), Subject::path);
             // Its raw name is told too: two services may both have a "Web".
-            let shown = Displays::load().await?.named(&container.name);
-            let (called, which) = match shown.and_then(|display| display.name) {
+            let (called, which) = match self.shown_name(&container.name).await? {
                 Some(name) => (name, format!(" The container is {}.", container.name)),
                 None => (container.name.clone(), String::new()),
             };
@@ -332,6 +335,21 @@ impl Machine {
         }
 
         Ok(())
+    }
+
+    /// What the pages call a container. One the hub did not deploy says so in its labels, which a
+    /// look doesn't bring; a machine that doesn't answer leaves it its raw name.
+    async fn shown_name(&self, container: &str) -> laravel::Result<Option<String>> {
+        let displays = Displays::load().await?;
+        let display = match displays.named(container) {
+            Some(display) => Some(display),
+            None => machines::answer(self.engine.detail(container))
+                .await
+                .ok()
+                .map(|found| displays.of(&found.name, &found.image, &found.labels)),
+        };
+
+        Ok(display.and_then(|display| display.name))
     }
 
     /// A service or database as a whole: whether it has containers, and whether any of them runs.

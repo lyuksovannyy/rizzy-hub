@@ -1,3 +1,4 @@
+use app::config::hub::Hub;
 use app::models::{AppInstall, Database, InstallRole, Project, Server, Service, User};
 use app::support::databases::{self, links};
 use app::support::health_watch;
@@ -601,6 +602,7 @@ async fn a_database_in_a_compose_file_shows_its_own_state_name_and_icon(app: App
             };
             health_watch::record(
                 Some(Server::find_or_fail(nas.id).await?),
+                &laravel::config().section::<Hub>().containers(),
                 Ok(sample),
                 laravel::now().timestamp(),
             )
