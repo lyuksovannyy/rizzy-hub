@@ -6,6 +6,7 @@ import DialogActions from '@/components/network/DialogActions';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import PageHeader from '@/components/ui/PageHeader';
@@ -14,6 +15,7 @@ import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import { reachLabel } from '@/lib/reach';
 import type { Reach } from '@/lib/reach';
+import type { Look } from '@/types/look';
 
 interface Named {
     uuid: string;
@@ -27,7 +29,7 @@ interface DnsServer {
     dns_upstream: string;
     lan_address: string | null;
     wg_address: string | null;
-    server: Named;
+    server: Named & Look;
 }
 
 /** What devices on the home network of one DNS server are told; no address when they can't reach the name. */
@@ -44,7 +46,7 @@ interface LocalName {
     lan: LanAnswer[];
     scope: Reach;
     /** Whose proxy serves it. */
-    server: Named;
+    server: Named & Look;
     service: Named | null;
 }
 
@@ -55,6 +57,7 @@ const serverColumns: Column<DnsServer>[] = [
         id: 'server',
         label: 'Beside the proxy on',
         value: ({ server }) => server.name,
+        cell: ({ server }) => <EntityName name={server.name} look={server} fallback="servers" />,
         visibility: 'required',
         searchable: true,
         sortable: true,
@@ -182,6 +185,7 @@ const nameColumns: Column<LocalName>[] = [
         id: 'proxy',
         label: 'Proxy',
         value: ({ server }) => server.name,
+        cell: ({ server }) => <EntityName name={server.name} look={server} fallback="servers" />,
         filter: { kind: 'multi' },
         searchable: true,
         sortable: true,

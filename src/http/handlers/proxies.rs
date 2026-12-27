@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::reason;
 use crate::models::{Proxy, Server, ServiceDomain};
-use crate::support::proxies;
+use crate::support::{looks, proxies};
 
 /// Every proxy with how many hosts it serves, and the machines that could run one.
 pub async fn index() -> laravel::Result<Page> {
@@ -35,7 +35,7 @@ pub async fn index() -> laravel::Result<Page> {
             "lan_address": proxy.lan_address,
             "wg_address": server.wg_address,
             "dns": proxy.dns,
-            "server": { "uuid": server.uuid, "name": server.name },
+            "server": looks::machine(server),
             "hosts": hosts.len(),
             // Names the hub gave out itself don't hold a proxy back.
             "in_use": hosts.iter().any(|domain| !domain.managed),

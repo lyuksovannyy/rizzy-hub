@@ -9,6 +9,7 @@ import { usePending } from '@/components/network/usePending';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
 import LogView from '@/components/ui/LogView';
@@ -17,6 +18,7 @@ import SectionNav from '@/components/ui/SectionNav';
 import SelectField from '@/components/ui/SelectField';
 import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
+import type { Look } from '@/types/look';
 
 interface Proxy {
     uuid: string;
@@ -31,7 +33,7 @@ interface Proxy {
     lan_address: string | null;
     wg_address: string | null;
     dns: boolean;
-    server: { uuid: string; name: string };
+    server: { uuid: string; name: string } & Look;
     hosts: number;
     /** Serves hosts a person added, so it can't be removed. */
     in_use: boolean;
@@ -49,6 +51,7 @@ const columns: Column<Proxy>[] = [
         id: 'server',
         label: 'Proxy on',
         value: (proxy) => proxy.server.name,
+        cell: ({ server }) => <EntityName name={server.name} look={server} fallback="servers" />,
         visibility: 'required',
         searchable: true,
         sortable: true,

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server};
-use crate::support::proxies;
+use crate::support::{looks, proxies};
 
 /// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one,
 /// and the names themselves: where a WireGuard machine is sent, and where a device on the home
@@ -45,7 +45,7 @@ pub async fn index() -> laravel::Result<Page> {
             "address": name.on_wireguard(),
             "lan": lan,
             "scope": domain.scope,
-            "server": { "uuid": server.uuid, "name": server.name },
+            "server": looks::machine(server),
             "service": domain.service.as_ref().map(|s| json!({ "uuid": s.uuid, "name": s.name })),
         }));
     }
@@ -59,7 +59,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "dns_upstream": proxy.dns_upstream,
                 "lan_address": proxies::lan_side(proxy),
                 "wg_address": server.wg_address,
-                "server": { "uuid": server.uuid, "name": server.name },
+                "server": looks::machine(server),
             })
         })
         .collect();
