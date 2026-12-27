@@ -1,7 +1,8 @@
 //! Unsaved texts of a service page: the browser keeps them, but only an unlocked hub can read them.
 
 use app::models::{Project, Service};
-use laravel::model::create;
+use laravel::crypt;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -100,6 +101,50 @@ async fn a_locked_session_opens_no_draft(app: Application) -> laravel::Result<()
     send(&app, &locked, &service, json!({ "sealed": answer["sealed"] }))
         .await
         .assert_status(403);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_draft_saved_after_a_deploy_wrote_variables_keeps_them(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut service = service("Blog").await?;
+    update!(service {
+        compose: "services:\n  web:\n    image: nginx\n",
+        env: Some("TAG=1\nPORT=80\n")
+    })
+    .await?;
+    let content = json!({
+        "service": service.uuid, "env": "TAG=2\nPORT=80\n", "env_opened": crypt::encrypt_string("TAG=1\nPORT=80\n")?,
+    });
+    let sealed: Value = send(&app, &session, &service, json!({ "content": content }))
+        .await
+        .assert_ok()
+        .json();
+
+    update!(service {
+        env: Some("TAG=1\nPORT=80\nADMIN_PASSWORD=x\n")
+    })
+    .await?;
+    let opened: Value = send(&app, &session, &service, json!({ "sealed": sealed["sealed"] }))
+        .await
+        .assert_ok()
+        .json();
+    let path = format!("/services/{}", service.uuid);
+    app.put(&path)
+        .with_cookies_from(&session)
+        .from(&path)
+        .json(json!({
+            "compose": service.compose,
+            "env": opened["content"]["env"],
+            "env_opened": opened["content"]["env_opened"],
+        }))
+        .await
+        .assert_redirect();
+
+    service.refresh().await?;
+    let variables = service.variables();
+    assert_eq!((&*variables["TAG"], &*variables["ADMIN_PASSWORD"]), ("2", "x"));
 
     Ok(())
 }
