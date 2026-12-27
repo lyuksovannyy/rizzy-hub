@@ -1,5 +1,5 @@
 import { useId, useSyncExternalStore } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import {
     Activity,
     CircleUser,
@@ -632,6 +632,9 @@ const icons = {
 
 export type IconName = keyof typeof icons;
 
+/** Whether the hub has an icon of that name, for one a person or a label chose. */
+export const isIconName = (name: string): name is IconName => Object.hasOwn(icons, name);
+
 function subscribe(onChange: () => void): () => void {
     window.addEventListener(appearanceEvent, onChange);
     return () => window.removeEventListener(appearanceEvent, onChange);
@@ -688,29 +691,23 @@ export const useBrands = () =>
         () => null,
     );
 
-/** Products without a logo in the set, drawn with the closest plain icon instead. */
-const brandless: Record<string, IconName> = { t3code: 'ai', garage: 's3' };
-
-/** A product's own logo (Grafana, PostgreSQL…), in its colours, falling back to a plain icon. */
-export function BrandIcon({
+/** A product's own logo in its colours, or `otherwise` while the logos load and for a product without one. */
+export function Logo({
     name,
-    fallback,
     size = 16,
     className,
+    otherwise,
 }: {
     name: string;
-    fallback?: IconName;
     size?: number;
     className?: string;
+    otherwise: ReactNode;
 }) {
     const id = useId().replaceAll(/\W/g, '');
     const known = useBrands();
     // Not `known[name]`: a name comes from a label somebody wrote, and may be "constructor".
     const brand = known && Object.hasOwn(known, name) ? known[name] : undefined;
-    if (!brand) {
-        const plain = Object.hasOwn(brandless, name) ? brandless[name] : undefined;
-        return <Icon name={fallback ?? plain ?? 'apps'} size={size} className={className} />;
-    }
+    if (!brand) return otherwise;
 
     return (
         <svg
@@ -721,6 +718,33 @@ export function BrandIcon({
             className={`shrink-0 ${className ?? ''}`}
             // Bundled markup from the icon package, never user input.
             dangerouslySetInnerHTML={{ __html: brand.markup.replaceAll('ID-', `${id}-`) }}
+        />
+    );
+}
+
+/** Products without a logo in the set, drawn with the closest plain icon instead. */
+const brandless: Record<string, IconName> = { t3code: 'ai', garage: 's3' };
+
+/** A product's own logo (Grafana, PostgreSQL…), falling back to a plain icon. */
+export function BrandIcon({
+    name,
+    fallback,
+    size,
+    className,
+}: {
+    name: string;
+    fallback?: IconName;
+    size?: number;
+    className?: string;
+}) {
+    const plain = fallback ?? (Object.hasOwn(brandless, name) ? brandless[name] : 'apps');
+
+    return (
+        <Logo
+            name={name}
+            size={size}
+            className={className}
+            otherwise={<Icon name={plain} size={size} className={className} />}
         />
     );
 }
