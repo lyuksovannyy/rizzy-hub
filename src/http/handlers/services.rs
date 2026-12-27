@@ -23,7 +23,7 @@ use crate::models::{
 use crate::support::backup_plans;
 use crate::support::deploys::{self, Action};
 use crate::support::displays::Displays;
-use crate::support::git;
+use crate::support::git::{self, Opened};
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::looks::{self, AppIcons};
@@ -286,8 +286,11 @@ async fn git_props(service: &Service) -> laravel::Result<Value> {
         .await?
         .iter()
         .map(|file| {
-            let changed = file.path == source.path && file.is_outdated(original);
-            json!({ "path": file.path, "changed": changed })
+            let (changed, there) = match file.path == source.path {
+                true => (file.is_outdated(original), original.is_some()),
+                false => (file.was_outdated(), file.repository_hash.is_some()),
+            };
+            json!({ "path": file.path, "changed": changed, "gone": changed && !there })
         })
         .collect();
 
@@ -447,7 +450,7 @@ pub async fn update(
     let before = service.compose.clone();
     let compose = match from_git && differs {
         true => {
-            git::save_compose(&mut service, &compose).await?;
+            git::save_compose(&mut service, &compose, Opened::Nothing).await?;
             service.compose.clone()
         }
         // Unedited, it is no override: after a rollback it differs from the repository's.

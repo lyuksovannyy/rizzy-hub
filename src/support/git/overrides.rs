@@ -5,14 +5,24 @@ use hub_ops::git::{Entry, EntryKind};
 use laravel::model::{create, update};
 use sha2::{Digest, Sha256};
 
+use super::{GitError, Snapshot, Source};
 use crate::models::{Service, ServiceFile};
 
-/// The Compose file a deploy runs, given the one in the repository.
+/// The Compose file a deploy runs.
 pub struct InForce {
     pub compose: String,
+    /// The service's own version is used...
     pub overridden: bool,
-    /// The repository's is no longer the one that was overridden.
+    /// ...and the repository's is no longer the one it was made from.
     pub changed: bool,
+}
+
+/// What of the repository's file was on screen when a text was written.
+pub enum Opened {
+    /// The one with this hash; `None` where the repository had no such file.
+    Version(Option<String>),
+    /// Nothing, as when the hub itself edits. An override that was outdated stays so.
+    Nothing,
 }
 
 pub async fn overrides(service: &Service) -> laravel::Result<Vec<ServiceFile>> {
@@ -23,19 +33,28 @@ pub async fn overrides(service: &Service) -> laravel::Result<Vec<ServiceFile>> {
         .await
 }
 
-pub async fn in_force(service: &Service, path: &str, fetched: &str) -> laravel::Result<InForce> {
-    Ok(match find(service, path).await? {
-        Some(file) => InForce {
-            changed: file.is_outdated(Some(fetched.as_bytes())),
+/// The service's own version of the Compose file at `source`, or else the one just fetched.
+pub async fn in_force(service: &Service, source: &Source, fetched: &Snapshot) -> Result<InForce, GitError> {
+    let own = find(service, &source.path)
+        .await
+        .map_err(|error| GitError::Api(error.to_string()))?;
+
+    match (own, &fetched.compose) {
+        (Some(file), original) => Ok(InForce {
+            changed: file.is_outdated(original.as_deref().map(str::as_bytes)),
             compose: String::clone(&file.content),
             overridden: true,
-        },
-        None => InForce {
-            compose: fetched.to_owned(),
+        }),
+        (None, Some(compose)) => Ok(InForce {
+            compose: compose.clone(),
             overridden: false,
             changed: false,
-        },
-    })
+        }),
+        (None, None) => Err(GitError::File(format!(
+            "{} isn't in {} on {}.",
+            source.path, source.origin, source.branch
+        ))),
+    }
 }
 
 /// Why no build could use a file of the service's own at `path`, if so. `archive::overlay` refuses
@@ -72,12 +91,13 @@ pub fn obstacle(path: &str, repository: &[Entry], own: &[ServiceFile]) -> Option
 
 /// Saves the Compose file of a service that deploys from Git: as an override, or as none when it
 /// is the repository's own. Says whether it is overridden now.
-pub async fn save_compose(service: &mut Service, text: &str) -> laravel::Result<bool> {
+pub async fn save_compose(service: &mut Service, text: &str, opened: Opened) -> laravel::Result<bool> {
     let Some(source) = service.source() else {
         return Err(laravel::Error::msg("The service doesn't deploy from a Git repository."));
     };
     let fetched = service.repository_compose.clone();
-    let overridden = save_file(service, &source.path, text, fetched.as_deref().map(str::as_bytes)).await?;
+    let original = fetched.as_deref().map(str::as_bytes);
+    let overridden = save_file(service, &source.path, text, original, opened).await?;
     let compose = match fetched {
         Some(fetched) if !overridden => fetched,
         _ => text.to_owned(),
@@ -102,18 +122,31 @@ pub async fn restore_compose(service: &mut Service) -> laravel::Result<()> {
 
 /// Uses `text` in place of what the repository has at `path`, which is `original`. A text that is
 /// the same overrides nothing, and an earlier override goes. Says whether there is one now.
-pub async fn save_file(service: &Service, path: &str, text: &str, original: Option<&[u8]>) -> laravel::Result<bool> {
+pub async fn save_file(
+    service: &Service,
+    path: &str,
+    text: &str,
+    original: Option<&[u8]>,
+    opened: Opened,
+) -> laravel::Result<bool> {
     if original.is_some_and(|original| same_lines(original, text.as_bytes())) {
         restore_file(service, path).await?;
         return Ok(false);
     }
 
-    let base_hash = original.map(version);
-    match find(service, path).await? {
+    let repository_hash = original.map(version);
+    let earlier = find(service, path).await?;
+    let base_hash = match (opened, &earlier) {
+        (Opened::Version(hash), _) => hash,
+        (Opened::Nothing, Some(file)) => file.base_hash.clone(),
+        (Opened::Nothing, None) => repository_hash.clone(),
+    };
+    match earlier {
         Some(mut file) => {
             update!(file {
                 content: text,
                 base_hash,
+                repository_hash,
             })
             .await?;
         }
@@ -123,12 +156,23 @@ pub async fn save_file(service: &Service, path: &str, text: &str, original: Opti
                 path,
                 content: text,
                 base_hash,
+                repository_hash,
             })
             .await?;
         }
     }
 
     Ok(true)
+}
+
+/// Keeps what the repository has at the path of `file` now, for `ServiceFile::was_outdated`.
+pub async fn note_original(file: &mut ServiceFile, original: Option<&[u8]>) -> laravel::Result<()> {
+    let repository_hash = original.map(version);
+    if file.repository_hash != repository_hash {
+        update!(file { repository_hash }).await?;
+    }
+
+    Ok(())
 }
 
 pub async fn restore_file(service: &Service, path: &str) -> laravel::Result<()> {

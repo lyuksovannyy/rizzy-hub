@@ -272,8 +272,8 @@ export interface GitSource {
     branch: string;
     compose_path: string;
     commit: string | null;
-    /** Files the service has of its own; `changed` is only known here for the Compose file. */
-    overrides: { path: string; changed: boolean }[];
+    /** Files the service has of its own. `changed`: the repository's is another since; `gone`: it has none any more. */
+    overrides: { path: string; changed: boolean; gone: boolean }[];
     webhook_url: string;
     webhook_secret: string | null;
 }

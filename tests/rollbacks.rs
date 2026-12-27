@@ -87,7 +87,14 @@ async fn a_rollback_runs_the_old_images_and_brings_their_settings_back(app: Appl
     let (good, good_web) = wiki.release("one").await?;
     let (_, bad_web) = wiki.release("two").await?;
     assert_eq!(wiki.runs("web"), Some(bad_web));
-    git::save_file(&wiki.service, "web/Dockerfile", "FROM alpine\n", None).await?;
+    git::save_file(
+        &wiki.service,
+        "web/Dockerfile",
+        "FROM alpine\n",
+        None,
+        git::Opened::Nothing,
+    )
+    .await?;
     let before = wiki.calls().len();
 
     app.get(format!("/deployments/{}/rollback", good.uuid))

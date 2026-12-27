@@ -18,6 +18,8 @@ interface OpenedFile {
     /** What the service uses. */
     content: string | null;
     repository: string | null;
+    /** Stands for the repository's version, so the hub knows which one an edit was made from. */
+    version: string | null;
     overridden: boolean;
     changed: boolean;
     error: string | null;
@@ -25,7 +27,14 @@ interface OpenedFile {
 
 type Version = 'own' | 'repository';
 
-const nothing: OpenedFile = { content: '', repository: null, overridden: false, changed: false, error: null };
+const nothing: OpenedFile = {
+    content: '',
+    repository: null,
+    version: null,
+    overridden: false,
+    changed: false,
+    error: null,
+};
 
 /** One file of the repository, to be used in a version of the service's own. */
 export default function RepositoryFileDialog({
@@ -84,7 +93,8 @@ export default function RepositoryFileDialog({
             setErrors({ path: 'There is a file at this path already. Choose it in the list.' });
         } else {
             setErrors({});
-            router.put(fileUrl(service, target), { content: text }, { ...during, onError: setErrors });
+            const opened = file?.version ?? undefined;
+            router.put(fileUrl(service, target), { content: text, opened }, { ...during, onError: setErrors });
         }
     };
     const restore = async () => {
@@ -157,8 +167,9 @@ export default function RepositoryFileDialog({
                 )}
                 {file?.changed && (
                     <p className="text-sm text-fg-muted">
-                        The repository&apos;s version is not the one you overrode. Take over what you need from it, then
-                        save yours.
+                        {file.repository === null
+                            ? 'The repository no longer has this file. Yours is still used.'
+                            : "The repository's version is not the one you overrode. Take over what you need from it, then save yours."}
                     </p>
                 )}
                 {!file ? (
@@ -177,9 +188,9 @@ export default function RepositoryFileDialog({
                         />
                     )
                 )}
-                {errors.content && (
+                {(errors.content || (path !== null && errors.path)) && (
                     <p role="alert" className="error whitespace-pre-line">
-                        {errors.content}
+                        {errors.content ?? errors.path}
                     </p>
                 )}
                 <div className="flex flex-wrap justify-end gap-2 pt-1">

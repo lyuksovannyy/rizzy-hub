@@ -6,7 +6,7 @@ use std::process::Command;
 use app::config::hub::Hub;
 use app::models::{Deployment, GitProvider, Project, Service, User};
 use app::support::deploys::{self, Action};
-use app::support::git::{self, Reader, overrides};
+use app::support::git::{self, Opened, Reader, overrides};
 use app::testing::{podman_calls, repositories, with_fake_podman};
 use laravel::http::client::{self, Request};
 use laravel::model::create;
@@ -142,6 +142,40 @@ async fn put_file(
         .from(&page)
         .form([("content", text)])
         .await
+}
+
+/// Saves `text` as somebody who has had the file open since it was `opened`.
+async fn put_opened(
+    app: &Application,
+    session: &TestResponse,
+    service: &Service,
+    path: &str,
+    opened: &Value,
+    text: &str,
+) {
+    app.put(format!("/services/{}/files/{path}", service.uuid))
+        .with_cookies_from(session)
+        .form([("content", text), ("opened", opened["version"].as_str().unwrap())])
+        .await
+        .assert_redirect();
+}
+
+async fn open_file(app: &Application, session: &TestResponse, service: &Service, path: &str) -> Value {
+    app.get(format!("/services/{}/files/{path}", service.uuid))
+        .with_cookies_from(session)
+        .await
+        .json()
+}
+
+/// What the page itself says of the files the service overrides.
+async fn told(app: &Application, session: &TestResponse, service: &Service) -> Value {
+    app.get(format!("/services/{}", service.uuid))
+        .with_cookies_from(session)
+        .await
+        .assert_inertia()
+        .page()
+        .props["git"]["overrides"]
+        .clone()
 }
 
 async fn files(app: &Application, session: &TestResponse, service: &Service) -> Value {
@@ -391,7 +425,7 @@ async fn saving_a_text_that_was_not_edited_overrides_nothing(app: Application) -
     let mut service = connected(&app, &session).await?;
 
     assert!(
-        !git::save_compose(&mut service, COMPOSE).await?,
+        !git::save_compose(&mut service, COMPOSE, Opened::Nothing).await?,
         "only the line endings differ"
     );
     assert!(service.compose.contains("\r\n"));
@@ -497,6 +531,138 @@ async fn a_path_no_build_could_use_is_refused_at_once(app: Application) -> larav
     }
     put_file(&app, &session, &service, "conf/b", "x").await;
     assert_eq!(overrides(&service).await?.len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn the_page_tells_of_every_file_that_changed_in_the_repository(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let blog = Blog::new(
+        &app,
+        &[("compose.yaml", BUILT), ("web/Dockerfile", "FROM alpine:3.21\n")],
+    );
+    let service = connected(&app, &session).await?;
+    let row = |changed: bool, gone: bool| json!([{ "path": "web/Dockerfile", "changed": changed, "gone": gone }]);
+    put_file(&app, &session, &service, "web/Dockerfile", "FROM alpine:3.22\n").await;
+    assert_eq!(told(&app, &session, &service).await, row(false, false));
+
+    // By a deploy...
+    blog.commit(&[("web/Dockerfile", "FROM alpine:3.23\n")]);
+    deploy(&app, &service).await?;
+    assert_eq!(told(&app, &session, &service).await, row(true, false));
+
+    // ...until somebody saves with the new one on screen...
+    let opened = open_file(&app, &session, &service, "web/Dockerfile").await;
+    put_opened(
+        &app,
+        &session,
+        &service,
+        "web/Dockerfile",
+        &opened,
+        "FROM alpine:3.23-mine\n",
+    )
+    .await;
+    assert_eq!(told(&app, &session, &service).await, row(false, false));
+
+    // ...and by saving the source again.
+    std::fs::remove_file(blog.0.join("web/Dockerfile"))?;
+    blog.commit(&[("web/other", "x")]);
+    connect(
+        &app,
+        &session,
+        &service,
+        &[("git_url", URL), ("compose_path", "compose.yaml")],
+    )
+    .await
+    .assert_redirect_back_without_errors();
+    assert_eq!(told(&app, &session, &service).await, row(true, true));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_edit_is_held_against_the_version_that_was_open(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let blog = Blog::new(
+        &app,
+        &[("compose.yaml", BUILT), ("web/Dockerfile", "FROM alpine:3.21\n")],
+    );
+    let service = connected(&app, &session).await?;
+    let paths = ["compose.yaml", "web/Dockerfile"];
+    let mut opened = Vec::new();
+    for path in paths {
+        opened.push(open_file(&app, &session, &service, path).await);
+    }
+
+    blog.commit(&[
+        ("compose.yaml", &format!("{BUILT}    restart: always\n")),
+        ("web/Dockerfile", "FROM alpine:3.23\n"),
+    ]);
+    deploy(&app, &service).await?;
+    for (path, opened) in paths.iter().zip(&opened) {
+        let mine = format!("{}# mine\n", opened["content"].as_str().unwrap());
+        put_opened(&app, &session, &service, path, opened, &mine).await;
+    }
+
+    assert_eq!(
+        told(&app, &session, &service).await,
+        json!([
+            { "path": "compose.yaml", "changed": true, "gone": false },
+            { "path": "web/Dockerfile", "changed": true, "gone": false },
+        ])
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_edit_of_the_hub_keeps_an_outdated_compose_file_marked(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let blog = Blog::new(&app, &[("compose.yaml", COMPOSE)]);
+    let mut service = connected(&app, &session).await?;
+    let changed = async || told(&app, &session, &service).await[0]["changed"].clone();
+
+    git::save_compose(&mut service.clone(), MINE, Opened::Nothing).await?;
+    assert_eq!(changed().await, false, "made from the one the hub has");
+    blog.commit(&[("compose.yaml", NEWER)]);
+    deploy(&app, &service).await?;
+    assert_eq!(changed().await, true);
+
+    service.refresh().await?;
+    git::save_compose(&mut service, &MINE.replace("1.28", "1.28.1"), Opened::Nothing).await?;
+    assert_eq!(told(&app, &session, &service).await[0]["changed"], true);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_compose_file_of_its_own_outlives_the_one_in_the_repository(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let blog = Blog::new(&app, &[("compose.yaml", COMPOSE)]);
+    let service = connected(&app, &session).await?;
+    put_file(&app, &session, &service, "compose.yaml", MINE).await;
+    blog.git(&["mv", "compose.yaml", "compose.prod.yaml"]);
+    blog.commit(&[]);
+
+    let deployment = deploy(&app, &service).await?;
+    assert_eq!(deployment.status, "succeeded", "{}", log(&deployment));
+    assert!(log(&deployment).contains("! The repository no longer has compose.yaml\n"));
+    assert_eq!(
+        told(&app, &session, &service).await,
+        json!([{ "path": "compose.yaml", "changed": true, "gone": true }])
+    );
+    let again = [("git_url", URL), ("compose_path", "compose.yaml")];
+    connect(&app, &session, &service, &again)
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(Service::find_or_fail(service.id).await?.compose, MINE);
+
+    app.delete(format!("/services/{}/files/compose.yaml", service.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    assert_eq!(deploy(&app, &service).await?.status, "failed");
 
     Ok(())
 }

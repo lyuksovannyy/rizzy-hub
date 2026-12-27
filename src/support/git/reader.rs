@@ -130,12 +130,7 @@ impl Reader {
     /// The Compose file at the branch's newest commit.
     pub async fn snapshot(&self, source: &Source) -> Result<Snapshot, GitError> {
         let checkout = self.newest(&source.branch).await?;
-        let Some(compose) = checkout.text(&source.path).await? else {
-            return Err(GitError::File(format!(
-                "{} isn't in {} on {}.",
-                source.path, source.origin, source.branch
-            )));
-        };
+        let compose = checkout.text(&source.path).await?;
 
         Ok(Snapshot {
             commit: checkout.commit,

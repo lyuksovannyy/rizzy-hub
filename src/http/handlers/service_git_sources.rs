@@ -39,12 +39,16 @@ pub async fn update(
     Valid(form): Valid<GitSource>,
 ) -> laravel::Result<Redirect> {
     let (source, snapshot) = fetch(&hub, &form).await?;
-    let in_force = git::in_force(&service, &source.path, &snapshot.compose).await?;
+    let in_force = match git::in_force(&service, &source, &snapshot).await {
+        Ok(in_force) => in_force,
+        Err(error) => invalid!(compose_path => error.to_string()),
+    };
     check(&source, &in_force.compose, service.env.as_deref().map(String::as_str))?;
 
     let overridden = in_force.overridden;
     let before = service.compose.clone();
     connect(&mut service, source, snapshot, in_force).await?;
+    look_at_others(&hub, &service).await?;
     databases::adopt_detected(&service).await?;
     container_icons::refresh_changed(&hub, &before, &service)?;
     let message = match overridden {
@@ -155,10 +159,37 @@ async fn connect(service: &mut Service, source: Source, snapshot: Snapshot, in_f
         compose_path: Some(source.path),
         commit: Some(snapshot.commit),
         compose: in_force.compose,
-        repository_compose: Some(snapshot.compose),
+        repository_compose: snapshot.compose,
         webhook_secret: Some(secret),
     })
     .await
+}
+
+/// Notes which of the other files the service overrides are different ones here. What can't be read
+/// is looked at again by the next build.
+async fn look_at_others(hub: &Hub, service: &Service) -> laravel::Result<()> {
+    let (Some(source), Some(commit)) = (service.source(), service.commit.as_deref()) else {
+        return Ok(());
+    };
+    let mut others = git::overrides(service).await?;
+    others.retain(|file| file.path != source.path);
+    if others.is_empty() {
+        return Ok(());
+    }
+
+    let Ok(reader) = Reader::of(hub, service).await else {
+        return Ok(());
+    };
+    let Ok(checkout) = reader.at(&source, commit).await else {
+        return Ok(());
+    };
+    for mut file in others {
+        if let Ok(original) = checkout.file(&file.path).await {
+            git::note_original(&mut file, original.as_deref()).await?;
+        }
+    }
+
+    Ok(())
 }
 
 /// The repository a form or a query names, or the field that is wrong and why.

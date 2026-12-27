@@ -9,7 +9,7 @@ use hub_ops::Stack;
 
 use crate::config::hub::Hub;
 use crate::models::{Service, ServiceFile};
-use crate::support::git::{self, Checkout, GitError, MAX_TEXT, Reader, Source};
+use crate::support::git::{self, Checkout, GitError, MAX_TEXT, Opened, Reader, Source};
 use crate::support::{container_icons, databases};
 
 /// Files one service may override.
@@ -21,7 +21,13 @@ pub struct FileText {
     /// Empty is a file with nothing in it.
     #[validate(max_length(200000))]
     pub content: Option<String>,
+    /// The `version` that `show` answered with. Without it nobody is taken to have looked.
+    #[validate(max_length(64))]
+    pub opened: Option<String>,
 }
+
+/// The `version` of a file the repository doesn't have.
+const NO_FILE: &str = "none";
 
 #[derive(Deserialize)]
 pub struct FilePath {
@@ -98,15 +104,21 @@ pub async fn show(
         original(&service, &source, &checkout, &path).await
     }
     .await;
-    let (repository, error) = match read {
-        Ok(text) => (text, None),
-        Err(error) => (None, Some(error.to_string())),
+    let (repository, version, error) = match read {
+        Ok(text) => {
+            let version = text
+                .as_deref()
+                .map_or(NO_FILE.to_owned(), |text| git::version(text.as_bytes()));
+            (text, Some(version), None)
+        }
+        Err(error) => (None, None, Some(error.to_string())),
     };
 
     Ok(Json(json!({
         "path": path,
         "content": own.as_ref().map(|file| file.content.as_str()).or(repository.as_deref()),
         "repository": repository,
+        "version": version,
         "overridden": own.is_some(),
         "changed": error.is_none()
             && own.is_some_and(|file| file.is_outdated(repository.as_deref().map(str::as_bytes))),
@@ -129,6 +141,11 @@ pub async fn update(
     if content.len() > MAX_TEXT {
         invalid!(content => "The file is larger than 200 KB.");
     }
+    let opened = match form.opened.as_deref() {
+        Some(NO_FILE) => Opened::Version(None),
+        Some(hash) => Opened::Version(Some(hash.to_owned())),
+        None => Opened::Nothing,
+    };
     let earlier = git::overrides(&service).await?;
     let is_new = !earlier.iter().any(|file| file.path == path);
     if is_new && earlier.len() >= MAX_FILES {
@@ -140,7 +157,7 @@ pub async fn update(
             invalid!(content => error.to_string());
         }
         let before = service.compose.clone();
-        let overridden = git::save_compose(&mut service, &content).await?;
+        let overridden = git::save_compose(&mut service, &content, opened).await?;
         databases::adopt_detected(&service).await?;
         container_icons::refresh_changed(&hub, &before, &service)?;
         overridden
@@ -155,7 +172,7 @@ pub async fn update(
         }
         .await;
         match read {
-            Ok(Ok(original)) => git::save_file(&service, &path, &content, original.as_deref()).await?,
+            Ok(Ok(original)) => git::save_file(&service, &path, &content, original.as_deref(), opened).await?,
             Ok(Err(obstacle)) => invalid!(path => obstacle),
             Err(error) => invalid!(content => format!("Not saved. {error}")),
         }

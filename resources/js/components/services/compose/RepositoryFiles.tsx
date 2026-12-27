@@ -112,14 +112,15 @@ export default function RepositoryFiles({ service, git }: { service: string; git
                     </Button>
                 }
             />
-            {outdated.map(({ path }) => (
+            {outdated.map(({ path, gone }) => (
                 <div key={path} className="flex flex-wrap items-center gap-3 text-sm">
                     <p className="min-w-0 flex-1 basis-64 text-warning">
-                        The repository&apos;s <span className="font-mono wrap-anywhere">{path}</span> changed since you
-                        overrode it. Yours is still used.
+                        {gone ? 'The repository no longer has ' : "The repository's "}
+                        <span className="font-mono wrap-anywhere">{path}</span>
+                        {gone ? '.' : ' changed since you overrode it.'} Yours is still used.
                     </p>
                     <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(path)}>
-                        Compare
+                        {gone ? 'Open' : 'Compare'}
                     </Button>
                 </div>
             ))}

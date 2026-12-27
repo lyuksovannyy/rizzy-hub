@@ -14,7 +14,8 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 pub use overrides::{
-    InForce, in_force, obstacle, overrides, restore_compose, restore_file, save_compose, save_file, version,
+    InForce, Opened, in_force, note_original, obstacle, overrides, restore_compose, restore_file, save_compose,
+    save_file, version,
 };
 pub use reader::{Checkout, Reader};
 
@@ -188,11 +189,11 @@ pub struct Repository {
     pub private: bool,
 }
 
-/// A Compose file as it stood at one commit.
+/// A Compose file as it stood at one commit, `None` where there was none.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub commit: String,
-    pub compose: String,
+    pub compose: Option<String>,
 }
 
 #[derive(Deserialize)]

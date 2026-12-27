@@ -1266,7 +1266,7 @@ async fn pull(service: &mut Service, hub: &Hub, deployment: &Deployment, log: &m
     ));
     let snapshot = reader.snapshot(&source).await.map_err(|e| e.to_string())?;
     log.push_str(&format!("  commit {}\n", short(&snapshot.commit)));
-    let in_force = git::in_force(service, &source.path, &snapshot.compose)
+    let in_force = git::in_force(service, &source, &snapshot)
         .await
         .map_err(|e| e.to_string())?;
     if in_force.overridden {
@@ -1275,14 +1275,16 @@ async fn pull(service: &mut Service, hub: &Hub, deployment: &Deployment, log: &m
             source.path
         ));
     }
-    if in_force.changed {
+    if snapshot.compose.is_none() {
+        log.push_str(&format!("! The repository no longer has {}\n", source.path));
+    } else if in_force.changed {
         log.push_str(&changed_since(&source.path));
     }
 
     keep(deployment).await?;
     update!(service {
         compose: in_force.compose,
-        repository_compose: Some(snapshot.compose),
+        repository_compose: snapshot.compose,
         commit: Some(snapshot.commit),
     })
     .await
@@ -1362,9 +1364,13 @@ async fn with_overrides(service: &Service, archive: PathBuf, log: &mut String) -
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    for file in own {
+    for mut file in own {
         log.push_str(&format!("▸ Use your version of {}\n", file.path));
-        if file.is_outdated(replaced.get(Path::new(&file.path)).map(Vec::as_slice)) {
+        let original = replaced.get(Path::new(&file.path)).map(Vec::as_slice);
+        git::note_original(&mut file, original)
+            .await
+            .map_err(|e| e.to_string())?;
+        if file.was_outdated() {
             log.push_str(&changed_since(&file.path));
         }
     }
