@@ -1,10 +1,13 @@
 import { Link } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import Field from '@/components/Field';
 import RepositoryPicker from '@/components/git/RepositoryPicker';
 import type { RepositoryAnswer } from '@/components/git/RepositoryPicker';
+import { Autocomplete } from '@/components/ui/base/autocomplete';
+import Icon from '@/components/ui/Icon';
 import SelectField from '@/components/ui/SelectField';
+import { inWords, useFieldError } from '@/lib/fieldErrors';
 import { askable } from '@/lib/gitSource';
 import { getJson } from '@/lib/http';
 import type { GitProvider } from '@/types';
@@ -19,8 +22,6 @@ interface RepositoryFiles {
     error: string | null;
 }
 
-/** Stands for a path that is typed. No file has this name. */
-const ANOTHER = '/';
 /** Typing stops this long before the repository is asked. */
 const PAUSE = 500;
 
@@ -28,10 +29,13 @@ const PAUSE = 500;
 export default function GitSourceFields({
     providers,
     errors,
+    onReady,
     initial,
 }: {
     providers: Pick<GitProvider, 'uuid' | 'name'>[];
     errors: Errors;
+    /** False while the Compose file the form would send is still being looked for. */
+    onReady: (ready: boolean) => void;
     initial?: { provider?: string; repository?: string; url?: string; branch?: string; compose_path?: string };
 }) {
     const [provider, setProvider] = useState(initial?.url ? '' : (initial?.provider ?? providers[0]?.uuid ?? ''));
@@ -40,22 +44,18 @@ export default function GitSourceFields({
     // Empty until somebody chooses: then it is what the repository opens with, and its first Compose file.
     const [branch, setBranch] = useState(initial?.branch ?? '');
     const [path, setPath] = useState(initial?.compose_path ?? '');
-    // A path that is typed: over the one shown, or because "Another path…" was chosen.
-    const [typing, setTyping] = useState<'over' | 'another' | null>(null);
 
     const answer = useRepositories(provider);
-    const [files, reading] = useRepositoryFiles(askable({ provider, repository, url }), branch);
+    const [files, branches, reading] = useRepositoryFiles(askable({ provider, repository, url }), branch);
+    const found = files?.compose_files ?? [];
+    const ready = !reading || path !== '';
+    useEffect(() => onReady(ready), [ready, onReady]);
 
     const choose = (change: () => void) => {
         change();
         setBranch('');
         setPath('');
-        setTyping(null);
     };
-    const shownBranch = branch || files?.branch || '';
-    const found = files?.compose_files ?? [];
-    const shownPath = path || found[0] || 'compose.yaml';
-    const listed = found.includes(shownPath) && !typing;
 
     return (
         <>
@@ -103,68 +103,31 @@ export default function GitSourceFields({
                 />
             )}
             <div className="grid items-start gap-3 sm:grid-cols-2">
-                {files && files.branches.length > 0 ? (
-                    <SelectField
-                        label="Branch"
-                        name="branch"
-                        value={shownBranch}
-                        onChange={(event) => {
-                            setBranch(event.target.value);
-                            setPath('');
-                            setTyping(null);
-                        }}
-                        options={[...new Set([shownBranch, ...files.branches])].map((value) => ({
-                            value,
-                            label: value,
-                        }))}
-                        error={errors.branch}
-                    />
-                ) : (
-                    <Field
-                        label="Branch (optional)"
-                        name="branch"
-                        placeholder="the repository's default"
-                        value={branch}
-                        onChange={(event) => setBranch(event.target.value)}
-                        error={errors.branch}
-                    />
-                )}
-                {listed ? (
-                    <div>
-                        <SelectField
-                            label="Compose file"
-                            value={shownPath}
-                            onChange={({ target }) => {
-                                if (target.value === ANOTHER) {
-                                    setPath('');
-                                    setTyping('another');
-                                } else setPath(target.value);
-                            }}
-                            options={[
-                                ...found.map((value) => ({ value, label: value })),
-                                { value: ANOTHER, label: 'Another path…' },
-                            ]}
-                            error={errors.compose_path}
-                        />
-                        <input type="hidden" name="compose_path" value={shownPath} />
-                    </div>
-                ) : (
-                    <Field
-                        // A new field, so that the keyboard follows the choice that brought it.
-                        key={typing === 'another' ? 'another' : 'path'}
-                        autoFocus={typing === 'another'}
-                        label="Compose file"
-                        name="compose_path"
-                        value={typing ? path : shownPath}
-                        placeholder="deploy/compose.yaml"
-                        spellCheck={false}
-                        onChange={(event) => {
-                            setTyping((now) => now ?? 'over');
-                            setPath(event.target.value);
-                        }}
-                        error={errors.compose_path}
-                    />
-                )}
+                <SuggestingField
+                    label="Branch (optional)"
+                    name="branch"
+                    placeholder="the repository's default"
+                    options={branches}
+                    listLabel="Branches"
+                    value={branch}
+                    preset={files?.branch ?? ''}
+                    onChange={(next) => {
+                        setBranch(next);
+                        setPath('');
+                    }}
+                    error={errors.branch}
+                />
+                <SuggestingField
+                    label="Compose file"
+                    name="compose_path"
+                    placeholder="deploy/compose.yaml"
+                    options={found}
+                    listLabel="Compose files"
+                    value={path}
+                    preset={reading ? '' : (found[0] ?? 'compose.yaml')}
+                    onChange={setPath}
+                    error={errors.compose_path}
+                />
             </div>
             <p role="status" className={`text-xs empty:hidden ${files?.error ? 'text-warning' : 'text-fg-muted'}`}>
                 {reading
@@ -174,6 +137,84 @@ export default function GitSourceFields({
                       : files && found.length === 0 && 'No Compose file has the usual name there. Type its path.'}
             </p>
         </>
+    );
+}
+
+/**
+ * A field that takes any text and offers what the repository has. It stays the same control while the
+ * repository answers, and never changes its text under the keyboard: `preset` shows once it is left.
+ */
+function SuggestingField({
+    label,
+    name,
+    placeholder,
+    options,
+    listLabel,
+    value,
+    preset,
+    onChange,
+    error: given,
+}: {
+    label: string;
+    name: string;
+    placeholder: string;
+    options: string[];
+    listLabel: string;
+    /** What was chosen; empty is `preset`. */
+    value: string;
+    preset: string;
+    onChange: (value: string) => void;
+    error?: string;
+}) {
+    const id = useId();
+    const [error, changed] = useFieldError(given);
+    /** The text while the keyboard is in the field. */
+    const [held, setHeld] = useState<string | null>(null);
+    // A name that was picked is not a search for itself: opened again, the list shows everything.
+    const [searching, setSearching] = useState(false);
+    const shown = held ?? (value || preset);
+    const matching = options.filter((option) => !searching || option.toLowerCase().includes(shown.toLowerCase()));
+    const offered = searching && matching.length === 1 && matching[0] === shown ? [] : matching;
+
+    return (
+        <div>
+            <label htmlFor={id} className="label">
+                {label}
+            </label>
+            <Autocomplete
+                id={id}
+                placeholder={preset || placeholder}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? `${id}-error` : undefined}
+                value={shown}
+                onFocus={() => setHeld(shown)}
+                onBlur={() => setHeld(null)}
+                onChange={(next) => {
+                    changed();
+                    setSearching(true);
+                    setHeld(next);
+                    onChange(next);
+                }}
+                onOpenChange={() => setSearching(false)}
+                toggle={options.length > 0}
+                listLabel={listLabel}
+                options={offered.map((option) => ({
+                    key: option,
+                    content: (
+                        <>
+                            <span className="min-w-0 flex-1 font-mono wrap-anywhere">{option}</span>
+                            {option === shown && <Icon name="check" size={14} />}
+                        </>
+                    ),
+                }))}
+            />
+            <input type="hidden" name={name} value={shown || preset} />
+            {error && (
+                <p id={`${id}-error`} role="alert" className="error">
+                    {inWords(error, label, 'Type', placeholder)}
+                </p>
+            )}
+        </div>
     );
 }
 
@@ -197,20 +238,17 @@ function useRepositories(provider: string): RepositoryAnswer | null {
     return answer;
 }
 
-/** `asked` names the repository in a query, or is null while there is none to ask. */
-function useRepositoryFiles(asked: string | null, branch: string): [RepositoryFiles | null, boolean] {
-    const [answer, setAnswer] = useState<{ asked: string; files: RepositoryFiles } | null>(null);
-    const [reading, setReading] = useState(false);
+/**
+ * What the repository has on `branch`, the branches it has, and whether that is still being read.
+ * `asked` names the repository in a query, or is null while there is none to ask.
+ */
+function useRepositoryFiles(asked: string | null, branch: string): [RepositoryFiles | null, string[], boolean] {
+    const [answer, setAnswer] = useState<{ asked: string; branch: string; files: RepositoryFiles } | null>(null);
 
     useEffect(() => {
-        setReading(asked !== null);
         if (asked === null) return;
         let current = true;
-        const settle = (files: RepositoryFiles) => {
-            if (!current) return;
-            setAnswer({ asked, files });
-            setReading(false);
-        };
+        const settle = (files: RepositoryFiles) => current && setAnswer({ asked, branch, files });
         const wait = setTimeout(() => {
             getJson<RepositoryFiles>(`/git-files?${asked}&branch=${encodeURIComponent(branch)}`)
                 .then(settle)
@@ -224,6 +262,9 @@ function useRepositoryFiles(asked: string | null, branch: string): [RepositoryFi
         };
     }, [asked, branch]);
 
-    // What another repository answered says nothing about this one.
-    return [answer?.asked === asked ? answer.files : null, reading];
+    // What another repository answered says nothing about this one, nor another branch about its files.
+    const ofRepository = answer?.asked === asked ? answer : null;
+    const files = ofRepository?.branch === branch ? ofRepository.files : null;
+
+    return [files, ofRepository?.files.branches ?? [], asked !== null && !files];
 }

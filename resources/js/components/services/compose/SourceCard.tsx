@@ -125,6 +125,7 @@ function Repository({
     onCancel?: () => void;
 }) {
     const form = useRef<FormComponentRef>(null);
+    const [ready, setReady] = useState(true);
     const replaces = !git && service.compose.trim() !== '';
     const question = (path: string) =>
         `Use this repository? Its ${path} replaces the file of this service.${
@@ -154,6 +155,7 @@ function Repository({
                     <GitSourceFields
                         providers={providers}
                         errors={errors}
+                        onReady={setReady}
                         initial={
                             git
                                 ? {
@@ -172,8 +174,8 @@ function Repository({
                                 Cancel
                             </Button>
                         )}
-                        <Button variant="ghost" disabled={processing}>
-                            {processing ? 'Reading it…' : 'Use this repository'}
+                        <Button variant="ghost" disabled={processing || !ready}>
+                            {processing || !ready ? 'Reading it…' : 'Use this repository'}
                         </Button>
                     </div>
                 </>
