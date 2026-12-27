@@ -13,6 +13,8 @@ export interface Hit {
     icon: IconName;
     /** Other words people type for it. */
     also?: string;
+    /** What its owner says it is for. */
+    summary?: string;
     /** What a person chose for it; `icon` stands in for a missing one. */
     look?: Partial<Look>;
 }
@@ -70,8 +72,19 @@ function rank(hit: Hit, text: string): number | null {
     if (title.startsWith(text)) return 0;
     if (title.split(/[\s.\-_/]+/).some((word) => word.startsWith(text))) return 1;
     if (title.includes(text)) return 2;
-    const rest = `${hit.sub} ${hit.also ?? ''}`.toLowerCase();
-    return text.split(/\s+/).every((word) => title.includes(word) || rest.includes(word)) ? 3 : null;
+    return holds(text, hit.title, hit.sub, hit.also, hit.summary) ? 3 : null;
+}
+
+/** Whether every word of `text` is somewhere in these. */
+function holds(text: string, ...places: (string | undefined)[]): boolean {
+    const known = places.join(' ').toLowerCase();
+    return text.split(/\s+/).every((word) => known.includes(word));
+}
+
+/** The summary of a hit that nothing else on its line explains. */
+export function summaryThatAnswers(hit: Hit, typed: string): string | null {
+    const text = typed.trim().toLowerCase();
+    return hit.summary && !holds(text, hit.title, hit.sub, hit.also) ? hit.summary : null;
 }
 
 /**
@@ -121,7 +134,7 @@ export function useNamed(active: boolean): Hit[] {
                     sub: [kinds[kind].label, place].filter(Boolean).join(' · '),
                     href,
                     icon: kinds[kind].icon,
-                    also: summary ?? undefined,
+                    summary: summary ?? undefined,
                     look,
                 }));
                 if (here) setHits(named);

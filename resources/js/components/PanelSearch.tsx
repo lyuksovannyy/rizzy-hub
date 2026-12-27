@@ -6,7 +6,7 @@ import EntityIcon from '@/components/ui/EntityIcon';
 import Icon from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import SearchField from '@/components/ui/SearchField';
-import { appHits, pages, search, useNamed } from '@/lib/search';
+import { appHits, pages, search, summaryThatAnswers, useNamed } from '@/lib/search';
 import { isSearchKey } from '@/lib/searchKey';
 import { requestUnlock, useUnlocked } from '@/lib/unlock';
 import { useOptions } from '@/lib/useOptions';
@@ -106,23 +106,31 @@ function Finder({ onGo }: { onGo: () => void }) {
                 className="-mx-2 h-80 max-h-[50vh] overflow-y-auto"
                 label="Results"
                 parts={parts}
-                options={hits.map((hit) => ({
-                    key: `${hit.href} ${hit.title}`,
-                    content: (
-                        <>
-                            <EntityIcon
-                                icon={hit.look?.icon}
-                                color={hit.look?.color}
-                                fallback={hit.icon}
-                                className={hit.look?.color ? undefined : 'text-fg-muted'}
-                            />
-                            <span className="min-w-0">
-                                <span className="block truncate font-medium">{hit.title}</span>
-                                <span className="block truncate text-xs text-fg-muted">{hit.sub}</span>
-                            </span>
-                        </>
-                    ),
-                }))}
+                options={hits.map((hit) => {
+                    const summary = summaryThatAnswers(hit, typed);
+                    return {
+                        key: `${hit.href} ${hit.title}`,
+                        content: (
+                            <>
+                                <EntityIcon
+                                    icon={hit.look?.icon}
+                                    color={hit.look?.color}
+                                    fallback={hit.icon}
+                                    className={hit.look?.color ? undefined : 'text-fg-muted'}
+                                />
+                                <span className="min-w-0">
+                                    <span className="block truncate font-medium">{hit.title}</span>
+                                    <span className="block truncate text-xs text-fg-muted">{hit.sub}</span>
+                                    {summary && (
+                                        <span className="mt-0.5 block text-xs wrap-anywhere text-fg-muted">
+                                            {summary}
+                                        </span>
+                                    )}
+                                </span>
+                            </>
+                        ),
+                    };
+                })}
                 empty={typed.trim() ? 'Nothing in the hub has that name.' : 'Type a part of a name or an address.'}
             />
             <p role="status" className="sr-only">

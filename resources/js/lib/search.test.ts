@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { appHits, pages, search } from './search';
+import { appHits, pages, search, summaryThatAnswers } from './search';
 import type { Hit } from './search';
 
 const hit = (title: string, sub: string): Hit => ({ title, sub, href: `/${title}`, icon: 'containers' });
@@ -27,4 +27,13 @@ test('two entries of one name and address are one result, and other addresses st
     expect(titles([...pages, ...app], 'app t3')).toEqual(['T3 Code']);
     const web = (href: string) => ({ ...hit('web', 'Service'), href });
     expect(search([web('/a'), web('/b'), web('/a')], 'web', 2).map(({ href }) => href)).toEqual(['/a', '/b']);
+});
+
+test('a summary is shown when only it holds what was typed', () => {
+    const wiki = { ...hit('Wiki', 'Service · Lab'), summary: 'Zanzibar recipes' };
+    expect(titles([wiki], 'recipes lab')).toEqual(['Wiki']);
+    expect(summaryThatAnswers(wiki, ' ZANZIBAR ')).toBe('Zanzibar recipes');
+    expect(summaryThatAnswers(wiki, 'recipes lab')).toBe('Zanzibar recipes');
+    expect(summaryThatAnswers(wiki, 'wiki lab')).toBeNull();
+    expect(summaryThatAnswers(hit('Wiki', 'Service'), 'recipes')).toBeNull();
 });
