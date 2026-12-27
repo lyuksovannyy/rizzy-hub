@@ -1,9 +1,30 @@
 import { expect, test } from 'vite-plus/test';
 
-import { changedSpan, clampLines, codeSize, readLines, wholeLine } from './editorLines';
+import {
+    changedSpan,
+    clampLines,
+    codeSize,
+    draggedLines,
+    placeAt,
+    readLines,
+    steppedLines,
+    textInField,
+    wholeLine,
+} from './editorLines';
 
 test('a height is a whole number of lines from 4 to 60', () => {
     expect([1, 4, 17.6, 60, 900].map(clampLines)).toEqual([4, 4, 18, 60, 60]);
+});
+
+test('dragging the edge changes the height by whole lines, within the limits', () => {
+    expect([0, 9, 10, -19, 38].map((moved) => draggedLines(18, moved, 19))).toEqual([18, 18, 19, 17, 20]);
+    expect([-9000, 9000].map((moved) => draggedLines(18, moved, 19))).toEqual([4, 60]);
+});
+
+test('arrows move the edge by one line and Page keys by five, no other key does', () => {
+    const keys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'a'];
+    expect(keys.map((key) => steppedLines(18, key))).toEqual([17, 19, 13, 23, null, null]);
+    expect([steppedLines(4, 'PageUp'), steppedLines(58, 'PageDown')]).toEqual([4, 60]);
 });
 
 test('a remembered height that makes no sense is forgotten', () => {
@@ -45,4 +66,26 @@ test('the changed stretch is no longer than it has to be and never half a charac
     expect(changedSpan('same', 'same')).toEqual({ start: 4, end: 4, text: '' });
     expect(changedSpan('name: 😀\n', 'name: 😁\n')).toEqual({ start: 6, end: 8, text: '😁' });
     expect(changedSpan('a\r\nb', 'a\r\n\r\nb').text).toBe('\r\n');
+});
+
+test('a text nobody typed in leaves the plain field as it went in, line endings included', () => {
+    for (const text of ['', 'a: 1', 'a: 1\nb: 2\n', 'a: 1\r\nb: 2\r\n', 'a: 1\r\nb: 2\n', 'a\rb']) {
+        expect(textInField(text, text.replace(/\r\n?/g, '\n'))).toBe(text);
+    }
+});
+
+test('a text edited in the plain field keeps the line endings it was opened with', () => {
+    expect(textInField('a: 1\r\nb: 2\r\n', 'a: 1\nb: 20\n')).toBe('a: 1\r\nb: 20\r\n');
+    expect(textInField('a: 1\nb: 2\n', 'a: 1\nb: 20\n')).toBe('a: 1\nb: 20\n');
+    expect(textInField('a\r\nb\nc\n', 'a\nb\nd\n')).toBe('a\nb\nd\n');
+    expect(textInField('', 'a\nb')).toBe('a\nb');
+});
+
+test('the caret of the plain field is found again by line and column', () => {
+    expect([0, 3, 5, 9].map((offset) => placeAt('a: 1\nb: 2', offset))).toEqual([
+        { lineNumber: 1, column: 1 },
+        { lineNumber: 1, column: 4 },
+        { lineNumber: 2, column: 1 },
+        { lineNumber: 2, column: 5 },
+    ]);
 });

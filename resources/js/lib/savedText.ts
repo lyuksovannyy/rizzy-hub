@@ -1,3 +1,5 @@
+import { plainBreaks } from '@/lib/editorLines';
+
 /** What an editor was opened with: the text, and the hub's mark for that state of it. */
 export interface Opened {
     text: string;
@@ -6,8 +8,8 @@ export interface Opened {
     revision: number;
 }
 
-/** Whether two texts are one to the hub, which trims what a form sends. */
-const same = (one: string, other: string) => one.trim() === other.trim();
+/** Whether two texts are one to the hub, which trims what a form sends. Line endings alone are no edit. */
+export const same = (one: string, other: string) => plainBreaks(one).trim() === plainBreaks(other).trim();
 
 /**
  * The state after the hub's text turned out to be `saved`. An editor whose `shown` text nobody

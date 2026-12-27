@@ -1,9 +1,7 @@
 import { useRef } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 
-import { clampLines, MAX_LINES, MIN_LINES } from '@/lib/editorLines';
-
-const steps: Record<string, number> = { ArrowUp: -1, ArrowDown: 1, PageUp: -5, PageDown: 5 };
+import { draggedLines, MAX_LINES, MIN_LINES, steppedLines } from '@/lib/editorLines';
 
 /** The bottom edge of a code field, dragged to make the field taller or lower by whole lines. */
 export default function ResizeHandle({
@@ -33,17 +31,16 @@ export default function ResizeHandle({
     };
     const drag = (event: PointerEvent) => {
         if (!grabbed.current) return;
-        const moved = event.clientY - grabbed.current.y;
-        onResize(clampLines(grabbed.current.lines + moved / lineHeight));
+        onResize(draggedLines(grabbed.current.lines, event.clientY - grabbed.current.y, lineHeight));
     };
     const release = () => {
         grabbed.current = null;
     };
     const step = (event: KeyboardEvent<HTMLDivElement>) => {
-        const by = steps[event.key];
-        if (!by || event.ctrlKey || event.metaKey || event.altKey) return;
+        const next = steppedLines(lines, event.key);
+        if (next === null || event.ctrlKey || event.metaKey || event.altKey) return;
         event.preventDefault();
-        onResize(clampLines(lines + by));
+        onResize(next);
         // The handle moves with the edge, so it would leave the screen under the keyboard.
         const handle = event.currentTarget;
         requestAnimationFrame(() => handle.scrollIntoView({ block: 'nearest' }));

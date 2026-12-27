@@ -3,7 +3,7 @@ import { lazy, Suspense, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref, RefObject } from 'react';
 
 import ResizeHandle from '@/components/ui/ResizeHandle';
-import { clampLines, codeSize, readLines, wholeLine } from '@/lib/editorLines';
+import { clampLines, codeSize, readLines, textInField, wholeLine } from '@/lib/editorLines';
 import type { SharedProps } from '@/types';
 
 export type CodeLanguage = 'yaml' | 'ini' | 'shell' | 'plaintext';
@@ -72,7 +72,7 @@ export default function CodeEditor({ rows = 8, sizeKey, ...props }: CodeEditorPr
 function PlainEditor({
     name,
     label,
-    defaultValue,
+    defaultValue = '',
     readOnly,
     placeholder,
     onChange,
@@ -85,13 +85,13 @@ function PlainEditor({
     useImperativeHandle(
         handle,
         () => ({
-            text: () => plain.current?.value ?? '',
+            text: () => textInField(defaultValue, plain.current?.value ?? ''),
             replace: (text) => {
                 if (plain.current) plain.current.value = text;
                 onChange?.(text);
             },
         }),
-        [onChange, plain],
+        [defaultValue, onChange, plain],
     );
 
     return (
@@ -104,7 +104,7 @@ function PlainEditor({
             placeholder={placeholder}
             spellCheck={false}
             wrap="off"
-            onChange={(event) => onChange?.(event.target.value)}
+            onChange={(event) => onChange?.(textInField(defaultValue, event.target.value))}
             onScrollEnd={({ currentTarget }) => {
                 currentTarget.scrollTop = wholeLine(currentTarget.scrollTop, lineHeight);
             }}

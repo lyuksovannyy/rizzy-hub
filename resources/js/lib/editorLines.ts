@@ -5,6 +5,16 @@ export const MAX_LINES = 60;
 
 export const clampLines = (lines: number) => Math.min(MAX_LINES, Math.max(MIN_LINES, Math.round(lines)));
 
+/** The height after the edge of a field `lines` tall was dragged by `moved` pixels. */
+export const draggedLines = (lines: number, moved: number, lineHeight: number) =>
+    clampLines(lines + moved / lineHeight);
+
+const steps: Record<string, number> = { ArrowUp: -1, ArrowDown: 1, PageUp: -5, PageDown: 5 };
+
+/** The height after a key on the edge; null for a key that doesn't change it. */
+export const steppedLines = (lines: number, key: string): number | null =>
+    key in steps ? clampLines(lines + steps[key]) : null;
+
 /** 12px on a 19px line at the usual browser font, and grown with it like every size of the panel. */
 export function codeSize(rootFontSize: number) {
     return { fontSize: rootFontSize * 0.75, lineHeight: Math.round(rootFontSize * 1.1875) };
@@ -18,6 +28,33 @@ export function readLines(stored: string | null): number | null {
     const lines = Number(stored);
 
     return stored && Number.isFinite(lines) ? clampLines(lines) : null;
+}
+
+/** The text with every line ending as a plain field gives it back: `\n`, whatever was put in. */
+export const plainBreaks = (text: string) => text.replace(/\r\n?/g, '\n');
+
+/** Whether most lines end the Windows way, which is how Monaco then ends all of them. */
+function endsLinesWithCrlf(text: string): boolean {
+    const returns = text.split('\r').length - 1;
+
+    return returns > (plainBreaks(text).split('\n').length - 1) / 2;
+}
+
+/**
+ * What a plain field opened with `opened` really holds when it says `shown`. The field loses the
+ * line endings, so an untouched text is `opened` itself and an edited one gets its endings back.
+ */
+export function textInField(opened: string, shown: string): string {
+    if (shown === plainBreaks(opened)) return opened;
+
+    return endsLinesWithCrlf(opened) ? shown.replace(/\n/g, '\r\n') : shown;
+}
+
+/** Line and column, both from 1, of the character at `offset` in a plain field's text. */
+export function placeAt(shown: string, offset: number): { lineNumber: number; column: number } {
+    const lines = shown.slice(0, offset).split('\n');
+
+    return { lineNumber: lines.length, column: lines[lines.length - 1].length + 1 };
 }
 
 /** Whether the character at `index` is the second half of a pair, or the \n of a \r\n. */

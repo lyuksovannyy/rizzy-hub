@@ -32,3 +32,11 @@ test('the hub trimming a text it saved is no change', () => {
     expect(trimmed.revision).toBe(0);
     expect(takeOver(trimmed, typed, trimmed.text, changed)).toEqual({ ...changed, revision: 1 });
 });
+
+test('line endings alone are no edit, whichever way the file was saved', () => {
+    const windows = { text: 'a: 1\r\nb: 2\r\n', version: 'one', revision: 0 };
+    const newer = { text: 'a: 1\r\nb: 3\r\n', version: 'two' };
+
+    expect(takeOver(windows, 'a: 1\nb: 2\n', windows.text, newer)).toEqual({ ...newer, revision: 1 });
+    expect(takeOver(windows, 'a: 1\nb: 5\n', windows.text, newer)).toBe(windows);
+});

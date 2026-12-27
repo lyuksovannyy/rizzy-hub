@@ -8,7 +8,7 @@ import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
 import type { EditorBodyProps } from '@/components/ui/CodeEditor';
 import { appearanceEvent } from '@/lib/appearance';
-import { changedSpan, wholeLine } from '@/lib/editorLines';
+import { changedSpan, placeAt, textInField, wholeLine } from '@/lib/editorLines';
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
@@ -158,8 +158,8 @@ export default function MonacoEditor({
         const field = plain.current;
 
         return {
-            text: field?.value ?? defaultValue,
-            caret: field && document.activeElement === field ? field.selectionStart : null,
+            text: field ? textInField(defaultValue, field.value) : defaultValue,
+            caret: field && document.activeElement === field ? placeAt(field.value, field.selectionStart) : null,
         };
     });
     const [value, setValue] = useState(before.text);
@@ -209,6 +209,8 @@ export default function MonacoEditor({
             scrollbar: { alwaysConsumeMouseWheel: false, horizontal: 'visible' },
         });
         editorRef.current = editor;
+        // Without a line to go by, Monaco ends new ones the way of the reader's system.
+        if (editor.getModel()!.getLineCount() === 1) editor.getModel()!.setEOL(monaco.editor.EndOfLineSequence.LF);
         const measure = () => {
             const { contentWidth, contentLeft, horizontalScrollbarHeight } = editor.getLayoutInfo();
             const height = editor.getScrollWidth() > contentWidth ? horizontalScrollbarHeight : 0;
@@ -230,7 +232,7 @@ export default function MonacoEditor({
         window.addEventListener(appearanceEvent, retheme);
 
         if (before.caret !== null) {
-            editor.setPosition(editor.getModel()!.getPositionAt(before.caret));
+            editor.setPosition(before.caret);
             editor.focus();
             before.caret = null;
         }
