@@ -1,6 +1,6 @@
 //! Which host names a service may get, who holds one, and which proxy serves it.
 
-use app::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::models::{DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, User};
 use app::support::{proxies, routing};
 use hub_ops::proxy::Scope;
 use laravel::http::client::{self, Request};
@@ -656,6 +656,53 @@ async fn links_go_by_the_name_that_stays_and_people_by_the_one_that_opens(app: A
             .assert_inertia()
             .equals(url, format!("https://z-{key}.linky.you/"));
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn cloudflare_stands_only_before_a_name_it_holds(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    cloudflare("Main").await?;
+    let _http = holds(&[("linky.you", "active")]);
+    let proxied = [("proxied", "1")];
+
+    lab.add(&app, &lab.blog, "blog.linky.you", &proxied)
+        .await
+        .assert_valid(&[]);
+    assert!(named("blog.linky.you").await?.proxied);
+    lab.add(&app, &lab.blog, "blog.internal", &proxied)
+        .await
+        .assert_valid(&[]);
+    assert!(!named("blog.internal").await?.proxied);
+    app.post(format!("/proxies/{}/routes", lab.on_vps.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/hosts")
+        .form([
+            ("hostname", "mail.something.com"),
+            ("protocol", "http"),
+            ("target", "127.0.0.1:9000"),
+            ("proxied", "1"),
+        ])
+        .await
+        .assert_valid(&[]);
+    let mail = named("mail.something.com").await?;
+    assert!(!mail.proxied, "no account holds it");
+
+    // Nor later, when the person keeps its record.
+    app.put(format!("/service-domains/{}", mail.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/hosts")
+        .form([("target", "127.0.0.1:9000"), ("proxied", "1")])
+        .await
+        .assert_invalid_messages(&[("proxied", "You keep this name's DNS record yourself")]);
+    let blog = named("blog.linky.you").await?;
+    assert!(
+        ManagedDnsRecord::query()
+            .filter(ManagedDnsRecord::owner.eq(blog.dns_owner()))
+            .exists()
+            .await?
+    );
 
     Ok(())
 }

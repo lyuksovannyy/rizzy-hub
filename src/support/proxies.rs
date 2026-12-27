@@ -20,7 +20,7 @@ use crate::models::{
     DnsProvider, HeldPorts, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard,
     ToldGuards,
 };
-use crate::support::dns::{self, RecordInput, Srv, Zone};
+use crate::support::dns::{self, ProviderKind, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::operations::{self, BEAT};
 use crate::support::routing::{self, Claim};
@@ -965,6 +965,9 @@ pub async fn attach(
         Target::Outside { address, https } => (None, Some(address.host()), https && protocol == Protocol::Http),
     };
     let public = scope == Scope::Public;
+    let zone = if public { find_zone(&hostname).await? } else { Ok(None) };
+    // Only Cloudflare can stand in front of a name, and only one whose record the hub makes there.
+    let on_cloudflare = matches!(&zone, Ok(Some((account, _))) if account.provider_kind() == ProviderKind::Cloudflare);
     let domain = create!(ServiceDomain {
         service_id: service_id,
         target_host: target_host,
@@ -978,7 +981,7 @@ pub async fn attach(
         srv_service: route
             .srv_service
             .filter(|s| public && !s.is_empty() && protocol != Protocol::Http),
-        proxied: public && route.proxied && protocol == Protocol::Http,
+        proxied: on_cloudflare && route.proxied && protocol == Protocol::Http,
         managed: route.managed && scope == Scope::Internal,
     })
     .await?;
@@ -986,7 +989,7 @@ pub async fn attach(
     let mut report = Vec::new();
     let mut failed = false;
     if public {
-        match publish_dns(&domain, &proxy_server).await? {
+        match publish_dns(&domain, &proxy_server, &zone).await? {
             Ok(Some(records)) => report.push(format!("DNS: created {records}.")),
             Ok(None) => report.push(format!(
                 "No connected DNS zone holds {hostname}; point it at {} yourself.",
@@ -1011,7 +1014,10 @@ pub async fn attach(
             report.push(format!("Proxy: {error}"));
         }
     }
-    if public && protocol == Protocol::Http && request_wildcard(hub, &hostname).await? {
+    if let Ok(Some(zone)) = zone
+        && protocol == Protocol::Http
+        && request_wildcard(hub, &hostname, zone).await?
+    {
         report
             .push("Asking Let's Encrypt for a wildcard certificate; it replaces the per-name one in a minute.".into());
     }
@@ -1083,6 +1089,9 @@ async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel
     domain.public_port = public_port;
     domain.srv_service = to.srv_service.filter(|name| public && raw && !name.is_empty());
     domain.proxied = public && !raw && to.proxied;
+    if domain.proxied && !before.proxied && !keeps_records(&before).await? {
+        invalid!(proxied => "You keep this name's DNS record yourself: change it at Cloudflare.");
+    }
     if let Some((address, https)) = to.outside {
         domain.target_host = Some(address.host());
         domain.target_https = https && !raw;
@@ -1276,15 +1285,12 @@ async fn ensure_port_free(
     Ok(())
 }
 
-/// Starts issuing the wildcard that covers a hostname in a connected zone, unless a fresh one
+/// Starts issuing the wildcard that covers a hostname in its zone, unless a fresh one
 /// exists. The proxies serving names under it are synced once it arrives.
-async fn request_wildcard(hub: &Hub, hostname: &str) -> laravel::Result<bool> {
+async fn request_wildcard(hub: &Hub, hostname: &str, (provider, zone): (DnsProvider, Zone)) -> laravel::Result<bool> {
     if hub.acme_directory.is_empty() {
         return Ok(false);
     }
-    let Some((provider, zone)) = find_zone(hostname).await? else {
-        return Ok(false);
-    };
     let base = certificates::wildcard_base(hostname, &zone.name);
     if certificates::wildcard(&base).await?.is_some_and(|c| c.is_fresh()) {
         return Ok(false);
@@ -1325,7 +1331,7 @@ pub async fn renew_certificates(hub: &Hub) -> laravel::Result<()> {
         if certificate.is_fresh() || hub.acme_directory.is_empty() {
             continue;
         }
-        if let Some((provider, zone)) = find_zone(&base).await? {
+        if let Ok(Some((provider, zone))) = find_zone(&base).await? {
             changed |= matches!(
                 certificates::issue_wildcard(&hub.acme_directory, &provider, &zone, &base).await?,
                 Ok(())
@@ -1511,12 +1517,13 @@ fn public_host(value: &str) -> Option<String> {
     }
 }
 
-/// Creates the records a domain needs in whichever connected zone holds it: the hostname
-/// pointing at the proxy, and an SRV record for raw services that name one. `Ok(None)` means
-/// no connected zone holds the hostname, so the person points it themselves.
-pub async fn publish_dns(
+/// Creates the records a domain needs in the zone that holds it: the hostname pointing at the
+/// proxy, and an SRV record for raw services that name one. `Ok(None)` means no connected zone
+/// holds the hostname, so the person points it themselves.
+async fn publish_dns(
     domain: &ServiceDomain,
     proxy_server: &Server,
+    zone: &FoundZone,
 ) -> laravel::Result<Result<Option<String>, String>> {
     let Some(address) = public_address(proxy_server) else {
         return Ok(Err(format!(
@@ -1524,19 +1531,33 @@ pub async fn publish_dns(
             proxy_server.name
         )));
     };
-    let Some((provider, zone)) = find_zone(&domain.hostname).await? else {
-        return Ok(Ok(None));
+    let (provider, zone) = match zone {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(Ok(None)),
+        Err(account) => {
+            return Ok(Err(format!(
+                "{account} did not answer, so there is no record for {} yet. Remove the domain and add it again.",
+                domain.hostname
+            )));
+        }
     };
 
     let mut created = Vec::new();
     for record in &wanted_records(domain, address) {
-        match dns::claim(&provider, &zone, record, &domain.dns_owner()).await {
+        match dns::claim(provider, zone, record, &domain.dns_owner()).await {
             Ok(managed) => created.push(format!("{} {}", managed.record_type, managed.name)),
             Err(error) => return Ok(Err(error.to_string())),
         }
     }
 
     Ok(Ok(Some(created.join(", "))))
+}
+
+async fn keeps_records(domain: &ServiceDomain) -> laravel::Result<bool> {
+    ManagedDnsRecord::query()
+        .filter(ManagedDnsRecord::owner.eq(domain.dns_owner()))
+        .exists()
+        .await
 }
 
 /// The account and zone with the records the hub keeps for a domain, or `None` when it keeps
@@ -1643,15 +1664,21 @@ fn wanted_records(domain: &ServiceDomain, address: String) -> Vec<RecordInput> {
     records
 }
 
+/// The zone that holds a name with its account, or the account that didn't answer when none of
+/// the others holds it.
+type FoundZone = Result<Option<(DnsProvider, Zone)>, String>;
+
 /// The connected zone with the longest name the hostname falls under.
-async fn find_zone(hostname: &str) -> laravel::Result<Option<(DnsProvider, Zone)>> {
+async fn find_zone(hostname: &str) -> laravel::Result<FoundZone> {
     let mut best: Option<(DnsProvider, Zone)> = None;
+    let mut silent = None;
 
     for provider in DnsProvider::query().get().await? {
         if !provider.provider_kind().is_supported() {
             continue;
         }
         let Ok(zones) = dns::zones(&provider).await else {
+            silent.get_or_insert(provider.name);
             continue;
         };
         for zone in zones {
@@ -1663,7 +1690,10 @@ async fn find_zone(hostname: &str) -> laravel::Result<Option<(DnsProvider, Zone)
         }
     }
 
-    Ok(best)
+    Ok(match (best, silent) {
+        (None, Some(account)) => Err(account),
+        (best, _) => Ok(best),
+    })
 }
 
 #[cfg(test)]
