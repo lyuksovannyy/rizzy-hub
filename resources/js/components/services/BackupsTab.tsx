@@ -105,9 +105,11 @@ export default function BackupsTab({
                     expand={(backup) => <BackupDetails backup={backup} />}
                     empty={
                         <EmptyState icon="backups" title="No backups yet">
-                            {plan.enabled
-                                ? 'The first one is made on the schedule above, or now.'
-                                : 'They are off for this service. Turn them on above, or make one now.'}
+                            {none
+                                ? 'They need an S3 destination to go to.'
+                                : plan.enabled
+                                  ? 'The first one is made on the schedule above, or now.'
+                                  : 'They are off for this service. Turn them on above, or make one now.'}
                         </EmptyState>
                     }
                 />
