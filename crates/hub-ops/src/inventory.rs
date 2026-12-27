@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::compose::STACK_LABEL;
 use crate::containers::{bare_id, check_name, published};
 use crate::database::DATABASE_LABEL;
-use crate::{Containers, OpsError, Result, Runtime, garage, proxy};
+use crate::{Containers, OpsError, Result, Runtime, archive, garage, proxy};
 
 /// Adding up volume sizes reads every file in them.
 const SIZE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -190,7 +190,7 @@ impl Image {
             .chain(self.tags.iter().map(|tag| repository(tag)))
             .any(|name| name.ends_with("/rizzy-hub"))
             || self.tags.iter().any(|tag| {
-                [proxy::IMAGE, proxy::DNS_IMAGE, garage::IMAGE].contains(&tag.as_str())
+                [proxy::IMAGE, proxy::DNS_IMAGE, garage::IMAGE, archive::HELPER_IMAGE].contains(&tag.as_str())
                     || (hub_machine && tag == "docker.io/library/mariadb:11")
             })
     }
@@ -624,7 +624,7 @@ fn parse_images(json: &str, program: &'static str) -> Result<Vec<Image>> {
         .collect())
 }
 
-fn parse_volumes(json: &str, program: &'static str) -> Result<Vec<Volume>> {
+pub(crate) fn parse_volumes(json: &str, program: &'static str) -> Result<Vec<Volume>> {
     Ok(parse::<RawVolume>(json, program)?
         .into_iter()
         .map(|raw| Volume {
@@ -926,6 +926,7 @@ mod tests {
         // An update took its tag away...
         assert!(image(&[], &["ghcr.io/someone/rizzy-hub"]).is_hubs_own(false));
         assert!(image(&[proxy::IMAGE], &[]).is_hubs_own(false));
+        assert!(image(&[archive::HELPER_IMAGE], &[]).is_hubs_own(false));
         assert!(image(&["docker.io/library/mariadb:11"], &[]).is_hubs_own(true));
         assert!(!image(&["docker.io/library/mariadb:11"], &[]).is_hubs_own(false));
         assert!(!image(&["localhost:5000/shop:1"], &["localhost:5000/shop"]).is_hubs_own(true));

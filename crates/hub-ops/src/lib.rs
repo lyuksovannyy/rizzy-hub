@@ -26,6 +26,7 @@ pub mod setup;
 pub mod ssh;
 pub mod steady;
 pub mod terminal;
+pub mod volume_files;
 pub mod wireguard;
 
 pub use ssh::{forget_host, generate_key};
@@ -40,6 +41,7 @@ pub use labels::Display;
 pub use runtime::Runtime;
 pub use setup::{Check, CheckStatus, Preflight};
 pub use ssh::SshTarget;
+pub use volume_files::FileError;
 
 /// Where a container command runs: on this machine, or on a remote server over SSH.
 #[derive(Debug, Clone)]

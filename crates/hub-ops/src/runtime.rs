@@ -236,7 +236,7 @@ impl Runtime {
     }
 
     /// How `run` is told to use the image with this ID. A bare one could also be a name on Docker.
-    pub(crate) fn image_reference(self, id: &str) -> String {
+    pub fn image_reference(self, id: &str) -> String {
         match self {
             Self::Podman => id.to_owned(),
             Self::Docker => format!("sha256:{id}"),
@@ -249,6 +249,19 @@ impl Runtime {
         match self {
             Self::Podman => stderr.contains("image not known"),
             Self::Docker => stderr.contains("no such image"),
+        }
+    }
+
+    /// Whether a failed `volume inspect` failed only because there is no such volume.
+    pub(crate) fn no_such_volume(self, stderr: &str) -> bool {
+        stderr.to_ascii_lowercase().contains("no such volume")
+    }
+
+    /// Prints the platform the engine runs containers for, such as `linux/arm64`.
+    pub(crate) fn platform(self) -> &'static [&'static str] {
+        match self {
+            Self::Podman => &["version", "--format", "{{.Client.OsArch}}"],
+            Self::Docker => &["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
         }
     }
 

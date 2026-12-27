@@ -687,7 +687,7 @@ impl Containers {
         self.exec_for(args, TIMEOUT).await
     }
 
-    async fn exec_for(&self, args: &[&str], timeout: Duration) -> Result<std::process::Output> {
+    pub(crate) async fn exec_for(&self, args: &[&str], timeout: Duration) -> Result<std::process::Output> {
         let command = self.command(args)?;
 
         self.output(command, timeout).await
@@ -714,7 +714,12 @@ impl Containers {
     }
 
     /// The output of a command that gets `input` on its stdin.
-    async fn fed(&self, mut command: Command, input: &str, timeout: Duration) -> Result<std::process::Output> {
+    pub(crate) async fn fed(
+        &self,
+        mut command: Command,
+        input: impl AsRef<[u8]>,
+        timeout: Duration,
+    ) -> Result<std::process::Output> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -724,7 +729,7 @@ impl Containers {
         let feed = async move {
             if let Some(mut stdin) = stdin {
                 // A command that ended early closes its end; its own error says why.
-                let _ = stdin.write_all(input.as_bytes()).await;
+                let _ = stdin.write_all(input.as_ref()).await;
             }
         };
 
@@ -773,7 +778,7 @@ impl Containers {
     }
 
     /// Like `output`, but keeps the stdout the command was given instead of capturing it.
-    async fn spawned_output(&self, mut command: Command, timeout: Duration) -> Result<std::process::Output> {
+    pub(crate) async fn spawned_output(&self, mut command: Command, timeout: Duration) -> Result<std::process::Output> {
         let child = command.spawn().map_err(|source| OpsError::Spawn {
             program: self.program().into(),
             source,

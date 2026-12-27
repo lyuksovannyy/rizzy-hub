@@ -1,12 +1,16 @@
 //! Commands on a terminal: the shell on a server, which lives in a tmux session and outlives the
-//! browser tab, the shell in a container, which doesn't, and a container's log while it grows.
+//! browser tab, the shells in a container and on a volume, which don't, and a container's log while
+//! it grows.
+
+use std::time::Duration;
 
 pub use pty_process::Pty;
 use pty_process::Size;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
-use crate::containers::check_name;
+use crate::containers::{Action, check_name};
+use crate::volume_files::helper_options;
 use crate::{Containers, OpsError, Result, SshTarget, hex};
 
 /// The one tmux session the hub attaches to on every server. Two tabs share it.
@@ -29,6 +33,14 @@ const HANG_UP: &str = r#"for dir in /proc/[0-9]*; do grep -qs "RIZZY_SHELL=$1" "
 /// A log's lines end where they end, whatever the terminal's size says.
 const LOG_ROWS: u16 = 50;
 const LOG_COLS: u16 = 400;
+
+/// The start of the name of a container a volume's shell runs in. `hubs_part` knows it by
+/// `rizzy-hub-`.
+const VOLUME_SHELL: &str = "rizzy-hub-volume-";
+
+/// Looks for the container of a closed shell until there is none any more.
+const HANG_UP_ATTEMPTS: u32 = 4;
+const HANG_UP_PAUSE: Duration = Duration::from_secs(1);
 
 pub struct Terminal {
     pub pty: Pty,
@@ -82,6 +94,72 @@ impl ContainerShell {
             .exec_in(&self.container, &["sh", "-c", HANG_UP, "sh", &self.mark])
             .await
             .map(drop)
+    }
+}
+
+/// A shell on a volume, in a helper container that is to be removed once its terminal is closed.
+pub struct VolumeShell {
+    containers: Containers,
+    name: String,
+}
+
+/// A shell on a volume, whether or not a container runs on it. `image` is the helper's, or the
+/// one of a container that has the volume where the helper's can't be had. The volume has to be
+/// there: the engine would make a missing one.
+pub fn open_volume(
+    containers: &Containers,
+    volume: &str,
+    image: &str,
+    rows: u16,
+    cols: u16,
+) -> Result<(Terminal, VolumeShell)> {
+    check_name(volume)?;
+    if image.is_empty() || image.starts_with('-') {
+        return Err(OpsError::Invalid {
+            what: "image",
+            value: image.to_owned(),
+        });
+    }
+    let shell = VolumeShell {
+        containers: containers.clone(),
+        name: format!("{VOLUME_SHELL}{}", hex(8)),
+    };
+    let options = [
+        "--tty",
+        containers.runtime().detach_keys(),
+        "--env",
+        "TERM=xterm-256color",
+        // An app's own image may start as somebody who can't read what is in the volume.
+        "--user",
+        "0",
+    ];
+    let args = helper_options(volume, true, &shell.name, &options);
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    args.extend([image, "-c", SHELL]);
+    let command = containers.interactive(&args)?;
+
+    Ok((spawn(command, Size::new(rows, cols), containers.program())?, shell))
+}
+
+impl VolumeShell {
+    /// Removes the container, and with it everything that runs in it. An engine that was still
+    /// starting it when the terminal closed finishes that first, so this looks more than once.
+    pub async fn hang_up(self) -> Result<()> {
+        for attempt in 0..HANG_UP_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(HANG_UP_PAUSE).await;
+            }
+            // Docker refuses to remove what isn't there, or is going already...
+            let removed = self.containers.act(&self.name, Action::Remove).await;
+            if attempt > 0 && self.containers.inspect(&self.name).await?.is_none() {
+                return Ok(());
+            }
+            if attempt + 1 == HANG_UP_ATTEMPTS {
+                return removed;
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -186,7 +264,9 @@ mod tests {
     fn only_container_names_reach_the_engine() {
         for name in ["--privileged", "web; reboot", ""] {
             assert!(open_container(&Containers::local(), name, 24, 80).is_err());
+            assert!(open_volume(&Containers::local(), name, "debian", 24, 80).is_err());
             assert!(follow_log(&Containers::local(), name, 10, None).is_err());
         }
+        assert!(open_volume(&Containers::local(), "data", "--privileged", 24, 80).is_err());
     }
 }

@@ -13,9 +13,11 @@ use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::{GzDecoder, GzEncoder};
+use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Mutex;
 
-use crate::containers::check_name;
+use crate::containers::{bare_id, check_name};
 use crate::{Containers, OpsError, Result, Runtime};
 
 const CHUNK: usize = 1024 * 1024;
@@ -27,12 +29,146 @@ const MAX_REPLACED: u64 = 1024 * 1024;
 /// Copying a large volume over a slow link is the long part...
 const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
-/// Runs `tar` against a volume where there is no `volume export` or `volume import`: with
-/// Docker, and on the hub's own machine, where `podman` is the remote client. It is the hub
-/// image's own base, so it is quick to pull.
-const TAR_IMAGE: &str = "docker.io/library/debian:trixie-slim";
+/// What helper containers on a volume run: a volume's files and terminal everywhere, and `tar`
+/// where there is no `volume export` or `volume import`, which is with Docker and on the hub's own
+/// machine, where `podman` is the remote client. It is the hub image's own base, so it is quick to
+/// pull.
+pub const HELPER_IMAGE: &str = "docker.io/library/debian:trixie-slim";
+
+const PULL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const HAND_OVER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// One hand-over at a time: two of the same platform would share the hub's copy, and the first to
+/// end would take it from the other.
+static HANDING_OVER: Mutex<()> = Mutex::const_new(());
 
 impl Containers {
+    pub async fn has_helper(&self) -> Result<bool> {
+        Ok(self.image(HELPER_IMAGE).await?.is_some())
+    }
+
+    /// Gets the helper's image onto this machine: it is there, or it is pulled, or `hub`, the
+    /// engine of the hub's own machine, hands it over.
+    pub async fn ensure_helper(&self, hub: &Containers) -> Result<()> {
+        if self.has_helper().await? {
+            return Ok(());
+        }
+        let refused = match self.pull(HELPER_IMAGE).await {
+            Ok(()) => return Ok(()),
+            Err(error) if self.is_local() => return Err(error),
+            Err(error) => error,
+        };
+        let platform = self.run(self.runtime().platform()).await?;
+
+        self.hand_over(hub, HELPER_IMAGE, platform.trim(), HELPER_IMAGE)
+            .await
+            .map_err(|error| OpsError::Failed {
+                program: format!("{} pull", self.runtime().program()),
+                stderr: format!("{refused}\nThe hub could not hand it over either: {error}"),
+            })
+    }
+
+    /// Puts the hub's `image` for `platform` on this machine as `name`. The hub's own tag stays
+    /// where it is: its backups run on it. So another platform's image is pulled by its digest,
+    /// sent by its ID, and the hub's copy removed by its ID.
+    pub async fn hand_over(&self, hub: &Containers, image: &str, platform: &str, name: &str) -> Result<()> {
+        let _one = HANDING_OVER.lock().await;
+
+        let (id, borrowed) = match hub.image(image).await? {
+            Some((id, own)) if same_platform(&own, platform) => (id, false),
+            _ => {
+                let reference = hub.reference_for(image, platform).await?;
+                let before = hub.images().await?;
+                hub.pull(&reference).await?;
+                let (id, _) = hub.image(&reference).await?.ok_or_else(|| OpsError::Failed {
+                    program: format!("{} pull", hub.runtime().program()),
+                    stderr: format!("{reference} is not there after it was pulled"),
+                })?;
+                let borrowed = !before.iter().any(|image| image.id == id);
+                (id, borrowed)
+            }
+        };
+        let loaded = self.load_image(hub, &id).await;
+        if borrowed {
+            // Not forced: a container somebody started from it meanwhile keeps it.
+            let _ = hub.remove_image(&id).await;
+        }
+        let loaded = self.runtime().image_reference(&loaded?);
+
+        self.run(&["tag", &loaded, name]).await.map(drop)
+    }
+
+    /// The ID and the platform of an image that is on the machine.
+    async fn image(&self, reference: &str) -> Result<Option<(String, String)>> {
+        let format = "{{.Id}} {{.Os}}/{{.Architecture}}";
+        match self.run(&["image", "inspect", "--format", format, reference]).await {
+            Ok(printed) => Ok(printed
+                .trim()
+                .split_once(' ')
+                .map(|(id, platform)| (bare_id(id), platform.to_owned()))),
+            Err(OpsError::Failed { stderr, .. }) if self.runtime().no_such_image(&stderr) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn pull(&self, reference: &str) -> Result<()> {
+        let output = self.exec_for(&["pull", "--quiet", reference], PULL_TIMEOUT).await?;
+        if output.status.success() {
+            return Ok(());
+        }
+
+        Err(failed(&format!("{} pull", self.runtime().program()), &output.stderr))
+    }
+
+    /// `image` by the digest its registry has for `platform`.
+    async fn reference_for(&self, image: &str, platform: &str) -> Result<String> {
+        let list = self.run(&["manifest", "inspect", image]).await?;
+        let digest = digest_for(&list, platform).ok_or_else(|| OpsError::Failed {
+            program: format!("{} manifest inspect", self.runtime().program()),
+            stderr: format!("{image} has no version for {platform}"),
+        })?;
+        let repository = match image.rsplit_once(':') {
+            Some((repository, tag)) if !tag.contains('/') => repository,
+            _ => image,
+        };
+
+        Ok(format!("{repository}@{digest}"))
+    }
+
+    /// Streams an image of the hub's into this machine's engine and returns the ID it has there,
+    /// which with Docker is another one.
+    async fn load_image(&self, hub: &Containers, id: &str) -> Result<String> {
+        let mut save = hub.command(&["save", id])?;
+        save.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut save = save.spawn().map_err(|source| hub.spawn_error(source))?;
+        let saved: Stdio = save.stdout.take().expect("stdout is piped").try_into()?;
+        let mut load = self.command(&["load"])?;
+        load.stdin(saved).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let load = load.spawn().map_err(|source| self.spawn_error(source))?;
+
+        let both = async { tokio::try_join!(save.wait_with_output(), load.wait_with_output()) };
+        let (save, load) = tokio::time::timeout(HAND_OVER_TIMEOUT, both)
+            .await
+            .map_err(|_| OpsError::TimedOut {
+                program: format!("{} load", self.runtime().program()),
+            })??;
+        // The one that reads fails too when the one that writes does, so that one is named first.
+        for (output, program) in [
+            (&save, format!("{} save", hub.runtime().program())),
+            (&load, format!("{} load", self.runtime().program())),
+        ] {
+            if !output.status.success() {
+                return Err(failed(&program, &output.stderr));
+            }
+        }
+        let printed = String::from_utf8_lossy(&load.stdout).into_owned();
+
+        loaded_id(&printed).ok_or_else(|| OpsError::Parse {
+            program: format!("{} load", self.runtime().program()),
+            message: printed,
+        })
+    }
+
     /// `podman volume export|import` on a Podman server; a throwaway `tar` container with
     /// Docker and on the hub's own machine. Either way the tar streams over stdout or stdin.
     fn volume_tar(&self, volume: &str, export: bool) -> Result<tokio::process::Command> {
@@ -53,7 +189,7 @@ impl Containers {
             "tar",
             "--volume",
             &mount,
-            TAR_IMAGE,
+            HELPER_IMAGE,
             "--numeric-owner",
             "--directory",
             "/volume",
@@ -225,6 +361,63 @@ impl Containers {
 
         built
     }
+}
+
+/// The list a registry has under a tag, as both engines print it.
+#[derive(Deserialize)]
+struct ManifestList {
+    #[serde(default)]
+    manifests: Vec<Manifest>,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    digest: String,
+    #[serde(default)]
+    platform: Platform,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Platform {
+    architecture: String,
+    os: String,
+}
+
+/// The digest of the image for `platform`, checked, because it becomes part of an argument.
+fn digest_for(list: &str, platform: &str) -> Option<String> {
+    let list: ManifestList = serde_json::from_str(list).ok()?;
+
+    list.manifests
+        .into_iter()
+        .find(|manifest| {
+            let Platform { os, architecture } = &manifest.platform;
+            same_platform(&format!("{os}/{architecture}"), platform)
+        })
+        .map(|manifest| manifest.digest)
+        .filter(|digest| {
+            digest
+                .strip_prefix("sha256:")
+                .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        })
+}
+
+/// Whether two of `linux/arm64/v8` name the same system and processor, whatever the variant.
+fn same_platform(one: &str, other: &str) -> bool {
+    let parts = |platform: &str| {
+        let mut parts = platform.split('/').map(str::to_owned);
+        (parts.next(), parts.next())
+    };
+
+    parts(one) == parts(other)
+}
+
+/// The ID in `Loaded image: sha256:…`, or `Loaded image ID: sha256:…` with Docker.
+fn loaded_id(printed: &str) -> Option<String> {
+    let line = printed.lines().rfind(|line| line.starts_with("Loaded image"))?;
+    let (_, id) = line.rsplit_once("sha256:")?;
+
+    (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| id.to_owned())
 }
 
 /// Rewrites a gzipped tar without its first path component. Only files, folders and symlinks
@@ -418,6 +611,41 @@ fn failed(program: &str, stderr: &[u8]) -> OpsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_platforms_image_is_found_by_its_digest() {
+        let digest = |of: char| format!("sha256:{}", of.to_string().repeat(64));
+        let list = format!(
+            r#"{{"schemaVersion":2,"manifests":[
+                {{"digest":"{}","platform":{{"architecture":"amd64","os":"linux"}}}},
+                {{"digest":"{}","platform":{{"architecture":"unknown","os":"unknown"}}}},
+                {{"digest":"{}","platform":{{"architecture":"arm64","os":"linux","variant":"v8"}}}},
+                {{"digest":"sha256:x --privileged","platform":{{"architecture":"s390x","os":"linux"}}}}
+            ]}}"#,
+            digest('a'),
+            digest('b'),
+            digest('c')
+        );
+
+        assert_eq!(digest_for(&list, "linux/arm64"), Some(digest('c')));
+        assert_eq!(digest_for(&list, "linux/arm64/v8"), Some(digest('c')));
+        assert_eq!(digest_for(&list, "linux/amd64"), Some(digest('a')));
+        assert_eq!(digest_for(&list, "linux/riscv64"), None);
+        assert_eq!(digest_for(&list, "linux/s390x"), None);
+        assert_eq!(digest_for("[]", "linux/amd64"), None);
+    }
+
+    #[test]
+    fn each_engine_names_what_it_loaded() {
+        let id = "dc8577bfc4d9bd40ddf6ed7069cc13e55d245238e91bbc99079ec443487ddad2";
+
+        assert_eq!(loaded_id(&format!("Loaded image: sha256:{id}\n")).as_deref(), Some(id));
+        assert_eq!(
+            loaded_id(&format!("Loaded image ID: sha256:{id}\n")).as_deref(),
+            Some(id)
+        );
+        assert_eq!(loaded_id("Loaded image: debian:trixie-slim\n"), None);
+    }
 
     #[tokio::test]
     async fn archives_round_trip() {
