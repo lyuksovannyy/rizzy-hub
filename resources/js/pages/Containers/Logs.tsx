@@ -5,10 +5,11 @@ import { useLogStream } from '@/components/containers/useLogStream';
 import type { LogState } from '@/components/containers/useLogStream';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
+import Icon from '@/components/ui/Icon';
 import LogView from '@/components/ui/LogView';
+import Menu, { MenuChoice } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import SearchField from '@/components/ui/SearchField';
-import SelectField from '@/components/ui/SelectField';
 import { StatusIcon } from '@/components/ui/Status';
 import type { State } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
@@ -60,8 +61,13 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
         [lines, times, wanted],
     );
     const text = useMemo(() => shown.join('\n'), [shown]);
-    const reopen = (span: string) =>
-        router.get(`${path}/logs`, span ? { since: span } : {}, {
+    const span = since === null ? '' : String(since);
+    const options = spans.some((known) => known.value === span)
+        ? spans
+        : [...spans, { value: span, label: `Last ${span} seconds` }];
+    const written = options.find((option) => option.value === span)!.label;
+    const reopen = (next: string) =>
+        router.get(`${path}/logs`, next ? { since: next } : {}, {
             preserveState: true,
             preserveScroll: true,
             replace: true,
@@ -90,26 +96,27 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
                     </Button>
                 }
             />
-            <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_13rem_auto]">
+            <div role="group" aria-label="Find in the log" className="flex flex-wrap items-center gap-2">
                 <SearchField
-                    label="Search"
-                    showLabel
-                    placeholder="error timeout"
-                    className="col-span-2 lg:col-span-1"
+                    label="Search the log"
+                    placeholder="Search the log…"
+                    className="min-w-0 max-sm:basis-full sm:max-w-sm sm:flex-1 sm:basis-56"
                     value={search}
                     onChange={setSearch}
                 />
-                <SelectField
-                    label="Written in"
-                    value={since === null ? '' : String(since)}
-                    onChange={(event) => reopen(event.target.value)}
-                    options={
-                        since === null || spans.some((span) => span.value === String(since))
-                            ? spans
-                            : [...spans, { value: String(since), label: `Last ${since} seconds` }]
+                <Menu
+                    label={`Written in: ${written}`}
+                    align="start"
+                    trigger={
+                        <>
+                            <Icon name="clock" />
+                            {written}
+                        </>
                     }
-                />
-                <label className="flex min-h-9 items-center gap-2 text-sm">
+                >
+                    {() => <MenuChoice label="Written in" value={span} options={options} onChange={reopen} />}
+                </Menu>
+                <label className="flex min-h-9 items-center gap-2 text-sm max-sm:ml-auto sm:ml-2 pointer-coarse:min-h-11">
                     <Checkbox checked={times} onCheckedChange={(checked) => setTimes(checked)} />
                     Show times
                 </label>
