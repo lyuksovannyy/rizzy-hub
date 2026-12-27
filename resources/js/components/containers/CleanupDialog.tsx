@@ -6,12 +6,23 @@ import type { Placed } from '@/components/containers/fleet';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
+import SearchField from '@/components/ui/SearchField';
 import SelectField from '@/components/ui/SelectField';
 import Time from '@/components/ui/Time';
 import { humanSize } from '@/lib/history';
 import type { Image, Machine } from '@/types/containers';
 
 export const imageCount = (n: number) => `${n} ${n === 1 ? 'image' : 'images'}`;
+/** More images than this get a search. */
+const MANY = 8;
+
+const matches = (image: Image, search: string) => {
+    const words = `${image.tags.join(' ')} ${image.repositories.join(' ')} ${image.id}`.toLowerCase();
+    return search
+        .toLowerCase()
+        .split(/\s+/)
+        .every((term) => words.includes(term));
+};
 const bySize = (a: Image, b: Image) => b.size - a.size;
 
 /**
@@ -35,9 +46,13 @@ export default function CleanupDialog({
     const leftovers = (id: string) =>
         new Set(images.filter((image) => image.machine.id === id && image.leftover).map((image) => image.id));
     const [ticked, setTicked] = useState<ReadonlySet<string>>(() => leftovers(start.id));
+    const [search, setSearch] = useState('');
     const [deleting, setDeleting] = useState(false);
 
+    const shown = candidates.filter((image) => matches(image, search));
     const chosen = candidates.filter((image) => ticked.has(image.id));
+    // What the search hides stays ticked, so it is counted in words.
+    const unseen = chosen.filter((image) => !shown.includes(image)).length;
     const size = chosen.reduce((sum, image) => sum + image.size, 0);
     const tick = (which: Image[], on: boolean) =>
         setTicked((current) => {
@@ -78,26 +93,39 @@ export default function CleanupDialog({
                         if (!next) return;
                         setMachine(next);
                         setTicked(leftovers(next.id));
+                        setSearch('');
                     }}
                     options={machines.map(({ id, name }) => ({ value: id, label: name }))}
+                />
+            )}
+            {candidates.length > MANY && (
+                <SearchField
+                    label="Search images"
+                    placeholder="Search name, tag or ID…"
+                    value={search}
+                    onChange={setSearch}
                 />
             )}
             <div className="max-h-[50vh] space-y-4 overflow-y-auto overscroll-contain rounded-lg border border-line p-3">
                 <Section
                     title="Untagged"
                     hint="Left behind by a newer pull or build."
-                    images={candidates.filter((image) => image.tags.length === 0).sort(bySize)}
+                    images={shown.filter((image) => image.tags.length === 0).sort(bySize)}
                     ticked={ticked}
                     onTick={tick}
                 />
                 <Section
                     title="Tagged, not used"
                     hint="One from a registry can be pulled again. One built here can only be built again."
-                    images={candidates.filter((image) => image.tags.length > 0).sort(bySize)}
+                    images={shown.filter((image) => image.tags.length > 0).sort(bySize)}
                     ticked={ticked}
                     onTick={tick}
                 />
+                {shown.length === 0 && <p className="text-sm text-fg-muted">No images match.</p>}
             </div>
+            <p role="status" className="text-xs text-warning empty:hidden">
+                {unseen > 0 && `${unseen} ticked ${unseen === 1 ? 'image is' : 'images are'} hidden by the search.`}
+            </p>
             <p className="text-xs text-fg-muted">
                 Images share layers, so less may be freed than their sizes add up to. The images a service can be rolled
                 back to are left out.

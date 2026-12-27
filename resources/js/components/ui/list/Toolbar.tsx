@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import Menu, { MenuChoice, MenuSeparator } from '@/components/ui/Menu';
+import SearchField from '@/components/ui/SearchField';
 import ColumnsMenu from '@/components/ui/list/ColumnsMenu';
 import type { ColumnChoice } from '@/components/ui/list/ColumnsMenu';
 import FilterPopover from '@/components/ui/list/FilterPopover';
@@ -60,44 +61,15 @@ export default function Toolbar<T>({
         <div ref={root} role="group" aria-label={`Find and arrange: ${label}`} className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
                 {searchable && (
-                    <div className={cn('relative min-w-0', compact ? 'basis-full' : 'max-w-sm flex-1 basis-56')}>
-                        <Icon
-                            name="search"
-                            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-subtle"
-                        />
-                        <input
-                            data-list-search
-                            type="text"
-                            inputMode="search"
-                            enterKeyHint="search"
-                            autoComplete="off"
-                            spellCheck={false}
-                            aria-label={`Search ${label}`}
-                            title={hint}
-                            placeholder={`${hint}…`}
-                            className="input px-9 placeholder-shown:text-ellipsis pointer-coarse:text-base"
-                            value={query.q}
-                            onChange={(event) => onQuery({ q: event.target.value })}
-                            onKeyDown={(event) => {
-                                if (event.key !== 'Escape' || query.q === '') return;
-                                event.stopPropagation();
-                                onQuery({ q: '' });
-                            }}
-                        />
-                        {query.q !== '' && (
-                            <button
-                                type="button"
-                                aria-label="Clear the search"
-                                onClick={() => {
-                                    onQuery({ q: '' });
-                                    refocus('[data-list-search]');
-                                }}
-                                className="tap absolute top-1/2 right-0.5 -translate-y-1/2 justify-center rounded-lg p-2 text-fg-muted hover:text-fg"
-                            >
-                                <Icon name="close" size={14} />
-                            </button>
-                        )}
-                    </div>
+                    <SearchField
+                        data-list-search
+                        label={`Search ${label}`}
+                        title={hint}
+                        placeholder={`${hint}…`}
+                        className={cn('min-w-0', compact ? 'basis-full' : 'max-w-sm flex-1 basis-56')}
+                        value={query.q}
+                        onChange={(q) => onQuery({ q })}
+                    />
                 )}
                 {filterable.length > 0 && (
                     <FilterPopover

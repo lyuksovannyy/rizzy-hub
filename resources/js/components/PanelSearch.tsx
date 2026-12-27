@@ -1,11 +1,13 @@
 import { router, usePage } from '@inertiajs/react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
+import OptionList from '@/components/ui/OptionList';
+import SearchField from '@/components/ui/SearchField';
 import { appHits, pages, search, useNamed } from '@/lib/search';
 import { requestUnlock, useUnlocked } from '@/lib/unlock';
-import { cn } from '@/lib/utils';
+import { useOptions } from '@/lib/useOptions';
 import type { SharedProps } from '@/types';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -28,6 +30,8 @@ export default function PanelSearch() {
             ) {
                 return;
             }
+            // On Home it is the page's own search that answers (`pages/Home`).
+            if (document.querySelector('[data-home-search]:not(:disabled)')) return;
             // A dialog in use keeps the keyboard, and Ctrl+K belongs to a terminal while someone types in one.
             const busy = document.querySelector('[role="dialog"]:not(aside), [role="alertdialog"]');
             if (busy || document.activeElement?.closest('.xterm')) return;
@@ -52,11 +56,11 @@ export default function PanelSearch() {
                               setTimeout(() => setOpen('button'), UNLOCKED),
                           )
                 }
-                className="mb-2 flex min-h-9 w-full items-center gap-2.5 rounded-[calc(var(--radius)*1.25)] border border-line-strong px-2.5 py-1 text-sm/6 text-fg-muted hover:bg-hover hover:text-fg active:bg-surface-2 active:duration-(--motion-exit) pointer-coarse:min-h-11"
+                className="search mb-2 cursor-pointer text-fg-muted hover:bg-hover hover:text-fg active:bg-surface-2 active:duration-(--motion-exit)"
             >
-                <Icon name="search" />
+                <Icon name="search" className="text-fg-subtle" />
                 Search
-                <kbd aria-hidden className="ml-auto font-sans text-xs text-fg-muted pointer-coarse:hidden">
+                <kbd aria-hidden className="ml-auto font-sans text-xs pointer-coarse:hidden">
                     {isMac ? '⌘K' : 'Ctrl K'}
                 </kbd>
             </button>
@@ -76,14 +80,7 @@ function Finder({ onGo }: { onGo: () => void }) {
     const { apps } = usePage<SharedProps>().props;
     const named = useNamed(true);
     const [typed, setTyped] = useState('');
-    const [active, setActive] = useState(0);
-    const id = useId();
     const hits = search([...named, ...pages, ...appHits(apps)], typed, 30);
-    const at = Math.min(active, hits.length - 1);
-
-    useEffect(() => {
-        document.getElementById(`${id}-${at}`)?.scrollIntoView({ block: 'nearest' });
-    }, [id, at]);
 
     const go = (index: number) => {
         const hit = hits[index];
@@ -91,6 +88,7 @@ function Finder({ onGo }: { onGo: () => void }) {
         onGo();
         router.visit(hit.href);
     };
+    const parts = useOptions({ count: hits.length, onPick: go, initial: 0 });
 
     return (
         <form
@@ -98,64 +96,38 @@ function Finder({ onGo }: { onGo: () => void }) {
             className="space-y-3"
             onSubmit={(event) => {
                 event.preventDefault();
-                go(at);
+                go(parts.active);
             }}
         >
-            <input
-                type="search"
-                role="combobox"
-                aria-label="Search the hub"
-                aria-expanded={hits.length > 0}
-                aria-controls={id}
-                aria-activedescendant={hits.length > 0 ? `${id}-${at}` : undefined}
-                aria-autocomplete="list"
-                autoComplete="off"
+            <SearchField
+                {...parts.inputProps}
+                label="Search the hub"
                 placeholder="A service, project, server, host or page"
-                className="input pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
                 value={typed}
-                onChange={(event) => {
-                    setTyped(event.target.value);
-                    setActive(0);
-                }}
-                onKeyDown={(event) => {
-                    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-                    event.preventDefault();
-                    const step = event.key === 'ArrowDown' ? 1 : -1;
-                    setActive((at + step + hits.length) % Math.max(hits.length, 1));
+                onChange={(text) => {
+                    setTyped(text);
+                    parts.setActive(0);
                 }}
             />
             {/* One height, so the dialog keeps its place while the results change. */}
-            <div className="-mx-2 h-80 max-h-[50vh] overflow-y-auto">
-                <div id={id} role="listbox" aria-label="Results">
-                    {hits.map((hit, index) => (
-                        <div
-                            key={`${hit.href} ${hit.title}`}
-                            id={`${id}-${index}`}
-                            role="option"
-                            aria-selected={index === at}
-                            // The field keeps the focus.
-                            onMouseDown={(event) => event.preventDefault()}
-                            onMouseMove={() => index !== at && setActive(index)}
-                            onClick={() => go(index)}
-                            className={cn(
-                                'flex min-h-11 cursor-default items-center gap-3 rounded-lg px-2.5 py-1 text-sm',
-                                index === at && 'bg-hover',
-                            )}
-                        >
+            <OptionList
+                className="-mx-2 h-80 max-h-[50vh] overflow-y-auto"
+                label="Results"
+                parts={parts}
+                options={hits.map((hit) => ({
+                    key: `${hit.href} ${hit.title}`,
+                    content: (
+                        <>
                             <Icon name={hit.icon} className="shrink-0 text-fg-muted" />
                             <span className="min-w-0">
                                 <span className="block truncate font-medium">{hit.title}</span>
                                 <span className="block truncate text-xs text-fg-muted">{hit.sub}</span>
                             </span>
-                        </div>
-                    ))}
-                </div>
-                {hits.length === 0 && (
-                    <p className="px-2.5 py-2 text-sm text-fg-muted">
-                        {typed.trim() ? 'Nothing in the hub has that name.' : 'Type a part of a name or an address.'}
-                    </p>
-                )}
-            </div>
+                        </>
+                    ),
+                }))}
+                empty={typed.trim() ? 'Nothing in the hub has that name.' : 'Type a part of a name or an address.'}
+            />
             <p role="status" className="sr-only">
                 {typed.trim() && `${hits.length} ${hits.length === 1 ? 'result' : 'results'}`}
             </p>

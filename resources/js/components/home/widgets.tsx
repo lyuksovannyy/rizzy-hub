@@ -11,6 +11,8 @@ import WidgetMenu from '@/components/home/WidgetMenu';
 import type { MenuAnchor, MenuEntry } from '@/components/home/WidgetMenu';
 import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
+import OptionList from '@/components/ui/OptionList';
+import SearchField from '@/components/ui/SearchField';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
@@ -18,6 +20,7 @@ import { DISK_FULL } from '@/lib/figures';
 import { appHits, pages, search, useNamed } from '@/lib/search';
 import type { Hit } from '@/lib/search';
 import { requestUnlock, unlockFirst, useUnlocked } from '@/lib/unlock';
+import { useOptions } from '@/lib/useOptions';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
 
@@ -192,16 +195,14 @@ export function SearchWidget({
     autoFocus: boolean;
     /** While customizing, the field is a picture of itself. */
     preview: boolean;
-    /** The widget's background is off: only the field's outline shows. */
+    /** The widget's background is off, and with it the field's edge and fill. */
     plain?: boolean;
 }) {
     const { apps } = usePage<SharedProps>().props;
     const [query, setQuery] = useState('');
-    const [active, setActive] = useState(0);
     const [open, setOpen] = useState(false);
     const scope = chosenScope;
     const webUrl = engine ? engines[engine].url : searchUrl;
-    const list = useId();
     const unlocked = useUnlocked();
     // Asked for once the field is in use, and only while unlocked: the names are private before that.
     const named = useNamed(unlocked && open && scope !== 'web');
@@ -251,6 +252,7 @@ export function SearchWidget({
             router.visit(row.href);
         }
     };
+    const parts = useOptions({ count: showList ? rows.length : 0, onPick: (index) => go(rows[index]), initial: 0 });
 
     const placeholder =
         scope === 'web'
@@ -265,110 +267,79 @@ export function SearchWidget({
             className="relative h-full"
             onSubmit={(event) => {
                 event.preventDefault();
-                go(rows[Math.min(active, rows.length - 1)]);
+                go(rows[0]);
             }}
         >
-            <label
-                style={
-                    plain ? undefined : { background: 'linear-gradient(var(--surface), var(--surface)), var(--panel)' }
+            <SearchField
+                {...parts.inputProps}
+                name="q"
+                data-home-search
+                size="large"
+                plain={plain}
+                label={placeholder}
+                placeholder={placeholder}
+                autoFocus={autoFocus && !preview}
+                disabled={preview}
+                value={query}
+                onChange={(text) => {
+                    setQuery(text);
+                    parts.setActive(0);
+                    setOpen(true);
+                }}
+                onFocus={() => setOpen(true)}
+                onBlur={() => setOpen(false)}
+                trailing={
+                    mode && (
+                        <span className="shrink-0 max-sm:hidden">
+                            <Badge>{mode}</Badge>
+                        </span>
+                    )
                 }
-                className={cn(
-                    'flex h-full min-h-10 items-center gap-2.5 rounded-2xl border pr-3 pl-3.5',
-                    plain ? 'border-line' : 'border-line-strong shadow-raised',
-                )}
-            >
-                <Icon name="search" size={16} className="shrink-0 text-fg-muted" />
-                <input
-                    name="q"
-                    data-home-search
-                    role="combobox"
-                    aria-label={placeholder}
-                    aria-expanded={showList}
-                    aria-controls={list}
-                    aria-activedescendant={showList && rows.length > 0 ? `${list}-${active}` : undefined}
-                    className="min-w-0 flex-1 bg-transparent text-[0.9375rem] text-fg outline-none placeholder:text-fg-muted"
-                    placeholder={placeholder}
-                    autoFocus={autoFocus && !preview}
-                    disabled={preview}
-                    autoComplete="off"
-                    value={query}
-                    onChange={(event) => {
-                        setQuery(event.target.value);
-                        setActive(0);
-                        setOpen(true);
-                    }}
-                    onFocus={() => setOpen(true)}
-                    onBlur={() => setOpen(false)}
-                    onKeyDown={(event) => {
-                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                            event.preventDefault();
-                            const step = event.key === 'ArrowDown' ? 1 : -1;
-                            setActive((current) => (current + step + rows.length) % Math.max(rows.length, 1));
-                        } else if (event.key === 'Escape') {
-                            setQuery('');
-                        }
-                    }}
-                />
-                {mode && (
-                    <span className="shrink-0 max-sm:hidden">
-                        <Badge>{mode}</Badge>
-                    </span>
-                )}
-            </label>
+            />
             {showList && (
-                <div
-                    id={list}
-                    role="listbox"
-                    aria-label="Results"
-                    className="popover absolute inset-x-0 top-full z-30 mt-1.5 flex max-h-80 flex-col gap-0.5 overflow-y-auto rounded-xl p-1.5"
-                >
-                    <div className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">
-                        {scope === 'panel'
-                            ? matches.length === 0
-                                ? 'Nothing in the panel matches'
-                                : 'In this panel'
-                            : matches.length === 0
-                              ? 'Nothing in the panel matches, so this goes to the web'
-                              : webFirst
-                                ? 'Reads like a question, so the web comes first'
-                                : 'In this panel'}
-                    </div>
-                    {rows.map((row, i) => (
-                        <div
-                            key={'web' in row ? 'web' : `${row.href}-${i}`}
-                            id={`${list}-${i}`}
-                            role="option"
-                            aria-selected={i === active}
-                            // Keep focus in the field so the list stays open while picking.
-                            onMouseDown={(event) => event.preventDefault()}
-                            onMouseEnter={() => setActive(i)}
-                            onClick={() => go(row)}
-                            className={cn(
-                                'flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2.5 py-1',
-                                i === active && 'bg-hover',
-                            )}
-                        >
-                            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2">
-                                <Icon name={'web' in row ? 'search' : row.icon} size={14} />
-                            </span>
-                            <span className="flex min-w-0 flex-col">
-                                <span className="truncate text-sm font-medium">
-                                    {'web' in row ? `Search the web for “${text}”` : row.title}
+                <OptionList
+                    className="popover absolute inset-x-0 top-full z-30 mt-1.5 max-h-80 overflow-y-auto rounded-xl p-1.5"
+                    label="Results"
+                    parts={parts}
+                    groups={[
+                        {
+                            label:
+                                matches.length === 0
+                                    ? scope === 'panel'
+                                        ? 'Nothing in the panel matches'
+                                        : 'Nothing in the panel matches, so this goes to the web'
+                                    : webFirst
+                                      ? 'Reads like a question, so the web comes first'
+                                      : 'In this panel',
+                            count: rows.length,
+                        },
+                    ]}
+                    options={rows.map((row, i) => ({
+                        key: 'web' in row ? 'web' : `${row.href} ${row.title}`,
+                        content: (
+                            <>
+                                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2">
+                                    <Icon name={'web' in row ? 'search' : row.icon} size={14} />
                                 </span>
-                                <span className="truncate text-xs text-fg-muted">
-                                    {'web' in row
-                                        ? engine
-                                            ? `Opens ${engines[engine].label}`
-                                            : 'Opens your search engine'
-                                        : row.sub}
+                                <span className="flex min-w-0 flex-col">
+                                    <span className="truncate text-sm font-medium">
+                                        {'web' in row ? `Search the web for “${text}”` : row.title}
+                                    </span>
+                                    <span className="truncate text-xs text-fg-muted">
+                                        {'web' in row
+                                            ? engine
+                                                ? `Opens ${engines[engine].label}`
+                                                : 'Opens your search engine'
+                                            : row.sub}
+                                    </span>
                                 </span>
-                            </span>
-                            {i === active && (
-                                <kbd className="ml-auto shrink-0 font-code text-xs text-fg-muted">Enter</kbd>
-                            )}
-                        </div>
-                    ))}
-                </div>
+                                {i === parts.active && (
+                                    <kbd className="ml-auto shrink-0 font-code text-xs text-fg-muted">Enter</kbd>
+                                )}
+                            </>
+                        ),
+                    }))}
+                />
             )}
         </form>
     );
@@ -781,8 +752,7 @@ function BookmarkDialog({
 
     const { apps } = usePage<SharedProps>().props;
     const [suggesting, setSuggesting] = useState(false);
-    const [active, setActive] = useState(0);
-    const suggestList = useId();
+    const urlId = useId();
     // Panel pages and apps for an address that starts with /, like the search bar's results: five at most.
     const typed = form.data.url.trim().toLowerCase();
     const suggestions =
@@ -805,6 +775,11 @@ function BookmarkDialog({
         setUrl(href);
         setSuggesting(false);
     };
+    const parts = useOptions({
+        count: suggestions.length,
+        onPick: (index) => pick(suggestions[index].href),
+        initial: 0,
+    });
 
     const guessTitle = (url: string) => {
         if (isPanelLink(url)) {
@@ -848,19 +823,14 @@ function BookmarkDialog({
                     }
                 }}
             >
-                <label className="relative block space-y-1.5">
-                    <span className="text-sm font-medium">URL</span>
+                <div className="relative space-y-1.5">
+                    <label htmlFor={urlId} className="block text-sm font-medium">
+                        URL
+                    </label>
                     <input
+                        {...parts.inputProps}
+                        id={urlId}
                         className="input font-code"
-                        role="combobox"
-                        aria-expanded={suggestions.length > 0}
-                        aria-controls={suggestList}
-                        aria-autocomplete="list"
-                        aria-activedescendant={
-                            suggestions.length > 0
-                                ? `${suggestList}-${Math.min(active, suggestions.length - 1)}`
-                                : undefined
-                        }
                         placeholder="https://example.com  or  /projects for a panel page"
                         value={form.data.url}
                         aria-invalid={!!form.errors.url}
@@ -870,19 +840,14 @@ function BookmarkDialog({
                         onChange={(event) => {
                             setUrl(event.target.value);
                             setSuggesting(true);
-                            setActive(0);
+                            parts.setActive(0);
                         }}
                         onKeyDown={(event) => {
-                            if (suggestions.length === 0) {
-                                return;
-                            }
-                            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                            parts.inputProps.onKeyDown(event);
+                            if (suggestions.length === 0) return;
+                            if (event.key === 'Tab' && !event.shiftKey) {
                                 event.preventDefault();
-                                const step = event.key === 'ArrowDown' ? 1 : -1;
-                                setActive((i) => (i + step + suggestions.length) % suggestions.length);
-                            } else if (event.key === 'Enter' || event.key === 'Tab') {
-                                event.preventDefault();
-                                pick(suggestions[Math.min(active, suggestions.length - 1)].href);
+                                pick(suggestions[parts.active].href);
                             } else if (event.key === 'Escape') {
                                 event.preventDefault();
                                 event.stopPropagation();
@@ -891,39 +856,28 @@ function BookmarkDialog({
                         }}
                     />
                     {suggestions.length > 0 && (
-                        <div
-                            id={suggestList}
-                            role="listbox"
-                            aria-label="Panel pages"
-                            className="popover absolute inset-x-0 top-full z-30 mt-1.5 flex flex-col gap-0.5 rounded-xl p-1.5"
-                        >
-                            {suggestions.map((page, i) => (
-                                <div
-                                    key={page.href}
-                                    id={`${suggestList}-${i}`}
-                                    role="option"
-                                    aria-selected={i === active}
-                                    onMouseDown={(event) => event.preventDefault()}
-                                    onMouseEnter={() => setActive(i)}
-                                    onClick={() => pick(page.href)}
-                                    className={cn(
-                                        'flex min-h-10 cursor-pointer items-center gap-3 rounded-lg px-2.5 py-1',
-                                        i === active && 'bg-hover',
-                                    )}
-                                >
-                                    <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2">
-                                        <Icon name={page.icon} size={14} />
-                                    </span>
-                                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{page.title}</span>
-                                    <span className="shrink-0 font-code text-xs text-fg-muted">{page.href}</span>
-                                </div>
-                            ))}
-                        </div>
+                        <OptionList
+                            className="popover absolute inset-x-0 top-full z-30 mt-1.5 rounded-xl p-1.5"
+                            label="Panel pages"
+                            parts={parts}
+                            options={suggestions.map((page) => ({
+                                key: page.href,
+                                content: (
+                                    <>
+                                        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2">
+                                            <Icon name={page.icon} size={14} />
+                                        </span>
+                                        <span className="min-w-0 flex-1 truncate font-medium">{page.title}</span>
+                                        <span className="shrink-0 font-code text-xs text-fg-muted">{page.href}</span>
+                                    </>
+                                ),
+                            }))}
+                        />
                     )}
                     {form.errors.url && (
                         <span className="error">Use a full address (https://…) or a path that starts with /.</span>
                     )}
-                </label>
+                </div>
                 <div className="flex items-end gap-3">
                     <label className="block min-w-0 flex-1 space-y-1.5">
                         <span className="text-sm font-medium">

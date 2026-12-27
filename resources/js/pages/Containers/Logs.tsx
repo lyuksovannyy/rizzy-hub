@@ -7,6 +7,7 @@ import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import LogView from '@/components/ui/LogView';
 import PageHeader from '@/components/ui/PageHeader';
+import SearchField from '@/components/ui/SearchField';
 import SelectField from '@/components/ui/SelectField';
 import AppLayout from '@/layouts/AppLayout';
 import { searchLines, showLine } from '@/lib/logs';
@@ -89,19 +90,14 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
                 }
             />
             <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_13rem_auto]">
-                <div className="col-span-2 lg:col-span-1">
-                    <label htmlFor="log-search" className="label">
-                        Search
-                    </label>
-                    <input
-                        id="log-search"
-                        type="search"
-                        className="input"
-                        placeholder="error timeout"
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                    />
-                </div>
+                <SearchField
+                    label="Search"
+                    showLabel
+                    placeholder="error timeout"
+                    className="col-span-2 lg:col-span-1"
+                    value={search}
+                    onChange={setSearch}
+                />
                 <SelectField
                     label="Written in"
                     value={since === null ? '' : String(since)}

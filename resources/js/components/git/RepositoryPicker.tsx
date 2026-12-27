@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import { useId, useState } from 'react';
 
 import Icon from '@/components/ui/Icon';
+import OptionList from '@/components/ui/OptionList';
 import SelectField from '@/components/ui/SelectField';
+import { useOptions } from '@/lib/useOptions';
 import type { GitRepository } from '@/types';
 
 export type RepositoryAnswer = { repositories: GitRepository[]; more: boolean; error: string | null };
@@ -26,14 +27,12 @@ export default function RepositoryPicker({
     onPick: (repository: GitRepository) => void;
 }) {
     const id = useId();
-    const list = useRef<HTMLUListElement>(null);
     const [name, setName] = useState(initial);
     const [open, setOpen] = useState(false);
     // A name that was picked is not a search for itself: opening the list again shows everything.
     const [searching, setSearching] = useState(false);
     const [owner, setOwner] = useState('');
     const [visibility, setVisibility] = useState('');
-    const [active, setActive] = useState(-1);
 
     const repositories = answer?.repositories ?? [];
     const owners = [...new Set(repositories.map(ownerOf))].sort((a, b) => a.localeCompare(b));
@@ -46,35 +45,14 @@ export default function RepositoryPicker({
     );
     const shown = open && repositories.length > 0;
 
-    useEffect(() => {
-        list.current?.children[active]?.scrollIntoView({ block: 'nearest' });
-    }, [active]);
-
     const pick = (repository: GitRepository) => {
         setName(repository.full_name);
         setSearching(false);
         setOpen(false);
-        setActive(-1);
+        parts.setActive(-1);
         onPick(repository);
     };
-    const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault();
-            if (!shown) return setOpen(true);
-            const step = event.key === 'ArrowDown' ? 1 : -1;
-            setActive((current) =>
-                found.length === 0 ? -1 : (Math.max(current, step > 0 ? -1 : 0) + step + found.length) % found.length,
-            );
-        } else if (event.key === 'Enter' && shown && found[active]) {
-            event.preventDefault();
-            pick(found[active]);
-        } else if (event.key === 'Escape' && shown) {
-            // Closes the list, not the dialog around it.
-            event.preventDefault();
-            event.stopPropagation();
-            setOpen(false);
-        }
-    };
+    const parts = useOptions({ count: shown ? found.length : 0, onPick: (index) => pick(found[index]) });
 
     return (
         <div
@@ -86,18 +64,14 @@ export default function RepositoryPicker({
                     Repository
                 </label>
                 <input
+                    {...parts.inputProps}
                     id={id}
                     name="repository"
                     className="input"
-                    role="combobox"
                     aria-expanded={shown}
-                    aria-controls={`${id}-list`}
-                    aria-autocomplete="list"
-                    aria-activedescendant={shown && found[active] ? `${id}-${active}` : undefined}
                     aria-invalid={error ? true : undefined}
                     aria-describedby={`${error ? `${id}-error ` : ''}${id}-hint`}
                     placeholder="owner/name"
-                    autoComplete="off"
                     spellCheck={false}
                     value={name}
                     onClick={() => setOpen(true)}
@@ -106,11 +80,23 @@ export default function RepositoryPicker({
                         setName(typed);
                         setSearching(true);
                         setOpen(true);
-                        setActive(-1);
+                        parts.setActive(-1);
                         const exact = repositories.find(({ full_name }) => full_name === typed);
                         if (exact) onPick(exact);
                     }}
-                    onKeyDown={onKeyDown}
+                    onKeyDown={(event) => {
+                        if (!shown && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                            event.preventDefault();
+                            setOpen(true);
+                        } else if (event.key === 'Escape' && shown) {
+                            // Closes the list, not the dialog around it.
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setOpen(false);
+                        } else {
+                            parts.inputProps.onKeyDown(event);
+                        }
+                    }}
                 />
                 {error && (
                     <p id={`${id}-error`} role="alert" className="error whitespace-pre-line">
@@ -135,7 +121,7 @@ export default function RepositoryPicker({
                             value={owner}
                             onChange={(event) => {
                                 setOwner(event.target.value);
-                                setActive(-1);
+                                parts.setActive(-1);
                             }}
                             options={[{ value: '', label: 'Any' }, ...owners.map((value) => ({ value, label: value }))]}
                         />
@@ -144,7 +130,7 @@ export default function RepositoryPicker({
                             value={visibility}
                             onChange={(event) => {
                                 setVisibility(event.target.value);
-                                setActive(-1);
+                                parts.setActive(-1);
                             }}
                             options={[
                                 { value: '', label: 'Any' },
@@ -158,37 +144,30 @@ export default function RepositoryPicker({
                             ? 'No repositories match.'
                             : `${found.length} of ${repositories.length} repositories`}
                     </p>
-                    <ul
-                        ref={list}
-                        id={`${id}-list`}
-                        role="listbox"
-                        aria-label="Repositories"
+                    <OptionList
                         className="max-h-56 overflow-y-auto"
-                    >
-                        {found.map((repository, index) => (
-                            <li
-                                key={repository.full_name}
-                                id={`${id}-${index}`}
-                                role="option"
-                                aria-selected={repository.full_name === name}
-                                // Keeps the focus in the field, which is what the arrow keys work from.
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={() => pick(repository)}
-                                className={`flex min-h-9 cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-sm hover:bg-hover pointer-coarse:min-h-11 ${index === active ? 'bg-hover' : ''}`}
-                            >
-                                <Icon
-                                    name={repository.private ? 'lock' : 'domains'}
-                                    size={14}
-                                    className="shrink-0 text-fg-muted"
-                                />
-                                <span className="min-w-0 flex-1 font-mono wrap-anywhere">{repository.full_name}</span>
-                                <span className="shrink-0 text-xs text-fg-muted">
-                                    {repository.private ? 'Private' : 'Public'}
-                                </span>
-                                {repository.full_name === name && <Icon name="check" size={14} />}
-                            </li>
-                        ))}
-                    </ul>
+                        label="Repositories"
+                        parts={parts}
+                        options={found.map((repository) => ({
+                            key: repository.full_name,
+                            content: (
+                                <>
+                                    <Icon
+                                        name={repository.private ? 'lock' : 'domains'}
+                                        size={14}
+                                        className="shrink-0 text-fg-muted"
+                                    />
+                                    <span className="min-w-0 flex-1 font-mono wrap-anywhere">
+                                        {repository.full_name}
+                                    </span>
+                                    <span className="shrink-0 text-xs text-fg-muted">
+                                        {repository.private ? 'Private' : 'Public'}
+                                    </span>
+                                    {repository.full_name === name && <Icon name="check" size={14} />}
+                                </>
+                            ),
+                        }))}
+                    />
                 </div>
             )}
         </div>

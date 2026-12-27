@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/base/checkbox';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/base/popover';
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/base/sheet';
 import Icon from '@/components/ui/Icon';
+import SearchField from '@/components/ui/SearchField';
 import Segmented from '@/components/ui/Segmented';
 import SelectField from '@/components/ui/SelectField';
 import type { Column } from '@/components/ui/list/types';
@@ -276,13 +277,12 @@ function Choices({
     return (
         <Fieldset label={label}>
             {options.length > MANY && (
-                <input
-                    className="input mb-1"
-                    aria-label={`Find in ${label}`}
+                <SearchField
+                    label={`Find in ${label}`}
                     placeholder="Find…"
-                    autoComplete="off"
+                    className="mb-1"
                     value={wanted}
-                    onChange={(event) => setWanted(event.target.value)}
+                    onChange={setWanted}
                 />
             )}
             <div className={cn('-mx-2', options.length > MANY && 'max-h-52 overflow-y-auto overscroll-contain')}>
