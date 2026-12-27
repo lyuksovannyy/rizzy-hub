@@ -1,6 +1,19 @@
-import { lazy, Suspense } from 'react';
+import { usePage } from '@inertiajs/react';
+import { lazy, Suspense, useImperativeHandle, useRef, useState } from 'react';
+import type { Ref, RefObject } from 'react';
+
+import ResizeHandle from '@/components/ui/ResizeHandle';
+import { clampLines, codeSize, readLines, wholeLine } from '@/lib/editorLines';
+import type { SharedProps } from '@/types';
 
 export type CodeLanguage = 'yaml' | 'ini' | 'shell' | 'plaintext';
+
+export interface EditorHandle {
+    /** The text as it stands in the editor. */
+    text(): string;
+    /** Puts another text in. The cursor, the scroll position and undo survive, and `onChange` hears of it. */
+    replace(text: string): void;
+}
 
 export interface CodeEditorProps {
     /** Form field name; the editor keeps a hidden input of that name in sync. */
@@ -10,39 +23,131 @@ export interface CodeEditorProps {
      * a read-only text area inside Monaco, and typing would do nothing.
      */
     label: string;
+    /** The text to open with. Another one starts the editor again, so never give the live text back here. */
     defaultValue?: string;
     language?: CodeLanguage;
-    /** Visible lines, like a textarea's rows. */
+    /** Visible lines until somebody drags the bottom edge. */
     rows?: number;
     readOnly?: boolean;
     placeholder?: string;
+    /** Every change of the text, by hand or by `replace`. */
+    onChange?: (text: string) => void;
+    /** Remembers the height in this browser, per account, under this name. */
+    sizeKey?: string;
+    handle?: Ref<EditorHandle>;
+}
+
+/** What both forms of the field draw: its size, and the text it has now. */
+export interface EditorBodyProps extends Omit<CodeEditorProps, 'rows' | 'sizeKey'> {
+    lines: number;
+    fontSize: number;
+    lineHeight: number;
+    /** The field that stands in until Monaco has loaded. */
+    plain: RefObject<HTMLTextAreaElement | null>;
 }
 
 const Monaco = lazy(() => import('@/components/ui/MonacoEditor'));
 
 /**
- * A code field. Monaco is several megabytes, so it loads only on pages that render one, and
- * until it arrives a plain textarea with the same name keeps the form usable.
+ * A code field whose height is always a whole number of lines, changed by dragging its bottom edge.
+ * Monaco is several megabytes, so it loads only on pages that render one, and until it arrives a
+ * plain textarea of the same size and name keeps the form usable.
  */
-export default function CodeEditor(props: CodeEditorProps) {
+export default function CodeEditor({ rows = 8, sizeKey, ...props }: CodeEditorProps) {
+    const plain = useRef<HTMLTextAreaElement>(null);
+    const [{ fontSize, lineHeight }] = useState(() => codeSize(rootFontSize()));
+    const [lines, resize, reset] = useLines(rows, sizeKey);
+    const body = { ...props, lines, fontSize, lineHeight, plain };
+
     return (
-        <Suspense fallback={<PlainEditor {...props} />}>
-            <Monaco {...props} />
-        </Suspense>
+        <div className="relative rounded-lg border border-line-strong bg-bg pt-2 not-has-[[role=separator]:focus]:focus-within:border-accent-ink">
+            <Suspense fallback={<PlainEditor {...body} />}>
+                <Monaco {...body} />
+            </Suspense>
+            <ResizeHandle label={props.label} lines={lines} lineHeight={lineHeight} onResize={resize} onReset={reset} />
+        </div>
     );
 }
 
-export function PlainEditor({ name, label, defaultValue, rows = 8, readOnly, placeholder }: CodeEditorProps) {
+function PlainEditor({
+    name,
+    label,
+    defaultValue,
+    readOnly,
+    placeholder,
+    onChange,
+    handle,
+    lines,
+    fontSize,
+    lineHeight,
+    plain,
+}: EditorBodyProps) {
+    useImperativeHandle(
+        handle,
+        () => ({
+            text: () => plain.current?.value ?? '',
+            replace: (text) => {
+                if (plain.current) plain.current.value = text;
+                onChange?.(text);
+            },
+        }),
+        [onChange, plain],
+    );
+
     return (
         <textarea
+            ref={plain}
             name={name}
             aria-label={label}
-            rows={rows}
             defaultValue={defaultValue}
             readOnly={readOnly}
             placeholder={placeholder}
             spellCheck={false}
-            className="input font-mono text-xs"
+            wrap="off"
+            onChange={(event) => onChange?.(event.target.value)}
+            onScrollEnd={({ currentTarget }) => {
+                currentTarget.scrollTop = wholeLine(currentTarget.scrollTop, lineHeight);
+            }}
+            style={{
+                height: lines * lineHeight,
+                fontSize,
+                lineHeight: `${lineHeight}px`,
+                // Where Monaco begins its text, beside the line numbers.
+                paddingLeft: 'calc(5ch + 26px)',
+            }}
+            // Without scrollbars: one along the bottom would cover half of the last line.
+            className="block w-full resize-none border-none [scrollbar-width:none] bg-transparent py-0 pr-3 font-mono text-fg outline-none placeholder:text-fg-subtle"
         />
     );
+}
+
+const rootFontSize = () =>
+    typeof document === 'undefined' ? 16 : parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+
+/** The height in lines, and how to change it or go back to `usual`. */
+function useLines(usual: number, sizeKey?: string): [number, (lines: number) => void, () => void] {
+    const { auth } = usePage<SharedProps>().props;
+    const key = sizeKey && `rizzy:editor:v1:${auth?.id ?? 'guest'}:${sizeKey}`;
+    const [lines, setLines] = useState(() => readLines(key ? stored(key) : null) ?? clampLines(usual));
+
+    const change = (next: number | null) => {
+        setLines(next ?? clampLines(usual));
+        if (!key) return;
+        try {
+            if (next === null) window.localStorage.removeItem(key);
+            else window.localStorage.setItem(key, String(next));
+        } catch {
+            // Without storage the height lasts as long as the page.
+        }
+    };
+
+    return [lines, change, () => change(null)];
+}
+
+function stored(key: string): string | null {
+    try {
+        return window.localStorage.getItem(key);
+    } catch {
+        return null;
+    }
 }

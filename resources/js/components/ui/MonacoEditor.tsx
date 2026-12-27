@@ -3,14 +3,13 @@ import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import 'monaco-editor/languages/definitions/ini/register';
 import 'monaco-editor/languages/definitions/shell/register';
 import 'monaco-editor/languages/definitions/yaml/register';
-import { useEffect, useRef, useState } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
-import type { CodeEditorProps } from '@/components/ui/CodeEditor';
+import type { EditorBodyProps } from '@/components/ui/CodeEditor';
 import { appearanceEvent } from '@/lib/appearance';
+import { changedSpan, wholeLine } from '@/lib/editorLines';
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
-
-const lineHeight = 19;
 
 const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
 
@@ -63,22 +62,126 @@ function defineTheme(): string {
     return 'rizzy';
 }
 
+/** Puts `text` into the editor by replacing only what differs, as an edit that undo takes back. */
+function replaceText(editor: monaco.editor.IStandaloneCodeEditor, text: string) {
+    const model = editor.getModel()!;
+    const span = changedSpan(model.getValue(), text.replace(/\r?\n/g, model.getEOL()));
+    if (span.start === span.end && !span.text) return;
+
+    const range = monaco.Range.fromPositions(model.getPositionAt(span.start), model.getPositionAt(span.end));
+    editor.pushUndoStop();
+    // A read-only editor takes no edits, not even from the page.
+    if (!editor.executeEdits('replace', [{ range, text: span.text, forceMoveMarkers: true }])) model.setValue(text);
+    editor.pushUndoStop();
+}
+
+/**
+ * Moves the text to a whole line once scrolling has ended, so neither the first nor the last line
+ * is cut. Not while a button is down: the scrollbar or a growing selection still holds it.
+ */
+function settleOnLines(editor: monaco.editor.IStandaloneCodeEditor, host: HTMLElement, lineHeight: number) {
+    let timer: ReturnType<typeof setTimeout>;
+    let held = false;
+    const settle = () => {
+        if (held || editor.hasPendingScrollAnimation()) return;
+        const target = wholeLine(editor.getScrollTop(), lineHeight);
+        const settled = Math.abs(target - editor.getScrollTop()) < 0.5;
+        // Only this short way is animated, keys and the wheel move the text at once. Turning it off
+        // ends an animation, so that waits for the settling that follows this one's own scrolling.
+        const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        editor.updateOptions({ smoothScrolling: !settled && !still });
+        if (!settled) editor.setScrollTop(target, monaco.editor.ScrollType.Smooth);
+    };
+    const soon = () => {
+        clearTimeout(timer);
+        timer = setTimeout(settle, 100);
+    };
+    const hold = () => {
+        held = true;
+    };
+    const release = () => {
+        if (!held) return;
+        held = false;
+        soon();
+    };
+    const scrolled = editor.onDidScrollChange((event) => event.scrollTopChanged && soon());
+    host.addEventListener('pointerdown', hold, true);
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+
+    return () => {
+        clearTimeout(timer);
+        scrolled.dispose();
+        host.removeEventListener('pointerdown', hold, true);
+        window.removeEventListener('pointerup', release, true);
+        window.removeEventListener('pointercancel', release, true);
+    };
+}
+
+/** Tab indents, so Escape lets the next Tab leave the editor. */
+function letTabLeaveAfterEscape(editor: monaco.editor.IStandaloneCodeEditor) {
+    let leaving = false;
+    const set = (next: boolean) => {
+        if (leaving !== next) editor.updateOptions({ tabFocusMode: (leaving = next) });
+    };
+    editor.onKeyDown(({ keyCode }) => {
+        if (keyCode === monaco.KeyCode.Escape) set(true);
+        else if (keyCode !== monaco.KeyCode.Tab && keyCode !== monaco.KeyCode.Shift) set(false);
+    });
+    editor.onDidBlurEditorWidget(() => set(false));
+}
+
 export default function MonacoEditor({
     name,
     label,
     defaultValue = '',
     language = 'plaintext',
-    rows = 8,
     readOnly,
     placeholder,
-}: CodeEditorProps) {
+    onChange,
+    handle,
+    lines,
+    fontSize,
+    lineHeight,
+    plain,
+}: EditorBodyProps) {
     const host = useRef<HTMLDivElement>(null);
-    const [value, setValue] = useState(defaultValue);
+    const editorRef = useRef<monaco.editor.IStandaloneCodeEditor>(null);
+    // What was typed while this file was loading, and where; the plain field is still there now.
+    const [before] = useState(() => {
+        const field = plain.current;
 
-    useEffect(() => {
+        return {
+            text: field?.value ?? defaultValue,
+            caret: field && document.activeElement === field ? field.selectionStart : null,
+        };
+    });
+    const [value, setValue] = useState(before.text);
+    /** The live text and the one it began from, for an editor that starts again for another reason. */
+    const live = useRef({ from: defaultValue, text: before.text });
+    /** The horizontal scrollbar while it shows lies below the last line, never over it. */
+    const [scrollbar, setScrollbar] = useState({ height: 0, left: 0 });
+    const change = useRef(onChange);
+    useLayoutEffect(() => {
+        change.current = onChange;
+    });
+
+    useImperativeHandle(
+        handle,
+        () => ({
+            text: () => live.current.text,
+            replace: (text) => editorRef.current && replaceText(editorRef.current, text),
+        }),
+        [],
+    );
+
+    useLayoutEffect(() => {
+        if (live.current.from !== defaultValue) live.current = { from: defaultValue, text: defaultValue };
+        setValue(live.current.text);
+
         const editor = monaco.editor.create(host.current!, {
-            value: defaultValue,
-            ariaLabel: label,
+            value: live.current.text,
+            ariaLabel: `${label}. Press Escape, then Tab to leave the editor.`,
             language,
             readOnly,
             placeholder,
@@ -86,31 +189,71 @@ export default function MonacoEditor({
             automaticLayout: true,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
+            stickyScroll: { enabled: false },
+            // Values run long there, and no line's meaning hangs on its indentation.
+            wordWrap: language === 'ini' ? 'on' : 'off',
             fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-code'),
-            fontSize: 12,
+            fontSize,
             lineHeight,
             tabSize: 2,
             insertSpaces: true,
             renderLineHighlight: 'line',
-            padding: { top: 8, bottom: 8 },
-            scrollbar: { alwaysConsumeMouseWheel: false },
+            // Monaco's padding scrolls with the text and shows a piece of the next line; the frame has it.
+            padding: { top: 0, bottom: 0 },
+            scrollbar: { alwaysConsumeMouseWheel: false, horizontal: 'visible' },
         });
-        const change = editor.onDidChangeModelContent(() => setValue(editor.getValue()));
+        editorRef.current = editor;
+        const measure = () => {
+            const { contentWidth, contentLeft, horizontalScrollbarHeight } = editor.getLayoutInfo();
+            const height = editor.getScrollWidth() > contentWidth ? horizontalScrollbarHeight : 0;
+            setScrollbar((now) =>
+                now.height === height && now.left === contentLeft ? now : { height, left: contentLeft },
+            );
+        };
+        measure();
+        editor.onDidScrollChange((event) => event.scrollWidthChanged && measure());
+        editor.onDidLayoutChange(measure);
+        editor.onDidChangeModelContent(() => {
+            live.current.text = editor.getValue();
+            setValue(live.current.text);
+            change.current?.(live.current.text);
+        });
+        letTabLeaveAfterEscape(editor);
+        const stopSettling = settleOnLines(editor, host.current!, lineHeight);
         const retheme = () => monaco.editor.setTheme(defineTheme());
         window.addEventListener(appearanceEvent, retheme);
 
+        if (before.caret !== null) {
+            editor.setPosition(editor.getModel()!.getPositionAt(before.caret));
+            editor.focus();
+            before.caret = null;
+        }
+
         return () => {
             window.removeEventListener(appearanceEvent, retheme);
-            change.dispose();
+            stopSettling();
+            editorRef.current = null;
             editor.getModel()?.dispose();
             editor.dispose();
         };
-    }, [label, defaultValue, language, readOnly, placeholder]);
+    }, [label, defaultValue, language, readOnly, placeholder, fontSize, lineHeight, before]);
 
     return (
-        <div className="animate-fade overflow-hidden rounded-lg border border-line-strong focus-within:border-accent-ink">
-            <div ref={host} style={{ height: rows * lineHeight + 16 }} />
+        <>
+            {/* Monaco draws a piece of the next line behind that scrollbar and on both sides of it: all covered. */}
+            <div className="relative">
+                <div
+                    ref={host}
+                    style={{ height: lines * lineHeight + scrollbar.height }}
+                    className="[&_.scrollbar.horizontal]:bg-bg! [&_.scrollbar.horizontal]:shadow-[1rem_0_var(--bg)]"
+                />
+                <div
+                    aria-hidden="true"
+                    style={{ height: scrollbar.height, width: scrollbar.left }}
+                    className="absolute bottom-0 left-0 bg-bg"
+                />
+            </div>
             {name && <input type="hidden" name={name} value={value} />}
-        </div>
+        </>
     );
 }
