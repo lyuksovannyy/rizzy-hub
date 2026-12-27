@@ -7,12 +7,12 @@
 //!
 //! What a deploy does with the containers, and how it is undone, is in `rollouts`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use hub_ops::archive;
 use hub_ops::compose::{self, Step};
-use hub_ops::{Containers, Stack, VolumeKind};
+use hub_ops::{Containers, Stack};
 use laravel::db::{self, Builder, Json};
 use laravel::model::{create, update};
 use laravel::task;
@@ -21,6 +21,7 @@ use laravel::time::Timestamp;
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::models::{Deployment, ImageChange, Server, Service};
+use crate::support::backup_identity::Running;
 use crate::support::git::{self, Reader};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
@@ -1355,7 +1356,11 @@ async fn plan(service: &Service, action: Action, hub: &Hub) -> Result<Plan, Stri
         .collect();
     let steps = match action {
         Action::Remove { volumes } => {
-            let owned = if volumes { owned_volumes(service) } else { Vec::new() };
+            let owned = if volumes {
+                owned_volumes(service, &containers).await?
+            } else {
+                Vec::new()
+            };
             // A volume whose files somebody has open would stay, and nobody would be told.
             containers.remove_helpers(&owned).await.map_err(|e| e.to_string())?;
             compose::remove_steps(&service.app_name, &existing, &owned)
@@ -1366,18 +1371,32 @@ async fn plan(service: &Service, action: Action, hub: &Hub) -> Result<Plan, Stri
     Ok(Plan { containers, steps })
 }
 
-/// The volumes a removal takes along. None when the Compose file can't be read.
-fn owned_volumes(service: &Service) -> Vec<String> {
-    let Ok(stack) = service.stack() else {
-        return Vec::new();
-    };
-
-    stack
-        .volumes
+/// The volumes a removal takes along: those of the file that runs, those of the saved one, and
+/// what the machine has under the service's label, because a deploy that failed since may have
+/// made one that neither names. A file that can't be read adds none.
+async fn owned_volumes(service: &Service, containers: &Containers) -> Result<Vec<String>, String> {
+    let links = databases::links(service).await.map_err(|e| e.to_string())?;
+    let mut owned: BTreeSet<String> = links
+        .stack(service)
+        .map(|stack| stack.backed_up_volumes())
+        .unwrap_or_default()
         .into_iter()
-        .filter(|volume| volume.kind == VolumeKind::Named)
-        .map(|volume| volume.source)
-        .collect()
+        .collect();
+    if let Ok(running) = Running::of(service).await.map_err(|e| e.to_string())? {
+        owned.extend(running.stack.backed_up_volumes());
+    }
+    let there = containers
+        .volumes()
+        .await
+        .map_err(|error| format!("Nothing was removed: its volumes could not be listed. {error}"))?;
+    owned.extend(
+        there
+            .into_iter()
+            .filter(|volume| volume.labels.get(compose::STACK_LABEL) == Some(&service.app_name))
+            .map(|volume| volume.name),
+    );
+
+    Ok(owned.into_iter().collect())
 }
 
 async fn execute(plan: Plan, deployment: &Deployment, progress: &mut Progress) -> Result<(), String> {
