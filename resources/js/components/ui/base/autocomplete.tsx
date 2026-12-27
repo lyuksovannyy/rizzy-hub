@@ -21,6 +21,7 @@ export function Autocomplete({
     groups,
     listLabel,
     empty,
+    notice,
     toggle = true,
     onOpenChange,
     className,
@@ -36,6 +37,8 @@ export function Autocomplete({
     listLabel: string;
     /** Shown in the list while there is nothing to offer; without it there is no list then. */
     empty?: ReactNode;
+    /** Shown over the options. The list covers what stands under the field, so say it in both places. */
+    notice?: ReactNode;
     /** The button at the end; leave it out where there is never anything to offer. */
     toggle?: boolean;
     /** Asked to open or close, by any way; typing asks before it calls `onChange`. */
@@ -143,6 +146,15 @@ export function Autocomplete({
                             onMouseDown={(event) => event.preventDefault()}
                             className="popover max-h-[min(20rem,var(--available-height))] w-(--anchor-width) origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-[calc(var(--radius)*1.75)] p-1.5 outline-none transition-[opacity,scale] duration-(--motion-fast) ease-out-soft data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0"
                         >
+                            {notice && (
+                                // Over the field the list covers nothing. Screen readers hear it from under the field.
+                                <p
+                                    aria-hidden
+                                    className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-xs wrap-anywhere text-fg in-data-[side=top]:hidden"
+                                >
+                                    {notice}
+                                </p>
+                            )}
                             <OptionList
                                 options={options}
                                 parts={parts}

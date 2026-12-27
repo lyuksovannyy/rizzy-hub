@@ -7,6 +7,7 @@ import { reachSentence } from '@/lib/reach';
 export default function FixedHostname({
     host,
     server = host.server.name,
+    problem,
     trailing,
     note,
     noteId,
@@ -15,6 +16,8 @@ export default function FixedHostname({
     host: Host;
     /** The machine whose proxy will serve it. */
     server?: string;
+    /** Why nobody can open it there. */
+    problem?: string;
     trailing?: ReactNode;
     note?: ReactNode;
     noteId?: string;
@@ -33,9 +36,13 @@ export default function FixedHostname({
                 </p>
             )}
             <div className="mt-1.5 space-y-1 text-xs text-fg-muted">
-                <p>
-                    {reachSentence(host.scope, host.on_lan ?? true)}. Served by the proxy on {server}.
-                </p>
+                {problem ? (
+                    <p className="text-danger">{problem}</p>
+                ) : (
+                    <p>
+                        {reachSentence(host.scope, host.on_lan ?? true)}. Served by the proxy on {server}.
+                    </p>
+                )}
                 {note && <p id={noteId}>{note}</p>}
             </div>
         </div>

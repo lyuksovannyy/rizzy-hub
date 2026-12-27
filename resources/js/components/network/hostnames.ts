@@ -41,6 +41,8 @@ export interface NameRules {
     internal?: boolean;
     /** Outside routes may use a domain whose DNS is kept elsewhere. */
     anyDomain?: boolean;
+    /** Nobody is typing any more, so an ending that has only begun is a wrong one. */
+    finished?: boolean;
 }
 
 export interface Suggestion {
@@ -161,14 +163,14 @@ function isBegun(name: string, typed: string, endings: string[]): boolean {
     return !name.includes('.') || typed.trim().endsWith('.') || endings.some((ending) => completed(name, ending));
 }
 
-/** Why the hub would refuse a name, in its own words; null for one that is fine or not finished. */
+/** Why the hub would refuse a name, in its own words; null for one that is fine or, unless `finished`, only begun. */
 export function problemWith(
     typed: string,
     options: HostnameOptions,
     service: NamedService,
     rules: NameRules = {},
 ): string | null {
-    const { protocol = 'http', internal = true, anyDomain = false } = rules;
+    const { protocol = 'http', internal = true, anyDomain = false, finished = false } = rules;
     const name = cleaned(typed);
     if (name === '') return null;
     if (!name.split('.').every(isLabel))
@@ -191,9 +193,10 @@ export function problemWith(
     if (name.endsWith('.home.arpa'))
         return 'Use .lan or .home for names on the home network, or a real domain for the internet.';
     if (!internal && name.endsWith('.internal')) return `The hub gives out the .internal name itself. Use ${local}.`;
+    if (finished && !name.includes('.')) return `${name} has no ending yet. Pick one from the list, or type it.`;
     const allowed = [...domains, ...localEndings];
     if (anyDomain || allowed.some((ending) => isUnder(name, ending) && !localEndings.includes(name))) return null;
-    if (isBegun(name, typed, allowed)) return null;
+    if (!finished && isBegun(name, typed, allowed)) return null;
 
     const silent = options.unread.find((account) => !account.remembered);
     if (silent?.refused) {

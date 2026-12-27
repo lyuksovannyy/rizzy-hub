@@ -54,6 +54,10 @@ export function OutsideRouteForm({
     const [hostname, setHostname] = useState(host?.hostname ?? '');
     const [chosen, setChosen] = useState(host?.proxy ?? proxies[0]?.uuid ?? '');
     const proxy = proxies.find(({ uuid }) => uuid === chosen);
+    const unreachable =
+        proxy && !proxy.address && host?.scope !== 'lan' && host?.scope !== 'internal'
+            ? `${proxy.server} has no public address, so the internet can’t reach this name.`
+            : undefined;
     const raw = protocol !== 'http';
     const { options, failed } = useHostnames(null, null, { host });
     const [proxiedError, setProxiedError] = useState<string>();
@@ -74,6 +78,7 @@ export function OutsideRouteForm({
                         <FixedHostname
                             host={host}
                             server={proxy?.server}
+                            problem={unreachable}
                             trailing={mark}
                             note={note}
                             noteId={noteId}
@@ -89,7 +94,13 @@ export function OutsideRouteForm({
                             onChange={setHostname}
                             protocol={protocol}
                             anyDomain
-                            servedBy={proxy}
+                            servedBy={
+                                proxy && {
+                                    public: unreachable ? { problem: unreachable } : proxy,
+                                    lan: proxy,
+                                    internal: proxy,
+                                }
+                            }
                             trailing={mark}
                             note={note}
                             noteId={noteId}
@@ -131,9 +142,12 @@ export function OutsideRouteForm({
                             name="proxy"
                             value={chosen}
                             onChange={(event) => setChosen(event.target.value)}
-                            options={proxies.map(({ uuid, server }) => ({ value: uuid, label: server }))}
+                            options={proxies.map(({ uuid, server, address }) => ({
+                                value: uuid,
+                                label: `${server} (${address ?? 'no public address'})`,
+                            }))}
                             hint={
-                                host && proxy && proxy.uuid !== host.proxy
+                                host && proxy && proxy.uuid !== host.proxy && !unreachable
                                     ? moveHint(host, proxy)
                                     : 'Its proxy passes the route on, and 127.0.0.1 below is that machine.'
                             }
@@ -182,11 +196,10 @@ export function OutsideRouteForm({
     );
 }
 
-/** What another proxy means for a host that answers already. */
+/** What another proxy, one that can serve it, means for a host that answers already. */
 function moveHint(host: Host, to: ProxyChoice): string {
     const moves = `${to.server} serves it before ${host.server.name} stops.`;
     if (host.scope !== 'public') return moves;
-    if (!to.address) return `${to.server} has no public address, so the internet can’t reach it there.`;
     if (host.records.length > 0) return `${moves} Its DNS records follow.`;
     return `${moves} You keep its DNS records, so point them at ${to.address} right after.`;
 }

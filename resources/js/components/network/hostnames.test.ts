@@ -158,6 +158,20 @@ describe('problemWith', () => {
         }
     });
 
+    test('refuses an ending that has only begun once nobody is typing', () => {
+        for (const typed of ['something.in', 'something.li', 'something.la', 'web.h']) {
+            expect(problemWith(typed, options(), blog), typed).toBeNull();
+            expect(problemWith(typed, options(), blog, { finished: true }), typed).toMatch(
+                /is not under a domain you added/,
+            );
+        }
+        expect(problemWith('page.', options(), blog, { finished: true })).toMatch(/^page has no ending yet\./);
+        for (const typed of ['', 'page.linky.you', 'page.lan', 'x.internal']) {
+            expect(problemWith(typed, options(), blog, { finished: true }), typed).toBeNull();
+        }
+        expect(problemWith('something.in', options(), blog, { anyDomain: true, finished: true })).toBeNull();
+    });
+
     test('says what else is wrong', () => {
         expect(problemWith('my page.lan', options(), blog)).toMatch(/^Use letters, digits and dashes/);
         expect(problemWith('nas.home.arpa', options(), blog)).toMatch(/^Use \.lan or \.home/);

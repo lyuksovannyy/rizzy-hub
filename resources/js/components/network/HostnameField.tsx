@@ -51,8 +51,8 @@ export default function HostnameField({
     internal?: boolean;
     /** Outside routes may use a domain whose DNS is kept elsewhere. */
     anyDomain?: boolean;
-    /** The proxy that was chosen, where the hub doesn't choose one. */
-    servedBy?: Serving;
+    /** What the chosen proxy does with names of each reach, where the hub doesn't choose one. */
+    servedBy?: Record<Reach, Serving>;
     /** Stands in the row, right after the field: the Cloudflare mark. */
     trailing?: ReactNode;
     /** A second line, about what stands there. */
@@ -65,16 +65,19 @@ export default function HostnameField({
     const [typing, setTyping] = useState(false);
     const [error, changed] = useFieldError(given);
     const rules = { protocol, internal, anyDomain };
-    const refusal = options && problemWith(value, options, service, rules);
+    const settled = options && problemWith(value, options, service, { ...rules, finished: true });
+    const refusal = open ? options && problemWith(value, options, service, rules) : settled;
+    // "web.in" may become "web.internal", so while it is typed it is neither refused nor promised to anybody.
+    const isBegun = Boolean(settled && !refusal);
     // A finished name is not a search for itself: opened again, the list shows everything...
-    const isFinished = reachFor(value) !== null && !refusal;
+    const isFinished = reachFor(value) !== null && !settled;
     const found = options ? suggest(isFinished && !typing ? '' : value, options, service, rules) : [];
     // ...and once it is typed to its end, the list has nothing to add and gets out of the way.
     const suggestions = typing && found.length === 1 && found[0].hostname === value && !found[0].taken ? [] : found;
     const onInternet = suggestions.filter(({ reach }) => reach === 'public').length;
 
-    const reach = reachFor(value);
-    const serving = (of: Reach): Serving | undefined => servedBy ?? options?.serving?.[of];
+    const reach = isBegun ? null : reachFor(value);
+    const serving = (of: Reach): Serving | undefined => (servedBy ?? options?.serving)?.[of];
     const sentence = (of: Reach) => reachSentence(of, serving(of)?.on_lan ?? options?.local_dns ?? true);
     const everywhere = options?.serving && Object.values(options.serving).map(({ problem }) => problem);
     const problem = options
@@ -110,6 +113,7 @@ export default function HostnameField({
                         setTyping(false);
                     }}
                     listLabel="Host names"
+                    notice={problem}
                     empty={!options && !failed && 'Reading your domains…'}
                     groups={[
                         { label: 'Your domains', count: onInternet },
@@ -119,7 +123,13 @@ export default function HostnameField({
                         key: hostname,
                         disabled: taken,
                         content: <span className="font-mono wrap-anywhere">{hostname}</span>,
-                        hint: holder ? `Used by ${holder}` : own ? 'Already on this service' : sentence(of),
+                        hint: holder
+                            ? `Used by ${holder}`
+                            : own
+                              ? 'Already on this service'
+                              : serving(of)?.problem
+                                ? 'Not reachable yet'
+                                : sentence(of),
                     }))}
                 />
                 {trailing}
