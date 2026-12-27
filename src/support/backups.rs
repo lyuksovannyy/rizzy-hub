@@ -23,6 +23,7 @@ use crate::events::OperationKind;
 use crate::models::{Backup, BackupCopy, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
 use crate::support::database_backups;
 use crate::support::deploys::{self, Trigger, tail};
+use crate::support::nightly;
 use crate::support::operations::{self, BEAT};
 
 /// Not finished: about to start, or under way.
@@ -87,10 +88,6 @@ fn owned(backup: &Backup) -> Builder<Backup> {
         .filter(Backup::status.is_in(ACTIVE))
 }
 
-/// How long after its hour a scheduled backup may still start. A hub that was down all night
-/// skips that night rather than stopping services in the middle of the day.
-pub const WINDOW_HOURS: i64 = 4;
-
 /// The services whose schedule says a backup is due: running, owning at least one volume, inside
 /// their nightly window, and not yet tried in it. A failed attempt counts, so a broken backup is
 /// retried the next night rather than every few minutes.
@@ -126,30 +123,13 @@ pub fn is_due(schedule: &str, hour: i64, last: Option<Timestamp>, now: &ZonedDat
     let Some(interval) = interval_hours(schedule) else {
         return false;
     };
-    let Some(start) = window_start(hour, now, tz) else {
+    let Some(window) = nightly::window(hour, now, tz).filter(|window| window.contains(&now.timestamp())) else {
         return false;
     };
-    if now.timestamp() >= start.timestamp() + WINDOW_HOURS.hours() {
-        return false;
-    }
 
     // A weekly backup is due on the first night a week has passed since the last one...
-    let since = start.timestamp() - (interval - 24).hours();
+    let since = window.start - (interval - 24).hours();
     last.is_none_or(|last| last < since)
-}
-
-/// The most recent start of the nightly window: today at `hour` once that has passed, otherwise
-/// yesterday at `hour`.
-fn window_start(hour: i64, now: &ZonedDateTime, tz: &TimeZone) -> Option<ZonedDateTime> {
-    let local = now.with_time_zone(tz.clone());
-    let hour = i8::try_from(hour.clamp(0, 23)).ok()?;
-    let today = local.date().at(hour, 0, 0, 0).to_zoned_datetime(tz.clone()).ok()?;
-
-    if today > local {
-        today.checked_sub(1.day()).ok()
-    } else {
-        Some(today)
-    }
 }
 
 pub fn interval_hours(schedule: &str) -> Option<i64> {

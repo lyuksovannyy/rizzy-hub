@@ -24,6 +24,7 @@ pub mod lists;
 pub mod live_status;
 pub mod machines;
 pub mod network;
+pub mod nightly;
 pub mod notifications;
 pub mod oidc;
 pub mod operations;
