@@ -26,6 +26,7 @@ const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >> "$here/podman-calls"
 case "$*" in
+    *label=rizzy.helper=*) echo '[]' ;;
     ps\ *) echo 1; echo 2; echo 3 ;;
     "inspect --type container rizzy-"*|"inspect --type container 0"*)
         for last; do :; done

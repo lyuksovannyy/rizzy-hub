@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::config::hub::Hub;
 use crate::support::displays::Displays;
 use crate::support::machines::{self, Machine, Owner, Owners};
+use crate::support::volume_helpers::users;
 
 #[derive(Serialize)]
 struct Row {
@@ -122,19 +123,17 @@ pub async fn destroy(
         return Ok(Redirect::back());
     }
 
-    match machine.engine.remove_volume(&volume).await {
+    // Files or a terminal somebody has open on it would keep it...
+    let removed = async {
+        machine.engine.remove_helpers(std::slice::from_ref(&volume)).await?;
+        machine.engine.remove_volume(&volume).await
+    };
+    match removed.await {
         Ok(()) => inertia::flash("toast", format!("Deleted {volume} on {}.", machine.name))?,
         Err(error) => inertia::flash("error", format!("{volume} was not deleted: {error}"))?,
     }
 
     Ok(Redirect::back())
-}
-
-fn users<'a>(volume: &str, containers: &'a [ContainerDetails]) -> Vec<&'a ContainerDetails> {
-    containers
-        .iter()
-        .filter(|container| container.uses_volume(volume))
-        .collect()
 }
 
 /// Unused isn't unwanted: a service that is stopped or being deployed has no containers, but its

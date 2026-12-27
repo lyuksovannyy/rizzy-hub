@@ -27,6 +27,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import AppLayout from '@/layouts/AppLayout';
 import { humanSize } from '@/lib/history';
+import { volumePath } from '@/lib/volumeFiles';
 import type { Machine, Volume } from '@/types/containers';
 
 type Row = Placed<Volume>;
@@ -152,7 +153,7 @@ export default function VolumesIndex() {
             <PageHeader
                 icon="volumes"
                 title="Volumes"
-                description="Where containers keep their data. An unused one may still hold some, so they are deleted one at a time."
+                description="Where containers keep their data. Their files open whether or not a container runs."
             />
             <SectionNav section="containers" label="Containers" />
             <Waiting machines={waiting} />
@@ -165,8 +166,21 @@ export default function VolumesIndex() {
                 groupings={groupings}
                 initial={{ group: 'server', sort: [{ id: 'name', desc: false }] }}
                 source={{ kind: 'client', rows }}
+                href={(row) => (row.owner?.kind === 'hub' ? null : `${volumePath(row.machine, row.name)}/files`)}
                 actions={(row) => ({
+                    primary: {
+                        label: 'Browse files',
+                        icon: 'folder',
+                        href: `${volumePath(row.machine, row.name)}/files`,
+                        reason: row.owner?.kind === 'hub' ? row.kept : null,
+                    },
                     menu: [
+                        {
+                            label: 'Open a terminal',
+                            icon: 'terminal',
+                            href: `${volumePath(row.machine, row.name)}/terminal`,
+                            reason: row.owner?.kind === 'hub' ? row.kept : null,
+                        },
                         {
                             label: 'Delete',
                             icon: 'delete',
@@ -204,7 +218,7 @@ function DeleteDialog({ volume, onClose }: { volume: Row; onClose: () => void })
         >
             <Form
                 method="delete"
-                action={`/volumes/${volume.machine.id}/${encodeURIComponent(volume.name)}`}
+                action={volumePath(volume.machine, volume.name)}
                 options={{ only: [answerOf(volume.machine)], preserveScroll: true, preserveState: true }}
                 onSuccess={onClose}
                 className="space-y-4"

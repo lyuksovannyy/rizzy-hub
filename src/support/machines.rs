@@ -156,7 +156,7 @@ pub async fn answer<T>(work: impl Future<Output = hub_ops::Result<T>>) -> Result
 }
 
 /// What went wrong, without the warnings `ssh` prints before it.
-fn cause(stderr: &str) -> String {
+pub fn cause(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().filter(|line| !line.starts_with("Warning: ")).collect();
 
     match lines[..] {

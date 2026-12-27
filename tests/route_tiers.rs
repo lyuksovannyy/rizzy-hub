@@ -117,10 +117,22 @@ const CONTAINERS: Area = Area {
         "/containers/{server}/{name}/terminal/socket",
         "/images",
         "/volumes",
+        "/volumes/{server}/{volume}/files",
+        "/volumes/{server}/{volume}/files/content",
+        "/volumes/{server}/{volume}/files/download",
+        "/volumes/{server}/{volume}/terminal",
+        "/volumes/{server}/{volume}/terminal/socket",
     ],
-    posts: &["/containers/{server}/{name}/actions", "/images/{server}/cleanups"],
-    puts: &[],
-    deletes: &["/volumes/{server}/{volume}"],
+    posts: &[
+        "/containers/{server}/{name}/actions",
+        "/images/{server}/cleanups",
+        "/volumes/{server}/{volume}/files",
+    ],
+    puts: &[
+        "/volumes/{server}/{volume}/files",
+        "/volumes/{server}/{volume}/files/content",
+    ],
+    deletes: &["/volumes/{server}/{volume}", "/volumes/{server}/{volume}/files"],
 };
 
 const GIT: Area = Area {

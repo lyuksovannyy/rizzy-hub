@@ -367,7 +367,7 @@ export default function ContainersIndex() {
                 href={(row) => pageOf(row, 'logs')}
                 pending={(row) => pending.get(key(row)) ?? null}
                 actions={actions}
-                expand={(row) => <ContainerDetails container={row} />}
+                expand={(row) => <ContainerDetails container={row} machine={row.machine} />}
                 loading={waiting.length > 0}
                 error={failures(fleet, 'containers', () => refresh(failed.map(({ machine }) => machine)))}
                 empty={

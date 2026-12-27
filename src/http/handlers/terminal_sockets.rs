@@ -3,6 +3,8 @@ use std::time::Duration;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::http::header::{HOST, ORIGIN};
+use hub_ops::Containers;
+use hub_ops::archive::HELPER_IMAGE;
 use hub_ops::terminal::{self, Pty, Terminal};
 use laravel::config::Section;
 use laravel::prelude::*;
@@ -13,6 +15,7 @@ use crate::config::hub::Hub;
 use crate::models::Server;
 use crate::support::machines::Machine;
 use crate::support::unlock::{self, Ended, Lease};
+use crate::support::volume_helpers::{self, Watch};
 
 /// How long a browser gets to take the last words of a terminal that ended.
 const GOODBYE: Duration = Duration::from_secs(2);
@@ -59,7 +62,8 @@ pub async fn show(
 
     Ok(upgrade
         .on_upgrade(async move |socket| {
-            relay(socket, terminal::open(&ssh, size.rows(), size.cols()), lease).await;
+            let terminal = terminal::open(&ssh, size.rows(), size.cols());
+            relay(socket, terminal, &lease, std::future::pending()).await;
         })
         .into_response())
 }
@@ -78,17 +82,102 @@ pub async fn container(
     let machine = Machine::find(&server, &hub).await?;
 
     Ok(upgrade
-        .on_upgrade(async move |socket| {
+        .on_upgrade(async move |mut socket| {
             match terminal::open_container(&machine.engine, &name, size.rows(), size.cols()) {
                 Ok((terminal, shell)) => {
-                    relay(socket, Ok(terminal), lease).await;
+                    relay(socket, Ok(terminal), &lease, std::future::pending()).await;
                     // Fails when the container is gone, and the shell with it...
                     let _ = shell.hang_up().await;
                 }
-                Err(error) => relay(socket, Err(error), lease).await,
+                Err(error) => say(&mut socket, &error.to_string()).await,
             }
         })
         .into_response())
+}
+
+/// The same for a shell on a volume, in a helper container that goes with the connection. It is
+/// closed as soon as the hub needs the volume for itself, and says so.
+pub async fn volume(
+    hub: Section<Hub>,
+    session: Session,
+    Params((server, name)): Params<(String, String)>,
+    Query(size): Query<TerminalSize>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> laravel::Result<Response> {
+    let lease = admit(&headers, &session, &hub)?;
+    let machine = Machine::find(&server, &hub).await?;
+    let own = hub.containers();
+    // A handshake that fails tells the browser nothing, so a refusal is said in the terminal...
+    let opened = match volume_helpers::find(&machine, &name).await {
+        Ok(volume) => match volume_helpers::work_on(&volume.labels).await? {
+            Some(work) => Err(format!("The hub is {work}. Open the terminal when it is done.")),
+            None => Ok(Watch::on(volume.labels)),
+        },
+        Err(closed) => Err(closed.words(&name, &machine)),
+    };
+
+    Ok(upgrade
+        .on_upgrade(async move |mut socket| {
+            let watch = match opened {
+                Ok(watch) => watch,
+                Err(reason) => return say(&mut socket, &reason).await,
+            };
+            let image = tokio::select! {
+                image = shell_image(&mut socket, &machine, &own, &name) => image,
+                _ = lease.ended() => return,
+            };
+            let shell = image.and_then(|image| {
+                terminal::open_volume(&machine.engine, &name, &image, size.rows(), size.cols())
+                    .map_err(|error| error.to_string())
+            });
+            match shell {
+                Ok((terminal, shell)) => {
+                    relay_volume(socket, terminal, &lease, watch).await;
+                    if let Err(error) = shell.hang_up().await {
+                        tracing::warn!(
+                            "The terminal on the volume {name} may still run on {}: {error}",
+                            machine.name
+                        );
+                    }
+                }
+                Err(reason) => say(&mut socket, &reason).await,
+            }
+        })
+        .into_response())
+}
+
+/// The helper's image, or where that can't be had the image of a container that has the volume:
+/// it is on the machine, and a shell is all it needs to have.
+async fn shell_image(
+    socket: &mut WebSocket,
+    machine: &Machine,
+    own: &Containers,
+    volume: &str,
+) -> Result<String, String> {
+    if machine.engine.has_helper().await.map_err(|error| error.to_string())? {
+        return Ok(HELPER_IMAGE.into());
+    }
+    let note = format!("Fetching the helper image for {}…\r\n", machine.name);
+    let _ = socket.send(Message::Text(note.into())).await;
+    let Err(refused) = machine.engine.ensure_helper(own).await else {
+        return Ok(HELPER_IMAGE.into());
+    };
+
+    let containers = machine.engine.details().await.map_err(|error| error.to_string())?;
+    let Some(user) = volume_helpers::users(volume, &containers).into_iter().next() else {
+        return Err(format!(
+            "The helper image could not be put on {}. {refused}",
+            machine.name
+        ));
+    };
+    let note = format!(
+        "It could not be put on {}. This shell runs in the image of {}.\r\n",
+        machine.name, user.name
+    );
+    let _ = socket.send(Message::Text(note.into())).await;
+
+    Ok(machine.engine.runtime().image_reference(&user.image_id))
 }
 
 fn admit(headers: &HeaderMap, session: &Session, hub: &Hub) -> laravel::Result<Lease> {
@@ -112,30 +201,69 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
         .is_some_and(|(_, origin_host)| origin_host.trim_end_matches('/') == host)
 }
 
-/// Carries the terminal until either side ends or full access ends: Lock now, the idle timeout
-/// or the hard cap.
-async fn relay(mut socket: WebSocket, terminal: hub_ops::Result<Terminal>, lease: Lease) {
-    let Terminal { pty, mut child } = match terminal {
+/// A terminal that could not be opened, and why.
+async fn say(socket: &mut WebSocket, reason: &str) {
+    let text = format!("\r\n{}\r\n", reason.replace('\n', "\r\n"));
+    let _ = socket.send(Message::Text(text.into())).await;
+}
+
+/// Carries the terminal until either side ends, full access ends (Lock now, the idle timeout or
+/// the hard cap), or `interrupted` says what else ended it.
+async fn relay(
+    mut socket: WebSocket,
+    terminal: hub_ops::Result<Terminal>,
+    lease: &Lease,
+    interrupted: impl Future<Output = String>,
+) {
+    let terminal = match terminal {
         Ok(terminal) => terminal,
-        Err(error) => {
-            let _ = socket.send(Message::Text(format!("\r\n{error}\r\n").into())).await;
-            return;
-        }
+        Err(error) => return say(&mut socket, &error.to_string()).await,
     };
+    let last_words = carry(&mut socket, terminal, lease, interrupted).await;
+    close(socket, last_words).await;
+}
 
+/// `relay` for a volume. What ends its container from outside is the hub starting to work on the
+/// volume, often before the watch has seen that itself.
+async fn relay_volume(mut socket: WebSocket, terminal: Terminal, lease: &Lease, mut watch: Watch) {
+    let last_words = carry(&mut socket, terminal, lease, async { closed_for(&watch.begun().await) }).await;
+    let last_words = match last_words {
+        Some(words) => Some(words),
+        None => watch.why().await.map(|work| closed_for(&work)),
+    };
+    close(socket, last_words).await;
+}
+
+fn closed_for(work: &str) -> String {
+    format!("The hub is {work}, so this terminal was closed.")
+}
+
+/// Passes everything both ways and returns why it ended, if not by itself.
+async fn carry(
+    socket: &mut WebSocket,
+    terminal: Terminal,
+    lease: &Lease,
+    interrupted: impl Future<Output = String>,
+) -> Option<String> {
+    let Terminal { pty, mut child } = terminal;
     let last_words = tokio::select! {
-        () = pump(&mut socket, pty, &lease) => None,
+        () = pump(socket, pty, lease) => None,
         ended = lease.ended() => Some(match ended {
-            Ended::Locked => "\r\nLocked. Unlock again to reconnect.\r\n",
-            Ended::Expired => "\r\nFull access ended. Unlock again to reconnect.\r\n",
+            Ended::Locked => "Locked. Unlock again to reconnect.".to_owned(),
+            Ended::Expired => "Full access ended. Unlock again to reconnect.".to_owned(),
         }),
+        reason = interrupted => Some(reason),
     };
-
     // Before anything is sent: a browser that stopped reading would hold that up...
     let _ = child.kill().await;
+
+    last_words
+}
+
+async fn close(mut socket: WebSocket, last_words: Option<String>) {
     let _ = tokio::time::timeout(GOODBYE, async {
         if let Some(text) = last_words {
-            socket.send(Message::Text(text.into())).await?;
+            socket.send(Message::Text(format!("\r\n{text}\r\n").into())).await?;
         }
         socket.send(Message::Close(None)).await
     })

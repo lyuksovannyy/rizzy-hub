@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 
 import { Link } from '@inertiajs/react';
 import Time from '@/components/ui/Time';
-import type { Container } from '@/types/containers';
+import { volumePath } from '@/lib/volumeFiles';
+import type { Container, Machine } from '@/types/containers';
 
 /** Quotes an argument the way a person would type it. */
 const word = (text: string) => (/^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`);
@@ -24,7 +25,7 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** What `inspect` knows that helps to run it, under a container's row. */
-export default function ContainerDetails({ container }: { container: Container }) {
+export default function ContainerDetails({ container, machine }: { container: Container; machine: Machine }) {
     const { mounts, networks, env, ports } = container;
 
     return (
@@ -91,7 +92,12 @@ export default function ContainerDetails({ container }: { container: Container }
                             <li key={mount.target}>
                                 {mount.kind === 'volume' ? (
                                     <Link
-                                        href={`/volumes?volumes.q=${encodeURIComponent(mount.source)}`}
+                                        href={
+                                            // The hub's own volumes are listed, never opened.
+                                            container.owner?.kind === 'hub'
+                                                ? `/volumes?volumes.q=${encodeURIComponent(mount.source)}`
+                                                : `${volumePath(machine, mount.source)}/files`
+                                        }
                                         className="hover:underline"
                                     >
                                         {mount.source}

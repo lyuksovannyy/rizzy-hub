@@ -78,3 +78,39 @@ export interface Volume {
     owner: Owner | null;
     kept: string | null;
 }
+
+type FileKind = 'folder' | 'file' | 'link' | 'other';
+
+/** What is at one place in a volume. */
+export interface VolumeFile {
+    name: string;
+    kind: FileKind;
+    size: number;
+    modified: string;
+    /** Octal, such as `644`. */
+    mode: string;
+    uid: string;
+    gid: string;
+    /** What a link says it leads to, and what is there, if anything is. */
+    target: string | null;
+    leads_to: FileKind | null;
+    /** False when its name isn't valid text, so nothing can be done with it here. */
+    reachable: boolean;
+}
+
+/** What a volume's machine said about it and a folder of it. */
+export interface VolumeListing {
+    owner: Owner | null;
+    used_by: { container: string; display: Display; running: boolean }[];
+    /** What a change of its files does to what runs on them. */
+    warnings: string[];
+    /** Why nothing can be changed right now. */
+    busy: string | null;
+    rows: VolumeFile[];
+    truncated: boolean;
+    /** The helper image is on its way. */
+    fetching: boolean;
+    error: string | null;
+    /** Why the volume can't be opened at all. */
+    closed: string | null;
+}

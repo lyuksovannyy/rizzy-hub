@@ -1,0 +1,373 @@
+import { router, usePoll } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
+
+import { machineName } from '@/components/containers/fleet';
+import { FileNameDialog, UploadDialog } from '@/components/containers/VolumeFileDialogs';
+import VolumeFileEditor from '@/components/containers/VolumeFileEditor';
+import Breakable from '@/components/ui/Breakable';
+import Button from '@/components/ui/Button';
+import EmptyState from '@/components/ui/EmptyState';
+import Icon from '@/components/ui/Icon';
+import DataList from '@/components/ui/list/DataList';
+import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
+import Menu, { MenuItem } from '@/components/ui/Menu';
+import PageHeader from '@/components/ui/PageHeader';
+import Reason from '@/components/ui/Reason';
+import AppLayout from '@/layouts/AppLayout';
+import { shownName } from '@/lib/containers';
+import { humanSize } from '@/lib/history';
+import { downloadUrl, filesUrl, groupOf, inOneLine, joined, stepsTo, volumePath } from '@/lib/volumeFiles';
+import type { FileGroup } from '@/lib/volumeFiles';
+import type { Machine, VolumeFile, VolumeListing } from '@/types/containers';
+
+const groups: Record<FileGroup, string> = { folder: 'Folders', file: 'Files', other: 'Other' };
+const kinds: Record<FileGroup, string> = { folder: 'Folder', file: 'File', other: 'Other' };
+const icons = { folder: 'folder', file: 'file', other: 'unknown' } as const;
+const kindOptions = Object.entries(kinds).map(([value, label]) => ({ value, label }));
+
+const columns: Column<VolumeFile>[] = [
+    {
+        id: 'name',
+        label: 'Name',
+        value: (row) => row.name,
+        cell: (row) => (
+            <span className="inline-flex min-w-0 items-start gap-2">
+                <Icon name={icons[groupOf(row)]} className="mt-0.5 shrink-0 text-fg-muted" />
+                <span className="min-w-0">
+                    <Breakable>{inOneLine(row.name)}</Breakable>
+                    {row.target !== null && (
+                        <span className="block text-xs font-normal text-fg-muted">
+                            leads to <Breakable>{inOneLine(row.target)}</Breakable>
+                            {row.leads_to === null && ', which is not there'}
+                        </span>
+                    )}
+                </span>
+            </span>
+        ),
+        name: (row) => inOneLine(row.name),
+        visibility: 'required',
+        mono: true,
+        searchable: true,
+        sortable: true,
+    },
+    {
+        id: 'size',
+        label: 'Size',
+        value: (row) => (row.kind === 'file' ? row.size : null),
+        cell: (row) => row.kind === 'file' && <span className="tabular-nums">{humanSize(row.size)}</span>,
+        sortable: true,
+        align: 'end',
+        nowrap: true,
+        mobile: 'secondary',
+    },
+    {
+        id: 'modified',
+        label: 'Changed',
+        value: (row) => row.modified,
+        filter: { kind: 'date' },
+        sortable: true,
+        nowrap: true,
+        mobile: 'secondary',
+    },
+    {
+        id: 'owner',
+        label: 'Owner',
+        value: (row) => `${row.uid}:${row.gid}`,
+        filter: { kind: 'multi' },
+        sortable: true,
+        nowrap: true,
+        mono: true,
+    },
+    {
+        id: 'mode',
+        label: 'Mode',
+        value: (row) => row.mode,
+        filter: { kind: 'multi' },
+        sortable: true,
+        nowrap: true,
+        mono: true,
+    },
+    {
+        id: 'kind',
+        label: 'Kind',
+        value: groupOf,
+        cell: (row) => kinds[groupOf(row)],
+        filter: { kind: 'multi', options: kindOptions },
+        visibility: 'optIn',
+    },
+];
+
+const groupings: ListGrouping<VolumeFile>[] = [
+    {
+        id: 'kind',
+        label: 'Kind',
+        key: groupOf,
+        groups: Object.entries(groups).map(([key, label]) => ({ key, label })),
+    },
+];
+
+type Asking = { kind: 'folder' | 'file'; current?: string } | 'upload' | null;
+
+export default function VolumeFiles({
+    machine,
+    volume,
+    path,
+    editing,
+    listing,
+}: {
+    machine: Machine;
+    volume: string;
+    /** Inside the volume; empty at its top. */
+    path: string;
+    /** `path` is a file, open in the editor. */
+    editing: boolean;
+    /** Missing until the machine answered. */
+    listing?: VolumeListing;
+}) {
+    const base = volumePath(machine, volume);
+    const action = `${base}/files`;
+    const steps = stepsTo(path);
+    const place = steps.at(-1)?.name ?? volume;
+    const [asking, setAsking] = useState<Asking>(null);
+    const [again, setAgain] = useState(false);
+
+    // Until the helper image has arrived, or the hub's own work on the volume is done.
+    const fetching = usePoll(2000, { only: ['listing'] }, { autoStart: false });
+    const waiting = usePoll(5000, { only: ['listing'] }, { autoStart: false });
+    const isFetching = !!listing?.fetching;
+    const busy = listing?.busy ?? null;
+    // Also until it is known what is here: an answer still under way would take a refusal's words with it.
+    const shut = !listing || isFetching || listing.error !== null || busy !== null;
+    useEffect(() => {
+        if (isFetching) fetching.start();
+        else fetching.stop();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isFetching]);
+    useEffect(() => {
+        if (busy) waiting.start();
+        else waiting.stop();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [!busy]);
+
+    const description = (
+        <span className="wrap-anywhere">
+            {path && (
+                <>
+                    In{' '}
+                    <span className="font-mono text-xs">
+                        {[volume, ...steps.slice(0, -1).map((step) => inOneLine(step.name))].join('/')}
+                    </span>{' '}
+                </>
+            )}
+            {path ? 'on ' : 'On '}
+            {machineName(machine)}
+            {listing && !listing.closed && !listing.error && `, ${usedBy(listing)}`}
+        </span>
+    );
+    const warnings = listing?.warnings.map((warning) => (
+        <p key={warning} className="max-w-prose text-sm text-warning">
+            {warning}
+        </p>
+    ));
+    const layout = {
+        title: `${inOneLine(place)} in ${volume}`,
+        crumbs: [
+            { label: volume, href: path ? filesUrl(base, '') : undefined },
+            ...steps.map((step, index) => ({
+                label: inOneLine(step.name),
+                href: index < steps.length - 1 ? filesUrl(base, step.path) : undefined,
+            })),
+        ],
+    };
+
+    if (listing?.closed) {
+        return (
+            <AppLayout {...layout}>
+                <PageHeader icon="volumes" title={volume} description={description} />
+                <EmptyState icon="lock" title="This volume can't be opened">
+                    {listing.closed}
+                </EmptyState>
+            </AppLayout>
+        );
+    }
+    if (editing) {
+        return (
+            <AppLayout {...layout}>
+                <VolumeFileEditor key={path} base={base} path={path} description={description} busy={busy}>
+                    {warnings}
+                </VolumeFileEditor>
+            </AppLayout>
+        );
+    }
+
+    const rows = listing?.rows ?? [];
+    const remove = (row: VolumeFile) =>
+        router.delete(action, {
+            data: { path: joined(path, row.name), everything: row.kind === 'folder' ? 1 : 0 },
+            preserveScroll: true,
+            preserveState: true,
+            async: true,
+            only: ['listing'],
+        });
+    const actions = (row: VolumeFile): RowActions => {
+        const reason = row.reachable ? busy : 'Its name is not valid text. Use the terminal.';
+        const kind = groupOf(row);
+
+        return {
+            primary: {
+                label: 'Download',
+                icon: 'download',
+                hint: kind === 'folder' ? 'As a .tar file' : undefined,
+                reason: !row.reachable ? reason : kind === 'other' ? 'Only files and folders can be downloaded.' : null,
+                onSelect: () => window.location.assign(downloadUrl(base, joined(path, row.name))),
+            },
+            menu: [
+                {
+                    label: 'Rename',
+                    icon: 'rename',
+                    reason,
+                    onSelect: () => setAsking({ kind: row.kind === 'folder' ? 'folder' : 'file', current: row.name }),
+                },
+                {
+                    label: 'Delete',
+                    icon: 'delete',
+                    danger: true,
+                    reason,
+                    confirm:
+                        row.kind === 'folder'
+                            ? `Delete ${inOneLine(row.name)}? Everything in the folder is lost.`
+                            : `Delete ${inOneLine(row.name)}? ${
+                                  row.kind === 'link' ? 'What it leads to stays.' : 'What is in it is lost.'
+                              }`,
+                    onSelect: () => remove(row),
+                },
+            ],
+        };
+    };
+    const upload = (
+        <Button type="button" icon="upload" reason={busy} disabled={shut} onClick={() => setAsking('upload')}>
+            Upload files
+        </Button>
+    );
+
+    return (
+        <AppLayout {...layout}>
+            <PageHeader
+                icon={path ? 'folder' : 'volumes'}
+                title={inOneLine(place)}
+                description={description}
+                actions={
+                    <>
+                        <Button variant="ghost" icon="terminal" href={`${base}/terminal`}>
+                            Open a terminal
+                        </Button>
+                        {upload}
+                        <Menu label="More for this folder">
+                            {() => (
+                                <>
+                                    <MenuItem
+                                        icon="newFolder"
+                                        disabled={shut}
+                                        onSelect={() => setAsking({ kind: 'folder' })}
+                                    >
+                                        Create a folder
+                                    </MenuItem>
+                                    <MenuItem icon="file" disabled={shut} onSelect={() => setAsking({ kind: 'file' })}>
+                                        Create an empty file
+                                    </MenuItem>
+                                    <MenuItem
+                                        icon="download"
+                                        onSelect={() => window.location.assign(downloadUrl(base, path))}
+                                    >
+                                        Download the {path ? 'folder' : 'volume'}
+                                    </MenuItem>
+                                </>
+                            )}
+                        </Menu>
+                    </>
+                }
+            />
+            {busy && <Reason>{busy}</Reason>}
+            {warnings}
+            {isFetching && (
+                <p role="status" className="text-sm text-fg-muted">
+                    Fetching the helper image for {machine.name}. This happens once and takes a minute or two.
+                </p>
+            )}
+            {listing?.truncated && (
+                <p className="max-w-prose text-sm text-warning">
+                    This folder holds more than {rows.length} entries, and only so many are shown. Use the terminal for
+                    the others.
+                </p>
+            )}
+            <DataList
+                key={path}
+                id="volume-files"
+                label="Files"
+                noun={['entry', 'entries']}
+                rowId={(row) => `${row.kind}/${row.name}`}
+                columns={columns}
+                groupings={groupings}
+                initial={{ group: 'kind', sort: [{ id: 'name', desc: false }] }}
+                source={{ kind: 'client', rows }}
+                href={(row) =>
+                    !row.reachable || groupOf(row) === 'other'
+                        ? null
+                        : filesUrl(base, joined(path, row.name), groupOf(row) === 'file')
+                }
+                actions={actions}
+                loading={!listing || isFetching}
+                error={
+                    listing?.error && (
+                        <div className="flex items-start gap-3">
+                            <p className="min-w-0">
+                                <span className="font-medium">Could not read the files.</span>{' '}
+                                <span className="whitespace-pre-line text-fg-muted">{listing.error}</span>
+                            </p>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="-my-1 shrink-0"
+                                disabled={again}
+                                onClick={() =>
+                                    router.reload({
+                                        only: ['listing'],
+                                        onStart: () => setAgain(true),
+                                        onFinish: () => setAgain(false),
+                                    })
+                                }
+                            >
+                                {again ? 'Asking…' : 'Ask again'}
+                            </Button>
+                        </div>
+                    )
+                }
+                empty={
+                    <EmptyState icon="folder" title={path ? 'This folder is empty' : 'This volume is empty'}>
+                        Upload files, or create a folder first.
+                    </EmptyState>
+                }
+            />
+            {asking === 'upload' && (
+                <UploadDialog
+                    action={action}
+                    folder={path}
+                    place={place}
+                    taken={new Set(rows.map((row) => row.name))}
+                    onClose={() => setAsking(null)}
+                />
+            )}
+            {asking && asking !== 'upload' && (
+                <FileNameDialog action={action} folder={path} {...asking} onClose={() => setAsking(null)} />
+            )}
+        </AppLayout>
+    );
+}
+
+function usedBy({ used_by }: VolumeListing): string {
+    if (used_by.length === 0) return 'not used by a container';
+    const names = used_by.map(({ container, display }) => shownName(container, display));
+    const running = used_by.some((user) => user.running);
+    return `used by ${names.join(', ')}${running ? '' : names.length > 1 ? ', which are stopped' : ', which is stopped'}`;
+}

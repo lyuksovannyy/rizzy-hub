@@ -99,7 +99,7 @@ A service page has tabs: **Overview** (containers, the last deploy's log, volume
 
 **Containers** lists every container on every machine, grouped by the service, database or Compose project it belongs to. A machine that doesn't answer shows its error and doesn't hold up the others. Start, stop, restart and remove, follow the log live (it starts with the last 2000 lines at most, and you can limit it to a time span), or open a shell in the browser. The hub's own containers can't be stopped or removed there, and a service's containers are left alone while the hub deploys or backs it up.
 
-**Images** shows what takes up the disk. **Clean up** lists the images no container uses, you tick what goes, and each one is deleted by itself. Images a rollback needs are kept. **Volumes** are deleted one at a time, by typing the name. The hub never runs `prune`.
+**Images** shows what takes up the disk. **Clean up** lists the images no container uses, you tick what goes, and each one is deleted by itself. Images a rollback needs are kept. **Volumes** open like folders, whether or not their containers run: browse, edit text files up to 1 MB, upload (500 MB at a time), download (a folder comes as a `.tar`), rename, delete, or open a terminal. The hub does it in a short-lived container on the volume, so the first time a machine fetches a small Debian image. Files can only be read while the hub deploys or backs up the service, and an open terminal is closed then. A volume is deleted by typing its name, one at a time. The hub never runs `prune`.
 
 ### Network
 

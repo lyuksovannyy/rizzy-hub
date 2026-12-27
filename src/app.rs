@@ -51,8 +51,9 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, config| {
             trust_proxies(middleware, config.section::<Hub>());
-            // Files are saved to the byte: a line break less at the end would be an edit...
-            middleware.replace(TrimStrings::except(["compose", "content"]));
+            // Files are saved to the byte: a line break less at the end would be an edit. And "a " is
+            // another file than "a"...
+            middleware.replace(TrimStrings::except(["compose", "content", "path"]));
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(forget_expired_unlock);
