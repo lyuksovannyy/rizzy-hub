@@ -808,10 +808,13 @@ pub async fn check_new_name(hostname: &str, wanted_by: NameFor<'_>) -> laravel::
     if !proxy::is_valid_hostname(&hostname) {
         invalid!(hostname => "Use a full hostname such as web.example.com.");
     }
-    if let Some(holder) = holder_of(&hostname, wanted_by).await? {
+    let mut claims = routing::claims().await?;
+    claims.retain(|claim| claim.hostname == hostname);
+    if let Some(holder) = other_holder(&claims, wanted_by) {
         invalid!(hostname => format!("{holder} already uses {hostname}."));
     }
-    if matches!(wanted_by, NameFor::OutsideRoute(_)) {
+    // Another port of a name it has already isn't a new name...
+    if matches!(wanted_by, NameFor::OutsideRoute(_)) || !claims.is_empty() {
         return Ok(hostname);
     }
     if hostname == catalog::hub_host() {
@@ -829,22 +832,18 @@ pub async fn check_new_name(hostname: &str, wanted_by: NameFor<'_>) -> laravel::
 }
 
 /// Who else has the name, on any proxy and for any protocol: DNS answers it with one address.
-async fn holder_of(hostname: &str, wanted_by: NameFor<'_>) -> laravel::Result<Option<String>> {
-    let other = |claim: &Claim| match wanted_by {
+fn other_holder(claims: &[Claim], wanted_by: NameFor<'_>) -> Option<String> {
+    let other = |claim: &&Claim| match wanted_by {
         NameFor::Service(service) => claim.service != Some(service.uuid),
         NameFor::NewService => true,
         // One place outside may answer on several ports.
         NameFor::OutsideRoute(proxy) => claim.service.is_some() || claim.proxy_id != Some(proxy.id),
     };
-    let held = routing::claims()
-        .await?
-        .into_iter()
-        .find(|claim| claim.hostname == hostname && other(claim));
 
-    Ok(held.map(|claim| match claim.service {
-        Some(_) => claim.holder,
+    claims.iter().find(other).map(|claim| match claim.service {
+        Some(_) => claim.holder.clone(),
         None => "An outside route".to_owned(),
-    }))
+    })
 }
 
 /// Why a name for the internet can't be used: it is under none of the added domains.
@@ -908,7 +907,7 @@ pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope
             .exists()
             .await?
     {
-        invalid!(hostname => "This proxy already serves that hostname.");
+        invalid!(hostname => format!("{hostname} already answers on HTTPS."));
     }
 
     Ok(())

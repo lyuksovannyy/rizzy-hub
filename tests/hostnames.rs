@@ -412,6 +412,22 @@ async fn a_name_must_be_under_an_added_domain_or_end_locally(app: Application) -
         assert_eq!(named("sub.examplepage.linky.you").await?.proxy_id, lab.on_vps.id);
     }
 
+    // A name the service has from before the rule may get another port.
+    create!(ServiceDomain {
+        service: &lab.blog,
+        proxy: &lab.on_vps,
+        hostname: "blog.something.com",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+    })
+    .await?;
+    let raw = [("protocol", "tcp"), ("port", "2525")];
+    lab.add(&app, &lab.blog, "blog.something.com", &raw)
+        .await
+        .assert_valid(&[]);
+
     // What Main said last still counts while it is away.
     let _http = is_away();
     lab.add(&app, &lab.blog, "shop.linky.you", &[]).await.assert_valid(&[]);
@@ -479,7 +495,7 @@ async fn a_name_somebody_holds_names_its_holder(app: Application) -> laravel::Re
     lab.add(&app, &lab.blog, "blog.linky.you", &[]).await.assert_valid(&[]);
     let raw = [("protocol", "tcp"), ("port", "2525")];
     lab.add(&app, &lab.blog, "blog.linky.you", &raw).await.assert_valid(&[]);
-    lab.refuses(&app, "blog.linky.you", "This proxy already serves that hostname.")
+    lab.refuses(&app, "blog.linky.you", "blog.linky.you already answers on HTTPS.")
         .await;
 
     let route = async |proxy: &Proxy, hostname: &str, protocol: &str| {
