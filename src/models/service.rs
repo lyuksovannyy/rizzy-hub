@@ -6,6 +6,7 @@ use laravel::db::Json;
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use sha2::{Digest, Sha256};
 
 use crate::models::{Backup, Deployment, GitProvider, Project, Server};
 use crate::support::git::Source;
@@ -110,6 +111,11 @@ impl Service {
             branch: self.branch.clone()?,
             path: self.compose_path.clone()?,
         })
+    }
+
+    /// Marks the saved Compose file, so a save can tell whether it was edited from this one.
+    pub fn compose_version(&self) -> String {
+        hex::encode(Sha256::digest(&self.compose))
     }
 
     pub fn variables(&self) -> BTreeMap<String, String> {

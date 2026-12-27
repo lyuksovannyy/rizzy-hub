@@ -111,3 +111,73 @@ async fn an_environment_sent_empty_is_cleared(app: Application) -> laravel::Resu
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_compose_file_that_changed_since_it_was_opened_is_not_overwritten(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut service = service().await?;
+    let opened = service.compose_version();
+    let mine = EDITED.replace("1.28", "1.29");
+
+    // Somebody else saves first.
+    save(
+        &app,
+        &session,
+        &service,
+        &[("compose", EDITED), ("compose_opened", &opened)],
+    )
+    .await
+    .assert_redirect()
+    .assert_valid(&[]);
+    let stale = [
+        ("compose", mine.as_str()),
+        ("compose_opened", &opened),
+        ("env", "TAG=2"),
+    ];
+    save(&app, &session, &service, &stale)
+        .await
+        .assert_redirect_back_with_errors(&["compose"]);
+
+    service.refresh().await?;
+    assert_eq!(service.compose, EDITED);
+    assert_eq!(env_of(&service), Some(ENV), "a refused save stores neither text");
+
+    // "Save mine" sends the newest version.
+    let newest = service.compose_version();
+    save(
+        &app,
+        &session,
+        &service,
+        &[("compose", &mine), ("compose_opened", &newest)],
+    )
+    .await
+    .assert_redirect()
+    .assert_valid(&[]);
+    service.refresh().await?;
+    assert_eq!(service.compose, mine);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_save_that_leaves_the_saved_compose_file_as_it_is_is_never_stale(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut service = service().await?;
+
+    let opened = service.compose_version();
+    let fields = [("compose", EDITED), ("env", "TAG=1.28"), ("compose_opened", &opened)];
+
+    // The same save again, after its first answer was lost on the way.
+    for _ in 0..2 {
+        save(&app, &session, &service, &fields)
+            .await
+            .assert_redirect()
+            .assert_valid(&[]);
+    }
+
+    service.refresh().await?;
+    assert_eq!(service.compose, EDITED);
+    assert_eq!(service.variables()["TAG"], "1.28");
+
+    Ok(())
+}

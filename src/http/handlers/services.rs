@@ -52,6 +52,9 @@ pub struct ServiceChanges {
     /// Ignored while the service deploys from a repository.
     #[validate(max_length(200000))]
     pub compose: Option<String>,
+    /// `Service::compose_version` of the file `compose` was edited from. Left out, nothing is compared.
+    #[validate(max_length(64))]
+    pub compose_opened: Option<String>,
     /// Left out means unchanged: the page may hide its editor. Sent empty clears it.
     #[validate(max_length(65535))]
     pub env: Sometimes<Option<String>>,
@@ -331,6 +334,15 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
 }
 
 pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {
+    let differs = form.compose.as_deref().is_some_and(|text| text != service.compose);
+    let stale = form
+        .compose_opened
+        .as_deref()
+        .is_some_and(|opened| opened != service.compose_version());
+    if differs && stale {
+        invalid!(compose => "The Compose file changed since you opened it. Look at the saved one, then save yours over it or discard your draft.");
+    }
+
     let saved = service.env.as_deref().map(String::as_str).unwrap_or_default();
     let (env, kept) = match form.env {
         Sometimes::Missing => (saved.to_owned(), Vec::new()),
