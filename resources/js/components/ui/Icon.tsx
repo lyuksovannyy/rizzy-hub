@@ -214,9 +214,6 @@ import {
     ClockAlert,
     ClockAlertDuotone,
     ClockAlertPixelated,
-    WifiLow,
-    WifiLowDuotone,
-    WifiLowPixelated,
     RefreshCw,
     RefreshCwDuotone,
     RefreshCwPixelated,
@@ -457,6 +454,23 @@ const Cylinder: IconComponent = ({ size = 24 }: IconProps) => (
     </svg>
 );
 
+// Its weak signal is two dots at 14px, and says "weak" rather than "gone".
+const NoSignal: IconComponent = ({ size = 24 }: IconProps) => (
+    <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+    >
+        <path d="M3.5 10a12.5 12.5 0 0 1 17 0M7.5 14.5a6.5 6.5 0 0 1 9 0" />
+        <path d="M12 19h.01" strokeWidth="2" />
+        <path d="m4.5 4 15 16" />
+    </svg>
+);
+
 const Bell = bell('none');
 const BellFill = bell('currentColor');
 
@@ -550,7 +564,7 @@ const icons = {
         pixelated: TriangleAlertPixelated,
     },
     expiring: { normal: ClockAlert, duotone: ClockAlertDuotone, pixelated: ClockAlertPixelated },
-    unreachable: { normal: WifiLow, duotone: WifiLowDuotone, pixelated: WifiLowPixelated },
+    unreachable: { normal: NoSignal },
     restart: { normal: RefreshCw, duotone: RefreshCwDuotone, pixelated: RefreshCwPixelated },
     update: { normal: CloudDownload, duotone: CloudDownloadDuotone, pixelated: CloudDownloadPixelated },
     deploy: { normal: CloudUpload, duotone: CloudUploadDuotone, pixelated: CloudUploadPixelated },
