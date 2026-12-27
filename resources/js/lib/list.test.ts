@@ -55,8 +55,8 @@ const fields: Field<Host>[] = [
             kind: 'multi',
             options: [
                 { value: 'public', label: 'Internet' },
-                { value: 'lan', label: 'LAN only' },
-                { value: 'internal', label: 'WireGuard only' },
+                { value: 'lan', label: 'Local network' },
+                { value: 'internal', label: 'Inside WireGuard' },
             ],
         },
     },
@@ -72,8 +72,8 @@ const byReach: Grouping<Host> = {
     key: (row) => row.reach,
     groups: [
         { key: 'public', label: 'Internet' },
-        { key: 'lan', label: 'LAN only' },
-        { key: 'internal', label: 'WireGuard only', collapsed: true },
+        { key: 'lan', label: 'Local network' },
+        { key: 'internal', label: 'Inside WireGuard', collapsed: true },
     ],
 };
 
@@ -173,7 +173,7 @@ describe('arrange', () => {
             '# Internet 12 (continued)',
             'web11',
             'web12',
-            '# LAN only 4',
+            '# Local network 4',
             'lan1',
             'lan2',
             'lan3',
@@ -185,7 +185,7 @@ describe('arrange', () => {
         const rows = [...many(10), ...many(2, { reach: 'lan' }, 'lan')];
         expect(drawn(arrange(rows, spec, query({ group: 'reach', size: 10 })))).toHaveLength(11);
         expect(drawn(arrange(rows, spec, query({ group: 'reach', size: 10, page: 2 })))).toEqual([
-            '# LAN only 2',
+            '# Local network 2',
             'lan1',
             'lan2',
         ]);
@@ -194,7 +194,7 @@ describe('arrange', () => {
     test('folded groups count their members but take no room on pages', () => {
         const rows = [...many(3), ...many(30, { reach: 'internal' }, 'wg')];
         const folded = arrange(rows, spec, query({ group: 'reach', size: 10 }));
-        expect(drawn(folded)).toEqual(['# Internet 3', 'h1', 'h2', 'h3', '# WireGuard only 30']);
+        expect(drawn(folded)).toEqual(['# Internet 3', 'h1', 'h2', 'h3', '# Inside WireGuard 30']);
         expect([folded.pages, folded.paged, folded.matched]).toEqual([1, 3, 33]);
 
         const open = arrange(rows, spec, query({ group: 'reach', size: 10 }), { internal: false });
@@ -210,7 +210,7 @@ describe('arrange', () => {
         const first = arrange(rows, spec, asked, { internal: false }, ['internal']);
         expect([first.groups[1].page, first.lines.length, first.from, first.to]).toEqual([1, 22, 1, 20]);
         const second = arrange(rows, spec, { ...asked, page: 2 }, { internal: false }, ['internal']);
-        expect(drawn(second)).toEqual(['# WireGuard only 14 (continued)', 'wg11', 'wg12', 'wg13', 'wg14']);
+        expect(drawn(second)).toEqual(['# Inside WireGuard 14 (continued)', 'wg11', 'wg12', 'wg13', 'wg14']);
         expect([second.from, second.to, second.pages]).toEqual([21, 24, 2]);
     });
 
@@ -218,8 +218,8 @@ describe('arrange', () => {
         const rows = [...many(10), ...many(4, { reach: 'lan' }, 'lan'), ...many(3, { reach: 'internal' }, 'wg')];
         const asked = query({ group: 'reach', size: 10 });
         const folded = { lan: true, internal: false };
-        expect(drawn(arrange(rows, spec, asked, folded)).at(-1)).toBe('# LAN only 4');
-        expect(drawn(arrange(rows, spec, { ...asked, page: 2 }, folded))[0]).toBe('# WireGuard only 3');
+        expect(drawn(arrange(rows, spec, asked, folded)).at(-1)).toBe('# Local network 4');
+        expect(drawn(arrange(rows, spec, { ...asked, page: 2 }, folded))[0]).toBe('# Inside WireGuard 3');
         expect(arrange(rows, spec, asked, { internal: false }, ['lan']).groups.map((group) => group.page)).toEqual([
             1, 1, 2,
         ]);
@@ -281,11 +281,11 @@ test('arrangeServer trusts the totals it is given', () => {
         ],
     };
     const page = arrangeServer(answer, spec, query({ group: 'reach', size: 10, page: 2 }));
-    expect(drawn(page)).toEqual(['# Internet 11 (continued)', 'w11', '# LAN only 29', 'n1']);
+    expect(drawn(page)).toEqual(['# Internet 11 (continued)', 'w11', '# Local network 29', 'n1']);
     expect([page.page, page.pages, page.matched]).toEqual([2, 4, 40]);
     expect(drawn(arrangeServer(answer, spec, query({ group: 'reach', size: 10, page: 2 }), { public: true }))).toEqual([
         '# Internet 11 (continued)',
-        '# LAN only 29',
+        '# Local network 29',
         'n1',
     ]);
 });
@@ -414,8 +414,8 @@ test('options keep their declared order, count rows and pick up values nobody de
     const rows = [host('a', { tags: ['x', 'b'] }), host('b', { reach: 'lan', tags: ['b'] })];
     expect(optionsFor(rows, fields[1]).map((option) => [option.label, option.count])).toEqual([
         ['Internet', 1],
-        ['LAN only', 1],
-        ['WireGuard only', 0],
+        ['Local network', 1],
+        ['Inside WireGuard', 0],
     ]);
     expect(optionsFor(rows, fields[4]).map((option) => [option.value, option.count])).toEqual([
         ['b', 2],
@@ -435,7 +435,7 @@ test('every choice offered can be made, declared or not', () => {
 });
 
 test('filters are described in the words the page uses', () => {
-    expect(describeFilter(fields[1].filter!, ['public', 'lan'])).toBe('Internet, LAN only');
+    expect(describeFilter(fields[1].filter!, ['public', 'lan'])).toBe('Internet, Local network');
     expect(describeFilter({ kind: 'boolean', yes: 'By the hub' }, true)).toBe('By the hub');
     expect(describeFilter({ kind: 'number', unit: 'MB' }, { from: '5' })).toBe('from 5 MB');
     expect(cleanFilter({ kind: 'multi' }, [])).toBeNull();

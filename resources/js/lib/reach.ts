@@ -8,8 +8,21 @@ export function reachFor(hostname: string): Reach | null {
     return name.endsWith('.lan') || name.endsWith('.home') ? 'lan' : 'public';
 }
 
+/** For headings and filters. */
 export const reachLabel: Record<Reach, string> = {
     public: 'Internet',
-    lan: 'LAN only',
-    internal: 'WireGuard only',
+    lan: 'Local network',
+    internal: 'Inside WireGuard',
 };
+
+/**
+ * Who can open a name, said under it. `onLan` is the hub's `on_lan`: whether one of its DNS servers
+ * can answer a .lan or .home name with an address a device on the local network reaches.
+ */
+export function reachSentence(reach: Reach, onLan = true): string {
+    if (reach === 'public') return 'Available on the internet';
+    if (reach === 'internal') return 'Only inside WireGuard: the servers of this hub';
+    return onLan
+        ? 'Available on your local network and inside WireGuard'
+        : 'Only inside WireGuard: no DNS server of the hub is on your local network';
+}
