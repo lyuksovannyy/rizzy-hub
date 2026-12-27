@@ -1242,6 +1242,10 @@ async fn a_dead_container_corrects_its_services_status_on_every_page(app: Applic
         name: "wiki-ab12cd-db".into(),
         ..of_wiki(state)
     };
+    let looping = |state, restarts| ContainerSample {
+        restarts,
+        ..of_wiki(state)
+    };
 
     // Before the first look, what the deploy left is all there is.
     shows(service_page.clone(), "service", "running").await;
@@ -1257,6 +1261,17 @@ async fn a_dead_container_corrects_its_services_status_on_every_page(app: Applic
         // The engine starts it over and over, whatever the others do.
         (vec![of_wiki("restarting"), db("running")], "restarting", Some("web")),
         (vec![of_wiki("restarting"), db("exited")], "down", Some("web, db")),
+        // Podman never says so: between two starts it is up or has ended.
+        (vec![looping("running", 0), db("running")], "running", None),
+        (vec![looping("running", 40), db("running")], "restarting", Some("web")),
+        (vec![looping("stopped", 80), db("running")], "restarting", Some("web")),
+        (vec![looping("exited", 120), db("running")], "restarting", Some("web")),
+        // It gave up.
+        (
+            vec![looping("exited", 120), db("running")],
+            "partial",
+            Some("1 of 2 containers in trouble (web)"),
+        ),
         (vec![], "missing", Some("none of its containers exist any more")),
     ] {
         look(&nas, sample(40, &containers)).await?;

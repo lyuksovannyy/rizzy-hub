@@ -162,13 +162,13 @@ impl LiveStatuses {
             ("down", Some(ended.join(", ")).filter(|names| names != name))
         } else if bad.is_empty() {
             ("running", None)
+        } else if bad.iter().all(|container| container.keeps_restarting) {
+            ("restarting", names)
         } else if bad
             .iter()
             .all(|container| container.is_running() && container.unhealthy)
         {
             ("unhealthy", names)
-        } else if bad.iter().all(|container| container.state == "restarting") {
-            ("restarting", names)
         } else if bad.len() == own.len() {
             ("down", names)
         } else {

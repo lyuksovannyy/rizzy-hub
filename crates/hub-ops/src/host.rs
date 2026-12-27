@@ -60,6 +60,10 @@ pub struct ContainerSample {
     /// The engine listed it but told no more, so whose it is and whether it should run is unknown.
     #[serde(default)]
     pub uninspected: bool,
+    /// It can't stay up, by its restarts since the look before. Filled in by whoever compares the
+    /// two: Podman never says `restarting`, only `running` and `stopped` in turn.
+    #[serde(default)]
+    pub keeps_restarting: bool,
 }
 
 impl ContainerSample {

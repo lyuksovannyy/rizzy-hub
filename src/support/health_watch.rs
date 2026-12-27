@@ -68,11 +68,20 @@ pub async fn watch(hub: &Hub) -> laravel::Result<()> {
 /// Keeps one look at a machine and tells what changed. No server is the hub's own machine.
 pub async fn record(
     server: Option<Server>,
-    sample: Result<Sample, String>,
+    mut sample: Result<Sample, String>,
     looked_at: Timestamp,
 ) -> laravel::Result<()> {
     let id = server.as_ref().map(|server| server.id);
     let before = Before::of(id).await?;
+    if let Ok(Sample {
+        containers: Ok(containers),
+        ..
+    }) = &mut sample
+    {
+        for container in containers {
+            container.keeps_restarting = keeps_restarting(container, before.of_container(&container.name));
+        }
+    }
     ServerSample::keep(id, sample.as_ref().ok(), looked_at).await?;
 
     let row = match server {
@@ -113,6 +122,10 @@ impl Before {
             at: Some(sample.created_at),
             containers: sample.containers.map(|containers| containers.0).unwrap_or_default(),
         })
+    }
+
+    fn of_container(&self, name: &str) -> Option<&ContainerSample> {
+        self.containers.iter().find(|container| container.name == name)
     }
 }
 
@@ -253,7 +266,7 @@ impl Machine {
             if subjects.outposts.iter().any(|outpost| outpost.owns(container)) {
                 continue;
             }
-            let earlier = before.containers.iter().find(|earlier| earlier.name == container.name);
+            let earlier = before.of_container(&container.name);
             let owner = subjects.owner(container);
             let known = self.problems.has(Kind::Containers, &container.name);
             let ran = earlier.is_some_and(ContainerSample::is_running);
@@ -611,21 +624,32 @@ impl Trouble {
     }
 }
 
+fn restarts_since(container: &ContainerSample, earlier: Option<&ContainerSample>) -> i64 {
+    earlier
+        .filter(|earlier| !earlier.uninspected)
+        .map_or(0, |earlier| container.restarts - earlier.restarts)
+}
+
+/// Docker says so itself; with Podman only the count of restarts tells.
+fn keeps_restarting(container: &ContainerSample, earlier: Option<&ContainerSample>) -> bool {
+    container.state == "restarting" || restarts_since(container, earlier) >= RESTART_LOOP
+}
+
 /// How a container looks by itself, whoever it belongs to.
 fn judge(container: &ContainerSample, earlier: Option<&ContainerSample>) -> (Look, Trouble) {
-    let restarts = earlier
-        .filter(|earlier| !earlier.uninspected)
-        .map_or(0, |earlier| container.restarts - earlier.restarts);
+    let restarts = restarts_since(container, earlier);
     let down = |detail: String| (Look::Bad, Trouble::new("failed", "is down", detail));
 
     if container.uninspected {
         return (Look::Unclear, Trouble::new("unknown", "is unknown", ""));
     }
-    if !container.should_run() && !container.unhealthy {
+    let loops = keeps_restarting(container, earlier);
+    // One that restarts on failure has no exit code while it runs, so only its restarts tell.
+    if !container.should_run() && !container.unhealthy && !(loops && container.is_running()) {
         let look = if container.is_running() { Look::Good } else { Look::Moot };
         return (look, Trouble::new("failed", "is down", ""));
     }
-    if restarts >= RESTART_LOOP || container.state == "restarting" {
+    if loops {
         let detail = match restarts {
             ..=1 => format!("The last exit code is {}.", container.exit_code),
             _ => format!("It started {restarts} times since the last check. Its log says why it ends."),
@@ -1035,6 +1059,12 @@ mod tests {
 
         assert_eq!(judge(&with(9), Some(&with(8))).0, Look::Good);
         assert_eq!(judge(&with(9), Some(&with(2))).0, Look::Bad);
+        // Podman gives no exit code while it runs, so its policy alone doesn't tell that it should.
+        let on_failure = |restarts| ContainerSample {
+            restart_policy: "on-failure".into(),
+            ..with(restarts)
+        };
+        assert_eq!(judge(&on_failure(9), Some(&on_failure(2))).0, Look::Bad);
         // Replaced by a new one, which counts from zero.
         assert_eq!(judge(&with(0), Some(&with(9))).0, Look::Good);
         // Its restarts weren't told the last time, so they aren't all new.
