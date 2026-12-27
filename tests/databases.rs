@@ -1,6 +1,8 @@
 use app::models::{Database, Project, Server, Service, User};
 use app::support::databases::{self, links};
+use app::support::health_watch;
 use hub_ops::Engine;
+use hub_ops::host::{ContainerSample, Sample};
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -539,6 +541,67 @@ async fn a_database_of_an_unknown_engine_still_opens(app: Application) -> larave
         .with_cookies_from(&session)
         .await
         .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_in_a_compose_file_shows_its_own_state_name_and_icon(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let nas = server("nas", None).await?;
+    let mut blog = service(&project, Some(nas.id)).await?;
+    let labels = "    labels: {rizzy.name: Wiki database, rizzy.icon: star}\n";
+    update!(blog {
+        compose: COMPOSE.replace("    volumes: ['pg", &format!("{labels}    volumes: ['pg")),
+        status: "running",
+    })
+    .await?;
+    databases::adopt_detected(&blog).await?;
+    let database = Database::query().first_or_fail().await?;
+    let page = format!("/databases/{}", database.uuid);
+
+    let container = |name: &str, state: &str| ContainerSample {
+        name: format!("blog-abc123-{name}"),
+        state: state.into(),
+        exit_code: i64::from(state != "running"),
+        restart_policy: "always".into(),
+        stack: Some("blog-abc123".into()),
+        ..ContainerSample::default()
+    };
+    for (web, db, shown) in [
+        ("exited", Some("running"), "running"),
+        ("running", Some("exited"), "down"),
+        ("running", None, "new"),
+    ] {
+        let mut containers = vec![container("web", web)];
+        containers.extend(db.map(|state| container("db", state)));
+        // It takes two bad looks to call one down.
+        for _ in 0..3 {
+            let sample = Sample {
+                cpu_percent: None,
+                memory: None,
+                disk: None,
+                containers: Ok(containers.clone()),
+            };
+            health_watch::record(
+                Some(Server::find_or_fail(nas.id).await?),
+                Ok(sample),
+                laravel::now().timestamp(),
+            )
+            .await?;
+        }
+
+        app.get(&page)
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("database.status", shown)
+            .equals("database.seen.detail", Option::<String>::None)
+            .equals("display.name", "Wiki database")
+            .equals("display.icon", "star");
+    }
 
     Ok(())
 }

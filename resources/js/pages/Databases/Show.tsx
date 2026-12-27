@@ -9,10 +9,9 @@ import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
-import { BrandIcon } from '@/components/ui/Icon';
 import LogView from '@/components/ui/LogView';
 import Menu, { MenuItem } from '@/components/ui/Menu';
-import PageHeader, { PAGE_ICON_SIZE } from '@/components/ui/PageHeader';
+import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import Segmented from '@/components/ui/Segmented';
 import Status, { statusLabel } from '@/components/ui/Status';
@@ -27,6 +26,7 @@ import { formatTime } from '@/lib/time';
 import { isWorking } from '@/lib/workload';
 import { useFollow } from '@/lib/useFollow';
 import type { Seen } from '@/types/health';
+import type { Display } from '@/types/look';
 import type { DumpBackupRow, Paged } from '@/types/history';
 
 interface Connection {
@@ -38,6 +38,7 @@ interface Connection {
 
 export default function DatabaseShow({
     database,
+    display,
     project,
     server,
     service,
@@ -52,6 +53,8 @@ export default function DatabaseShow({
     service_backs_up,
 }: {
     database: Database & { seen?: Seen | null };
+    /** The name and icon its Compose file gives it. Null for one the hub runs on its own. */
+    display: Display | null;
     project: Project;
     server: Server | null;
     service: ProjectService | null;
@@ -69,6 +72,8 @@ export default function DatabaseShow({
     /** Whether its service is backed up by itself. */
     service_backs_up: boolean;
 }) {
+    const title = display?.name || database.name;
+    const brand = engines.find(({ key }) => key === database.engine)?.brand;
     const busy = isWorking(database.status);
     const busyReason = busy
         ? `${statusLabel(database.status)}: the other actions return when it finishes.`
@@ -98,22 +103,17 @@ export default function DatabaseShow({
 
     return (
         <AppLayout
-            title={database.name}
+            title={title}
             crumbs={[
                 { label: project.name, href: `/projects/${project.uuid}` },
                 ...(service ? [{ label: service.name, href: `/services/${service.uuid}` }] : []),
-                { label: database.name },
+                { label: title },
             ]}
         >
             <PageHeader
-                status={
-                    <BrandIcon
-                        name={engines.find(({ key }) => key === database.engine)?.brand ?? database.engine}
-                        fallback="databases"
-                        size={PAGE_ICON_SIZE}
-                    />
-                }
-                title={database.name}
+                icon={brand ? `brand:${brand}` : 'databases'}
+                look={{ icon: display?.icon ?? null, color: null }}
+                title={title}
                 description={
                     <>
                         <LiveStatus status={database.status} seen={database.seen} /> ·{' '}
@@ -138,7 +138,7 @@ export default function DatabaseShow({
                                 Download dump
                             </a>
                         )}
-                        <Menu label={`Actions for ${database.name}`}>
+                        <Menu label={`Actions for ${title}`}>
                             {(close) => (
                                 <MenuItem
                                     icon="delete"
@@ -277,7 +277,7 @@ export default function DatabaseShow({
             <Dialog
                 open={removing}
                 onClose={() => setRemoving(false)}
-                title={service ? `Stop managing ${database.name}?` : `Remove ${database.name}?`}
+                title={service ? `Stop managing ${title}?` : `Remove ${title}?`}
             >
                 <Form action={`/databases/${database.uuid}`} method="delete" className="space-y-3">
                     {({ processing }) => (

@@ -109,6 +109,49 @@ impl LiveStatuses {
         )
     }
 
+    /// One `container` of a service, which `of` judges together with the others.
+    pub fn of_part(&self, service: &Service, container: &str) -> Shown {
+        let whole = self.of(service);
+        let Some(seen) = &whole.seen else {
+            return whole;
+        };
+        let part = self
+            .machines
+            .get(&service.server_id)
+            .and_then(|machine| machine.containers.iter().find(|part| part.name == container));
+        let status = match part {
+            None if whole.status == "missing" => "missing",
+            // The file has it, and nothing was deployed from that yet.
+            None => "new",
+            Some(part) if part.uninspected => {
+                return Shown {
+                    status: service.status.clone(),
+                    seen: None,
+                };
+            }
+            Some(part) if self.troubled.contains(&(service.server_id, part.name.clone())) => {
+                if part.keeps_restarting {
+                    "restarting"
+                } else if part.is_running() && part.unhealthy {
+                    "unhealthy"
+                } else {
+                    "down"
+                }
+            }
+            // It was told to end, or not to start again.
+            Some(part) if !part.is_running() && !part.should_run() => "stopped",
+            Some(_) => "running",
+        };
+
+        Shown {
+            status: status.to_owned(),
+            seen: Some(Seen {
+                detail: None,
+                ..seen.clone()
+            }),
+        }
+    }
+
     /// The status to show, for a page that reads only these columns. `name` is a service's `app_name`
     /// or a database's `container`.
     pub fn shown(&self, server_id: Option<u64>, name: &str, status: &str, changed_at: Timestamp) -> Shown {

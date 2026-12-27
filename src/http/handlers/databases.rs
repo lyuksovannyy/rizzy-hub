@@ -12,6 +12,7 @@ use crate::models::{Database, DatabaseBackup, Project, Server, Service};
 use crate::support::backup_plans::plan_of;
 use crate::support::database_backups;
 use crate::support::databases::{self, Action};
+use crate::support::displays::Displays;
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 
@@ -54,8 +55,12 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
     let live = LiveStatuses::load().await?;
     // One inside a Compose file is deployed with its service, so its own status never moves.
     let shown = match &service {
-        Some(service) => live.of(service),
+        Some(service) => live.of_part(service, &database.container),
         None => live.of_database(&database),
+    };
+    let display = match &service {
+        Some(_) => Displays::load().await?.named(&database.container),
+        None => None,
     };
     let database = live_status::row(&database, shown);
     let service_backs_up = service
@@ -66,6 +71,7 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
         "Databases/Show",
         props! {
             database,
+            display,
             project,
             server,
             service,
