@@ -11,23 +11,36 @@ import Button from '@/components/ui/Button';
 export default function WaitButton({
     seconds,
     resetKey,
+    disabled,
     onClick,
     children,
 }: {
     seconds: number;
     resetKey: string | number;
+    /** Keeps it shut after the wait too, such as while its request is under way. */
+    disabled?: boolean;
     onClick: () => void;
     children: ReactNode;
 }) {
     // Another key is another button, which starts at the full wait at once.
     return (
-        <Waiting key={resetKey} seconds={seconds} onClick={onClick}>
+        <Waiting key={resetKey} seconds={seconds} disabled={disabled} onClick={onClick}>
             {children}
         </Waiting>
     );
 }
 
-function Waiting({ seconds, onClick, children }: { seconds: number; onClick: () => void; children: ReactNode }) {
+function Waiting({
+    seconds,
+    disabled = false,
+    onClick,
+    children,
+}: {
+    seconds: number;
+    disabled?: boolean;
+    onClick: () => void;
+    children: ReactNode;
+}) {
     const [left, setLeft] = useState(seconds);
     const waiting = left > 0;
 
@@ -41,7 +54,7 @@ function Waiting({ seconds, onClick, children }: { seconds: number; onClick: () 
 
     return (
         <>
-            <Button type="button" variant="danger" disabled={waiting} onClick={onClick}>
+            <Button type="button" variant="danger" disabled={waiting || disabled} onClick={onClick}>
                 {/* As wide as with the longest count, so nothing moves while it runs down. */}
                 <span className="grid tabular-nums">
                     <span className="col-start-1 row-start-1">
