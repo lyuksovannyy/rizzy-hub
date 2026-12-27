@@ -49,6 +49,7 @@ import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
+import { isSearchKey } from '@/lib/searchKey';
 import { requestUnlock, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import type { Service, SharedProps } from '@/types';
@@ -451,13 +452,11 @@ export default function Home(props: Props) {
     // ⌘K or Ctrl+K jumps to the first search box, as the design's hint promises.
     useEffect(() => {
         const focus = (event: KeyboardEvent) => {
-            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-                const field = document.querySelector<HTMLInputElement>('[data-home-search]:not(:disabled)');
-                if (field) {
-                    event.preventDefault();
-                    field.focus();
-                }
-            }
+            if (!isSearchKey(event)) return;
+            const field = document.querySelector<HTMLInputElement>('[data-home-search]:not(:disabled)');
+            if (!field) return;
+            event.preventDefault();
+            field.focus();
         };
         window.addEventListener('keydown', focus);
         return () => window.removeEventListener('keydown', focus);

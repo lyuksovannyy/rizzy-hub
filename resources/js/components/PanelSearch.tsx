@@ -6,6 +6,7 @@ import Icon from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import SearchField from '@/components/ui/SearchField';
 import { appHits, pages, search, useNamed } from '@/lib/search';
+import { isSearchKey } from '@/lib/searchKey';
 import { requestUnlock, useUnlocked } from '@/lib/unlock';
 import { useOptions } from '@/lib/useOptions';
 import type { SharedProps } from '@/types';
@@ -22,19 +23,9 @@ export default function PanelSearch() {
 
     useEffect(() => {
         const press = (event: KeyboardEvent) => {
-            if (
-                event.key.toLowerCase() !== 'k' ||
-                !(event.ctrlKey || event.metaKey) ||
-                event.shiftKey ||
-                event.altKey
-            ) {
-                return;
-            }
+            if (!isSearchKey(event)) return;
             // On Home it is the page's own search that answers (`pages/Home`).
             if (document.querySelector('[data-home-search]:not(:disabled)')) return;
-            // A dialog in use keeps the keyboard, and Ctrl+K belongs to a terminal while someone types in one.
-            const busy = document.querySelector('[role="dialog"]:not(aside), [role="alertdialog"]');
-            if (busy || document.activeElement?.closest('.xterm')) return;
             event.preventDefault();
             if (unlocked) setOpen('keys');
             else requestUnlock(undefined, null, () => setTimeout(() => setOpen('keys'), UNLOCKED));
