@@ -2,15 +2,30 @@ import { usePage } from '@inertiajs/react';
 
 import EntityName from '@/components/ui/EntityName';
 import type { Machine, ThisMachine } from '@/types/inventories';
+import type { Look } from '@/types/look';
 
-/** What the hub's own machine is called wherever a server's name would stand. */
+/** The hub's own machine before it has a name, and what lists filter and group it by. */
 export const THIS_MACHINE = 'This machine';
 
 export const machineName = (server: Machine) => server?.name ?? THIS_MACHINE;
 
+/** The hub's own machine, by the name it got once it was added as a server. */
+export function OwnMachine({ name, look }: { name?: string; look?: Look | null }) {
+    const own = <EntityName name={name ?? THIS_MACHINE} look={look} fallback="servers" />;
+
+    return name && name !== THIS_MACHINE ? (
+        <span className="inline-flex max-w-full flex-wrap gap-x-1.5">
+            {own}
+            <span className="text-fg-muted">(this machine)</span>
+        </span>
+    ) : (
+        own
+    );
+}
+
 /**
  * The machine something runs on, as its owner made it look, linked to its page when it has one. The
- * hub's own keeps the name that lists filter and group by, in the look the page sent as `this_machine`.
+ * page sends the name and look of the hub's own as `this_machine`.
  */
 export default function MachineName({ server }: { server: Machine }) {
     const { this_machine } = usePage<{ this_machine?: ThisMachine }>().props;
@@ -18,8 +33,6 @@ export default function MachineName({ server }: { server: Machine }) {
     return server ? (
         <EntityName name={server.name} look={server} fallback="servers" href={`/servers/${server.uuid}`} />
     ) : (
-        <span title={this_machine?.name}>
-            <EntityName name={THIS_MACHINE} look={this_machine} fallback="servers" />
-        </span>
+        <OwnMachine name={this_machine?.name} look={this_machine} />
     );
 }

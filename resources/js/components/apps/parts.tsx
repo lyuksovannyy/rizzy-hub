@@ -1,6 +1,7 @@
 import { usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
+import { OwnMachine } from '@/components/servers/MachineName';
 import EntityName from '@/components/ui/EntityName';
 import Status, { statusLabel } from '@/components/ui/Status';
 import { isWorking } from '@/lib/workload';
@@ -64,11 +65,10 @@ export function useFollowInstalls(installs: AppInstall[], prop: string) {
 }
 
 export function MachineName({ machine }: { machine: Machine }) {
-    return (
-        <span className="inline-flex max-w-full flex-wrap gap-x-1.5">
-            <EntityName name={machine.name} look={machine} fallback="servers" />
-            {machine.local && machine.server && <span className="text-fg-muted">(this machine)</span>}
-        </span>
+    return machine.local ? (
+        <OwnMachine name={machine.name} look={machine} />
+    ) : (
+        <EntityName name={machine.name} look={machine} fallback="servers" />
     );
 }
 
