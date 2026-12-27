@@ -63,6 +63,7 @@ impl Display {
 }
 
 /// The display of every Compose service in a file, without interpolating or validating the rest.
+/// Only `$$` becomes the one dollar the container's label will have.
 /// Empty for a file that isn't YAML.
 pub fn displays_in(compose: &str) -> BTreeMap<String, Display> {
     let Ok(root) = serde_norway::from_str::<Value>(compose) else {
@@ -74,7 +75,10 @@ pub fn displays_in(compose: &str) -> BTreeMap<String, Display> {
         .into_iter()
         .flatten()
         .filter_map(|(name, service)| {
-            let labels = pairs(service.get("labels"));
+            let labels: Vec<(String, String)> = pairs(service.get("labels"))
+                .into_iter()
+                .map(|(key, value)| (key, value.replace("$$", "$")))
+                .collect();
             let display = Display::of(labels.iter().map(|(key, value)| (key.as_str(), value.as_str())));
 
             Some((scalar(name)?, display))
@@ -161,7 +165,7 @@ services:
     image: ${IMAGE:?missing}
     unheard_of: true
     labels:
-      rizzy.name: Shop
+      rizzy.name: Shop $$
       rizzy.icon: "https://example.com/a.png"
   db:
     labels: ["rizzy.name=PostgreSQL 2", "rizzy.icon=brand:postgresql"]
@@ -173,7 +177,7 @@ services:
 
         assert_eq!(displays.keys().collect::<Vec<_>>(), ["7", "db", "web", "worker"]);
         assert_eq!(displays["7"].name.as_deref(), Some("Seven"));
-        assert_eq!(displays["web"].name.as_deref(), Some("Shop"));
+        assert_eq!(displays["web"].name.as_deref(), Some("Shop $"));
         assert_eq!(displays["web"].icon.as_deref(), Some("https://example.com/a.png"));
         assert_eq!(displays["db"].name.as_deref(), Some("PostgreSQL 2"));
         assert_eq!(displays["worker"], Display::default());
