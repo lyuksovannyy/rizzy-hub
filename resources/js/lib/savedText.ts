@@ -23,8 +23,9 @@ export function takeOver(
     saved: { text: string; version: string },
 ): Opened {
     if (shown !== undefined && !same(shown, untouched)) return opened;
-    if (saved.text === opened.text && saved.version === opened.version) return opened;
+    // Also when nothing changed for the hub: it saves the port 8080 as the 8080:8080 it had.
     const restart = shown !== undefined && !same(shown, saved.text);
+    if (!restart && saved.text === opened.text && saved.version === opened.version) return opened;
 
     return { ...saved, revision: opened.revision + (restart ? 1 : 0) };
 }

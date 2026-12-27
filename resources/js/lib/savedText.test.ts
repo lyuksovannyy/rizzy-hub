@@ -25,6 +25,12 @@ test('after a save the editor shows what the hub made of it, without starting ag
     expect(takeOver(opened, 'A=2 typed on', 'A=2', merged)).toBe(opened);
 });
 
+test('the editor shows the saved text again when the hub makes the one it had of an edit', () => {
+    const saved = { text: '- "8080:8080"', version: 'one' };
+
+    expect(takeOver({ ...saved, revision: 0 }, '- 8080', '- 8080', saved)).toEqual({ ...saved, revision: 1 });
+});
+
 test('the hub trimming a text it saved is no change', () => {
     const typed = 'A=2\n';
     const trimmed = takeOver(opened, typed, typed, { text: 'A=2', version: 'three' });
