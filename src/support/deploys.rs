@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use hub_ops::compose::{self, Step};
-use hub_ops::{Containers, Stack, VolumeKind};
+use hub_ops::{Container, Containers, Stack, VolumeKind};
 use laravel::db::{self, Builder, Json};
 use laravel::model::{create, update};
 use laravel::task;
@@ -947,7 +947,26 @@ async fn attempt(
     };
     guards::close_before(hub, service, action, stack.as_ref()).await?;
 
-    Box::pin(execute(service, action, stack, hub, deployment, rollback, progress)).await?;
+    let plan = Box::pin(plan(
+        service,
+        action,
+        stack,
+        hub,
+        deployment,
+        rollback.as_ref(),
+        progress,
+    ))
+    .await?;
+    Box::pin(execute(
+        service,
+        action,
+        plan,
+        hub,
+        deployment,
+        rollback.as_ref(),
+        progress,
+    ))
+    .await?;
     if matches!(action, Action::Remove { .. }) {
         // Last, so a removal that fails leaves a service that still has its domains...
         proxies::detach(hub, service).await.map_err(|e| e.to_string())?;
@@ -1173,15 +1192,26 @@ async fn stack_to_deploy(service: &Service) -> Result<Stack, String> {
     Ok(stack)
 }
 
-async fn execute(
+/// What an operation is about to do on the service's machine.
+struct Plan {
+    containers: Containers,
+    /// The service's containers as they were.
+    before: Vec<Container>,
+    steps: Vec<Step>,
+    /// What a deploy starts.
+    stack: Option<Stack>,
+}
+
+/// Decides the steps of an operation. No container of the service is touched yet.
+async fn plan(
     service: &Service,
     action: Action,
     stack: Option<Stack>,
     hub: &Hub,
     deployment: &Deployment,
-    rollback: Option<Rollback<'_>>,
+    rollback: Option<&Rollback<'_>>,
     progress: &mut Progress,
-) -> Result<(), String> {
+) -> Result<Plan, String> {
     let containers = containers(service, hub).await.map_err(|e| e.to_string())?;
     let before = containers
         .stack_containers(&service.app_name)
@@ -1194,7 +1224,7 @@ async fn execute(
         Action::Deploy => {
             let mut stack = stack.ok_or("There is nothing to deploy.")?;
             fit_to_machine(&mut stack, service, &containers, &mut progress.log).await?;
-            if let Some(rollback) = &rollback {
+            if let Some(rollback) = rollback {
                 rollback.pin(&mut stack)?;
             }
             if stack.builds() {
@@ -1207,28 +1237,53 @@ async fn execute(
         }
         Action::Stop => compose::stop_steps(&existing),
         Action::Remove { volumes } => {
-            let owned: Vec<String> = match service.stack() {
-                Ok(stack) if volumes => stack
-                    .volumes
-                    .into_iter()
-                    .filter(|v| v.kind == VolumeKind::Named)
-                    .map(|v| v.source)
-                    .collect(),
-                _ => Vec::new(),
-            };
+            let owned = if volumes { owned_volumes(service) } else { Vec::new() };
             compose::remove_steps(&service.app_name, &existing, &owned)
         }
     };
 
+    Ok(Plan {
+        containers,
+        before,
+        steps,
+        stack: deployed,
+    })
+}
+
+/// The volumes a removal takes along. None when the Compose file can't be read.
+fn owned_volumes(service: &Service) -> Vec<String> {
+    let Ok(stack) = service.stack() else {
+        return Vec::new();
+    };
+
+    stack
+        .volumes
+        .into_iter()
+        .filter(|volume| volume.kind == VolumeKind::Named)
+        .map(|volume| volume.source)
+        .collect()
+}
+
+async fn execute(
+    service: &Service,
+    action: Action,
+    plan: Plan,
+    hub: &Hub,
+    deployment: &Deployment,
+    rollback: Option<&Rollback<'_>>,
+    progress: &mut Progress,
+) -> Result<(), String> {
+    let containers = &plan.containers;
+
     keep(deployment).await?;
-    let last_question = steps.iter().rposition(|step| !step.finishes);
-    for (place, step) in steps.into_iter().enumerate() {
+    let last_question = plan.steps.iter().rposition(|step| !step.finishes);
+    for (place, step) in plan.steps.into_iter().enumerate() {
         if action == Action::Deploy && !step.finishes {
             stop_if_asked(deployment, progress, &format!("\u{201c}{}\u{201d}", step.title)).await?;
         }
         progress.past_cancelling = last_question.is_none_or(|last| place >= last);
         if step.replaces && progress.changes.is_empty() {
-            if let Some(rollback) = &rollback {
+            if let Some(rollback) = rollback {
                 Box::pin(rollback.save(service, &mut progress.log)).await?;
             }
             update!(owned(deployment) { changed: Some(true) })
@@ -1243,15 +1298,15 @@ async fn execute(
         if step.replaces {
             progress.changes.push(step.title.clone());
         }
-        run_step(&containers, &step, &mut progress.log).await?;
+        run_step(containers, &step, &mut progress.log).await?;
         save_log(deployment, &progress.log).await?;
     }
-    if let Some(stack) = deployed {
+    if let Some(stack) = plan.stack {
         progress.past_cancelling = true;
         let log = &mut progress.log;
         log.push_str("▸ Check that the containers stay up\n");
         save_log(deployment, log).await?;
-        watch(&containers, &stack, hub, log).await?;
+        watch(containers, &stack, hub, log).await?;
         let services: Vec<String> = stack.services.into_iter().map(|service| service.name).collect();
         match containers.stack_containers(&service.app_name).await {
             Ok(after) => {
@@ -1260,7 +1315,7 @@ async fn execute(
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-                Box::pin(rollbacks::tidy(&containers, service, &before, &after, log)).await;
+                Box::pin(rollbacks::tidy(containers, service, &plan.before, &after, log)).await;
             }
             Err(error) => log.push_str(&format!(
                 "! Could not read back what runs now, so old images stay and this deployment can't be returned to later: {error}\n"
