@@ -6,8 +6,7 @@ import EditHostDialog from '@/components/network/EditHostDialog';
 import GuardDialog, { guardReason } from '@/components/network/GuardDialog';
 import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { addressOf, hostColumns, hostGroupings, urlOf } from '@/components/network/hosts';
-import type { Host } from '@/components/network/hosts';
-import type { ProxyChoice } from '@/components/network/ProxyField';
+import type { Host, ProxyChoice } from '@/components/network/hosts';
 import { useDeferred } from '@/components/network/useDeferred';
 import { usePending } from '@/components/network/usePending';
 import DataList from '@/components/ui/list/DataList';
@@ -21,7 +20,12 @@ export interface DnsZones {
 }
 
 /** What can be done to a host, for every list that shows some. Render `dialog` next to the list. */
-export function useHostActions(installs: AuthentikInstall[], proxies: ProxyChoice[], onServicePage = false) {
+export function useHostActions(
+    installs: AuthentikInstall[],
+    /** Where an outside route can be reached from; a service's own page has none. */
+    proxies: ProxyChoice[],
+    onServicePage = false,
+) {
     const [guarding, setGuarding] = useState<Host | null>(null);
     const [edited, setEdited] = useState<Host | null>(null);
     const [editing, setEditing] = useState(false);

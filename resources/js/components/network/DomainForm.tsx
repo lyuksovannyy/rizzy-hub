@@ -2,35 +2,43 @@ import { Form } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
-import CloudflareField from '@/components/network/CloudflareField';
 import DialogActions from '@/components/network/DialogActions';
+import FixedHostname from '@/components/network/FixedHostname';
+import HostnameField from '@/components/network/HostnameField';
 import { protocolLabel } from '@/components/network/hosts';
 import type { Host, Protocol } from '@/components/network/hosts';
-import ProxyField from '@/components/network/ProxyField';
-import type { ProxyChoice } from '@/components/network/ProxyField';
-import { Checkbox } from '@/components/ui/base/checkbox';
+import PortField from '@/components/network/PortField';
+import { offeredPorts, pairOf } from '@/components/network/ports';
+import { useCloudflare } from '@/components/network/useCloudflare';
+import { useHostnames } from '@/components/network/useHostnames';
 import SelectField from '@/components/ui/SelectField';
-import { reachFor, reachLabel } from '@/lib/reach';
+import { reachFor } from '@/lib/reach';
 
 /** Attaches a domain to a service, or changes `host`. Mounted with its dialog, so every opening starts afresh. */
 export function DomainForm({
     service,
+    machine = null,
     host,
-    proxies,
     onClose,
 }: {
-    service: { uuid: string; internal_host?: string | null };
+    service: { uuid: string; name: string; internal_host?: string | null };
+    /** Where a new domain leads: `local`, or a server's UUID. */
+    machine?: string | null;
     host?: Host;
-    proxies: ProxyChoice[];
     onClose: () => void;
 }) {
+    const { options, failed } = useHostnames(machine, service.uuid);
     const [protocol, setProtocol] = useState<Protocol>(host?.protocol ?? 'http');
-    const [wireguardOnly, setWireguardOnly] = useState(false);
-    const [hostname, setHostname] = useState('');
-    const [proxy, setProxy] = useState(host?.proxy ?? proxies[0]?.uuid ?? '');
-    const reach = host?.scope ?? (wireguardOnly ? 'internal' : reachFor(hostname));
-    const local = reach === 'lan' || reach === 'internal';
+    const [hostname, setHostname] = useState(host?.hostname ?? '');
+    // Until somebody types one it is the only port there is, if there is only one.
+    const [typedPort, setTypedPort] = useState(host ? pairOf(host) : null);
+    const ports = options?.ports ?? [];
+    const offered = offeredPorts(ports, protocol);
+    const port = typedPort ?? (offered.length === 1 ? offered[0] : '');
+    const reach = host?.scope ?? reachFor(hostname);
     const raw = protocol !== 'http';
+    const [proxiedError, setProxiedError] = useState<string>();
+    const { mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
 
     return (
         <Form
@@ -38,55 +46,32 @@ export function DomainForm({
             method={host ? 'put' : 'post'}
             options={{ preserveScroll: true }}
             onSuccess={onClose}
+            onError={(errors) => setProxiedError(errors.proxied)}
             className="space-y-4"
         >
             {({ errors, processing }) => (
                 <>
-                    {!host && (
-                        <>
-                            <div>
-                                {wireguardOnly ? (
-                                    <Field
-                                        key="internal"
-                                        label="Hostname"
-                                        value={service.internal_host ?? 'chosen by the hub'}
-                                        readOnly
-                                        error={errors.hostname}
-                                    />
-                                ) : (
-                                    <Field
-                                        key="typed"
-                                        label="Hostname"
-                                        name="hostname"
-                                        placeholder="web.example.com"
-                                        value={hostname}
-                                        onChange={(event) => setHostname(event.target.value)}
-                                        autoComplete="off"
-                                        autoCapitalize="none"
-                                        spellCheck={false}
-                                        required
-                                        error={errors.hostname}
-                                    />
-                                )}
-                                <p className="mt-1.5 text-xs text-fg-muted">
-                                    {reach
-                                        ? `Reach: ${reachLabel[reach]}`
-                                        : 'Names ending in .lan or .home stay on your home network; the rest is on the internet.'}
-                                </p>
-                            </div>
-                            <label className="tap-line flex items-center gap-2 text-sm">
-                                <Checkbox
-                                    name="wireguard_only"
-                                    value="1"
-                                    checked={wireguardOnly}
-                                    onCheckedChange={(checked) => {
-                                        setWireguardOnly(checked);
-                                        if (checked && protocol === 'udp') setProtocol('tcp');
-                                    }}
-                                />
-                                WireGuard only, under the service&apos;s .internal name
-                            </label>
-                        </>
+                    {host ? (
+                        <FixedHostname
+                            host={host}
+                            trailing={mark}
+                            note={note}
+                            noteId={noteId}
+                            error={errors.hostname}
+                        />
+                    ) : (
+                        <HostnameField
+                            service={{ ...service, internal_host: service.internal_host ?? null }}
+                            options={options}
+                            failed={failed}
+                            value={hostname}
+                            onChange={setHostname}
+                            protocol={protocol}
+                            trailing={mark}
+                            note={note}
+                            noteId={noteId}
+                            error={errors.hostname}
+                        />
                     )}
                     <div className="grid gap-4 sm:grid-cols-2">
                         {!host && (
@@ -98,29 +83,21 @@ export function DomainForm({
                                 options={(['http', 'tcp', 'udp'] as const).map((value) => ({
                                     value,
                                     label:
-                                        wireguardOnly && value === 'udp'
+                                        reach === 'internal' && value === 'udp'
                                             ? `${protocolLabel.udp}, not over WireGuard`
                                             : protocolLabel[value],
-                                    disabled: wireguardOnly && value === 'udp',
                                 }))}
+                                hint={typeHint(raw, reach === 'public')}
                                 error={errors.protocol}
                             />
                         )}
-                        <div>
-                            <Field
-                                label="Service port"
-                                name="port"
-                                type="number"
-                                min={1}
-                                max={65535}
-                                defaultValue={host?.port}
-                                required
-                                error={errors.port}
-                            />
-                            <p className="mt-1.5 text-xs text-fg-muted">
-                                Published on its server: 8080 for &quot;8080:80&quot;.
-                            </p>
-                        </div>
+                        <PortField
+                            value={port}
+                            onChange={setTypedPort}
+                            ports={ports}
+                            protocol={protocol}
+                            error={errors.port}
+                        />
                         {raw && (
                             <Field
                                 label="Public port (optional)"
@@ -133,7 +110,7 @@ export function DomainForm({
                                 error={errors.public_port}
                             />
                         )}
-                        {raw && !local && (
+                        {raw && reach !== 'lan' && reach !== 'internal' && (
                             <Field
                                 label="SRV service (optional)"
                                 name="srv_service"
@@ -145,26 +122,6 @@ export function DomainForm({
                             />
                         )}
                     </div>
-                    <ProxyField
-                        proxies={proxies}
-                        value={proxy}
-                        onChange={setProxy}
-                        reach={reach}
-                        host={host}
-                        error={errors.proxy ?? (host && errors.hostname)}
-                    />
-                    {!raw && !local && <CloudflareField host={host} />}
-                    {!host && (
-                        <p className="text-xs text-fg-muted">
-                            {raw
-                                ? local
-                                    ? 'The port only listens on the proxy’s LAN or WireGuard address.'
-                                    : 'Raw ports skip TLS and never go through Cloudflare.'
-                                : local
-                                  ? 'Signed by the hub’s own authority: install it once per device from the Public DNS tab in Network.'
-                                  : 'Names in a connected DNS account get a wildcard certificate from the hub, others one from the proxy.'}
-                        </p>
-                    )}
                     <DialogActions
                         onClose={onClose}
                         processing={processing}
@@ -175,4 +132,12 @@ export function DomainForm({
             )}
         </Form>
     );
+}
+
+/** What keeps the connection safe. */
+function typeHint(raw: boolean, isPublic: boolean): string {
+    if (raw) return isPublic ? 'Raw ports skip TLS.' : 'Only the proxy’s LAN and WireGuard addresses listen on it.';
+    return isPublic
+        ? 'The certificate comes by itself.'
+        : 'Signed by the hub’s own authority: install that once per device, from Public DNS in Network.';
 }

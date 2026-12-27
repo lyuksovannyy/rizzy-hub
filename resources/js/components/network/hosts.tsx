@@ -1,9 +1,10 @@
 import { domainOf, OTHER } from '@/components/network/domains';
+import { pairOf } from '@/components/network/ports';
 import Breakable from '@/components/ui/Breakable';
 import EntityName from '@/components/ui/EntityName';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
-import { reachLabel } from '@/lib/reach';
+import { reachLabel, reachSentence } from '@/lib/reach';
 import type { Reach } from '@/lib/reach';
 import { cn } from '@/lib/utils';
 import type { Look } from '@/types/look';
@@ -26,6 +27,10 @@ export interface Host {
     protocol: Protocol;
     scope: Reach;
     port: number;
+    /** The port in the container behind it; an outside route has none, and it may be unknown. */
+    container_port: number | null;
+    /** Whether a device on the local network finds a .lan or .home name; null for the others. */
+    on_lan: boolean | null;
     public_port: number;
     /** Where an outside route leads; a service's own host has none. */
     target_host: string | null;
@@ -48,6 +53,17 @@ export interface Host {
     /** The proxy itself. */
     proxy: string;
     proxy_status: string;
+}
+
+/** A proxy an outside route can be reached from. */
+export interface ProxyChoice {
+    uuid: string;
+    /** The machine it runs on. */
+    server: string;
+    /** Where the internet reaches it. */
+    address: string | null;
+    /** Whether a device on the local network finds the .lan and .home names it serves. */
+    on_lan?: boolean;
 }
 
 export const protocolLabel: Record<Protocol, string> = { http: 'HTTPS', tcp: 'Raw TCP', udp: 'Raw UDP' };
@@ -127,7 +143,7 @@ const columns = {
         value: (host) => host.port,
         sortable: true,
         mobile: 'secondary',
-        cell: (host) => <span className="font-mono">:{host.port}</span>,
+        cell: (host) => <span className="font-mono">{pairOf(host)}</span>,
     },
     protocol: {
         id: 'protocol',
@@ -305,15 +321,27 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
     ];
 }
 
-/** The hosts of one service: its port instead of its name. */
+/** Who can open it, in words. */
+const reachOf = ({ scope, on_lan }: Host) => reachSentence(scope, on_lan ?? true);
+
+/** The hosts of one service: its port instead of its name, and under each name who can open it. */
 export const serviceHostColumns: Column<Host>[] = [
-    columns.host,
+    {
+        ...columns.host,
+        name: addressOf,
+        cell: (host) => (
+            <>
+                <Breakable>{addressOf(host)}</Breakable>
+                <span className="block font-sans text-xs font-normal text-fg-muted">{reachOf(host)}</span>
+            </>
+        ),
+    },
     columns.port,
     columns.protocol,
     { ...columns.guard, nowrap: true },
     columns.proxy,
     columns.dns,
-    columns.reach,
+    { ...columns.reach, visibility: 'optIn' },
     columns.managed,
     columns.cloudflare,
     columns.publicPort,

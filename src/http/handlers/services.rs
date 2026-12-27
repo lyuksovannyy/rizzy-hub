@@ -262,7 +262,6 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             servers,
             domains => inertia::lazy(async move || domain_rows(&on_domains).await),
             sign_in => inertia::lazy(async move || sign_in_props(&signing_in).await),
-            proxies => inertia::lazy(proxy_choices),
             git,
             git_providers => inertia::lazy(async || GitProvider::query().order_by(GitProvider::name.asc()).get().await),
             // Asked for after the page is there, so a machine that doesn't answer holds nothing up.
@@ -572,19 +571,4 @@ async fn sign_in_props(service: &Service) -> laravel::Result<Value> {
         "connection": sso_wiring::connection_of(service).await?,
         "installs": installs,
     }))
-}
-
-async fn proxy_choices() -> laravel::Result<Vec<Value>> {
-    let mut choices = Vec::new();
-    for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
-        let server = Server::find_or_fail(proxy.server_id).await?;
-        choices.push(json!({
-            "uuid": proxy.uuid,
-            "server": server.name,
-            "address": proxies::public_address(&server),
-            "lan_address": proxy.lan_address,
-        }));
-    }
-
-    Ok(choices)
 }

@@ -18,7 +18,7 @@ pub struct ServiceDomain {
     pub proxy_id: u64,
     pub hostname: String,
     pub protocol: String,
-    /// `public`, `lan` or `internal` (WireGuard only).
+    /// `public`, `lan` or `internal` (inside WireGuard).
     #[default]
     pub scope: String,
     pub port: i64,

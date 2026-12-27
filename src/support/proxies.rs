@@ -869,7 +869,7 @@ async fn not_added(hostname: &str) -> laravel::Result<Option<String>> {
 /// making what the name will point at.
 pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope: Scope) -> laravel::Result<()> {
     if scope == Scope::Internal && protocol == Protocol::Udp {
-        invalid!(protocol => "WireGuard-only names can't carry UDP: the proxy can't filter UDP by sender, so the LAN could reach it too. Use TCP or HTTP.");
+        invalid!(protocol => "An .internal name can't carry UDP: the proxy can't filter UDP by sender, so the LAN could reach it too. Use TCP or HTTP.");
     }
     if !proxy::is_valid_hostname(hostname) {
         invalid!(hostname => "Use a full hostname such as web.example.com.");

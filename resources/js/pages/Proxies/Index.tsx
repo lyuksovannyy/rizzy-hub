@@ -286,7 +286,6 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
                                   uuid: routed.uuid,
                                   server: routed.server.name,
                                   address: routed.public_address,
-                                  lan_address: routed.lan_address,
                               },
                           ]
                         : []

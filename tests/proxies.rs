@@ -101,7 +101,7 @@ async fn cloudflare() -> laravel::Result<DnsProvider> {
 #[laravel::test]
 async fn a_domain_needs_the_service_on_a_wireguard_server(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let Setup { proxy, service } = setup(None).await?;
+    let Setup { service, .. } = setup(None).await?;
 
     app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
@@ -110,7 +110,6 @@ async fn a_domain_needs_the_service_on_a_wireguard_server(app: Application) -> l
             ("hostname", "web.example.com".to_owned()),
             ("protocol", "http".to_owned()),
             ("port", "8080".to_owned()),
-            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect_back_with_errors(&["hostname"]);
@@ -133,7 +132,6 @@ async fn an_http_domain_points_dns_at_the_proxy(app: Application) -> laravel::Re
             ("hostname", "Web.Example.com".to_owned()),
             ("protocol", "http".to_owned()),
             ("port", "8080".to_owned()),
-            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect();
@@ -163,7 +161,7 @@ async fn an_http_domain_points_dns_at_the_proxy(app: Application) -> laravel::Re
 async fn a_raw_port_gets_an_srv_record_and_must_be_free(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2", None).await?;
-    let Setup { proxy, service } = setup(Some(&home)).await?;
+    let Setup { service, .. } = setup(Some(&home)).await?;
     cloudflare().await?;
     let _http = fake_cloudflare();
     let minecraft = |public_port: &str| {
@@ -173,7 +171,6 @@ async fn a_raw_port_gets_an_srv_record_and_must_be_free(app: Application) -> lar
             ("port", "25565".to_owned()),
             ("public_port", public_port.to_owned()),
             ("srv_service", "minecraft".to_owned()),
-            ("proxy", proxy.uuid.to_string()),
         ]
     };
 
@@ -205,7 +202,7 @@ async fn a_raw_port_gets_an_srv_record_and_must_be_free(app: Application) -> lar
 async fn removing_a_domain_releases_its_records(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2", None).await?;
-    let Setup { proxy, service } = setup(Some(&home)).await?;
+    let Setup { service, .. } = setup(Some(&home)).await?;
     cloudflare().await?;
     let http = fake_cloudflare();
 
@@ -215,7 +212,6 @@ async fn removing_a_domain_releases_its_records(app: Application) -> laravel::Re
             ("hostname", "web.example.com".to_owned()),
             ("protocol", "http".to_owned()),
             ("port", "8080".to_owned()),
-            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect();
@@ -600,6 +596,7 @@ async fn the_hosts_tab_lists_every_route_with_its_guard_and_certificate(app: App
     let second = create!(Proxy {
         server: &home,
         lan_address: Some("192.168.1.5"),
+        dns: true,
     })
     .await?;
     create!(Certificate {
@@ -666,6 +663,9 @@ async fn the_hosts_tab_lists_every_route_with_its_guard_and_certificate(app: App
         .equals("hosts.0.guard", "closed")
         .equals("hosts.0.certificate.state", "expiring")
         .equals("hosts.0.records.0", "A a.example.com")
+        .equals("hosts.0.on_lan", json!(null))
+        .equals("hosts.1.on_lan", true)
+        .equals("proxies.1.on_lan", true)
         .equals("hosts.1.server.name", "home")
         .equals("hosts.1.service", json!(null))
         .equals("hosts.1.target_host", "192.168.1.1")

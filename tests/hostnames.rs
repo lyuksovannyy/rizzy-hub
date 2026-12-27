@@ -573,27 +573,6 @@ async fn a_chosen_internal_name_stands_beside_the_hubs_own(app: Application) -> 
     Ok(())
 }
 
-/// The form from before the host name said everything. It goes with `wireguard_only` and `proxy`.
-#[laravel::test]
-async fn the_old_form_still_picks_a_proxy_and_the_hubs_name(app: Application) -> laravel::Result<()> {
-    let lab = lab(&app).await?;
-    let near = create!(Proxy { server: &lab.home }).await?;
-    let far = lab.on_vps.uuid.to_string();
-
-    lab.add(&app, &lab.blog, "", &[("wireguard_only", "1"), ("proxy", &far)])
-        .await
-        .assert_valid(&[]);
-    let own = proxies::internal_host(&lab.blog).await?;
-    assert_eq!(named(&own).await?.proxy_id, lab.on_vps.id);
-
-    lab.add(&app, &lab.blog, "journal.internal", &[])
-        .await
-        .assert_valid(&[]);
-    assert_eq!(named("journal.internal").await?.proxy_id, near.id);
-
-    Ok(())
-}
-
 #[laravel::test]
 async fn an_edit_keeps_the_proxy_of_a_domain(app: Application) -> laravel::Result<()> {
     let lab = lab(&app).await?;
@@ -601,12 +580,13 @@ async fn an_edit_keeps_the_proxy_of_a_domain(app: Application) -> laravel::Resul
         .await
         .assert_valid(&[]);
     let domain = named("journal.internal").await?;
-    create!(Proxy { server: &lab.home }).await?;
+    let near = create!(Proxy { server: &lab.home }).await?;
 
+    // Nobody chooses the proxy of a service's domain, not even by asking for one.
     app.put(format!("/service-domains/{}", domain.uuid))
         .with_cookies_from(&lab.session)
         .from("/hosts")
-        .form([("port", "9090")])
+        .form([("port", "9090".to_owned()), ("proxy", near.uuid.to_string())])
         .await
         .assert_valid(&[]);
 

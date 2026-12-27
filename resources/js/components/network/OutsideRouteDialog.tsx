@@ -2,16 +2,16 @@ import { Form } from '@inertiajs/react';
 import { useState } from 'react';
 
 import Field from '@/components/Field';
-import CloudflareField from '@/components/network/CloudflareField';
 import DialogActions from '@/components/network/DialogActions';
+import FixedHostname from '@/components/network/FixedHostname';
+import HostnameField from '@/components/network/HostnameField';
 import { protocolLabel, targetOf } from '@/components/network/hosts';
-import type { Host, Protocol } from '@/components/network/hosts';
-import ProxyField from '@/components/network/ProxyField';
-import type { ProxyChoice } from '@/components/network/ProxyField';
+import type { Host, Protocol, ProxyChoice } from '@/components/network/hosts';
+import { useCloudflare } from '@/components/network/useCloudflare';
+import { useHostnames } from '@/components/network/useHostnames';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Dialog from '@/components/ui/Dialog';
 import SelectField from '@/components/ui/SelectField';
-import { reachFor, reachLabel } from '@/lib/reach';
 
 /** Routes a name to something the hub didn't deploy, through one of `proxies`. */
 export default function OutsideRouteDialog({
@@ -37,6 +37,9 @@ export default function OutsideRouteDialog({
     );
 }
 
+/** It has no names yet and lends none. */
+const outside = { uuid: null, name: '', internal_host: null };
+
 /** Adds an outside route, or changes `host`. Mounted with its dialog, so every opening starts afresh. */
 export function OutsideRouteForm({
     host,
@@ -48,10 +51,13 @@ export function OutsideRouteForm({
     onClose: () => void;
 }) {
     const [protocol, setProtocol] = useState<Protocol>(host?.protocol ?? 'http');
-    const [hostname, setHostname] = useState('');
+    const [hostname, setHostname] = useState(host?.hostname ?? '');
     const [chosen, setChosen] = useState(host?.proxy ?? proxies[0]?.uuid ?? '');
-    const reach = host?.scope ?? reachFor(hostname);
+    const proxy = proxies.find(({ uuid }) => uuid === chosen);
     const raw = protocol !== 'http';
+    const { options, failed } = useHostnames(null, null);
+    const [proxiedError, setProxiedError] = useState<string>();
+    const { mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
 
     return (
         <Form
@@ -59,30 +65,36 @@ export function OutsideRouteForm({
             method={host ? 'put' : 'post'}
             options={{ preserveScroll: true }}
             onSuccess={onClose}
+            onError={(errors) => setProxiedError(errors.proxied)}
             className="space-y-4"
         >
             {({ errors, processing }) => (
                 <>
-                    {!host && (
-                        <div>
-                            <Field
-                                label="Hostname"
-                                name="hostname"
-                                placeholder="nas.lan"
-                                value={hostname}
-                                onChange={(event) => setHostname(event.target.value)}
-                                autoComplete="off"
-                                autoCapitalize="none"
-                                spellCheck={false}
-                                required
-                                error={errors.hostname}
-                            />
-                            <p className="mt-1.5 text-xs text-fg-muted">
-                                {reach
-                                    ? `Reach: ${reachLabel[reach]}`
-                                    : '.lan and .home stay on your home network, .internal on WireGuard; the rest is on the internet.'}
-                            </p>
-                        </div>
+                    {host ? (
+                        <FixedHostname
+                            host={host}
+                            server={proxy?.server}
+                            trailing={mark}
+                            note={note}
+                            noteId={noteId}
+                            error={errors.hostname}
+                        />
+                    ) : (
+                        <HostnameField
+                            placeholder="nas.lan"
+                            service={outside}
+                            options={options}
+                            failed={failed}
+                            value={hostname}
+                            onChange={setHostname}
+                            protocol={protocol}
+                            anyDomain
+                            servedBy={proxy}
+                            trailing={mark}
+                            note={note}
+                            noteId={noteId}
+                            error={errors.hostname}
+                        />
                     )}
                     {(!host || raw) && (
                         <div className="grid gap-4 sm:grid-cols-2">
@@ -113,6 +125,23 @@ export function OutsideRouteForm({
                             )}
                         </div>
                     )}
+                    {proxies.length > 1 || errors.proxy ? (
+                        <SelectField
+                            label="Reached from"
+                            name="proxy"
+                            value={chosen}
+                            onChange={(event) => setChosen(event.target.value)}
+                            options={proxies.map(({ uuid, server }) => ({ value: uuid, label: server }))}
+                            hint={
+                                host && proxy && proxy.uuid !== host.proxy
+                                    ? moveHint(host, proxy)
+                                    : 'Its proxy passes the route on, and 127.0.0.1 below is that machine.'
+                            }
+                            error={errors.proxy}
+                        />
+                    ) : (
+                        <input type="hidden" name="proxy" value={chosen} />
+                    )}
                     <Field
                         label="Target"
                         name="target"
@@ -130,20 +159,6 @@ export function OutsideRouteForm({
                             HTTPS (not verified)
                         </label>
                     )}
-                    {/* The only proxy still has something to say when it can't serve the name. */}
-                    {proxies.length > 1 || (reach === 'lan' && !proxies[0]?.lan_address) || errors.proxy ? (
-                        <ProxyField
-                            proxies={proxies}
-                            value={chosen}
-                            onChange={setChosen}
-                            reach={reach}
-                            host={host}
-                            error={errors.proxy ?? (host && errors.hostname)}
-                        />
-                    ) : (
-                        <input type="hidden" name="proxy" value={chosen} />
-                    )}
-                    {!raw && reach === 'public' && <CloudflareField host={host} />}
                     <details>
                         <summary className="tap cursor-pointer text-sm font-medium">Targets and ports</summary>
                         <p className="mt-2 text-xs text-fg-muted">
@@ -165,4 +180,13 @@ export function OutsideRouteForm({
             )}
         </Form>
     );
+}
+
+/** What another proxy means for a host that answers already. */
+function moveHint(host: Host, to: ProxyChoice): string {
+    const moves = `${to.server} serves it before ${host.server.name} stops.`;
+    if (host.scope !== 'public') return moves;
+    if (!to.address) return `${to.server} has no public address, so the internet can’t reach it there.`;
+    if (host.records.length > 0) return `${moves} Its DNS records follow.`;
+    return `${moves} You keep its DNS records, so point them at ${to.address} right after.`;
 }

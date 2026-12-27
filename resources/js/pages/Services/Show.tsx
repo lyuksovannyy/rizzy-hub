@@ -1,7 +1,6 @@
 import { Form, router } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 
-import type { ProxyChoice } from '@/components/network/ProxyField';
 import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
 import type { DetectedDatabase } from '@/components/services/DatabasesBlock';
@@ -57,7 +56,6 @@ export default function ServiceShow({
     servers,
     domains,
     sign_in,
-    proxies,
     git,
     git_providers,
     containers,
@@ -87,7 +85,6 @@ export default function ServiceShow({
     servers: Server[];
     domains: DomainRow[];
     sign_in: SignIn;
-    proxies: ProxyChoice[];
     git: GitSource | null;
     git_providers: GitProvider[];
     /** Deferred: its machine is asked once the page is there. */
@@ -314,7 +311,7 @@ export default function ServiceShow({
 
                 {tab === 'domains' && (
                     <TabPanel tab="domains">
-                        <DomainsTab service={service} domains={domains} proxies={proxies} signIn={sign_in} />
+                        <DomainsTab service={service} machine={target} domains={domains} signIn={sign_in} />
                     </TabPanel>
                 )}
 

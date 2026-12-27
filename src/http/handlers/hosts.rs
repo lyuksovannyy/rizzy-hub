@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use hub_ops::proxy::Scope;
 use laravel::inertia::{self, Page, props};
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
@@ -28,6 +29,11 @@ pub async fn index() -> laravel::Result<Page> {
             .push(format!("{} {}", record.record_type, record.name));
     }
 
+    let mut on_lan = HashMap::new();
+    for proxy in &all {
+        on_lan.insert(proxy.id, proxies::is_on_lan(proxy).await?);
+    }
+
     let app_icons = AppIcons::load().await?;
     let mut hosts = Vec::new();
     for mut domain in domains {
@@ -52,6 +58,7 @@ pub async fn index() -> laravel::Result<Page> {
             "scope": domain.scope,
             "port": domain.port,
             "container_port": domain.container_port,
+            "on_lan": (domain.scope_kind() == Scope::Lan).then(|| on_lan[&proxy.id]),
             "public_port": domain.public_port,
             "target_host": domain.target_host,
             "target_https": domain.target_https,
@@ -83,7 +90,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "uuid": proxy.uuid,
                 "server": server.name,
                 "address": proxies::public_address(server),
-                "lan_address": proxy.lan_address,
+                "on_lan": on_lan[&proxy.id],
             }))
         })
         .collect();

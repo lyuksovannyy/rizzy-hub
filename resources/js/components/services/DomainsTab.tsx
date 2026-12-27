@@ -4,9 +4,8 @@ import { useState } from 'react';
 import { DomainForm } from '@/components/network/DomainForm';
 import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { useHostActions } from '@/components/network/HostList';
-import { reachGrouping, serviceHostColumns } from '@/components/network/hosts';
+import { serviceHostColumns } from '@/components/network/hosts';
 import type { Guard, Host } from '@/components/network/hosts';
-import type { ProxyChoice } from '@/components/network/ProxyField';
 import { noteOf, shownState } from '@/components/sso/connections';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -21,8 +20,18 @@ import type { Connection } from '@/types/sso';
 export interface DomainRow {
     domain: Omit<
         Host,
-        'guard' | 'authentik' | 'certificate' | 'records' | 'service' | 'project' | 'server' | 'proxy' | 'proxy_status'
+        | 'on_lan'
+        | 'guard'
+        | 'authentik'
+        | 'certificate'
+        | 'records'
+        | 'service'
+        | 'project'
+        | 'server'
+        | 'proxy'
+        | 'proxy_status'
     >;
+    on_lan: boolean | null;
     guard: Guard;
     server: string;
     proxy: string;
@@ -40,18 +49,19 @@ export interface SignIn {
 
 export default function DomainsTab({
     service,
+    machine,
     domains,
-    proxies,
     signIn,
 }: {
     service: ProjectService;
     domains: DomainRow[];
-    proxies: ProxyChoice[];
+    /** Where the service runs: `local`, or a server's UUID. */
+    machine: string;
     signIn: SignIn;
 }) {
     return (
         <>
-            <Domains service={service} domains={domains} proxies={proxies} installs={signIn.installs} />
+            <Domains service={service} machine={machine} domains={domains} installs={signIn.installs} />
             {signIn.connection && <SignInLine connection={signIn.connection} />}
         </>
     );
@@ -75,17 +85,18 @@ function SignInLine({ connection }: { connection: Connection }) {
 
 function Domains({
     service,
+    machine,
     domains,
-    proxies,
     installs,
 }: {
     service: ProjectService;
     domains: DomainRow[];
-    proxies: ProxyChoice[];
+    /** Where the service runs: `local`, or a server's UUID. */
+    machine: string;
     installs: AuthentikInstall[];
 }) {
     const [adding, setAdding] = useState(false);
-    const { list, dialog } = useHostActions(installs, proxies, true);
+    const { list, dialog } = useHostActions(installs, [], true);
     const hosts = domains.map((row) => hostOf(row, service));
     useFollow(
         domains.some((row) => row.guard === 'setup'),
@@ -102,8 +113,8 @@ function Domains({
             <SectionHeader
                 title="Domains"
                 titleHidden
-                description={domains.length > 0 && 'The addresses this service answers on, by who can reach them.'}
-                actions={proxies.length > 0 && domains.length > 0 && add}
+                description={domains.length > 0 && 'The addresses this service answers on, and who can open each.'}
+                actions={domains.length > 0 && add}
             />
             <DataList
                 {...list}
@@ -111,25 +122,12 @@ function Domains({
                 label="Domains"
                 noun={['domain', 'domains']}
                 columns={serviceHostColumns}
-                groupings={[openReachGrouping]}
-                initial={{ group: 'reach', sort: [{ id: 'host', desc: false }] }}
+                initial={{ sort: [{ id: 'host', desc: false }] }}
                 source={{ kind: 'client', rows: hosts }}
                 empty={
                     <EmptyState icon="domains" title="No domains yet">
-                        {proxies.length > 0 ? (
-                            <>
-                                <p className="mb-4">A domain opens this service over HTTPS, or on a raw port.</p>
-                                {add}
-                            </>
-                        ) : (
-                            <p>
-                                A domain needs a proxy.{' '}
-                                <Link href="/proxies" className="underline">
-                                    Install one
-                                </Link>{' '}
-                                first.
-                            </p>
-                        )}
+                        <p className="mb-4">A domain opens this service over HTTPS, or on a raw port.</p>
+                        {add}
                     </EmptyState>
                 }
             />
@@ -138,26 +136,21 @@ function Domains({
                 open={adding}
                 onClose={() => setAdding(false)}
                 title="Add a domain"
-                description="The proxy takes its traffic and passes it to this service over WireGuard."
+                description="A proxy takes its traffic and passes it to this service over WireGuard."
             >
-                <DomainForm service={service} proxies={proxies} onClose={() => setAdding(false)} />
+                <DomainForm service={service} machine={machine} onClose={() => setAdding(false)} />
             </Dialog>
         </section>
     );
 }
 
-/** On a service's page nothing is folded: a WireGuard name may be all it has. */
-const openReachGrouping = {
-    ...reachGrouping,
-    groups: reachGrouping.groups?.map((group) => ({ ...group, collapsed: false })),
-};
-
 function hostOf(
-    { domain, guard, server, proxy, proxy_status, records, authentik }: DomainRow,
+    { domain, on_lan, guard, server, proxy, proxy_status, records, authentik }: DomainRow,
     service: ProjectService,
 ): Host {
     return {
         ...domain,
+        on_lan,
         guard,
         authentik,
         records,

@@ -16,13 +16,10 @@ use crate::support::{dns, routing};
 #[validate(authenticated)]
 pub struct NewDomain {
     /// Its ending decides the reach: .lan and .home stay on the LAN, .internal in WireGuard.
-    #[validate(max_length(253))]
-    pub hostname: Option<String>,
+    #[validate(required, max_length(253))]
+    pub hostname: String,
     #[validate(required, one_of("http", "tcp", "udp"))]
     pub protocol: String,
-    /// Only the old form sends this, for the .internal name the hub keeps for the service.
-    #[serde(default)]
-    pub wireguard_only: bool,
     /// The port the service publishes on its server and the one in its container, `8080:80`. One
     /// number means both.
     #[validate(required, max_length(11))]
@@ -30,9 +27,6 @@ pub struct NewDomain {
     /// Raw services only; defaults to `port`.
     #[validate(min_value(1), max_value(65535))]
     pub public_port: Option<i64>,
-    /// Only the old form names one: the hub finds the proxy itself.
-    #[validate(max_length(36))]
-    pub proxy: Option<String>,
     #[validate(max_length(32), regex("^[a-z0-9][a-z0-9-]*$"))]
     pub srv_service: Option<String>,
     #[serde(default)]
@@ -45,19 +39,11 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     if proxies::upstream(&service).await?.is_none() {
         invalid!(hostname => proxies::OFF_THE_NETWORK);
     }
-    let typed = if form.wireguard_only {
-        proxies::internal_host(&service).await?
-    } else {
-        form.hostname.unwrap_or_default()
-    };
-    let hostname = proxies::check_new_name(&typed, NameFor::Service(&service)).await?;
+    let hostname = proxies::check_new_name(&form.hostname, NameFor::Service(&service)).await?;
     let scope = proxies::scope_for(&hostname);
-    let proxy = match picked(form.proxy.as_deref()).await? {
-        Some(proxy) => proxy,
-        None => match routing::proxy_for(service.server_id, Some(&service), &hostname, scope).await? {
-            Ok(proxy) => proxy,
-            Err(problem) => invalid!(hostname => problem),
-        },
+    let proxy = match routing::proxy_for(service.server_id, Some(&service), &hostname, scope).await? {
+        Ok(proxy) => proxy,
+        Err(problem) => invalid!(hostname => problem),
     };
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
     let port = service_port(&service, &form.port, protocol).await?;
@@ -112,7 +98,8 @@ async fn picked(uuid: Option<&str>) -> laravel::Result<Option<Proxy>> {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct DomainEdit {
-    /// Where an outside route is reached from. Without one the domain stays on its proxy.
+    /// Where an outside route is reached from. Without one it stays on its proxy, as a service's
+    /// domain always does.
     #[validate(max_length(36))]
     pub proxy: Option<String>,
     /// As in `NewDomain`. An outside route has a `target` instead.
@@ -137,7 +124,8 @@ pub async fn update(
     service_domain: ServiceDomain,
     Valid(form): Valid<DomainEdit>,
 ) -> laravel::Result<Redirect> {
-    let proxy = match picked(form.proxy.as_deref()).await? {
+    let asked = form.proxy.as_deref().filter(|_| service_domain.service_id.is_none());
+    let proxy = match picked(asked).await? {
         Some(proxy) => proxy,
         None => Proxy::find_or_fail(service_domain.proxy_id).await?,
     };

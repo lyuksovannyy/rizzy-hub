@@ -22,8 +22,6 @@ pub struct NewInstall {
     pub server: String,
     #[validate(max_length(253))]
     pub hostname: Option<String>,
-    /// Only the old form names one: the hub finds the proxy itself.
-    pub proxy: Option<String>,
 }
 
 /// Installs a catalog app as an ordinary service in the Apps project: its Compose file with
@@ -130,7 +128,7 @@ pub async fn create_service(
     }
     let proxy = match hostname {
         // Before the install takes the app's only place, or a corrected name would be refused...
-        Some(hostname) => Some(proxy_for_install(hostname, server_id, form.proxy.as_deref()).await?),
+        Some(hostname) => Some(proxy_for_install(hostname, server_id).await?),
         None => None,
     };
     let Some(placement) = catalog::place(app, server_id, machine.as_ref(), hostname).await? else {
@@ -202,21 +200,15 @@ pub async fn create_service(
 }
 
 /// The proxy for a new app's domain, once the app may have that name.
-async fn proxy_for_install(hostname: &str, server_id: Option<u64>, picked: Option<&str>) -> laravel::Result<Proxy> {
+async fn proxy_for_install(hostname: &str, server_id: Option<u64>) -> laravel::Result<Proxy> {
     let scope = proxies::scope_for(hostname);
     if scope == Scope::Internal {
         invalid!(hostname => "The app gets an .internal name by itself. Leave the domain empty, or use .lan or .home.");
     }
     proxies::check_new_name(hostname, NameFor::NewService).await?;
-    let proxy = match picked {
-        Some(uuid) => match Proxy::by_uuid(uuid).await? {
-            Some(proxy) => proxy,
-            None => invalid!(proxy => "Pick a proxy."),
-        },
-        None => match routing::proxy_for(server_id, None, hostname, scope).await? {
-            Ok(proxy) => proxy,
-            Err(problem) => invalid!(hostname => problem),
-        },
+    let proxy = match routing::proxy_for(server_id, None, hostname, scope).await? {
+        Ok(proxy) => proxy,
+        Err(problem) => invalid!(hostname => problem),
     };
     proxies::check_name(&proxy, hostname, Protocol::Http, scope).await?;
 

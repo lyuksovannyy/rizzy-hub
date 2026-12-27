@@ -310,8 +310,8 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                     source={{ kind: 'client', rows: names }}
                     empty={
                         <EmptyState icon="localDns" title="No local names yet">
-                            Give a service a domain ending in .lan or .home, or tick WireGuard only, and it is listed
-                            here.
+                            Give a service a domain ending in .lan or .home, or choose an .internal name, and it is
+                            listed here.
                         </EmptyState>
                     }
                 />

@@ -110,7 +110,6 @@ async fn a_page_opened_during_the_install_does_not_break_it(app: Application) ->
     let install = NewInstall {
         server: server("home").await?.uuid.to_string(),
         hostname: None,
-        proxy: None,
     };
     let admin = PendingAdmin {
         username: "egor".into(),

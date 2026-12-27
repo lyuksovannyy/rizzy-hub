@@ -1,8 +1,7 @@
 import { DomainForm } from '@/components/network/DomainForm';
-import type { Host } from '@/components/network/hosts';
+import type { Host, ProxyChoice } from '@/components/network/hosts';
 import { protocolLabel } from '@/components/network/hosts';
 import { OutsideRouteForm } from '@/components/network/OutsideRouteDialog';
-import type { ProxyChoice } from '@/components/network/ProxyField';
 import Dialog from '@/components/ui/Dialog';
 
 /** Changes where a host leads and who serves it, while it goes on answering. */
@@ -32,7 +31,7 @@ export default function EditHostDialog({
             }
         >
             {host.service ? (
-                <DomainForm service={host.service} host={host} proxies={proxies} onClose={onClose} />
+                <DomainForm service={host.service} host={host} onClose={onClose} />
             ) : (
                 <OutsideRouteForm host={host} proxies={proxies} onClose={onClose} />
             )}

@@ -21,7 +21,6 @@ pub struct NewSignOn {
     pub server: String,
     #[validate(max_length(253))]
     pub hostname: Option<String>,
-    pub proxy: Option<String>,
     #[validate(required, max_length(150))]
     pub name: String,
     #[validate(required, max_length(150))]
@@ -128,7 +127,6 @@ pub async fn store(
     let install = NewInstall {
         server: form.server.clone(),
         hostname: form.hostname.clone(),
-        proxy: form.proxy.clone(),
     };
     let admin = checked_admin(&user, &form.username, &form.name, &form.email, &form.password)?;
     let created = app_installs::create_service(&hub, app, &install, &[], Some(admin)).await?;
