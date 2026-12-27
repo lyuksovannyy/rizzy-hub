@@ -1014,7 +1014,7 @@ pub async fn refused_routes(config: &proxy::Proxy) -> laravel::Result<Vec<(u64, 
 
     let mut refused = Vec::new();
     for route in config.routes.iter().filter(|route| route.protocol == Protocol::Tcp) {
-        let listens_there = config.bind_address(route).is_none_or(|address| address == machine);
+        let listens_there = config.bind_addresses(route).iter().any(|bind| bind.covers(machine));
         let taken = kept
             .iter()
             .find(|kept| listens_there && kept.asked.address.port() == route.public_port);

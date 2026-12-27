@@ -195,6 +195,45 @@ pub enum SignIn {
     Unavailable,
 }
 
+/// Where an entry point listens. Every address is a word of its own, so a route whose address is
+/// missing can never end up there by accident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bind {
+    Everywhere,
+    Address(Ipv4Addr),
+}
+
+impl Bind {
+    /// Whether something bound here also answers on `address`.
+    pub fn covers(self, address: Ipv4Addr) -> bool {
+        match self {
+            Self::Everywhere => true,
+            Self::Address(own) => own == address,
+        }
+    }
+
+    fn overlaps(self, listener: &Listener) -> bool {
+        let Self::Address(ip) = self else {
+            return true;
+        };
+        match listener.address.parse::<IpAddr>() {
+            Ok(IpAddr::V4(held)) => held.is_unspecified() || held == ip,
+            Ok(IpAddr::V6(held)) => held.is_unspecified(),
+            Err(_) => listener.address == "*",
+        }
+    }
+}
+
+impl std::fmt::Display for Bind {
+    /// As Traefik writes the host of an entry point: nothing for every address.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Everywhere => Ok(()),
+            Self::Address(ip) => write!(f, "{ip}"),
+        }
+    }
+}
+
 /// A socket some program on the server listens on, as `ss` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listener {
@@ -257,13 +296,25 @@ pub struct Proxy {
     pub lan_address: Option<Ipv4Addr>,
     pub dns: Option<Dns>,
     pub access_logs: Option<AccessLogs>,
+    /// Raw LAN routes, by id, whose port on the WireGuard address belongs to something else.
+    /// They answer on the LAN address alone.
+    pub off_wireguard: BTreeSet<u64>,
 }
 
 impl Proxy {
     /// Writes the config, creates the units on first use, opens the ports and (re)starts
     /// Traefik only when its entry points changed. Keys travel on stdin, never as arguments.
     pub async fn apply(&self, ssh: &SshTarget) -> Result<String> {
-        let conflicts = self.conflicts(&listening(ssh).await?);
+        let listeners = listening(ssh).await?;
+        let mut config = self.clone();
+        let notes = config.yield_to(&listeners);
+        let output = config.apply_past(&listeners, ssh).await?;
+
+        Ok(format!("{notes}{output}"))
+    }
+
+    async fn apply_past(&self, listeners: &[Listener], ssh: &SshTarget) -> Result<String> {
+        let conflicts = self.conflicts(listeners);
         if !conflicts.is_empty() {
             return Err(OpsError::Failed {
                 program: "traefik".into(),
@@ -336,20 +387,28 @@ impl Proxy {
             .collect()
     }
 
-    /// Every socket Traefik and CoreDNS open: `None` is every address.
-    pub fn binds(&self) -> Vec<(Protocol, u16, Option<Ipv4Addr>)> {
-        let mut binds = vec![(Protocol::Tcp, 80, None), (Protocol::Tcp, 443, None)];
+    /// Every socket Traefik and CoreDNS open.
+    pub fn binds(&self) -> Vec<(Protocol, u16, Bind)> {
+        let mut binds = vec![
+            (Protocol::Tcp, 80, Bind::Everywhere),
+            (Protocol::Tcp, 443, Bind::Everywhere),
+        ];
         if self.dns.is_some() {
-            for ip in [self.wg_address, self.lan_address].into_iter().flatten() {
-                binds.extend([(Protocol::Tcp, 53, Some(ip)), (Protocol::Udp, 53, Some(ip))]);
+            for bind in [self.wg_address, self.lan_only_address()]
+                .into_iter()
+                .flatten()
+                .map(Bind::Address)
+            {
+                binds.extend([(Protocol::Tcp, 53, bind), (Protocol::Udp, 53, bind)]);
             }
         }
-        binds.extend(
-            self.routes
-                .iter()
-                .filter(|route| route.protocol != Protocol::Http)
-                .map(|route| (route.protocol, route.public_port, self.bind_address(route))),
-        );
+        for route in self.raw_routes() {
+            binds.extend(
+                self.bind_addresses(route)
+                    .into_iter()
+                    .map(|bind| (route.protocol, route.public_port, bind)),
+            );
+        }
 
         binds
     }
@@ -364,18 +423,12 @@ impl Proxy {
                 if listener.ours || listener.protocol != protocol || listener.port != port {
                     continue;
                 }
-                let overlaps = match (bind, listener.address.parse::<IpAddr>()) {
-                    (Some(ip), Ok(IpAddr::V4(held))) => held.is_unspecified() || held == ip,
-                    (Some(_), Ok(IpAddr::V6(held))) => held.is_unspecified(),
-                    (Some(_), Err(_)) => listener.address == "*",
-                    (None, _) => true,
-                };
                 let conflict = Conflict {
                     protocol,
                     port,
                     address: listener.address.clone(),
                 };
-                if overlaps && !conflicts.contains(&conflict) {
+                if bind.overlaps(listener) && !conflicts.contains(&conflict) {
                     conflicts.push(conflict);
                 }
             }
@@ -394,12 +447,13 @@ impl Proxy {
             }),
         );
         entry_points.insert("websecure".into(), json!({ "address": ":443" }));
-        for route in self.routes.iter().filter(|r| r.protocol != Protocol::Http) {
-            let host = self.bind_address(route).map(|ip| ip.to_string()).unwrap_or_default();
-            entry_points.insert(
-                entry_point(route),
-                json!({ "address": format!("{host}:{}/{}", route.public_port, route.protocol.slug()) }),
-            );
+        for route in self.raw_routes() {
+            for (name, bind) in self.entry_points(route) {
+                entry_points.insert(
+                    name,
+                    json!({ "address": format!("{bind}:{}/{}", route.public_port, route.protocol.slug()) }),
+                );
+            }
         }
 
         let mut acme = json!({
@@ -442,12 +496,16 @@ impl Proxy {
 
         for route in &self.routes {
             let name = format!("domain-{}", route.id);
+            let entry_points: Vec<String> = self.entry_points(route).into_iter().map(|(name, _)| name).collect();
+            if entry_points.is_empty() {
+                continue;
+            }
             let (section, router, service) = match route.protocol {
                 Protocol::Http => (
                     "http",
                     json!({
                         "rule": http_rule(route),
-                        "entryPoints": ["websecure"],
+                        "entryPoints": entry_points,
                         "service": name,
                         "tls": if route.scope == Scope::Public && !route.hub_certificate {
                             json!({ "certResolver": RESOLVER })
@@ -459,12 +517,12 @@ impl Proxy {
                 ),
                 Protocol::Tcp => (
                     "tcp",
-                    json!({ "rule": tcp_rule(route), "entryPoints": [entry_point(route)], "service": name }),
+                    json!({ "rule": tcp_rule(route), "entryPoints": entry_points, "service": name }),
                     json!({ "loadBalancer": { "servers": [{ "address": format!("{}:{}", route.upstream, route.port) }] } }),
                 ),
                 Protocol::Udp => (
                     "udp",
-                    json!({ "entryPoints": [entry_point(route)], "service": name }),
+                    json!({ "entryPoints": entry_points, "service": name }),
                     json!({ "loadBalancer": { "servers": [{ "address": format!("{}:{}", route.upstream, route.port) }] } }),
                 ),
             };
@@ -547,12 +605,112 @@ impl Proxy {
         Some((corefile, hosts))
     }
 
-    pub fn bind_address(&self, route: &Route) -> Option<Ipv4Addr> {
-        match route.scope {
-            Scope::Public => None,
-            Scope::Lan => self.lan_address,
-            Scope::Internal => self.wg_address,
+    /// Where a raw route listens: a public one everywhere, a LAN one on the LAN and the WireGuard
+    /// address, a WireGuard-only one on the latter. Nothing when none of them exists: such a route
+    /// isn't served, because the only other choice would be every address.
+    pub fn bind_addresses(&self, route: &Route) -> Vec<Bind> {
+        let on_wireguard = || {
+            self.wg_address
+                .filter(|_| !self.off_wireguard.contains(&route.id) && !self.answers_itself(route))
+        };
+        let addresses = match route.scope {
+            Scope::Public => return vec![Bind::Everywhere],
+            Scope::Lan => [self.lan_only_address(), on_wireguard()],
+            Scope::Internal => [self.wg_address, None],
+        };
+
+        addresses.into_iter().flatten().map(Bind::Address).collect()
+    }
+
+    /// The raw routes no address was found for, which are therefore not served.
+    pub fn unserved(&self) -> Vec<&Route> {
+        self.raw_routes()
+            .filter(|route| self.bind_addresses(route).is_empty() && !self.answers_itself(route))
+            .collect()
+    }
+
+    /// Leaves the port of a raw LAN route on the WireGuard address to somebody else. `false` when
+    /// it isn't served on any other address then.
+    pub fn keep_off_wireguard(&mut self, id: u64) -> bool {
+        self.off_wireguard.insert(id);
+
+        self.routes
+            .iter()
+            .filter(|route| route.id == id)
+            .any(|route| route.scope == Scope::Lan && !self.bind_addresses(route).is_empty())
+    }
+
+    /// Leaves a raw LAN port on the WireGuard address to the program that holds it, so that it
+    /// costs neither its LAN side nor the other routes. One line for each.
+    pub fn yield_to(&mut self, listeners: &[Listener]) -> String {
+        let held: Vec<(u64, String)> = self
+            .raw_routes()
+            .filter(|route| route.scope == Scope::Lan)
+            .filter_map(|route| {
+                let bind = self.wg_address.map(Bind::Address)?;
+                let taken = listeners.iter().any(|listener| {
+                    !listener.ours
+                        && listener.protocol == route.protocol
+                        && listener.port == route.public_port
+                        && bind.overlaps(listener)
+                });
+                let label = format!(
+                    "{} on {} port {}",
+                    route.hostname,
+                    route.protocol.slug().to_uppercase(),
+                    route.public_port
+                );
+                (taken && self.bind_addresses(route).contains(&bind)).then_some((route.id, label))
+            })
+            .collect();
+
+        held.into_iter()
+            .map(|(id, label)| {
+                let left = if self.keep_off_wireguard(id) {
+                    "answers on the LAN only"
+                } else {
+                    "isn't served"
+                };
+                format!("! {label} {left}: another program holds that port on the WireGuard address\n")
+            })
+            .collect()
+    }
+
+    /// A service beside the proxy that publishes the very port its name is asked on answers there
+    /// itself. The proxy taking it would keep the service from starting.
+    fn answers_itself(&self, route: &Route) -> bool {
+        route.scope == Scope::Lan
+            && route.port == route.public_port
+            && self
+                .wg_address
+                .is_some_and(|address| route.upstream == Upstream::Ip(address.into()))
+    }
+
+    /// The LAN address, unless somebody entered the WireGuard one: that isn't on the LAN.
+    fn lan_only_address(&self) -> Option<Ipv4Addr> {
+        self.lan_address.filter(|address| Some(*address) != self.wg_address)
+    }
+
+    fn raw_routes(&self) -> impl Iterator<Item = &Route> {
+        self.routes.iter().filter(|route| route.protocol != Protocol::Http)
+    }
+
+    /// The entry points a route is served on. Traefik takes one address for each, so the
+    /// WireGuard side of a LAN port has one of its own.
+    fn entry_points(&self, route: &Route) -> Vec<(String, Bind)> {
+        if route.protocol == Protocol::Http {
+            return vec![("websecure".into(), Bind::Everywhere)];
         }
+        let name = format!("{}-{}", route.protocol.slug(), route.public_port);
+
+        self.bind_addresses(route)
+            .into_iter()
+            .map(|bind| {
+                let wireguard = route.scope == Scope::Lan && self.wg_address.map(Bind::Address) == Some(bind);
+                let suffix = if wireguard { "-wireguard" } else { "" };
+                (format!("{name}{suffix}"), bind)
+            })
+            .collect()
     }
 
     async fn open_ports(&self, ssh: &SshTarget) -> Result<String> {
@@ -603,26 +761,30 @@ mv "$dir/.certs.yml.new" "$dir/certs.yml""#;
 /// names one in its Host header can't reach a private service through 443.
 fn http_rule(route: &Route) -> String {
     let host = format!("Host(`{}`)", route.hostname);
-    let sources: Vec<String> = match route.scope {
-        Scope::Public => return host,
+
+    match allowed_sources(route.scope) {
+        Some(sources) => format!("{host} && ({sources})"),
+        None => host,
+    }
+}
+
+fn allowed_sources(scope: Scope) -> Option<String> {
+    let sources: Vec<String> = match scope {
+        Scope::Public => return None,
         Scope::Lan => LAN_SOURCES.iter().map(|s| format!("ClientIP(`{s}`)")).collect(),
         Scope::Internal => vec![format!("ClientIP(`{}/{}`)", wireguard::SUBNET, wireguard::PREFIX)],
     };
 
-    format!("{host} && ({})", sources.join(" || "))
+    Some(sources.join(" || "))
 }
 
-/// A WireGuard-only port is bound to the WireGuard address, but Linux accepts packets for any of
-/// its addresses on any interface, so a LAN device routing that subnet through the server could
-/// still reach it. Checking the source closes that.
+/// A local port is bound to a private address, but Linux accepts packets for any of its addresses
+/// on any interface, so somebody routing that subnet through the server could still reach it.
+/// Checking the source closes that.
 fn tcp_rule(route: &Route) -> String {
-    match route.scope {
-        Scope::Internal => format!(
-            "HostSNI(`*`) && ClientIP(`{}/{}`)",
-            wireguard::SUBNET,
-            wireguard::PREFIX
-        ),
-        _ => "HostSNI(`*`)".to_owned(),
+    match allowed_sources(route.scope) {
+        Some(sources) => format!("HostSNI(`*`) && ({sources})"),
+        None => "HostSNI(`*`)".to_owned(),
     }
 }
 
@@ -721,10 +883,6 @@ pub fn conflicts_message(conflicts: &[Conflict]) -> String {
         "another program on this server already uses {}. Move it to another port, or bind it to 127.0.0.1 and route a domain to it, then push again.",
         list.join(", ")
     )
-}
-
-fn entry_point(route: &Route) -> String {
-    format!("{}-{}", route.protocol.slug(), route.public_port)
 }
 
 fn yaml(value: &Value) -> String {
@@ -852,7 +1010,18 @@ mod tests {
         assert!(dynamic.contains("Host(`mail.lan`) && (ClientIP(`10.0.0.0/8`) ||"));
         assert!(dynamic.contains("rule: Host(`shop.example.com`)\n"));
         assert_eq!(dynamic.matches("certResolver").count(), 1);
-        assert!(proxy.static_config().contains("192.168.1.5:2525/tcp"));
+        let static_config = proxy.static_config();
+        assert!(static_config.contains("tcp-2525:\n    address: 192.168.1.5:2525/tcp"));
+        assert!(static_config.contains("tcp-2525-wireguard:\n    address: 10.213.7.1:2525/tcp"));
+        let config: Value = serde_norway::from_str(&dynamic).unwrap();
+        let raw = &config["tcp"]["routers"]["domain-3"];
+        assert_eq!(raw["entryPoints"], json!(["tcp-2525", "tcp-2525-wireguard"]));
+        assert!(
+            raw["rule"]
+                .as_str()
+                .unwrap()
+                .starts_with("HostSNI(`*`) && (ClientIP(`10.0.0.0/8`) ||")
+        );
         assert!(
             proxy
                 .certificates_config()
@@ -872,8 +1041,113 @@ mod tests {
         let dynamic = proxy.dynamic_config();
 
         assert!(proxy.static_config().contains("10.213.7.1:3000/tcp"));
-        assert!(dynamic.contains("HostSNI(`*`) && ClientIP(`10.213.7.0/24`)"));
+        assert!(dynamic.contains("HostSNI(`*`) && (ClientIP(`10.213.7.0/24`))"));
         assert_eq!(dynamic.matches("ClientIP(`10.213.7.0/24`)").count(), 2);
+    }
+
+    /// Over every scope, protocol, address, holder and target there is: only a public port may
+    /// listen on every address, and what has no address of its own isn't in the files at all.
+    #[test]
+    fn a_local_port_never_listens_on_every_address() {
+        let wg = Ipv4Addr::new(10, 213, 7, 1);
+        let lan = Ipv4Addr::new(192, 168, 1, 5);
+        let (mut seen, mut left_out) = (0, 0);
+        for wg_address in [None, Some(wg)] {
+            for lan_address in [None, Some(lan), Some(wg)] {
+                for protocol in [Protocol::Tcp, Protocol::Udp] {
+                    for scope in [Scope::Public, Scope::Lan, Scope::Internal] {
+                        for upstream in [wg, Ipv4Addr::new(10, 213, 7, 3)] {
+                            for held in [None, Some("10.213.7.1"), Some("0.0.0.0")] {
+                                let mut proxy = proxy();
+                                proxy.routes.truncate(1);
+                                proxy.routes[0].protocol = protocol;
+                                proxy.routes[0].scope = scope;
+                                proxy.routes[0].upstream = upstream.into();
+                                proxy.routes[0].public_port = 8080;
+                                proxy.wg_address = wg_address;
+                                proxy.lan_address = lan_address;
+                                let listeners: Vec<Listener> = held
+                                    .map(|address| Listener {
+                                        protocol,
+                                        address: address.into(),
+                                        port: 8080,
+                                        ours: false,
+                                    })
+                                    .into_iter()
+                                    .collect();
+                                proxy.yield_to(&listeners);
+
+                                let binds = proxy.bind_addresses(&proxy.routes[0]);
+                                let everywhere = binds.contains(&Bind::Everywhere);
+                                assert_eq!(everywhere, scope == Scope::Public);
+                                let text = proxy.static_config();
+                                let config: Value = serde_norway::from_str(&text).unwrap();
+                                let entry_points = config["entryPoints"].as_object().unwrap();
+                                assert_eq!(entry_points.len(), 2 + binds.len());
+                                for (name, entry) in entry_points {
+                                    let address = entry["address"].as_str().unwrap();
+                                    let web = ["web", "websecure"].contains(&name.as_str());
+                                    assert!(web || everywhere || !address.starts_with(':'), "{text}");
+                                }
+                                let served = proxy.dynamic_config().contains("domain-1");
+                                assert_eq!(served, !binds.is_empty());
+                                seen += 1;
+                                left_out += usize::from(!served);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 216);
+        assert!(left_out > 0);
+    }
+
+    #[test]
+    fn a_lan_port_gives_way_on_wireguard_and_stays_on_the_lan() {
+        let held = |address: &str| {
+            vec![Listener {
+                protocol: Protocol::Tcp,
+                address: address.into(),
+                port: 2525,
+                ours: false,
+            }]
+        };
+
+        let mut proxy = local_proxy();
+        let note = proxy.yield_to(&held("10.213.7.1"));
+        assert!(
+            note.starts_with("! mail.lan on TCP port 2525 answers on the LAN only"),
+            "{note}"
+        );
+        assert_eq!(proxy.conflicts(&held("10.213.7.1")), vec![]);
+        assert!(proxy.static_config().contains("192.168.1.5:2525/tcp"));
+        assert!(!proxy.static_config().contains("10.213.7.1:2525"));
+
+        // On the LAN address itself it is refused, as ever...
+        let mut proxy = local_proxy();
+        assert_eq!(proxy.yield_to(&held("192.168.1.5")), "");
+        assert_eq!(proxy.conflicts(&held("192.168.1.5")).len(), 1);
+
+        // ...and without one there is nothing left to serve it on.
+        proxy.lan_address = None;
+        assert!(proxy.yield_to(&held("10.213.7.1")).contains("isn't served"));
+        assert_eq!(proxy.conflicts(&held("10.213.7.1")), vec![]);
+        assert_eq!(proxy.unserved().len(), 1);
+        assert!(!proxy.dynamic_config().contains("domain-3"));
+    }
+
+    #[test]
+    fn a_service_beside_the_proxy_keeps_its_own_port() {
+        let mut proxy = local_proxy();
+        proxy.routes[2].upstream = Ipv4Addr::new(10, 213, 7, 1).into();
+        proxy.routes[2].port = 2525;
+
+        assert!(!proxy.static_config().contains("10.213.7.1:2525"));
+        assert!(proxy.static_config().contains("192.168.1.5:2525/tcp"));
+        proxy.lan_address = None;
+        assert!(proxy.bind_addresses(&proxy.routes[2]).is_empty());
+        assert!(proxy.unserved().is_empty(), "the service answers there itself");
     }
 
     #[test]

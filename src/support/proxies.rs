@@ -155,12 +155,25 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
                 })
                 .collect();
             for (id, reason) in refused {
+                // A LAN port that also listened on that address keeps the LAN side...
+                if config.keep_off_wireguard(id) {
+                    if let Some(route) = config.routes.iter().find(|route| route.id == id) {
+                        notes.push_str(&format!("! {} answers on the LAN only. {reason}\n", route.hostname));
+                    }
+                    continue;
+                }
                 config.routes.retain(|route| {
                     if route.id == id {
                         notes.push_str(&format!("! {} isn't served. {reason}\n", route.hostname));
                     }
                     route.id != id
                 });
+            }
+            for route in config.unserved() {
+                notes.push_str(&format!(
+                    "! {} isn't served on port {}: the proxy has no address for it\n",
+                    route.hostname, route.public_port
+                ));
             }
             if let Some(logs) = &config.access_logs {
                 notes.push_str(&format!("access logs → Grafana's Loki at {}\n", logs.endpoint));
@@ -416,6 +429,7 @@ async fn config_with_guards(
         lan_address: proxy.lan_ip(),
         dns,
         access_logs: proxy_logs::for_proxy(server).await?,
+        ..proxy::Proxy::default()
     };
 
     Ok(Ok((config, guards)))
@@ -852,7 +866,7 @@ async fn ensure_port_free(
     scope: Scope,
     port: u16,
 ) -> laravel::Result<()> {
-    let probe = proxy::Proxy {
+    let mut probe = proxy::Proxy {
         routes: vec![Route {
             id: 0,
             hostname: String::new(),
@@ -869,7 +883,9 @@ async fn ensure_port_free(
         lan_address: proxy.lan_ip(),
         ..proxy::Proxy::default()
     };
-    if let Some((_, refusal)) = guards::refused_routes(&probe).await?.pop() {
+    if let Some((id, refusal)) = guards::refused_routes(&probe).await?.pop()
+        && !probe.keep_off_wireguard(id)
+    {
         invalid!(public_port => refusal);
     }
 
@@ -877,6 +893,10 @@ async fn ensure_port_free(
     let Ok(listeners) = proxy::listening(&ssh).await else {
         return Ok(());
     };
+    // A LAN port may have to do without the WireGuard address, as when it is pushed...
+    if probe.bind_addresses(&probe.routes[0]).len() > 1 {
+        probe.yield_to(&listeners);
+    }
     if let Some(held) = probe.conflicts(&listeners).into_iter().find(|c| c.port == port) {
         invalid!(public_port => format!("{} already uses {held}. Route a domain to it instead, or pick another port.", server.name));
     }
