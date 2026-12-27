@@ -26,7 +26,7 @@ const ASK: Duration = Duration::from_secs(5);
 
 pub const HUBS_OWN: &str = "Rizzy Hub keeps its data in this volume, so it can't be opened here.";
 
-type Labels = BTreeMap<String, String>;
+pub type Labels = BTreeMap<String, String>;
 
 /// Why a volume can't be opened.
 pub enum Closed {
@@ -90,25 +90,57 @@ pub async fn open_to_write(
     name: &str,
 ) -> laravel::Result<Result<(Machine, inventory::Volume), String>> {
     let opened = open(hub, server, name).await?;
-    if let Ok((_, volume)) = &opened
-        && let Some(work) = work_on(&volume.labels).await?
-    {
-        return Ok(Err(wait_for(&work)));
+    let Ok((machine, volume)) = &opened else {
+        return Ok(opened);
+    };
+
+    Ok(match work_now(machine, volume).await? {
+        Ok(None) => opened,
+        Ok(Some(work)) => Err(wait_for(&work)),
+        Err(error) => Err(error),
+    })
+}
+
+/// Whose work a volume has to wait for: the labels of the volume and of every container that has
+/// it. An external or unnamed volume doesn't say itself which service it belongs to.
+pub fn claims(volume: &inventory::Volume, users: &[&ContainerDetails]) -> Vec<Labels> {
+    std::iter::once(&volume.labels)
+        .chain(users.iter().map(|container| &container.labels))
+        .cloned()
+        .collect()
+}
+
+/// `claims`, with the containers the machine has now, or why it didn't say.
+pub async fn ask_claims(machine: &Machine, volume: &inventory::Volume) -> Result<Vec<Labels>, String> {
+    let containers = machines::answer(machine.engine.details()).await?;
+
+    Ok(claims(volume, &users(&volume.name, &containers)))
+}
+
+/// `work_on` for a volume whose users nobody asked for yet. The machine is asked only while the
+/// hub works on anything at all.
+async fn work_now(machine: &Machine, volume: &inventory::Volume) -> laravel::Result<Result<Option<String>, String>> {
+    if Busy::load().await?.is_idle() {
+        return Ok(Ok(None));
     }
 
-    Ok(opened)
+    match ask_claims(machine, volume).await {
+        Ok(claims) => work_on(&claims).await.map(Ok),
+        Err(error) => Ok(Err(error)),
+    }
 }
 
 pub fn wait_for(work: &str) -> String {
     format!("The hub is {work}. Try again when it is done.")
 }
 
-/// What the hub is doing with the service or database the volume belongs to, such as
-/// "backing up Wiki". Its files may be read meanwhile, not written.
-pub async fn work_on(labels: &Labels) -> laravel::Result<Option<String>> {
-    if Busy::load().await?.reason(labels).is_none() {
+/// What the hub is doing with a service or database the volume belongs to, by its `claims`, such
+/// as "backing up Wiki". Its files may be read meanwhile, not written.
+pub async fn work_on(claims: &[Labels]) -> laravel::Result<Option<String>> {
+    let busy = Busy::load().await?;
+    let Some(labels) = claims.iter().find(|labels| busy.reason(labels).is_some()) else {
         return Ok(None);
-    }
+    };
 
     if let Some(stack) = labels.get(STACK_LABEL) {
         let service = Service::query().filter(Service::app_name.eq(stack)).first().await?;
@@ -150,9 +182,9 @@ pub async fn work_on(labels: &Labels) -> laravel::Result<Option<String>> {
 
 /// Waits until the hub starts work on the volume, and says which. An answer that could not be had
 /// ends nothing.
-pub async fn until_work(labels: &Labels) -> String {
+pub async fn until_work(claims: &[Labels]) -> String {
     loop {
-        if let Ok(Some(work)) = work_on(labels).await {
+        if let Ok(Some(work)) = work_on(claims).await {
             return work;
         }
         task::sleep(LOOK).await;
@@ -167,15 +199,15 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn on(labels: Labels) -> Self {
+    pub fn on(claims: Vec<Labels>) -> Self {
         let ended = Arc::new(Notify::new());
         let (mut said, work) = oneshot::channel();
         task::spawn({
             let ended = ended.clone();
             async move {
                 task::select! {
-                    work = until_work(&labels) => { let _ = said.send(Some(work)); }
-                    () = ended.notified() => { let _ = said.send(work_on(&labels).await.ok().flatten()); }
+                    work = until_work(&claims) => { let _ = said.send(Some(work)); }
+                    () = ended.notified() => { let _ = said.send(work_on(&claims).await.ok().flatten()); }
                     () = said.closed() => {}
                 }
             }
@@ -312,11 +344,11 @@ fn fetches() -> std::sync::MutexGuard<'static, HashMap<String, Option<String>>> 
 }
 
 /// A refusal in words for a page. A helper that was ended from outside made way for the hub.
-pub async fn words(error: &FileError, labels: &Labels) -> laravel::Result<String> {
+pub async fn words(error: &FileError, machine: &Machine, volume: &inventory::Volume) -> laravel::Result<String> {
     Ok(match error {
-        FileError::Ended => match work_on(labels).await? {
-            Some(work) => wait_for(&work),
-            None => error.to_string(),
+        FileError::Ended => match work_now(machine, volume).await? {
+            Ok(Some(work)) => wait_for(&work),
+            _ => error.to_string(),
         },
         FileError::NoHelper => {
             "The helper image is not on the machine. Open the volume's files again to fetch it.".into()

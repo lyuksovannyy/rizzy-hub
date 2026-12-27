@@ -236,6 +236,14 @@ fn of_wiki() -> serde_json::Value {
     json!({ "rizzy.stack": "wiki-ab12" })
 }
 
+fn container(id: &str, name: &str, image: &str, labels: serde_json::Value, volume: &str) -> serde_json::Value {
+    json!({
+        "Id": id, "Name": name, "Image": id, "State": { "Status": "running" },
+        "Config": { "Image": image, "Labels": labels },
+        "Mounts": [{ "Type": "volume", "Name": volume, "Destination": "/data", "RW": true }],
+    })
+}
+
 #[laravel::test(app = app)]
 async fn a_folder_lists_what_is_in_it(app: Application) -> laravel::Result<()> {
     let engine = Engine::of(&app);
@@ -245,13 +253,7 @@ async fn a_folder_lists_what_is_in_it(app: Application) -> laravel::Result<()> {
     std::fs::create_dir(data.join("conf"))?;
     std::fs::write(data.join("conf/app.ini"), "port = 1\n")?;
     std::os::unix::fs::symlink("conf", data.join("link"))?;
-    let container = |id: &str, name: &str, image: &str, labels: serde_json::Value| {
-        json!({
-            "Id": id, "Name": name, "Image": id, "State": { "Status": "running" },
-            "Config": { "Image": image, "Labels": labels },
-            "Mounts": [{ "Type": "volume", "Name": "wiki-data", "Destination": "/data", "RW": true }],
-        })
-    };
+    let container = |id: &str, name: &str, image: &str, labels| container(id, name, image, labels, "wiki-data");
     engine.containers(json!([
         container("1", "wiki-ab12-web", "docker.io/library/alpine:3", json!({})),
         container("2", "wiki-ab12-db", "docker.io/library/postgres:18", json!({})),
@@ -611,6 +613,77 @@ async fn files_are_only_read_while_the_hub_works_on_them(app: Application) -> la
     engine.set("slow-run", false);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!data.join("late").exists());
+
+    Ok(())
+}
+
+/// An external or unnamed volume carries no label of the service.
+#[laravel::test(app = app)]
+async fn a_volume_without_labels_waits_for_the_services_that_use_it(app: Application) -> laravel::Result<()> {
+    let engine = Engine::of(&app);
+    let session = unlocked(&app).await?;
+    let service = wiki().await?;
+    let shared = engine.volume("shared", json!(null));
+    engine.containers(json!([
+        container("1", "other", "docker.io/library/alpine:3", json!({}), "shared"),
+        container("2", "wiki-ab12-web", "docker.io/library/alpine:3", of_wiki(), "shared"),
+    ]));
+    let files = "/volumes/local/shared/files";
+    let make = async |name: &str| {
+        app.post(files)
+            .with_cookies_from(&session)
+            .from(files)
+            .form([("kind", "folder"), ("file_name", name)])
+            .await
+    };
+
+    make("before").await.assert_redirect_to(files);
+    let mut socket = open_terminal(&app, &session, "shared").await?;
+    let shell = engine.shell().await;
+    let deployment = deploying(&service).await?;
+    std::process::Command::new("kill").args(["-9", &shell]).status()?;
+    read_until(&mut socket, "The hub is deploying Wiki, so this terminal was closed.").await;
+    engine.shell_removed().await;
+
+    make("during").await.assert_invalid(&["file_name"]);
+    assert!(!shared.join("during").exists());
+    app.get(files)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .has_count("listing.rows", 1)
+        .equals("listing.busy", "The hub is deploying Wiki. Try again when it is done.");
+    let mut socket = open_terminal(&app, &session, "shared").await?;
+    read_until(
+        &mut socket,
+        "The hub is deploying Wiki. Open the terminal when it is done.",
+    )
+    .await;
+    deployment.delete().await?;
+
+    // One that begins while an upload is on its way ends the upload here too.
+    engine.set("slow-run", true);
+    let before = engine.helpers_started();
+    let upload = async {
+        app.post(files)
+            .with_cookies_from(&session)
+            .form([("kind", "upload")])
+            .attach("files[]", Attachment::from_data(b"late".to_vec(), "late"))
+            .await
+    };
+    let deploy = async {
+        while engine.helpers_started() == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        deploying(&service).await
+    };
+    let (upload, deployment) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(upload, deploy) })
+        .await
+        .expect("the upload ends");
+    deployment?;
+    upload.assert_invalid(&["files"]);
 
     Ok(())
 }

@@ -110,9 +110,12 @@ pub async fn volume(
     let own = hub.containers();
     // A handshake that fails tells the browser nothing, so a refusal is said in the terminal...
     let opened = match volume_helpers::find(&machine, &name).await {
-        Ok(volume) => match volume_helpers::work_on(&volume.labels).await? {
-            Some(work) => Err(format!("The hub is {work}. Open the terminal when it is done.")),
-            None => Ok(Watch::on(volume.labels)),
+        Ok(volume) => match volume_helpers::ask_claims(&machine, &volume).await {
+            Ok(claims) => match volume_helpers::work_on(&claims).await? {
+                Some(work) => Err(format!("The hub is {work}. Open the terminal when it is done.")),
+                None => Ok(Watch::on(claims)),
+            },
+            Err(error) => Err(error),
         },
         Err(closed) => Err(closed.words(&name, &machine)),
     };

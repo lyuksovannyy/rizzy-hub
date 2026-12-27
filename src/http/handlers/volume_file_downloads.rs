@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::config::hub::Hub;
 use crate::http::handlers::volume_files::{Place, base};
-use crate::support::volume_helpers::{open, words, work_on};
+use crate::support::volume_helpers::{Labels, ask_claims, open, words, work_on};
 
 /// Chunks on their way to a browser that reads slower than the machine sends.
 const AHEAD: usize = 8;
@@ -43,9 +43,13 @@ pub async fn show(
         Err(reason) => return refused(base(&path), reason),
     };
     let name = if path.is_empty() { &volume.name } else { base(&path) };
-    let download = match machine.engine.download_file(&volume.name, &path).await {
+    let (download, claims) = task::join!(
+        machine.engine.download_file(&volume.name, &path),
+        ask_claims(&machine, &volume)
+    );
+    let download = match download {
         Ok(download) => download,
-        Err(error) => return refused(name, words(&error, &volume.labels).await?),
+        Err(error) => return refused(name, words(&error, &machine, &volume).await?),
     };
     let size = download.size();
     let name = if download.is_folder() {
@@ -54,7 +58,8 @@ pub async fn show(
         name.to_owned()
     };
 
-    let before = work_on(&volume.labels).await?;
+    let claims = claims.unwrap_or_else(|_| vec![volume.labels.clone()]);
+    let before = work_on(&claims).await?;
     let (sender, mut parts) = mpsc::channel(AHEAD);
     // Apart from the response, which is dropped as soon as the browser goes away: the helper has
     // to be let go then.
@@ -62,7 +67,7 @@ pub async fn show(
         let mut download = download;
         task::select! {
             () = send(&mut download, &sender) => {}
-            () = make_way(&volume.labels, before, &sender) => {}
+            () = make_way(&claims, before, &sender) => {}
             () = sender.closed() => {}
         }
         download.end().await;
@@ -107,15 +112,11 @@ async fn send(download: &mut volume_files::Download, sender: &mpsc::Sender<Part>
 /// Waits until the hub needs the volume for itself. It ends the helpers then, but the engines can't
 /// end one whose reader has stopped reading. A download that began during the work may go on for as
 /// long as it moves.
-async fn make_way(
-    labels: &std::collections::BTreeMap<String, String>,
-    before: Option<String>,
-    sender: &mpsc::Sender<Part>,
-) {
+async fn make_way(claims: &[Labels], before: Option<String>, sender: &mpsc::Sender<Part>) {
     let mut stuck = 0;
     loop {
         task::sleep(LOOK).await;
-        let Ok(work @ Some(_)) = work_on(labels).await else {
+        let Ok(work @ Some(_)) = work_on(claims).await else {
             continue;
         };
         stuck = if sender.capacity() == 0 { stuck + 1 } else { 0 };

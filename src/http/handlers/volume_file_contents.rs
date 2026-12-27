@@ -46,7 +46,7 @@ pub async fn show(
     {
         Ok(file) => file,
         Err(FileError::TooLarge) => return refused("It is larger than 1 MB. Download it instead.".into()),
-        Err(error) => return refused(words(&error, &volume.labels).await?),
+        Err(error) => return refused(words(&error, &machine, &volume).await?),
     };
     match String::from_utf8(file.bytes) {
         Ok(content) if !content.contains('\0') => Ok(Json(
@@ -75,7 +75,7 @@ pub async fn update(
         .write_file(&volume.name, &form.path, content.as_bytes(), &form.checksum)
         .await
     {
-        let reason = words(&error, &volume.labels).await?;
+        let reason = words(&error, &machine, &volume).await?;
         if matches!(error, FileError::Changed) {
             invalid!(checksum => format!("Not saved. {reason}"));
         }

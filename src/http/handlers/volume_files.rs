@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::config::hub::Hub;
 use crate::support::displays::Displays;
 use crate::support::machines::{self, Machine, Owner, Owners};
-use crate::support::volume_helpers::{self, Fetch, open_to_write, users, wait_for, words, work_on};
+use crate::support::volume_helpers::{self, Fetch, ask_claims, claims, open_to_write, users, wait_for, words, work_on};
 
 /// Megabytes of one upload, all its files together.
 pub const MOST_UPLOADED: usize = 500;
@@ -119,7 +119,7 @@ async fn listing(hub: &Hub, machine: &Machine, volume: &str, path: Option<&str>)
             Fetch::Running => listing.fetching = true,
             Fetch::Failed(error) => listing.error = Some(error),
         },
-        Err(error) => listing.error = Some(words(&error, &found.labels).await?),
+        Err(error) => listing.error = Some(words(&error, machine, &found).await?),
     }
 
     Ok(listing)
@@ -137,10 +137,10 @@ pub async fn about(machine: &Machine, volume: &str) -> laravel::Result<About> {
 async fn told(machine: &Machine, volume: &hub_ops::inventory::Volume) -> laravel::Result<About> {
     let displays = Displays::load().await?;
     let owner = Owners::load(&displays).await?.of(&volume.name, &volume.labels);
-    let busy = work_on(&volume.labels).await?.map(|work| wait_for(&work));
     // Without them the files are still there to be read...
     let containers = machines::answer(machine.engine.details()).await.unwrap_or_default();
     let users = users(&volume.name, &containers);
+    let busy = work_on(&claims(volume, &users)).await?.map(|work| wait_for(&work));
 
     Ok(About {
         owner,
@@ -203,7 +203,7 @@ pub async fn store(
         _ => machine.engine.make_file(&volume.name, &path).await,
     };
     if let Err(error) = made {
-        invalid!(file_name => words(&error, &volume.labels).await?);
+        invalid!(file_name => words(&error, &machine, &volume).await?);
     }
     inertia::flash("toast", format!("Created {name}."))?;
 
@@ -231,6 +231,10 @@ async fn upload(
         Ok(opened) => opened,
         Err(reason) => invalid!(files => reason),
     };
+    let claims = match ask_claims(&machine, &volume).await {
+        Ok(claims) => claims,
+        Err(reason) => invalid!(files => reason),
+    };
     let existing = if replace { Existing::Replace } else { Existing::Refuse };
 
     for (done, file) in files.iter().enumerate() {
@@ -240,9 +244,9 @@ async fn upload(
         let uploaded = task::select! {
             uploaded = machine.engine.upload_file(&volume.name, &path, file.path(), existing) => match uploaded {
                 Ok(()) => Ok(()),
-                Err(error) => Err(words(&error, &volume.labels).await?),
+                Err(error) => Err(words(&error, &machine, &volume).await?),
             },
-            work = volume_helpers::until_work(&volume.labels) => Err(wait_for(&work)),
+            work = volume_helpers::until_work(&claims) => Err(wait_for(&work)),
         };
         if let Err(reason) = uploaded {
             let before = match done {
@@ -286,7 +290,7 @@ pub async fn update(
         .rename_file(&volume.name, &form.path, &form.file_name)
         .await
     {
-        invalid!(file_name => words(&error, &volume.labels).await?);
+        invalid!(file_name => words(&error, &machine, &volume).await?);
     }
     inertia::flash("toast", format!("Renamed {} to {}.", base(&form.path), form.file_name))?;
 
@@ -315,7 +319,7 @@ pub async fn destroy(
             .await
         {
             Ok(()) => Ok(()),
-            Err(error) => Err(words(&error, &volume.labels).await?),
+            Err(error) => Err(words(&error, &machine, &volume).await?),
         },
         Err(reason) => Err(reason),
     };
