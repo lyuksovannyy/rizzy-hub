@@ -295,6 +295,15 @@ async fn execute(
         .ok_or("only databases the hub started can be deployed or removed here")?;
     let containers = database.containers(hub).await.map_err(|e| e.to_string())?;
 
+    if !matches!(action, Action::Remove { volume: false }) {
+        // Files and terminals somebody has open on its data.
+        keep(row).await?;
+        containers
+            .remove_helpers(&[managed.volume()])
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
     let steps: Vec<Step> = match action {
         Action::Deploy => managed.deploy_steps().map_err(|e| e.to_string())?,
         Action::Remove { volume } => managed.remove_steps(volume),

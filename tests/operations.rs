@@ -46,6 +46,7 @@ for dir in "$here"/*/; do
         exit 125
     fi
     case "$*" in
+        *label=rizzy.helper=*) echo '[]'; exit ;;
         ps\ *) cat "$dir/ps"; exit ;;
         inspect\ *)
             shift 3
@@ -908,6 +909,23 @@ async fn a_container_that_will_not_stop_leaves_the_others_running(app: Applicati
         ],
         "nothing is archived while a container may still write"
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn open_files_and_terminals_end_before_a_backup_stops_anything(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::failed_connection());
+    let machine = Machine::new().await?;
+    destination().await?;
+
+    let backup = backups::create(&machine.service, "schedule").await?;
+    backups::run(backup.id, machine.hub(&app)).await?;
+
+    let calls = machine.calls();
+    let looked = calls.iter().position(|call| call.contains("label=rizzy.helper="));
+    let stopped = calls.iter().position(|call| call.starts_with("stop "));
+    assert!(looked.is_some() && looked < stopped, "{calls:?}");
 
     Ok(())
 }

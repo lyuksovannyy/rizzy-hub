@@ -1356,6 +1356,8 @@ async fn plan(service: &Service, action: Action, hub: &Hub) -> Result<Plan, Stri
     let steps = match action {
         Action::Remove { volumes } => {
             let owned = if volumes { owned_volumes(service) } else { Vec::new() };
+            // A volume whose files somebody has open would stay, and nobody would be told.
+            containers.remove_helpers(&owned).await.map_err(|e| e.to_string())?;
             compose::remove_steps(&service.app_name, &existing, &owned)
         }
         _ => compose::stop_steps(&existing),

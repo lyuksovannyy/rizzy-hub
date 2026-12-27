@@ -620,6 +620,9 @@ async fn stop_and_export(
     workdir: &Path,
     log: &mut String,
 ) -> Result<Vec<(String, u64)>, String> {
+    // Files and terminals somebody has open there would write into what is copied.
+    keep(backup).await?;
+    containers.remove_helpers(volumes).await.map_err(|e| e.to_string())?;
     for name in running {
         keep(backup).await?;
         log.push_str(&format!("▸ Stop {name}\n"));
@@ -886,6 +889,9 @@ async fn download_and_import(
         .stack_containers(&service.app_name)
         .await
         .map_err(|e| e.to_string())?;
+    deploys::keep(deployment).await?;
+    // Docker refuses to replace a volume whose files somebody has open.
+    containers.remove_helpers(&volumes).await.map_err(|e| e.to_string())?;
     for container in existing {
         deploys::keep(deployment).await?;
         log.push_str(&format!("▸ Remove {}\n", container.name));
