@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import ContainerName from '@/components/containers/ContainerName';
+import type { BackupState } from '@/components/services/DatabasesBlock';
 import Breakable from '@/components/ui/Breakable';
 import Icon from '@/components/ui/Icon';
 import ListCard from '@/components/ui/list/ListCard';
@@ -8,16 +9,22 @@ import { cn } from '@/lib/utils';
 import type { ServiceVolume } from '@/lib/serviceVolumes';
 
 /** What kind it is, what becomes of its data, and whether that needs a look. */
-function fate({ kind, declared }: ServiceVolume, backedUp: boolean): { text: string; warns: boolean } {
+function fate(
+    { kind, declared }: ServiceVolume,
+    backups: BackupState,
+    fileRead: boolean,
+): { text: string; warns: boolean } {
     if (kind === 'unnamed') {
         return {
             text: 'Deleted with its container. Name it under volumes in the Compose file to keep it.',
             warns: true,
         };
     }
-    if (!declared) return { text: 'Not in the saved Compose file any more', warns: true };
+    if (!declared && fileRead) return { text: 'Not in the saved Compose file any more', warns: true };
     if (kind === 'named') {
-        return { text: backedUp ? 'Backed up with the service' : 'Backups of this service are off', warns: false };
+        if (backups === 'off') return { text: 'Backups of this service are off', warns: false };
+        if (backups === 'nowhere') return { text: 'Backups have nowhere to go', warns: true };
+        return { text: fileRead ? 'Backed up with the service' : "The Compose file can't be read", warns: false };
     }
     return { text: kind === 'bind' ? 'Host path, not backed up' : 'Shared, not backed up', warns: true };
 }
@@ -25,14 +32,16 @@ function fate({ kind, declared }: ServiceVolume, backedUp: boolean): { text: str
 /** One volume with every container that mounts it, and where. */
 export default function VolumeCard({
     volume,
-    backedUp,
+    backups,
+    fileRead,
     href,
     logs,
     actions,
 }: {
     volume: ServiceVolume;
-    /** Whether the service is backed up at all. */
-    backedUp: boolean;
+    backups: BackupState;
+    /** Whether the saved Compose file could be read. If not, nobody knows what it declares. */
+    fileRead: boolean;
     /** Its files; null for a path on the machine, and before the first deploy. */
     href: string | null;
     /** Where a container's log is. */
@@ -40,7 +49,7 @@ export default function VolumeCard({
     actions: ReactNode;
 }) {
     const { source, name, kind, users } = volume;
-    const { text, warns } = fate(volume, backedUp);
+    const { text, warns } = fate(volume, backups, fileRead);
 
     return (
         <ListCard

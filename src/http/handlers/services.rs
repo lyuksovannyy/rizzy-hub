@@ -5,7 +5,7 @@ use hub_ops::inventory::is_anonymous;
 use hub_ops::labels::SERVICE_LABEL;
 use hub_ops::proxy::Scope;
 use hub_ops::rollout::is_on_trial;
-use hub_ops::{ContainerDetails, Stack};
+use hub_ops::{ContainerDetails, Stack, VolumeKind};
 use laravel::config::Section;
 use laravel::crypt;
 use laravel::inertia::{self, Page, props};
@@ -393,6 +393,8 @@ async fn latest_deployment(service_id: u64) -> laravel::Result<Option<Value>> {
 
 /// Compose services running a database image the hub knows how to dump, offered for adoption.
 fn detected(stack: &Stack, adopted: &[Database], displays: &Displays) -> Value {
+    let has_backups = !stack.backed_up_volumes().is_empty();
+
     stack
         .services
         .iter()
@@ -400,6 +402,18 @@ fn detected(stack: &Stack, adopted: &[Database], displays: &Displays) -> Value {
             let engine = hub_ops::Engine::detect(&service.image)?;
             let container = stack.container_name(&service.name);
             let database = adopted.iter().find(|d| d.container == container);
+            let dump = engine.dump_extension().is_some();
+            let keeps_data = stack
+                .volumes
+                .iter()
+                .any(|volume| volume.service == service.name && volume.kind == VolumeKind::Named);
+            // A service without a volume of its own is never backed up, so nothing is dumped either.
+            let backup = match (dump && database.is_some(), keeps_data) {
+                (true, _) if has_backups => "dumped",
+                (false, true) if dump => "raw",
+                (false, true) => "volume",
+                _ => "none",
+            };
             Some(json!({
                 "service": service.name,
                 "engine": engine.label(),
@@ -407,7 +421,8 @@ fn detected(stack: &Stack, adopted: &[Database], displays: &Displays) -> Value {
                 "display": displays.in_service(&stack.name, &service.name).unwrap_or_default(),
                 "image": service.image,
                 "container": container,
-                "dump": engine.dump_extension().is_some(),
+                "dump": dump,
+                "backup": backup,
                 "database": database.map(|d| d.uuid),
             }))
         })

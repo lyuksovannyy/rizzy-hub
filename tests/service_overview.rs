@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use app::config::hub::Hub;
 use app::models::{Database, Deployment, Project, Server, Service, User};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -207,6 +207,7 @@ async fn databases_and_volumes_go_by_the_names_of_the_file(app: Application) -> 
         .equals("detected.0.service", "db")
         .equals("detected.0.brand", "postgresql")
         .equals("detected.0.display.icon", "brand:postgresql")
+        .equals("detected.0.backup", "raw")
         .equals("detected.0.database", Option::<String>::None);
 
     // "Manage it" is the only way back after "Stop managing".
@@ -230,7 +231,53 @@ async fn databases_and_volumes_go_by_the_names_of_the_file(app: Application) -> 
         .with_cookies_from(&session)
         .await
         .assert_inertia()
+        .equals("detected.0.backup", "dumped")
         .equals("detected.0.database", database.uuid.to_string());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_database_is_copied_only_with_a_volume_the_backup_takes(app: Application) -> laravel::Result<()> {
+    let shop = shop(None).await?;
+    let session = unlocked(&app).await?;
+    let compose = "services:
+  cache:
+    image: valkey/valkey:9.0.1
+  host:
+    image: redis:8.4.0
+    volumes: [/srv/redis:/data]
+  shared:
+    image: redis:8.4.0
+    volumes: [media:/data]
+  kept:
+    image: redis:8.4.0
+    volumes: [data:/data]
+volumes:
+  data:
+  media:
+    external: true
+";
+    update!(Service::query().filter(Service::id.eq(shop.id)) { compose: compose }).await?;
+
+    let page = app
+        .get(format!("/services/{}", shop.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia();
+    page.has_count("detected", 4);
+    for (index, (service, backup)) in [
+        ("cache", "none"),
+        ("host", "none"),
+        ("shared", "none"),
+        ("kept", "volume"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        page.equals(&format!("detected.{index}.service"), service)
+            .equals(&format!("detected.{index}.backup"), backup);
+    }
 
     Ok(())
 }

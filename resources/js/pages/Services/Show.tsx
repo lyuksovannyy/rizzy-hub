@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 
 import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
-import type { DetectedDatabase } from '@/components/services/DatabasesBlock';
+import type { BackupState, DetectedDatabase } from '@/components/services/DatabasesBlock';
 import DeploymentsTab from '@/components/services/DeploymentsTab';
 import MachineName from '@/components/servers/MachineName';
 import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
@@ -28,10 +28,12 @@ import { confirm } from '@/lib/confirm';
 import type { EngineChoice } from '@/lib/engines';
 import { postJson } from '@/lib/http';
 import { useFollow } from '@/lib/useFollow';
+import { useUnanswered } from '@/lib/useUnanswered';
 import { isOff } from '@/lib/workload';
 import type { GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
 import type { Seen } from '@/types/health';
 import type { BackupPlan } from '@/types/backups';
+import type { ThisMachine } from '@/types/inventories';
 import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/history';
 
 export default function ServiceShow({
@@ -40,6 +42,7 @@ export default function ServiceShow({
     app_icon,
     project,
     server,
+    this_machine,
     target,
     env,
     env_opened,
@@ -68,6 +71,7 @@ export default function ServiceShow({
     app_icon: `brand:${string}` | null;
     project: Project;
     server: Server | null;
+    this_machine: ThisMachine;
     target: string;
     env: string;
     env_opened: string;
@@ -126,6 +130,8 @@ export default function ServiceShow({
     // A reload of the whole page asks the machine anew; what it said before stays until it answers.
     const answered = useRef(containers);
     if (containers) answered.current = containers;
+    const unanswered = useUnanswered('containers');
+    const backupState: BackupState = !backup_plan.enabled ? 'off' : destinations.length === 0 ? 'nowhere' : 'on';
     const openDeployments = () => {
         setTab('deployments', { push: true });
         // The card that was pressed is gone; its tab takes the focus.
@@ -281,13 +287,16 @@ export default function ServiceShow({
                         ) : (
                             <OverviewTab
                                 service={service}
-                                machine={server?.name ?? 'this machine'}
+                                machine={server?.name ?? this_machine?.name ?? 'this machine'}
                                 target={target}
                                 containers={answered.current}
                                 latest={latest_deployment}
                                 stack={stack}
                                 detected={detected}
-                                backedUp={backup_plan.enabled}
+                                backups={backupState}
+                                unanswered={unanswered}
+                                deploying={activity.deploying && !waitsFor}
+                                onCompose={() => setTab('compose', { push: true })}
                                 onDeployments={openDeployments}
                             />
                         )}

@@ -11,6 +11,9 @@ import { cn } from '@/lib/utils';
 import type { ProjectService } from '@/types';
 import type { Display } from '@/types/look';
 
+/** What becomes of a service's backups; `nowhere`: they are on, and there is no S3 destination. */
+export type BackupState = 'off' | 'nowhere' | 'on';
+
 /** A Compose service running an engine the hub knows. */
 export interface DetectedDatabase {
     service: string;
@@ -19,8 +22,10 @@ export interface DetectedDatabase {
     display: Display;
     image: string;
     container: string;
-    /** Whether the engine writes a dump. The others are copied with their volume. */
+    /** Whether the engine writes a dump. */
     dump: boolean;
+    /** How a backup of the service takes it along: `none` when no named volume holds its data. */
+    backup: 'dumped' | 'volume' | 'raw' | 'none';
     /** The hub's record of it; null while it isn't managed. */
     database: string | null;
 }
@@ -28,13 +33,21 @@ export interface DetectedDatabase {
 /** `18.1` of `docker.io/library/postgres:18.1`. */
 const versionOf = (image: string) => /:([^:/@]+)(@.*)?$/.exec(image)?.[1] ?? '';
 
-const backups = {
+const backupLabels: Record<DetectedDatabase['backup'], string> = {
     dumped: 'Dumped with the service',
     volume: 'Copied with its volume',
     raw: 'Raw files only, not managed',
+    none: 'Its data is not backed up',
 };
-/** How a backup of the service takes it along. */
-const backupOf = ({ dump, database }: DetectedDatabase) => (!dump ? 'volume' : database ? 'dumped' : 'raw');
+
+/** What a backup of the service does for one database, and whether that needs a look. */
+function care({ backup }: DetectedDatabase, backups: BackupState): { text: string; warns: boolean } {
+    if (backups === 'off') {
+        return { text: backup === 'raw' ? backupLabels.raw : 'Backups of this service are off', warns: false };
+    }
+    if (backups === 'nowhere' && backup !== 'none') return { text: 'Backups have nowhere to go', warns: true };
+    return { text: backupLabels[backup], warns: backup === 'raw' || backup === 'none' };
+}
 
 const columns: Column<DetectedDatabase>[] = [
     {
@@ -56,8 +69,8 @@ const columns: Column<DetectedDatabase>[] = [
     {
         id: 'managed',
         label: 'Backups',
-        value: backupOf,
-        filter: { kind: 'select', options: Object.entries(backups).map(([value, label]) => ({ value, label })) },
+        value: (row) => row.backup,
+        filter: { kind: 'select', options: Object.entries(backupLabels).map(([value, label]) => ({ value, label })) },
         sortable: true,
     },
     { id: 'image', label: 'Image', value: (row) => row.image, filter: { kind: 'text' }, searchable: true },
@@ -69,12 +82,11 @@ const groupings: ListGrouping<DetectedDatabase>[] = [{ id: 'engine', label: 'Eng
 export default function DatabasesBlock({
     service,
     detected,
-    backedUp,
+    backups,
 }: {
     service: ProjectService;
     detected: DetectedDatabase[];
-    /** Whether the service is backed up at all. */
-    backedUp: boolean;
+    backups: BackupState;
 }) {
     const [pending, during] = usePending();
     if (detected.length === 0) return null;
@@ -123,15 +135,23 @@ export default function DatabasesBlock({
                 pending={(row) => pending[row.service] ?? null}
                 actions={actions}
                 cardPrimary
-                renderCard={(row, buttons) => <DatabaseCard row={row} backedUp={backedUp} actions={buttons} />}
+                renderCard={(row, buttons) => <DatabaseCard row={row} backups={backups} actions={buttons} />}
                 empty={null}
             />
         </section>
     );
 }
 
-function DatabaseCard({ row, backedUp, actions }: { row: DetectedDatabase; backedUp: boolean; actions: ReactNode }) {
-    const backup = backupOf(row);
+export function DatabaseCard({
+    row,
+    backups,
+    actions,
+}: {
+    row: DetectedDatabase;
+    backups: BackupState;
+    actions: ReactNode;
+}) {
+    const { text, warns } = care(row, backups);
 
     return (
         <ListCard
@@ -140,11 +160,7 @@ function DatabaseCard({ row, backedUp, actions }: { row: DetectedDatabase; backe
             subtitle={`${row.engine} ${versionOf(row.image)}`}
             href={row.database && `/databases/${row.database}`}
             actions={actions}
-            footer={
-                <p className={cn('text-xs', backedUp && backup === 'raw' ? 'text-warning' : 'text-fg-muted')}>
-                    {backedUp || backup === 'raw' ? backups[backup] : 'Backups of this service are off'}
-                </p>
-            }
+            footer={<p className={cn('text-xs', warns ? 'text-warning' : 'text-fg-muted')}>{text}</p>}
         />
     );
 }

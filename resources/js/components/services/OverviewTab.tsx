@@ -1,10 +1,10 @@
-import { router } from '@inertiajs/react';
-import { useState } from 'react';
+import { router, usePoll } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
 
 import ContainerCard, { titleOf } from '@/components/services/ContainerCard';
 import type { ContainerRow } from '@/components/services/ContainerCard';
 import DatabasesBlock from '@/components/services/DatabasesBlock';
-import type { DetectedDatabase } from '@/components/services/DatabasesBlock';
+import type { BackupState, DetectedDatabase } from '@/components/services/DatabasesBlock';
 import LastDeployment from '@/components/services/LastDeployment';
 import type { StackInfo } from '@/components/services/shared';
 import VolumeCard from '@/components/services/VolumeCard';
@@ -113,6 +113,14 @@ export const volumeGroupings: ListGrouping<ServiceVolume>[] = [
     },
 ];
 
+/** Every card says its kind; headers would only spread a handful of them over the page. */
+export const volumeOrder = {
+    sort: [
+        { id: 'kind', desc: false },
+        { id: 'source', desc: false },
+    ],
+};
+
 /** Until the machine answers, the containers the saved file promises keep their places. */
 function promised({ displays }: StackInfo, service: ProjectService): ContainerRow[] {
     if (service.status === 'new') return [];
@@ -140,8 +148,11 @@ export default function OverviewTab({
     latest,
     stack,
     detected,
-    backedUp,
+    backups,
+    unanswered,
+    deploying,
     onDeployments,
+    onCompose,
 }: {
     service: ProjectService;
     /** The name of what it runs on. */
@@ -152,16 +163,32 @@ export default function OverviewTab({
     latest: LatestDeployment | null;
     stack: StackInfo;
     detected: DetectedDatabase[];
-    /** Whether the service is backed up at all. */
-    backedUp: boolean;
+    backups: BackupState;
+    /** The hub did not answer when it was last asked for the containers. */
+    unanswered: boolean;
+    /** A deploy is running or waits for its turn, on a machine that answers. */
+    deploying: boolean;
     onDeployments: () => void;
+    onCompose: () => void;
 }) {
+    // A deploy stops and replaces containers while the page is open.
+    const { start, stop } = usePoll(
+        5000,
+        { only: ['containers'], onHttpException: ({ status }) => (status >= 500 ? false : undefined) },
+        { autoStart: false, mode: 'rest' },
+    );
+    useEffect(() => {
+        if (deploying) start();
+        else stop();
+    }, [deploying, start, stop]);
+
     const pageOf = (container: string, page: 'logs' | 'terminal') =>
         `/containers/${target}/${encodeURIComponent(container)}/${page}`;
     // Before the first deploy there is no volume, and a path on the machine isn't one.
     const filesOf = ({ kind, source }: ServiceVolume) =>
         kind === 'bind' || service.status === 'new' ? null : `${volumePath({ id: target }, source)}/files`;
     const volumes = volumesOf(service.app_name, stack.volumes, stack.displays, containers?.list ?? []);
+    const unread = unanswered ? 'The hub did not answer.' : containers?.error;
 
     return (
         <>
@@ -181,8 +208,8 @@ export default function OverviewTab({
                             { id: 'name', desc: false },
                         ],
                     }}
-                    source={{ kind: 'client', rows: containers?.list ?? promised(stack, service) }}
-                    loading={!containers}
+                    source={{ kind: 'client', rows: containers?.list ?? (unanswered ? [] : promised(stack, service)) }}
+                    loading={!containers && !unanswered}
                     views={['cards']}
                     href={(container) => pageOf(container.name, 'logs')}
                     actions={(container) => ({
@@ -200,16 +227,18 @@ export default function OverviewTab({
                     renderCard={(container, actions) => (
                         <ContainerCard container={container} href={pageOf(container.name, 'logs')} actions={actions} />
                     )}
-                    error={containers?.error && <Unread machine={machine} error={containers.error} />}
+                    error={unread && <Unread machine={machine} error={unread} />}
                     empty={
                         <EmptyState icon="containers" title="No containers yet">
-                            Deploy to create and start them.
+                            {deploying
+                                ? 'A deployment is running. They appear here when it succeeds.'
+                                : 'Deploy to create and start them.'}
                         </EmptyState>
                     }
                 />
             </section>
 
-            <DatabasesBlock service={service} detected={detected} backedUp={backedUp} />
+            <DatabasesBlock service={service} detected={detected} backups={backups} />
 
             <section className="space-y-3">
                 <SectionHeader title="Volumes" />
@@ -220,13 +249,7 @@ export default function OverviewTab({
                     rowId={(volume) => volume.source}
                     columns={volumeColumns}
                     groupings={volumeGroupings}
-                    // Every card says its kind; headers would only spread a handful of them over the page.
-                    initial={{
-                        sort: [
-                            { id: 'kind', desc: false },
-                            { id: 'source', desc: false },
-                        ],
-                    }}
+                    initial={volumeOrder}
                     source={{ kind: 'client', rows: volumes }}
                     views={['cards']}
                     href={filesOf}
@@ -242,16 +265,42 @@ export default function OverviewTab({
                     renderCard={(volume, actions) => (
                         <VolumeCard
                             volume={volume}
-                            backedUp={backedUp}
+                            backups={backups}
+                            fileRead={stack.error === null}
                             href={filesOf(volume)}
                             logs={(container) => pageOf(container, 'logs')}
                             actions={actions}
                         />
                     )}
-                    empty={<p className="text-sm text-fg-muted">This service keeps no data.</p>}
+                    error={stack.error && <Unparsed error={stack.error} onCompose={onCompose} />}
+                    empty={
+                        <p className="text-sm text-fg-muted">
+                            {/* A container can hold a volume the file doesn't name. */}
+                            {containers && !unread
+                                ? 'This service keeps no data.'
+                                : 'The Compose file declares no volumes.'}
+                        </p>
+                    }
                 />
             </section>
         </>
+    );
+}
+
+/** Why the volumes and databases can't be told from the saved file, and where to mend it. */
+function Unparsed({ error, onCompose }: { error: string; onCompose: () => void }) {
+    return (
+        <div className="flex flex-wrap items-start gap-3">
+            <p className="min-w-0 flex-1 basis-60">
+                <span className="font-medium">
+                    Could not read the Compose file, so its volumes and databases may be missing here.
+                </span>{' '}
+                <span className="text-fg-muted">{error}</span>
+            </p>
+            <Button type="button" variant="ghost" size="sm" className="-my-1 shrink-0" onClick={onCompose}>
+                Open Compose
+            </Button>
+        </div>
     );
 }
 
@@ -260,8 +309,8 @@ function Unread({ machine, error }: { machine: string; error: string }) {
     const [asking, setAsking] = useState(false);
 
     return (
-        <div className="flex items-start gap-3">
-            <p className="min-w-0">
+        <div className="flex flex-wrap items-start gap-3">
+            <p className="min-w-0 flex-1 basis-60">
                 <span className="font-medium">Could not read the containers on {machine}.</span>{' '}
                 <span className="text-fg-muted">{error}</span>
             </p>
