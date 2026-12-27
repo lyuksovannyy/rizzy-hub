@@ -272,6 +272,8 @@ export interface GitSource {
     branch: string;
     compose_path: string;
     commit: string | null;
+    /** The Compose file in force builds images out of the repository. */
+    builds: boolean;
     /** Files the service has of its own. `changed`: the repository's is another since; `gone`: it has none any more. */
     overrides: { path: string; changed: boolean; gone: boolean }[];
     webhook_url: string;

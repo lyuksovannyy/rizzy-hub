@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
-import { takeOver } from '@/lib/savedText';
+import { same, takeOver } from '@/lib/savedText';
 
 /**
  * Keeps the editor of the form field `name` in step with the hub's `text`, which deploys change
@@ -27,6 +27,8 @@ export function useSavedText(
 
     return {
         opened,
+        /** Whether the editor holds something that is not saved. */
+        edited: () => !same(shown() ?? opened.text, opened.text),
         /** The form is being sent. */
         sending: () => {
             sent.current = shown() ?? text;

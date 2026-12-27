@@ -19,10 +19,13 @@ export default function SourceCard({
     service,
     git,
     providers,
+    unsaved,
 }: {
     service: ProjectService;
     git: GitSource | null;
     providers: GitProvider[];
+    /** Whether the Compose editor holds edits that are not saved. */
+    unsaved: () => boolean;
 }) {
     const used: Kind = git ? 'git' : 'compose';
     const heading = useId();
@@ -71,6 +74,7 @@ export default function SourceCard({
                     service={service}
                     git={git}
                     providers={providers}
+                    unsaved={unsaved}
                     onDone={settled}
                     onCancel={git ? () => setChanging(false) : undefined}
                 />
@@ -115,24 +119,27 @@ function Repository({
     service,
     git,
     providers,
+    unsaved,
     onDone,
     onCancel,
 }: {
     service: ProjectService;
     git: GitSource | null;
     providers: GitProvider[];
+    unsaved: () => boolean;
     onDone: () => void;
     onCancel?: () => void;
 }) {
     const form = useRef<FormComponentRef>(null);
     const [ready, setReady] = useState(true);
-    const replaces = !git && service.compose.trim() !== '';
     const question = (path: string) =>
-        `Use this repository? Its ${path} replaces the file of this service.${
-            service.status === 'new'
-                ? ''
-                : ' The file you have now stays only in the history of the deploys that ran it.'
-        }`;
+        [
+            `Use this repository? Its ${path} replaces the file of this service.`,
+            unsaved() && 'What you typed into the Compose editor and did not save is lost.',
+            service.status !== 'new' && 'The saved file stays only in the history of the deploys that ran it.',
+        ]
+            .filter(Boolean)
+            .join(' ');
 
     return (
         <Form
@@ -142,6 +149,7 @@ function Repository({
             className="space-y-3"
             options={{ preserveScroll: true }}
             onBefore={(visit) => {
+                const replaces = !git && (service.compose.trim() !== '' || unsaved());
                 const { compose_path: path } = visit.data as Record<string, string>;
                 const ask = confirmFirst(question(path || 'Compose file'), () => form.current?.submit(), {
                     action: 'Use this repository',
@@ -191,8 +199,12 @@ function ByHand({ service, git, onDone }: { service: ProjectService; git: GitSou
     const lost =
         others > 0 && ` Your versions of ${others === 1 ? '1 other file' : `${others} other files`} are deleted.`;
 
+    const unbuildable =
+        git.builds &&
+        " The file builds images from the repository, so it can't be saved or deployed here while a service in it has `build:`.";
+
     const disconnect = async () => {
-        const question = `Edit the Compose file by hand from now on? Deploys no longer fetch ${nameOf(git)}, and pushes to it deploy nothing.${lost || ''}`;
+        const question = `Edit the Compose file by hand from now on? Deploys no longer fetch ${nameOf(git)}, and pushes to it deploy nothing.${unbuildable || ''}${lost || ''}`;
         if (!(await confirm(question, { action: 'Edit by hand' }))) return;
         router.delete(`/services/${service.uuid}/git-source`, {
             preserveScroll: true,
@@ -204,11 +216,14 @@ function ByHand({ service, git, onDone }: { service: ProjectService; git: GitSou
 
     return (
         <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="max-w-prose min-w-0 flex-1 basis-64 text-sm text-fg-muted">
-                Keeps the Compose file as it is now and lets you write it here. Deploys then stop following the
-                repository.
-                {lost}
-            </p>
+            <div className="max-w-prose min-w-0 flex-1 basis-64 space-y-1 text-sm">
+                <p className="text-fg-muted">
+                    Keeps the Compose file as it is now and lets you write it here. Deploys then stop following the
+                    repository.
+                    {lost}
+                </p>
+                {unbuildable && <p className="text-warning">{unbuildable}</p>}
+            </div>
             <Button type="button" variant="ghost" disabled={sending} onClick={() => void disconnect()}>
                 {sending ? 'Disconnecting…' : 'Edit by hand from now on'}
             </Button>

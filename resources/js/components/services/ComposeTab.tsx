@@ -47,7 +47,7 @@ export default function ComposeTab({
 
     return (
         <>
-            <SourceCard service={service} git={git} providers={providers} />
+            <SourceCard service={service} git={git} providers={providers} unsaved={compose.edited} />
             {git && <RepositoryFiles service={service.uuid} git={git} />}
 
             <div ref={composeForm}>

@@ -222,7 +222,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
     };
     let engines = databases::engines();
     let variables: Vec<&String> = links.variables.keys().collect();
-    let git = git_props(&service).await?;
+    let builds = links.stack(&service).is_ok_and(|stack| stack.builds());
+    let git = git_props(&service, builds).await?;
     let target = server
         .as_ref()
         .map_or_else(|| "local".to_owned(), |server| server.uuid.to_string());
@@ -272,7 +273,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
 }
 
 /// Where the Compose file comes from, and what to paste into the provider's webhook form.
-async fn git_props(service: &Service) -> laravel::Result<Value> {
+async fn git_props(service: &Service, builds: bool) -> laravel::Result<Value> {
     let Some(source) = service.source() else {
         return Ok(Value::Null);
     };
@@ -300,6 +301,7 @@ async fn git_props(service: &Service) -> laravel::Result<Value> {
         "repository": service.repository,
         "branch": source.branch,
         "compose_path": source.path,
+        "builds": builds,
         "overrides": overrides,
         "commit": service.commit,
         "webhook_url": laravel::url::to(&format!("/api/git/webhooks/{}", service.uuid)),
