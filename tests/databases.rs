@@ -471,6 +471,12 @@ async fn mysql_and_redis_in_a_compose_file_are_still_recognised(app: Application
         .assert_ok()
         .assert_inertia()
         .equals("dump_tool", Option::<String>::None);
+    update!(Service::query().filter(Service::id.eq(service.id)) { status: "running" }).await?;
+    app.get(format!("/databases/{}", cache.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("database.status", "running");
     app.get(format!("/databases/{}/dump", cache.uuid))
         .with_cookies_from(&session)
         .from(&path)

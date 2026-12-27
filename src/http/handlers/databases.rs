@@ -51,7 +51,12 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
         json!({ "status": status, "at": database.heartbeat_at })
     });
     let live = LiveStatuses::load().await?;
-    let database = live_status::row(&database, live.of_database(&database));
+    // One inside a Compose file is deployed with its service, so its own status never moves.
+    let shown = match &service {
+        Some(service) => live.of(service),
+        None => live.of_database(&database),
+    };
+    let database = live_status::row(&database, shown);
 
     Ok(inertia::render(
         "Databases/Show",
