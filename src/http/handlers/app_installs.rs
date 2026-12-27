@@ -11,7 +11,7 @@ use crate::models::{AppInstall, InstallRole, PendingAdmin, Project, Proxy, Serve
 use crate::support::catalog::Topology;
 use crate::support::deploys::{self, Action};
 use crate::support::proxies::{self, Attachment, NameFor};
-use crate::support::{agents, authentik, authentik_setup, catalog, databases, forgejo, routing};
+use crate::support::{agents, authentik, authentik_setup, catalog, databases, forgejo, port_pairs, routing};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -243,11 +243,13 @@ async fn furnish(
         });
     }
     if let Some((hostname, proxy)) = domain {
+        let published = port_pairs::published_by(&service).await?.unwrap_or_default();
         let route = Attachment {
             hostname,
             protocol: Protocol::Http,
             scope: proxies::scope_for(hostname),
             port: i64::from(web_port),
+            container_port: port_pairs::container_behind(&published, i64::from(web_port), Protocol::Http),
             public_port: None,
             srv_service: None,
             proxied: false,

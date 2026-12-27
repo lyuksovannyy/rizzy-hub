@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::looks::{self, AppIcons};
-use crate::support::{authentik, authentik_setup, dns, guards, proxies};
+use crate::support::{authentik, authentik_setup, dns, guards, port_pairs, proxies};
 
 /// Every hostname of every proxy in one flat list. The DNS zones they are sorted under are read
 /// live, so they follow once the page is there.
@@ -30,11 +30,17 @@ pub async fn index() -> laravel::Result<Page> {
 
     let app_icons = AppIcons::load().await?;
     let mut hosts = Vec::new();
-    for domain in domains {
+    for mut domain in domains {
         let Some(proxy) = all.iter().find(|proxy| proxy.id == domain.proxy_id) else {
             continue;
         };
         let service = domain.service_id.and_then(|id| services.get(&id));
+        if let Some(service) = service
+            && domain.container_port.is_none()
+            && let Ok(stack) = service.stack()
+        {
+            domain.fill_container_port(&port_pairs::published_in(&stack));
+        }
         let project = service.and_then(|service| projects.get(&service.project_id));
         let Some(server) = servers.get(&proxy.server_id) else {
             continue;
@@ -45,6 +51,7 @@ pub async fn index() -> laravel::Result<Page> {
             "protocol": domain.protocol,
             "scope": domain.scope,
             "port": domain.port,
+            "container_port": domain.container_port,
             "public_port": domain.public_port,
             "target_host": domain.target_host,
             "target_https": domain.target_https,

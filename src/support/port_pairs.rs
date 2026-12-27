@@ -102,6 +102,14 @@ pub fn container_behind(published: &[Published], port: i64, protocol: Protocol) 
         .find_map(|entry| entry.container_behind(port))
 }
 
+/// The first single TCP port, where a service most likely answers a browser.
+pub fn first_web_port(published: &[Published]) -> Option<(u16, u16)> {
+    published
+        .iter()
+        .find(|entry| !entry.udp && entry.more == 0)
+        .map(|entry| (entry.host, entry.container))
+}
+
 /// Where a domain leads, once what was typed is held against the Compose file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServicePort {
@@ -187,6 +195,9 @@ mod tests {
         .collect();
         let shown: Vec<String> = published.iter().map(ToString::to_string).collect();
         assert_eq!(shown, ["8080:80", "3000:3000", "5353:53/udp", "9000-9002:7000-7002"]);
+
+        assert_eq!(first_web_port(&published[1..]), Some((3000, 3000)));
+        assert_eq!(first_web_port(&published[2..]), None);
 
         let settled = |typed: &str, protocol| {
             settle(parse_pair(typed).unwrap(), Some(&published), protocol)

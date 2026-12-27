@@ -8,6 +8,7 @@ use crate::config::hub::Hub;
 use crate::http::handlers::proxy_routes::parse_target;
 use crate::models::{Proxy, Service, ServiceDomain};
 use crate::support::authentik;
+use crate::support::port_pairs::{self, ServicePort};
 use crate::support::proxies::{self, Attachment, Change, NameFor, Target};
 use crate::support::{dns, routing};
 
@@ -22,9 +23,10 @@ pub struct NewDomain {
     /// Only the old form sends this, for the .internal name the hub keeps for the service.
     #[serde(default)]
     pub wireguard_only: bool,
-    /// The port the service publishes on its server.
-    #[validate(required, min_value(1), max_value(65535))]
-    pub port: i64,
+    /// The port the service publishes on its server and the one in its container, `8080:80`. One
+    /// number means both.
+    #[validate(required, max_length(11))]
+    pub port: String,
     /// Raw services only; defaults to `port`.
     #[validate(min_value(1), max_value(65535))]
     pub public_port: Option<i64>,
@@ -57,20 +59,43 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
             Err(problem) => invalid!(hostname => problem),
         },
     };
+    let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
+    let port = service_port(&service, &form.port, protocol).await?;
     let route = Attachment {
         hostname: &hostname,
-        protocol: Protocol::parse(&form.protocol).unwrap_or(Protocol::Http),
+        protocol,
         scope,
-        port: form.port,
+        port: i64::from(port.host),
+        container_port: port.container,
         public_port: form.public_port,
         srv_service: form.srv_service.as_deref(),
         proxied: form.proxied,
         managed: false,
     };
     let (report, failed) = proxies::attach(&hub, Target::Service(&service), proxy, route).await?;
-    inertia::flash(if failed { "error" } else { "toast" }, report)?;
+    inertia::flash(if failed { "error" } else { "toast" }, with_note(report, port.missing))?;
 
     Ok(Redirect::back())
+}
+
+/// The typed port, held against what the service's Compose file publishes.
+async fn service_port(service: &Service, typed: &str, protocol: Protocol) -> laravel::Result<ServicePort> {
+    let Some(pair) = port_pairs::parse_pair(typed) else {
+        invalid!(port => "Enter a port such as 8080, or a pair such as 8080:80.");
+    };
+    let published = port_pairs::published_by(service).await?;
+
+    match port_pairs::settle(pair, published.as_deref(), protocol) {
+        Ok(port) => Ok(port),
+        Err(problem) => invalid!(port => problem),
+    }
+}
+
+fn with_note(report: String, note: Option<String>) -> String {
+    match note {
+        Some(note) => format!("{report}\n{note}"),
+        None => report,
+    }
 }
 
 /// The proxy a form names, if it names one.
@@ -90,9 +115,9 @@ pub struct DomainEdit {
     /// Where an outside route is reached from. Without one the domain stays on its proxy.
     #[validate(max_length(36))]
     pub proxy: Option<String>,
-    /// The port the service publishes on its server. An outside route has a `target` instead.
-    #[validate(min_value(1), max_value(65535))]
-    pub port: Option<i64>,
+    /// As in `NewDomain`. An outside route has a `target` instead.
+    #[validate(max_length(11))]
+    pub port: Option<String>,
     #[validate(max_length(261))]
     pub target: Option<String>,
     #[serde(default)]
@@ -117,13 +142,16 @@ pub async fn update(
         None => Proxy::find_or_fail(service_domain.proxy_id).await?,
     };
     let hostname = service_domain.hostname.clone();
-    let (address, port) = if service_domain.service_id.is_some() {
-        let Some(port) = form.port else {
+    let protocol = Protocol::parse(&service_domain.protocol).unwrap_or(Protocol::Http);
+    let (mut container_port, mut note) = (None, None);
+    let (address, port) = if let Some(service_id) = service_domain.service_id {
+        let Some(typed) = form.port.as_deref() else {
             invalid!(port => "Enter the port the service publishes on its server.");
         };
-        (None, port)
+        let port = service_port(&Service::find_or_fail(service_id).await?, typed, protocol).await?;
+        (container_port, note) = (port.container, port.missing);
+        (None, i64::from(port.host))
     } else {
-        let protocol = Protocol::parse(&service_domain.protocol).unwrap_or(Protocol::Http);
         let target = form.target.as_deref().unwrap_or_default();
         let (address, port) = parse_target(target, protocol, form.target_https)?;
         (Some(address), port)
@@ -132,13 +160,17 @@ pub async fn update(
         proxy,
         outside: address.map(|address| (address, form.target_https)),
         port,
+        container_port,
         public_port: form.public_port,
         srv_service: form.srv_service,
         proxied: form.proxied,
     };
     match proxies::change(&hub, service_domain, change).await? {
-        Some((report, failed)) => inertia::flash(if failed { "error" } else { "toast" }, report)?,
-        None => inertia::flash("toast", format!("{hostname} already was as you set it."))?,
+        Some((report, failed)) => inertia::flash(if failed { "error" } else { "toast" }, with_note(report, note))?,
+        None => inertia::flash(
+            "toast",
+            with_note(format!("{hostname} already was as you set it."), note),
+        )?,
     }
 
     Ok(Redirect::back())

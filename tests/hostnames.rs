@@ -661,6 +661,108 @@ async fn links_go_by_the_name_that_stays_and_people_by_the_one_that_opens(app: A
 }
 
 #[laravel::test]
+async fn a_port_is_kept_as_the_pair_the_compose_file_publishes(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    let told = async || {
+        let page = app
+            .get("/projects")
+            .with_cookies_from(&lab.session)
+            .await
+            .assert_inertia();
+        json!(page.page())["flash"].to_string().replace('\\', "")
+    };
+
+    for (hostname, protocol, typed, pair, missing) in [
+        ("one.internal", "http", "8080:80", (8080, 80), None),
+        ("two.internal", "http", "8080", (8080, 80), None),
+        ("three.internal", "http", "3000", (3000, 3000), Some("\"3000:3000\"")),
+        ("four.internal", "tcp", "4000:40", (4000, 40), Some("\"4000:40\"")),
+    ] {
+        lab.add(&app, &lab.blog, hostname, &[("protocol", protocol), ("port", typed)])
+            .await
+            .assert_valid(&[]);
+        let saved = named(hostname).await?;
+        assert_eq!((saved.port, saved.container_port), (pair.0, Some(pair.1)), "{hostname}");
+        let told = told().await;
+        assert_eq!(
+            told.contains("The Compose file doesn't publish"),
+            missing.is_some(),
+            "{told}"
+        );
+        assert!(told.contains(missing.unwrap_or_default()), "{told}");
+    }
+    for (typed, problem) in [
+        ("8080:3000", "The Compose file publishes 8080:80."),
+        ("web", "Enter a port such as 8080, or a pair such as 8080:80."),
+        ("70000", "Enter a port such as 8080"),
+        ("0", "Enter a port such as 8080"),
+        ("", "required"),
+    ] {
+        lab.add(&app, &lab.blog, "five.internal", &[("port", typed)])
+            .await
+            .assert_invalid_messages(&[("port", problem)]);
+    }
+
+    let edit = async |hostname: &str, port: &str| -> laravel::Result<TestResponse> {
+        Ok(app
+            .put(format!("/service-domains/{}", named(hostname).await?.uuid))
+            .with_cookies_from(&lab.session)
+            .from("/hosts")
+            .form([("port", port)])
+            .await)
+    };
+    edit("one.internal", "8080:81")
+        .await?
+        .assert_invalid_messages(&[("port", "The Compose file publishes 8080:80.")]);
+    edit("three.internal", "3000:30").await?.assert_valid(&[]);
+    let three = named("three.internal").await?;
+    assert_eq!((three.port, three.container_port), (3000, Some(30)));
+
+    // One from before the hub kept both ports shows what the Compose file says.
+    let mut old = named("two.internal").await?;
+    update!(old { container_port: None }).await?;
+    app.get(format!("/services/{}?tab=domains", lab.blog.uuid))
+        .with_cookies_from(&lab.session)
+        .await
+        .assert_inertia()
+        .equals("domains.3.domain.hostname", "two.internal")
+        .equals("domains.3.domain.container_port", 80)
+        .equals("domains.3.on_lan", json!(null));
+    app.get("/hosts")
+        .with_cookies_from(&lab.session)
+        .await
+        .assert_inertia()
+        .equals("hosts.3.container_port", 80);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lan_name_says_whether_a_lan_device_reaches_it(app: Application) -> laravel::Result<()> {
+    let mut lab = lab(&app).await?;
+    let on_vps = &mut lab.on_vps;
+    update!(on_vps { dns: true }).await?;
+    lab.add(&app, &lab.blog, "blog.lan", &[]).await.assert_valid(&[]);
+    let shown = async |on_lan: bool| {
+        app.get(format!("/services/{}?tab=domains", lab.blog.uuid))
+            .with_cookies_from(&lab.session)
+            .await
+            .assert_inertia()
+            .equals("domains.0.on_lan", on_lan);
+    };
+    shown(false).await;
+
+    let mut on_vps = Proxy::find_or_fail(lab.on_vps.id).await?;
+    update!(on_vps {
+        lan_address: Some("192.168.1.5")
+    })
+    .await?;
+    shown(true).await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn cloudflare_stands_only_before_a_name_it_holds(app: Application) -> laravel::Result<()> {
     let lab = lab(&app).await?;
     cloudflare("Main").await?;

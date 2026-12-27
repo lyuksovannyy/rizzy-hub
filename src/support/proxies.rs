@@ -24,7 +24,7 @@ use crate::support::dns::{self, ProviderKind, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::operations::{self, BEAT};
 use crate::support::routing::{self, Claim};
-use crate::support::{authentik, catalog, certificates, databases, guards, proxy_logs};
+use crate::support::{authentik, catalog, certificates, guards, port_pairs, proxy_logs};
 
 /// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
 /// take turns, and each reads the routes once it has its turn: an older push that took long can
@@ -755,6 +755,8 @@ pub struct Attachment<'a> {
     pub scope: Scope,
     /// The port the service publishes on its server, or the outside target's port.
     pub port: i64,
+    /// The port in the service's container behind `port`, when it is known.
+    pub container_port: Option<u16>,
     /// Raw services only; defaults to `port`.
     pub public_port: Option<i64>,
     pub srv_service: Option<&'a str>,
@@ -977,6 +979,7 @@ pub async fn attach(
         protocol: protocol.slug(),
         scope: scope.slug(),
         port: route.port,
+        container_port: route.container_port.map(i64::from),
         public_port,
         srv_service: route
             .srv_service
@@ -1043,6 +1046,7 @@ pub struct Change {
     /// Where an outside route leads; nothing for a service's domain.
     pub outside: Option<(Upstream, bool)>,
     pub port: i64,
+    pub container_port: Option<u16>,
     /// Raw domains only; defaults to `port`.
     pub public_port: Option<i64>,
     pub srv_service: Option<String>,
@@ -1086,6 +1090,7 @@ async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel
 
     domain.proxy_id = to.proxy.id;
     domain.port = to.port;
+    domain.container_port = to.container_port.map(i64::from);
     domain.public_port = public_port;
     domain.srv_service = to.srv_service.filter(|name| public && raw && !name.is_empty());
     domain.proxied = public && !raw && to.proxied;
@@ -1104,6 +1109,16 @@ async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel
         )
     };
     if settings(&domain) == settings(&before) {
+        // The proxy never learns of the container's port...
+        if domain.container_port != before.container_port {
+            write(&domain).await?;
+            if let (Some(_), Some(port)) = (before.container_port, domain.container_port) {
+                return Ok(Some((
+                    format!("{} leads to {}:{port}.", domain.hostname, domain.port),
+                    false,
+                )));
+            }
+        }
         return Ok(None);
     }
     let dns_differs = public
@@ -1189,6 +1204,7 @@ async fn write(domain: &ServiceDomain) -> laravel::Result<()> {
     update!(row {
         proxy_id: domain.proxy_id,
         port: domain.port,
+        container_port: domain.container_port,
         public_port: domain.public_port,
         srv_service: domain.srv_service.clone(),
         proxied: domain.proxied,
@@ -1443,8 +1459,8 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     {
         return Ok(None);
     }
-    let stack = databases::links(service).await?.stack(service);
-    let Some(port) = stack.ok().and_then(|stack| first_published_port(&stack)) else {
+    let published = port_pairs::published_by(service).await?.unwrap_or_default();
+    let Some((port, container_port)) = port_pairs::first_web_port(&published) else {
         return Ok(None);
     };
     let Ok(proxy) = routing::proxy_for(service.server_id, Some(service), &hostname, Scope::Internal).await? else {
@@ -1456,6 +1472,7 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
         protocol: Protocol::Http,
         scope: Scope::Internal,
         port: i64::from(port),
+        container_port: Some(container_port),
         public_port: None,
         srv_service: None,
         proxied: false,
@@ -1464,25 +1481,6 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     let (report, _) = attach(hub, Target::Service(service), proxy, route).await?;
 
     Ok(Some(report))
-}
-
-/// The host side of the first port mapping that isn't bound to loopback.
-pub fn first_published_port(stack: &hub_ops::Stack) -> Option<u16> {
-    stack
-        .services
-        .iter()
-        .flat_map(|service| service.ports.iter())
-        .find_map(|mapping| published_port(mapping))
-}
-
-fn published_port(mapping: &str) -> Option<u16> {
-    let mapping = mapping.split('/').next()?;
-    let parts: Vec<&str> = mapping.rsplitn(3, ':').collect();
-    match parts.as_slice() {
-        [_, host] => host.parse().ok(),
-        [_, host, ip] if !ip.starts_with("127.") && *ip != "localhost" && *ip != "[::1]" => host.parse().ok(),
-        _ => None,
-    }
 }
 
 /// Where the proxy reaches a service: its machine's WireGuard address. Services on the hub's
@@ -1698,7 +1696,7 @@ async fn find_zone(hostname: &str) -> laravel::Result<FoundZone> {
 
 #[cfg(test)]
 mod tests {
-    use super::{internal_name, public_host, published_port};
+    use super::{internal_name, public_host};
 
     #[test]
     fn internal_names_are_typeable_and_end_in_the_hash() {
@@ -1709,14 +1707,6 @@ mod tests {
         assert_eq!(internal_name("!!!", "", "a1b2c3"), "app-app-a1b2c3.internal");
         let long = internal_name(&"x".repeat(80), &"y".repeat(80), "a1b2c3");
         assert!(long.split('.').next().unwrap().len() <= 63);
-    }
-
-    #[test]
-    fn only_ports_reachable_over_the_network_count() {
-        assert_eq!(published_port("8080:80"), Some(8080));
-        assert_eq!(published_port("0.0.0.0:8080:80/tcp"), Some(8080));
-        assert_eq!(published_port("127.0.0.1:8080:80"), None);
-        assert_eq!(published_port("80"), None);
     }
 
     #[test]

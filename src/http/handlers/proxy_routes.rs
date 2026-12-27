@@ -39,6 +39,7 @@ pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>
         protocol,
         scope: proxies::scope_for(&hostname),
         port,
+        container_port: None,
         public_port: form.public_port,
         srv_service: None,
         proxied: form.proxied,

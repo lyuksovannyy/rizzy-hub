@@ -1,4 +1,5 @@
 use hub_ops::Stack;
+use hub_ops::proxy::Scope;
 use laravel::config::Section;
 use laravel::crypt;
 use laravel::inertia::{self, Page, props};
@@ -21,7 +22,7 @@ use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
     agents, authentik, authentik_setup, backups, container_icons, databases, env_edits, guards, machines, outposts,
-    proxy_logs, sso_wiring,
+    port_pairs, proxy_logs, sso_wiring,
 };
 
 #[laravel::input]
@@ -462,9 +463,15 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
         .get()
         .await?;
 
+    let published = port_pairs::published_by(service).await?.unwrap_or_default();
     let mut rows = Vec::new();
-    for domain in domains {
+    for mut domain in domains {
+        domain.fill_container_port(&published);
         let proxy = Proxy::find_or_fail(domain.proxy_id).await?;
+        let on_lan = match domain.scope_kind() {
+            Scope::Lan => Some(proxies::is_on_lan(&proxy).await?),
+            _ => None,
+        };
         let server = Server::find_or_fail(proxy.server_id).await?;
         let records: Vec<String> = ManagedDnsRecord::query()
             .filter(ManagedDnsRecord::owner.eq(domain.dns_owner()))
@@ -479,6 +486,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
         };
         rows.push(json!({
             "domain": domain,
+            "on_lan": on_lan,
             "guard": guards::standing(&domain, &proxy).await?,
             "server": server.name,
             "proxy": proxy.uuid,

@@ -1,8 +1,10 @@
+use hub_ops::proxy::Protocol;
 use laravel::model::{BelongsTo, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::{Proxy, Service};
+use crate::support::port_pairs::{Published, container_behind};
 
 /// A hostname a service is reachable on, served by one proxy: HTTPS for `http`, a raw port
 /// for `tcp` and `udp`. Without a service it routes to `target_host` instead: something
@@ -78,6 +80,14 @@ impl ServiceDomain {
                 .position(|scope| *scope == domain.scope);
             (place.unwrap_or(usize::MAX), domain.managed, domain.hostname.clone())
         });
+    }
+
+    /// Shows what the Compose file says for a domain from before the hub kept both ports.
+    pub fn fill_container_port(&mut self, published: &[Published]) {
+        if self.service_id.is_some() && self.container_port.is_none() {
+            let protocol = Protocol::parse(&self.protocol).unwrap_or(Protocol::Http);
+            self.container_port = container_behind(published, self.port, protocol).map(i64::from);
+        }
     }
 
     pub fn scope_kind(&self) -> hub_ops::proxy::Scope {
