@@ -1,0 +1,316 @@
+//! Which host names a service may get, who holds one, and which proxy serves it.
+
+use app::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::support::routing;
+use hub_ops::proxy::Scope;
+use laravel::http::client::{self, Request};
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+/// Port 1 on loopback refuses at once, so every SSH call fails fast instead of hanging.
+async fn server(name: &str, wg_address: &str, public: Option<&str>) -> laravel::Result<Server> {
+    create!(Server {
+        name,
+        host: "127.0.0.1",
+        port: 1,
+        username: "podman",
+        public_key: "",
+        wg_address: Some(wg_address),
+        wg_endpoint: public,
+    })
+    .await
+}
+
+async fn service(project: &Project, server: &Server, name: &str) -> laravel::Result<Service> {
+    create!(Service {
+        project: project,
+        server_id: Some(server.id),
+        name,
+        app_name: Service::app_name_for(name),
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['8080:80', '5353:53/udp']\n",
+    })
+    .await
+}
+
+async fn outside_route(proxy: &Proxy, hostname: &str) -> laravel::Result<ServiceDomain> {
+    create!(ServiceDomain {
+        proxy: proxy,
+        hostname,
+        protocol: "http",
+        scope: app::support::proxies::scope_for(hostname).slug(),
+        port: 8080,
+        public_port: 443,
+        target_host: Some("127.0.0.1"),
+    })
+    .await
+}
+
+async fn cloudflare(name: &str) -> laravel::Result<DnsProvider> {
+    create!(DnsProvider {
+        name,
+        kind: "cloudflare",
+        token: name
+    })
+    .await
+}
+
+/// Cloudflare with these zones, `(name, status)`, in whichever account asks.
+fn holds(zones: &'static [(&'static str, &'static str)]) -> client::HttpFake {
+    client::fake()
+        .prevent_stray_requests()
+        .with("api.cloudflare.com/*", move |request: &Request| {
+            let found: Vec<_> = zones
+                .iter()
+                .map(|(name, status)| json!({ "id": format!("zone-{name}"), "name": name, "status": status }))
+                .collect();
+            let result = if *request.method() == laravel::http::Method::GET {
+                json!(found)
+            } else {
+                let body: serde_json::Value = request.json().unwrap();
+                json!({ "id": "record", "name": body["name"], "type": body["type"], "ttl": 1 })
+            };
+            json!({
+                "success": true, "errors": [], "result": result,
+                "result_info": { "page": 1, "total_pages": 1 },
+            })
+        })
+}
+
+fn is_away() -> client::HttpFake {
+    client::fake()
+        .prevent_stray_requests()
+        .with("api.cloudflare.com/*", client::response().status(502))
+}
+
+#[laravel::test]
+async fn the_field_is_told_domains_claims_and_who_would_serve(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", "10.213.7.1", Some("203.0.113.10")).await?;
+    let home = server("homelab", "10.213.7.2", None).await?;
+    let on_vps = create!(Proxy { server: &vps }).await?;
+    create!(Proxy {
+        server: &home,
+        lan_address: Some("192.168.1.5"),
+        dns: true
+    })
+    .await?;
+    let lab = create!(Project { name: "Lab" }).await?;
+    let shop = create!(Project { name: "Shop" }).await?;
+    let mut blog = service(&lab, &home, "Blog").await?;
+    update!(blog {
+        internal_host: Some("lab-blog-a1b2c3.internal".to_owned())
+    })
+    .await?;
+    let wiki = service(&lab, &home, "Wiki").await?;
+    let other_wiki = service(&shop, &home, "Wiki").await?;
+    for (holder, hostname) in [(&wiki, "docs.linky.you"), (&other_wiki, "help.linky.you")] {
+        create!(ServiceDomain {
+            service: holder,
+            proxy: &on_vps,
+            hostname,
+            protocol: "http",
+            scope: "public",
+            port: 8080,
+            public_port: 443,
+        })
+        .await?;
+    }
+    outside_route(&on_vps, "nas.linky.you").await?;
+    cloudflare("Main").await?;
+    let _http = holds(&[("linky.you", "active"), ("new.example", "pending")]);
+
+    let answer: serde_json::Value = app
+        .get(format!("/hostnames?server={}&service={}", home.uuid, blog.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(
+        answer["domains"],
+        json!([
+            { "name": "linky.you", "cloudflare": true, "active": true, "remembered": false },
+            { "name": "new.example", "cloudflare": true, "active": false, "remembered": false },
+        ])
+    );
+    assert_eq!(answer["unread"], json!([]));
+    assert_eq!(answer["local_dns"], true);
+    assert_eq!(
+        answer["claims"],
+        json!([
+            { "hostname": "docs.linky.you", "protocol": "http", "holder": "Wiki in Lab", "service": wiki.uuid },
+            { "hostname": "help.linky.you", "protocol": "http", "holder": "Wiki in Shop", "service": other_wiki.uuid },
+            { "hostname": "nas.linky.you", "protocol": "http", "holder": "an outside route", "service": null },
+            { "hostname": "lab-blog-a1b2c3.internal", "protocol": null, "holder": "Blog", "service": blog.uuid },
+        ])
+    );
+    assert_eq!(
+        answer["serving"],
+        json!({
+            "public": { "server": "vps" },
+            "lan": { "server": "homelab", "on_lan": true },
+            "internal": { "server": "homelab" },
+        })
+    );
+    assert_eq!(answer["ports"], json!(["8080:80", "5353:53/udp"]));
+
+    // The hub's own machine isn't in the network here, and an outside route has no machine.
+    let local: serde_json::Value = app
+        .get("/hostnames?server=local")
+        .with_cookies_from(&session)
+        .await
+        .json();
+    let problem = local["serving"]["public"]["problem"].as_str().unwrap();
+    assert!(problem.contains("WireGuard network"), "{problem}");
+    let bare: serde_json::Value = app.get("/hostnames").with_cookies_from(&session).await.json();
+    assert_eq!((&bare["serving"], &bare["ports"]), (&json!(null), &json!([])));
+    app.get("/hostnames?server=nobody")
+        .with_cookies_from(&session)
+        .await
+        .assert_status(404);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_account_that_does_not_answer_is_named_and_remembered(_app: Application) -> laravel::Result<()> {
+    cloudflare("Main").await?;
+    {
+        let _http = is_away();
+        let added = app::support::dns::added_domains().await?;
+        assert!(added.domains.is_empty());
+        assert!(!added.unread[0].remembered);
+    }
+    {
+        let _http = holds(&[("linky.you", "active")]);
+        app::support::dns::added_domains().await?;
+    }
+    let _http = is_away();
+
+    let added = app::support::dns::added_domains().await?;
+
+    assert_eq!(
+        json!(added),
+        json!({
+            "domains": [{ "name": "linky.you", "cloudflare": true, "active": true, "remembered": true }],
+            "unread": [{ "account": "Main", "remembered": true }],
+        })
+    );
+
+    Ok(())
+}
+
+/// The server whose proxy serves a name, or why none does.
+async fn serves(own: &Server, scope: Scope) -> laravel::Result<String> {
+    Ok(match routing::proxy_for(Some(own.id), None, "", scope).await? {
+        Ok(proxy) => Server::find_or_fail(proxy.server_id).await?.name,
+        Err(problem) => problem,
+    })
+}
+
+#[laravel::test]
+async fn the_reach_and_the_machine_choose_the_proxy(_app: Application) -> laravel::Result<()> {
+    use Scope::{Internal, Lan, Public};
+
+    let app = server("app", "10.213.7.2", None).await?;
+    for scope in [Public, Lan, Internal] {
+        assert_eq!(
+            serves(&app, scope).await?,
+            "No proxy is installed yet. Install one under Proxies in Network."
+        );
+    }
+
+    // One in a home network that the internet doesn't reach...
+    let nas = server("nas", "10.213.7.3", None).await?;
+    let mut on_nas = create!(Proxy { server: &nas }).await?;
+    assert_eq!(
+        serves(&app, Public).await?,
+        "None of your proxies has a public address, so the internet can't reach this name."
+    );
+    assert_eq!(serves(&app, Lan).await?, "nas", "as an .internal name");
+    assert_eq!(serves(&app, Internal).await?, "nas");
+
+    // ...two on the internet, the later one on the gateway...
+    let old_vps = server("old-vps", "10.213.7.4", Some("203.0.113.4")).await?;
+    create!(Proxy { server: &old_vps }).await?;
+    assert_eq!(serves(&app, Public).await?, "old-vps");
+    let mut vps = server("vps", "10.213.7.1", Some("203.0.113.1")).await?;
+    update!(vps { wg_gateway: true }).await?;
+    create!(Proxy { server: &vps }).await?;
+    assert_eq!(serves(&app, Public).await?, "vps");
+    assert_eq!(serves(&app, Internal).await?, "vps");
+    assert_eq!(serves(&app, Lan).await?, "vps");
+    assert_eq!(serves(&old_vps, Public).await?, "old-vps");
+    assert_eq!(serves(&nas, Public).await?, "vps", "its own has no public address");
+
+    // ...a LAN address, then one with a DNS server beside it...
+    update!(on_nas {
+        lan_address: Some("192.168.1.3"),
+        status: "failed"
+    })
+    .await?;
+    assert_eq!(serves(&app, Lan).await?, "nas");
+    let hub = server("hub", "10.213.7.5", None).await?;
+    create!(Proxy {
+        server: &hub,
+        lan_address: Some("192.168.1.5"),
+        dns: true
+    })
+    .await?;
+    assert_eq!(serves(&app, Lan).await?, "hub");
+    assert_eq!(serves(&nas, Lan).await?, "nas");
+
+    // ...and one beside the service.
+    create!(Proxy { server: &app }).await?;
+    assert_eq!(serves(&app, Internal).await?, "app");
+    assert_eq!(serves(&app, Lan).await?, "hub");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_second_port_goes_where_the_name_is_served(_app: Application) -> laravel::Result<()> {
+    let old = server("old", "10.213.7.1", Some("203.0.113.1")).await?;
+    let near = server("near", "10.213.7.2", Some("203.0.113.2")).await?;
+    let on_old = create!(Proxy { server: &old }).await?;
+    let on_near = create!(Proxy { server: &near }).await?;
+    let lab = create!(Project { name: "Lab" }).await?;
+    let game = service(&lab, &near, "Game").await?;
+    create!(ServiceDomain {
+        service: &game,
+        proxy: &on_old,
+        hostname: "play.linky.you",
+        protocol: "http",
+        scope: "public",
+        port: 8080,
+        public_port: 443,
+    })
+    .await?;
+
+    let proxy = async |hostname: &str| routing::proxy_for(Some(near.id), Some(&game), hostname, Scope::Public).await;
+
+    assert_eq!(proxy("play.linky.you").await?.unwrap().id, on_old.id);
+    assert_eq!(proxy("shop.linky.you").await?.unwrap().id, on_near.id);
+
+    Ok(())
+}

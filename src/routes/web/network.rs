@@ -3,12 +3,13 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    dns_providers, dns_records, domains, hosts, local_dns, lost_proxies, network_syncs, proxies, proxy_routes,
-    proxy_syncs, server_gateways, server_wireguards, zones,
+    dns_providers, dns_records, domains, hostnames, hosts, local_dns, lost_proxies, network_syncs, proxies,
+    proxy_routes, proxy_syncs, server_gateways, server_wireguards, zones,
 };
 
 pub fn routes(route: &mut Router) {
     route.get("/hosts", hosts::index);
+    route.get("/hostnames", hostnames::index);
     route.get("/proxies", proxies::index);
     route.post("/proxies", proxies::store);
     route.put("/proxies/{proxy}", proxies::update);

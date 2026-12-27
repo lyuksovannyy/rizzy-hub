@@ -821,6 +821,9 @@ pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope
     Ok(())
 }
 
+/// Why a service can't have a domain where it is.
+pub const OFF_THE_NETWORK: &str = "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.";
+
 /// Records the domain, creates its DNS records where a connected zone holds it and pushes the
 /// proxy's routes. Returns what happened, one line each, and whether any of it failed.
 pub async fn attach(
@@ -833,7 +836,7 @@ pub async fn attach(
     let hostname = match target {
         Target::Service(service) => {
             if upstream(service).await?.is_none() {
-                invalid!(hostname => "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.");
+                invalid!(hostname => OFF_THE_NETWORK);
             }
             match scope {
                 Scope::Internal if !route.hostname.trim().is_empty() => {

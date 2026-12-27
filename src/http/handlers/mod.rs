@@ -44,6 +44,7 @@ pub mod git_webhooks;
 pub mod home;
 pub mod home_notes;
 pub mod home_widgets;
+pub mod hostnames;
 pub mod hosts;
 pub mod hub_backups;
 pub mod image_cleanups;

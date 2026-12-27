@@ -127,8 +127,73 @@ pub async fn zones(provider: &DnsProvider) -> Result<Vec<Zone>, DnsError> {
     if let Err(error) = cache::put_many(names, 365.days()).await {
         tracing::warn!(%error, "Couldn't keep the names of the DNS zones");
     }
+    if let Err(error) = cache::put(&zones_key(provider), &zones, 365.days()).await {
+        tracing::warn!(%error, "Couldn't keep the list of the DNS zones");
+    }
 
     Ok(zones)
+}
+
+/// A domain somebody added by connecting its DNS account.
+#[derive(Clone, Debug, Serialize)]
+pub struct AddedDomain {
+    pub name: String,
+    pub cloudflare: bool,
+    /// Its registrar points at the account's name servers.
+    pub active: bool,
+    /// From the last time its account answered, because it doesn't now.
+    pub remembered: bool,
+}
+
+/// An account that didn't answer, and whether its domains are known from before.
+#[derive(Clone, Debug, Serialize)]
+pub struct UnreadAccount {
+    pub account: String,
+    pub remembered: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AddedDomains {
+    pub domains: Vec<AddedDomain>,
+    pub unread: Vec<UnreadAccount>,
+}
+
+/// Every domain of the connected DNS accounts. An account that doesn't answer is asked for what
+/// it said last.
+pub async fn added_domains() -> laravel::Result<AddedDomains> {
+    let (mut domains, mut unread) = (Vec::<AddedDomain>::new(), Vec::new());
+    for provider in DnsProvider::query().order_by(DnsProvider::name.asc()).get().await? {
+        let kind = provider.provider_kind();
+        if !kind.is_supported() {
+            continue;
+        }
+        let (zones, remembered) = match zones(&provider).await {
+            Ok(zones) => (zones, false),
+            Err(_) => {
+                let known: Option<Vec<Zone>> = cache::get(&zones_key(&provider)).await.unwrap_or_default();
+                unread.push(UnreadAccount {
+                    account: provider.name.clone(),
+                    remembered: known.is_some(),
+                });
+                (known.unwrap_or_default(), true)
+            }
+        };
+        domains.extend(zones.into_iter().map(|zone| AddedDomain {
+            name: zone.name,
+            cloudflare: kind == ProviderKind::Cloudflare,
+            active: zone.status == "active",
+            remembered,
+        }));
+    }
+    // Two accounts may see one domain: the answer that is certain and active stands...
+    domains.sort_by(|a, b| (&a.name, a.remembered, !a.active).cmp(&(&b.name, b.remembered, !b.active)));
+    domains.dedup_by(|later, kept| later.name == kept.name);
+
+    Ok(AddedDomains { domains, unread })
+}
+
+fn zones_key(provider: &DnsProvider) -> String {
+    format!("dns-zones:{}", provider.id)
 }
 
 /// What a zone was called when its account was last read, for a page whose provider doesn't answer.

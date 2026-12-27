@@ -133,6 +133,7 @@ const GIT: Area = Area {
 const NETWORK: Area = Area {
     gets: &[
         "/hosts",
+        "/hostnames",
         "/proxies",
         "/local-dns",
         "/domains",
