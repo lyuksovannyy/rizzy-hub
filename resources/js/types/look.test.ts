@@ -61,6 +61,20 @@ test.each(themes)('a name in every colour reads on the %s theme', (_, theme) => 
     }
 });
 
+// Down is orange so that it can't be taken for Unhealthy, whose icon it shares.
+test('the icon of Down is orange, and seen, on the light theme', () => {
+    const [icon, danger] = [hex(light, 'warning-icon'), hex(light, 'danger')];
+    const panel = hex(light, 'panel');
+    const card = over(light, 'surface', panel);
+    const badge = hex(light, 'warning').map((channel, i) => channel * 0.12 + card[i] * 0.88) as Rgb;
+
+    for (const surface of [hex(light, 'bg'), panel, card, over(light, 'hover', card), badge]) {
+        expect(contrast(icon, surface)).toBeGreaterThanOrEqual(3);
+    }
+    expect(distance(icon, danger)).toBeGreaterThan(0.12);
+    expect(css).toContain('--color-warning-icon: var(--warning-icon);');
+});
+
 // Dark ink leaves less room between hues, so the light theme's steps are smaller.
 test.each(themes)('no two colours, and none and plain text, look alike on the %s theme', (_, theme, least) => {
     const colors = entityColors.map((color) => [color, hex(theme, `hue-${color}`)] as const);

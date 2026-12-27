@@ -127,7 +127,7 @@ export const statusLabel = (value: string, kind: StatusKind = 'service') => stat
 const inks: Record<Tone, string> = {
     success: 'text-success',
     info: 'text-info',
-    warning: 'text-warning',
+    warning: 'text-warning-icon',
     danger: 'text-danger',
     neutral: 'text-fg-subtle',
     accent: 'text-accent-ink',
