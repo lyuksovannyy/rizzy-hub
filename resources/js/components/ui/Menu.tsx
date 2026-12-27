@@ -105,6 +105,13 @@ export function ContextMenu({
                 aria-describedby={describedBy}
                 className={className}
                 onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                    // Without a trigger there is nothing to tab on from, so the focus would walk into the page
+                    // behind the open menu. Closing gives it back to where the menu was opened.
+                    if (event.key !== 'Tab') return;
+                    event.preventDefault();
+                    onClose();
+                }}
             >
                 {shown.children}
             </DropdownMenuContent>
