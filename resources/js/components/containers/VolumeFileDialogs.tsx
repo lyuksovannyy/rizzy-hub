@@ -31,15 +31,15 @@ export function FileNameDialog({
     current?: string;
     onClose: () => void;
 }) {
-    const form = useForm({ name: current ?? '' });
+    const form = useForm({ file_name: current ?? '' });
     const verb = current === undefined ? 'Create' : 'Rename';
     const send = () => {
         const options = { ...during, onSuccess: onClose };
         if (current === undefined) {
-            form.transform(({ name }) => ({ kind, path: folder, name }));
+            form.transform(({ file_name }) => ({ kind, path: folder, file_name }));
             form.post(action, options);
         } else {
-            form.transform(({ name }) => ({ path: joined(folder, current), name }));
+            form.transform(({ file_name }) => ({ path: joined(folder, current), file_name }));
             form.put(action, options);
         }
     };
@@ -67,16 +67,16 @@ export function FileNameDialog({
             >
                 <Field
                     label={current === undefined ? 'Name' : 'New name'}
-                    name="name"
+                    name="file_name"
                     required
                     autoComplete="off"
                     autoCapitalize="none"
                     spellCheck={false}
                     className="input font-mono"
                     placeholder={kind === 'folder' ? 'uploads' : 'app.ini'}
-                    value={form.data.name}
-                    onChange={(event) => form.setData('name', event.target.value)}
-                    error={form.errors.name}
+                    value={form.data.file_name}
+                    onChange={(event) => form.setData('file_name', event.target.value)}
+                    error={form.errors.file_name}
                 />
                 <div className="flex justify-end gap-2">
                     <Button type="button" variant="ghost" onClick={onClose}>

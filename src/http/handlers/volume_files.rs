@@ -165,7 +165,7 @@ pub struct NewFiles {
     /// The folder it goes into.
     pub path: Option<String>,
     /// Of a new folder or an empty file.
-    pub name: Option<String>,
+    pub file_name: Option<String>,
     pub files: Option<Vec<UploadedFile>>,
     /// Whether uploads take the place of files with their names.
     pub replace: Option<bool>,
@@ -189,15 +189,13 @@ pub async fn store(
         .await;
     }
 
-    let Some(name) = form.name.filter(|name| !name.is_empty()) else {
-        invalid!(name => "Type a name.");
+    let Some(name) = form.file_name.filter(|name| !name.is_empty()) else {
+        invalid!(file_name => "Type a name.");
     };
-    if let Err(error) = check_file_name(&name) {
-        invalid!(name => error.to_string());
-    }
+    check_new_name(&name)?;
     let (machine, volume) = match open_to_write(&hub, &server, &volume).await? {
         Ok(opened) => opened,
-        Err(reason) => invalid!(name => reason),
+        Err(reason) => invalid!(file_name => reason),
     };
     let path = join(&folder, &name);
     let made = match form.kind.as_str() {
@@ -205,7 +203,7 @@ pub async fn store(
         _ => machine.engine.make_file(&volume.name, &path).await,
     };
     if let Err(error) = made {
-        invalid!(name => words(&error, &volume.labels).await?);
+        invalid!(file_name => words(&error, &volume.labels).await?);
     }
     inertia::flash("toast", format!("Created {name}."))?;
 
@@ -270,7 +268,7 @@ pub struct NewName {
     #[validate(required)]
     pub path: String,
     #[validate(required)]
-    pub name: String,
+    pub file_name: String,
 }
 
 pub async fn update(
@@ -278,14 +276,19 @@ pub async fn update(
     Params((server, volume)): Params<(String, String)>,
     Valid(form): Valid<NewName>,
 ) -> laravel::Result<Redirect> {
+    check_new_name(&form.file_name)?;
     let (machine, volume) = match open_to_write(&hub, &server, &volume).await? {
         Ok(opened) => opened,
-        Err(reason) => invalid!(name => reason),
+        Err(reason) => invalid!(file_name => reason),
     };
-    if let Err(error) = machine.engine.rename_file(&volume.name, &form.path, &form.name).await {
-        invalid!(name => words(&error, &volume.labels).await?);
+    if let Err(error) = machine
+        .engine
+        .rename_file(&volume.name, &form.path, &form.file_name)
+        .await
+    {
+        invalid!(file_name => words(&error, &volume.labels).await?);
     }
-    inertia::flash("toast", format!("Renamed {} to {}.", base(&form.path), form.name))?;
+    inertia::flash("toast", format!("Renamed {} to {}.", base(&form.path), form.file_name))?;
 
     Ok(Redirect::back())
 }
@@ -322,6 +325,18 @@ pub async fn destroy(
     }
 
     Ok(Redirect::back())
+}
+
+/// A name somebody typed. Nobody sees a space at its end, so one is said, not dropped.
+fn check_new_name(name: &str) -> laravel::Result<()> {
+    if name.trim() != name {
+        invalid!(file_name => "Take away the space at the start or end of the name.");
+    }
+    if let Err(error) = check_file_name(name) {
+        invalid!(file_name => error.to_string());
+    }
+
+    Ok(())
 }
 
 /// The last name of a path.

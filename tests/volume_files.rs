@@ -373,15 +373,15 @@ async fn files_are_made_uploaded_renamed_downloaded_and_deleted(app: Application
         app.post(FILES)
             .with_cookies_from(&session)
             .from(FILES)
-            .form([("kind", kind), ("path", path), ("name", name)])
+            .form([("kind", kind), ("path", path), ("file_name", name)])
             .await
     };
 
     make("folder", "", "conf").await.assert_redirect_to(FILES);
     make("file", "conf", "empty").await.assert_redirect_to(FILES);
-    make("folder", "", "conf").await.assert_invalid(&["name"]);
-    make("folder", "", "a/b").await.assert_invalid(&["name"]);
-    make("folder", "", "").await.assert_invalid(&["name"]);
+    make("folder", "", "conf").await.assert_invalid(&["file_name"]);
+    make("folder", "", "a/b").await.assert_invalid(&["file_name"]);
+    make("folder", "", "").await.assert_invalid(&["file_name"]);
     assert_eq!(std::fs::metadata(data.join("conf/empty"))?.len(), 0);
 
     let upload = async |replace: &str, bytes: &[u8]| {
@@ -421,11 +421,16 @@ async fn files_are_made_uploaded_renamed_downloaded_and_deleted(app: Application
         app.put(FILES)
             .with_cookies_from(&session)
             .from(FILES)
-            .form([("path", path), ("name", name)])
+            .form([("path", path), ("file_name", name)])
             .await
     };
-    rename("conf/photo.bin", "empty").await.assert_invalid(&["name"]);
-    rename("conf/photo.bin", "../photo").await.assert_invalid(&["name"]);
+    rename("conf/photo.bin", "empty").await.assert_invalid(&["file_name"]);
+    rename("conf/photo.bin", "../photo")
+        .await
+        .assert_invalid(&["file_name"]);
+    // Nobody sees the space, so it is said instead of dropped.
+    rename("conf/photo.bin", "photo ").await.assert_invalid(&["file_name"]);
+    make("file", "", " x").await.assert_invalid(&["file_name"]);
     rename("conf/photo.bin", "-rf").await.assert_redirect_to(FILES);
     assert!(data.join("conf/-rf").exists());
 
@@ -510,7 +515,7 @@ async fn no_path_leads_out_and_no_volume_is_made(app: Application) -> laravel::R
             .assert_not_found();
         app.post(&path)
             .with_cookies_from(&session)
-            .form([("kind", "folder"), ("name", "x")])
+            .form([("kind", "folder"), ("file_name", "x")])
             .await
             .assert_not_found();
         assert!(!engine.dir.join("volumes").join(name).exists());
@@ -533,7 +538,7 @@ async fn no_path_leads_out_and_no_volume_is_made(app: Application) -> laravel::R
         }
         app.post(&path)
             .with_cookies_from(&session)
-            .form([("kind", "folder"), ("name", "x")])
+            .form([("kind", "folder"), ("file_name", "x")])
             .await
             .assert_forbidden();
     }
@@ -571,9 +576,9 @@ async fn files_are_only_read_while_the_hub_works_on_them(app: Application) -> la
     );
     app.post(FILES)
         .with_cookies_from(&session)
-        .form([("kind", "folder"), ("name", "x")])
+        .form([("kind", "folder"), ("file_name", "x")])
         .await
-        .assert_invalid(&["name"]);
+        .assert_invalid(&["file_name"]);
     app.delete(FILES)
         .with_cookies_from(&session)
         .form([("path", "app.ini")])
