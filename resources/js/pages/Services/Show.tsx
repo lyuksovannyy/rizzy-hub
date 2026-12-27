@@ -7,6 +7,8 @@ import ComposeTab from '@/components/services/ComposeTab';
 import DatabasesTab from '@/components/services/DatabasesTab';
 import type { DetectedDatabase } from '@/components/services/DatabasesTab';
 import DeploymentsTab from '@/components/services/DeploymentsTab';
+import MachineName from '@/components/servers/MachineName';
+import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
 import DomainsTab from '@/components/services/DomainsTab';
 import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
@@ -16,7 +18,7 @@ import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
-import Menu, { MenuItem } from '@/components/ui/Menu';
+import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
@@ -32,6 +34,7 @@ import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/
 
 export default function ServiceShow({
     service,
+    app_icon,
     project,
     server,
     target,
@@ -56,6 +59,8 @@ export default function ServiceShow({
     containers,
 }: {
     service: ProjectService & { seen?: Seen | null; auto_rollback: boolean };
+    /** The logo of the catalog app it is, drawn while nobody chose an icon. */
+    app_icon: `brand:${string}` | null;
     project: Project;
     server: Server | null;
     target: string;
@@ -102,6 +107,7 @@ export default function ServiceShow({
     const address = bestAddress(domains);
     const [tab, setTab] = useTab(tabKeys, 'overview');
     const [removing, setRemoving] = useState(false);
+    const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState<Draft | null>(null);
     const [drafting, setDrafting] = useState<string | null>(null);
     const [draftError, setDraftError] = useState<string | null>(null);
@@ -151,11 +157,13 @@ export default function ServiceShow({
             crumbs={[{ label: project.name, href: `/projects/${project.uuid}` }, { label: service.name }]}
         >
             <PageHeader
-                icon="services"
+                icon={app_icon ?? 'services'}
+                look={service}
                 title={service.name}
                 description={
                     <>
-                        <LiveStatus status={service.status} seen={service.seen} /> on {server?.name ?? 'this machine'} ·{' '}
+                        {service.summary && <p className="mb-1 wrap-anywhere">{service.summary}</p>}
+                        <LiveStatus status={service.status} seen={service.seen} /> on <MachineName server={server} /> ·{' '}
                         <span className="font-mono text-xs">{service.app_name}</span>
                         {address && (
                             <>
@@ -187,22 +195,40 @@ export default function ServiceShow({
                         </Button>
                         <Menu label={`Actions for ${service.name}`}>
                             {(close) => (
-                                <MenuItem
-                                    icon="delete"
-                                    danger
-                                    onSelect={() => {
-                                        close();
-                                        setRemoving(true);
-                                    }}
-                                >
-                                    Remove service…
-                                </MenuItem>
+                                <>
+                                    <MenuItem
+                                        icon="rename"
+                                        onSelect={() => {
+                                            close();
+                                            setEditing(true);
+                                        }}
+                                    >
+                                        Edit details
+                                    </MenuItem>
+                                    <MenuSeparator />
+                                    <MenuItem
+                                        icon="delete"
+                                        danger
+                                        onSelect={() => {
+                                            close();
+                                            setRemoving(true);
+                                        }}
+                                    >
+                                        Remove service…
+                                    </MenuItem>
+                                </>
                             )}
                         </Menu>
                     </>
                 }
             />
             <Reason>{busyReason}</Reason>
+            <ServiceDetailsDialog
+                service={service}
+                fallback={app_icon ?? 'services'}
+                open={editing}
+                onClose={() => setEditing(false)}
+            />
 
             <Tabs
                 label="Service sections"

@@ -1,8 +1,6 @@
-import { Link } from '@inertiajs/react';
-
 import LiveStatus from '@/components/services/LiveStatus';
-import Breakable from '@/components/ui/Breakable';
 import EmptyState from '@/components/ui/EmptyState';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
@@ -13,6 +11,9 @@ const columns: Column<HostedRow>[] = [
         id: 'name',
         label: 'Name',
         value: ({ name }) => name,
+        cell: (row) => (
+            <EntityName name={row.name} look={row} fallback={row.kind === 'service' ? 'services' : 'databases'} />
+        ),
         visibility: 'required',
         searchable: true,
         sortable: true,
@@ -33,9 +34,7 @@ const columns: Column<HostedRow>[] = [
         value: ({ project }) => project?.name,
         cell: ({ project }) =>
             project && (
-                <Link href={`/projects/${project.uuid}`} className="hover:underline">
-                    <Breakable>{project.name}</Breakable>
-                </Link>
+                <EntityName name={project.name} look={project} fallback="projects" href={`/projects/${project.uuid}`} />
             ),
         filter: { kind: 'multi' },
         searchable: true,

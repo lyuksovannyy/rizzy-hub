@@ -6,9 +6,9 @@ import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
-import type { ProjectRow } from '@/types/inventories';
+import type { KnownTag, ProjectRow } from '@/types/inventories';
 
-export default function ProjectsIndex({ projects }: { projects: ProjectRow[] }) {
+export default function ProjectsIndex({ projects, known_tags }: { projects: ProjectRow[]; known_tags: KnownTag[] }) {
     const [editing, setEditing] = useState<ProjectRow | 'new' | null>(null);
     const create = (
         <Button type="button" icon="add" onClick={() => setEditing('new')}>
@@ -43,7 +43,7 @@ export default function ProjectsIndex({ projects }: { projects: ProjectRow[] }) 
                     </EmptyState>
                 }
             />
-            <ProjectDialog project={editing} onClose={() => setEditing(null)} />
+            <ProjectDialog project={editing} known={known_tags} onClose={() => setEditing(null)} />
         </AppLayout>
     );
 }

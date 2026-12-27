@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import EditServerDialog from '@/components/servers/EditServerDialog';
+import ServerDetailsDialog from '@/components/servers/ServerDetailsDialog';
 import OverviewTab from '@/components/servers/OverviewTab';
 import type { ServerProxy } from '@/components/servers/OverviewTab';
 import { removalQuestion } from '@/components/servers/ServerList';
@@ -52,7 +53,7 @@ export default function ServerShow({
     // Until it is ready, setting it up is what the page is for.
     const [tab, setTab] = useTab(tabKeys, ready ? 'overview' : 'setup');
     const [running, setRunning] = useState<ServerTask | null>(null);
-    const [editing, setEditing] = useState(false);
+    const [editing, setEditing] = useState<'details' | 'connection' | null>(null);
     // Once it is ready the steps are out of the way until someone asks for them. Then they stay, so the
     // tabs don't vanish under the pointer or the keyboard.
     const [opened, setOpened] = useState(tab === 'setup');
@@ -92,7 +93,7 @@ export default function ServerShow({
             looks={looks}
             running={running}
             onRun={run}
-            onEdit={() => setEditing(true)}
+            onEdit={() => setEditing('connection')}
             wireguard={!settingUp && wireguard('WireGuard', false)}
         />
     );
@@ -101,6 +102,7 @@ export default function ServerShow({
         <AppLayout title={server.name} crumbs={[{ label: server.name }]}>
             <PageHeader
                 icon="servers"
+                look={server}
                 title={server.name}
                 description={
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -135,7 +137,10 @@ export default function ServerShow({
                                             S3 storage
                                         </MenuItem>
                                     )}
-                                    <MenuItem icon="note" onSelect={() => setEditing(true)}>
+                                    <MenuItem icon="rename" onSelect={() => setEditing('details')}>
+                                        Edit details
+                                    </MenuItem>
+                                    <MenuItem icon="link" onSelect={() => setEditing('connection')}>
                                         Edit connection
                                     </MenuItem>
                                     {!settingUp && (
@@ -192,7 +197,8 @@ export default function ServerShow({
                 overview
             )}
 
-            <EditServerDialog server={server} open={editing} onClose={() => setEditing(false)} />
+            <ServerDetailsDialog server={editing === 'details' ? server : null} onClose={() => setEditing(null)} />
+            <EditServerDialog server={server} open={editing === 'connection'} onClose={() => setEditing(null)} />
         </AppLayout>
     );
 }

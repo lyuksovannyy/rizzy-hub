@@ -120,7 +120,7 @@ async fn repointing_a_server_keeps_its_wireguard_address(app: Application) -> la
     app.put(format!("/servers/{}", nas.uuid))
         .with_cookies_from(&session)
         .from(&format!("/servers/{}", nas.uuid))
-        .form([("name", "nas"), ("host", "192.168.1.42"), ("username", "podman")])
+        .form([("host", "192.168.1.42"), ("username", "podman")])
         .await
         .assert_redirect_to(format!("/servers/{}", nas.uuid));
 
@@ -129,6 +129,42 @@ async fn repointing_a_server_keeps_its_wireguard_address(app: Application) -> la
     assert_eq!(moved.status, "new");
     assert_eq!(moved.wg_address, nas.wg_address);
     assert_eq!(moved.wg_public_key, nas.wg_public_key);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_servers_name_is_changed_with_its_look_and_nowhere_else(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = add(&app, &session, "nas", "192.168.1.20").await?;
+    let page = format!("/servers/{}", nas.uuid);
+
+    app.put(&page)
+        .with_cookies_from(&session)
+        .from(&page)
+        .form([("name", "other"), ("host", "192.168.1.20"), ("username", "podman")])
+        .await
+        .assert_redirect_to(&page);
+    assert_eq!(Server::find_or_fail(nas.id).await?.name, "nas");
+
+    app.put(format!("{page}/details"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .form([("name", "Хранилище"), ("icon", "volumes"), ("color", "violet")])
+        .await
+        .assert_redirect_to(&page);
+    let saved = Server::find_or_fail(nas.id).await?;
+    assert_eq!(saved.name, "Хранилище");
+    assert_eq!(saved.icon.as_deref(), Some("volumes"));
+    assert_eq!(saved.color.as_deref(), Some("violet"));
+    assert_eq!((saved.host, saved.status), (nas.host, nas.status));
+
+    app.put(format!("{page}/details"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .form([("name", ""), ("color", "red")])
+        .await
+        .assert_redirect_back_with_errors(&["name", "color"]);
 
     Ok(())
 }
@@ -306,7 +342,6 @@ async fn the_runtime_changes_only_on_an_empty_remote_server(app: Application) ->
         app.put(format!("/servers/{}", server.uuid))
             .with_cookies_from(&session)
             .form([
-                ("name", server.name.as_str()),
                 ("host", server.host.as_str()),
                 ("username", server.username.as_str()),
                 ("runtime", runtime),
@@ -398,12 +433,7 @@ async fn an_unreachable_server_keeps_the_reason_until_it_is_repointed(app: Appli
         app.put(format!("/servers/{}", nas.uuid))
             .with_cookies_from(&session)
             .from("/servers")
-            .form([
-                ("name", "nas"),
-                ("host", "127.0.0.1"),
-                ("username", "podman"),
-                ("port", port),
-            ])
+            .form([("host", "127.0.0.1"), ("username", "podman"), ("port", port)])
     };
     // Nothing listens there, so the answer is a refusal at once...
     update("1").await.assert_redirect_to("/servers");

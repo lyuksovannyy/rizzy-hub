@@ -16,6 +16,7 @@ use crate::models::{
 use crate::support::deploys::{self, Action};
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
+use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
     agents, authentik, authentik_setup, backups, container_icons, databases, env_edits, guards, machines, outposts,
@@ -223,6 +224,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         .as_ref()
         .map_or_else(|| "local".to_owned(), |server| server.uuid.to_string());
     let app_name = service.app_name.clone();
+    let app_icon = AppIcons::load().await?.of(service.id).map(str::to_owned);
     let hub = Hub::clone(&hub);
     let [lookup, on_domains, signing_in, deployed, backed_up] = std::array::from_fn(|_| service.clone());
     let (deployments_asked, days) = (asked.clone(), tz.clone());
@@ -232,8 +234,10 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         "Services/Show",
         props! {
             service,
+            app_icon,
             project,
             server,
+            this_machine => looks::this_machine().await?,
             target,
             env,
             env_opened,

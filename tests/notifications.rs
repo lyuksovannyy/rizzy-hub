@@ -1285,6 +1285,50 @@ async fn a_dead_container_corrects_its_services_status_on_every_page(app: Applic
 }
 
 #[laravel::test]
+async fn a_new_name_and_look_leave_a_dead_service_down(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let nas = server("nas").await?;
+    let wiki = service(&nas, "Wiki").await?;
+    let page = format!("/services/{}", wiki.uuid);
+    // The first visit gives a service its .internal name, which counts as a change of what runs...
+    app.get(&page).with_cookies_from(&session).await.assert_ok();
+    let wiki = Service::find_or_fail(wiki.id).await?;
+    look(&nas, sample(40, &[of_wiki("exited")])).await?;
+    let save = |fields: &'static [(&'static str, &'static str)]| {
+        app.put(format!("{page}/details"))
+            .with_cookies_from(&session)
+            .from(&page)
+            .form(fields)
+    };
+
+    save(&[
+        ("name", "Notes"),
+        ("summary", "Recipes"),
+        ("icon", "https://example.com/a.png"),
+        ("color", "blue"),
+    ])
+    .await
+    .assert_redirect_to(&page);
+    app.get(&page)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("service.status", "down")
+        .equals("service.name", "Notes")
+        .equals("service.summary", "Recipes")
+        .equals("service.icon", "https://example.com/a.png")
+        .equals("service.color", "blue")
+        .equals("service.app_name", wiki.app_name.as_str());
+    assert_eq!(Service::find_or_fail(wiki.id).await?.updated_at, wiki.updated_at);
+
+    save(&[("name", ""), ("icon", "repo:icon.png"), ("color", "orange")])
+        .await
+        .assert_redirect_back_with_errors(&["name", "icon", "color"]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_old_look_says_how_old_and_one_from_before_a_deploy_says_nothing(_app: Application) -> laravel::Result<()> {
     let nas = server("nas").await?;
     let mut wiki = service(&nas, "Wiki").await?;

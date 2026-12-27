@@ -62,7 +62,7 @@ export interface DatabaseRow {
     created_at: string;
 }
 
-export interface ServerRow extends Figures {
+export interface ServerRow extends Figures, Look {
     uuid: string;
     name: string;
     host: string;
@@ -86,14 +86,14 @@ export interface ServerRow extends Figures {
     created_at: string;
 }
 
-/** A service or a separate database on a server. */
-export interface HostedRow {
+/** A service or a separate database on a server. A database has no look of its own. */
+export interface HostedRow extends Look {
     kind: 'service' | 'database';
     uuid: string;
     name: string;
     status: string;
     seen?: Seen | null;
-    project: { uuid: string; name: string } | null;
+    project: ({ uuid: string; name: string } & Look) | null;
 }
 
 export interface DestinationRow {

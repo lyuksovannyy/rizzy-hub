@@ -191,6 +191,7 @@ const PROJECTS: Area = Area {
     puts: &[
         "/projects/{project}",
         "/services/{service}",
+        "/services/{service}/details",
         "/services/{service}/git-source",
         "/services/{service}/auto-rollback",
         "/service-domains/{service_domain}",
@@ -218,7 +219,7 @@ const SERVERS: Area = Area {
         "/servers/{server}/setups",
         "/servers/{server}/restores",
     ],
-    puts: &["/servers/{server}"],
+    puts: &["/servers/{server}", "/servers/{server}/details"],
     deletes: &["/servers/{server}"],
 };
 

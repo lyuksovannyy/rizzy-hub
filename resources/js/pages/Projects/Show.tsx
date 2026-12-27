@@ -19,7 +19,7 @@ import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
 import type { EngineChoice } from '@/lib/engines';
 import type { GitProvider } from '@/types';
-import type { DatabaseRow, ServiceRow } from '@/types/inventories';
+import type { DatabaseRow, KnownTag, ServiceRow } from '@/types/inventories';
 
 export default function ProjectShow({
     project,
@@ -28,6 +28,7 @@ export default function ProjectShow({
     servers,
     git_providers,
     engines,
+    known_tags,
 }: {
     project: EditedProject;
     services: ServiceRow[];
@@ -35,6 +36,7 @@ export default function ProjectShow({
     servers: { uuid: string; name: string }[];
     git_providers: Pick<GitProvider, 'uuid' | 'name'>[];
     engines: EngineChoice[];
+    known_tags: KnownTag[];
 }) {
     const [creating, setCreating] = useState<ServiceSource | null>(null);
     const [editing, setEditing] = useState(false);
@@ -85,14 +87,20 @@ export default function ProjectShow({
         <AppLayout title={project.name} crumbs={[{ label: project.name }]}>
             <PageHeader
                 icon="projects"
+                look={project}
                 title={project.name}
                 description={
-                    project.tags.length > 0 && (
-                        <span className="flex flex-wrap gap-1.5 pt-1">
-                            {project.tags.map((tag) => (
-                                <TagBadge key={tag} name={tag} />
-                            ))}
-                        </span>
+                    (project.summary || project.tags.length > 0) && (
+                        <>
+                            {project.summary && <p className="wrap-anywhere">{project.summary}</p>}
+                            {project.tags.length > 0 && (
+                                <span className="flex flex-wrap gap-1.5 pt-1">
+                                    {project.tags.map((tag) => (
+                                        <TagBadge key={tag} name={tag} />
+                                    ))}
+                                </span>
+                            )}
+                        </>
                     )
                 }
                 actions={
@@ -101,8 +109,8 @@ export default function ProjectShow({
                         <Menu label={`Actions for ${project.name}`}>
                             {() => (
                                 <>
-                                    <MenuItem icon="note" onSelect={() => setEditing(true)}>
-                                        Edit name and tags
+                                    <MenuItem icon="rename" onSelect={() => setEditing(true)}>
+                                        Edit details
                                     </MenuItem>
                                     <MenuSeparator />
                                     <MenuItem
@@ -155,7 +163,7 @@ export default function ProjectShow({
                 gitProviders={git_providers}
                 onClose={() => setCreating(null)}
             />
-            <ProjectDialog project={editing ? project : null} onClose={() => setEditing(false)} />
+            <ProjectDialog project={editing ? project : null} known={known_tags} onClose={() => setEditing(false)} />
         </AppLayout>
     );
 }

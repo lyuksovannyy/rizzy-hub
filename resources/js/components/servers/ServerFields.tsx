@@ -2,7 +2,6 @@ import Field from '@/components/Field';
 import SelectField from '@/components/ui/SelectField';
 
 interface Values {
-    name: string;
     host: string;
     username: string;
     port: number;
@@ -10,18 +9,11 @@ interface Values {
     local: boolean;
 }
 
-/** How the hub reaches a server: the same fields when adding one and when repointing it. */
+/** How the hub reaches a server: the same fields when adding one, which also asks for its name, and when repointing it. */
 export default function ServerFields({ server, errors }: { server?: Values; errors: Record<string, string> }) {
     return (
         <>
-            <Field
-                label="Name"
-                name="name"
-                placeholder="nas"
-                maxLength={100}
-                defaultValue={server?.name}
-                error={errors.name}
-            />
+            {!server && <Field label="Name" name="name" placeholder="nas" maxLength={100} error={errors.name} />}
             <Field
                 label="Real address"
                 name="host"

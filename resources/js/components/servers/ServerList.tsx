@@ -1,8 +1,11 @@
 import { router } from '@inertiajs/react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
+import ServerDetailsDialog from '@/components/servers/ServerDetailsDialog';
 import Badge from '@/components/ui/Badge';
 import Breakable from '@/components/ui/Breakable';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
@@ -58,6 +61,7 @@ const columns: Column<ServerRow>[] = [
         id: 'name',
         label: 'Server',
         value: ({ name }) => name,
+        cell: (server) => <EntityName name={server.name} look={server} fallback="servers" />,
         visibility: 'required',
         searchable: true,
         sortable: true,
@@ -257,44 +261,52 @@ const groupings: ListGrouping<ServerRow>[] = [
 /** Every machine the hub manages. */
 export default function ServerList({ servers, empty }: { servers: ServerRow[]; empty: ReactNode }) {
     const [pending, during] = usePending();
+    const [editing, setEditing] = useState<ServerRow | null>(null);
 
     return (
-        <DataList
-            id="servers"
-            label="Servers"
-            noun={['server', 'servers']}
-            rowId={({ uuid }) => uuid}
-            columns={columns}
-            groupings={groupings}
-            initial={{ group: 'status', sort: [{ id: 'name', desc: false }] }}
-            source={{ kind: 'client', rows: servers }}
-            href={({ uuid }) => `/servers/${uuid}`}
-            pending={({ uuid }) => pending[uuid] ?? null}
-            actions={({ uuid, name, status, kept }) => ({
-                primary:
-                    status === 'new'
-                        ? { label: 'Set up', href: `/servers/${uuid}?tab=setup` }
-                        : { label: 'Terminal', href: `/servers/${uuid}/terminal` },
-                menu: [
-                    {
-                        label: 'Check server',
-                        icon: 'serverCheck',
-                        hint: 'Read-only, over SSH',
-                        onSelect: () => router.post(`/servers/${uuid}/checks`, {}, during(uuid, 'checking')),
-                    },
-                    { label: 'Containers', icon: 'containers', href: `/containers?server=${uuid}` },
-                    {
-                        label: 'Remove',
-                        icon: 'delete',
-                        danger: true,
-                        confirm: removalQuestion(name),
-                        reason: kept,
-                        onSelect: () => router.delete(`/servers/${uuid}`, during(uuid, 'removing')),
-                    },
-                ],
-            })}
-            empty={empty}
-        />
+        <>
+            <DataList
+                id="servers"
+                label="Servers"
+                noun={['server', 'servers']}
+                rowId={({ uuid }) => uuid}
+                columns={columns}
+                groupings={groupings}
+                initial={{ group: 'status', sort: [{ id: 'name', desc: false }] }}
+                source={{ kind: 'client', rows: servers }}
+                href={({ uuid }) => `/servers/${uuid}`}
+                pending={({ uuid }) => pending[uuid] ?? null}
+                actions={(server) => {
+                    const { uuid, name, status, kept } = server;
+                    return {
+                        primary:
+                            status === 'new'
+                                ? { label: 'Set up', href: `/servers/${uuid}?tab=setup` }
+                                : { label: 'Terminal', href: `/servers/${uuid}/terminal` },
+                        menu: [
+                            {
+                                label: 'Check server',
+                                icon: 'serverCheck',
+                                hint: 'Read-only, over SSH',
+                                onSelect: () => router.post(`/servers/${uuid}/checks`, {}, during(uuid, 'checking')),
+                            },
+                            { label: 'Containers', icon: 'containers', href: `/containers?server=${uuid}` },
+                            { label: 'Edit details', icon: 'rename', onSelect: () => setEditing(server) },
+                            {
+                                label: 'Remove',
+                                icon: 'delete',
+                                danger: true,
+                                confirm: removalQuestion(name),
+                                reason: kept,
+                                onSelect: () => router.delete(`/servers/${uuid}`, during(uuid, 'removing')),
+                            },
+                        ],
+                    };
+                }}
+                empty={empty}
+            />
+            <ServerDetailsDialog server={editing} onClose={() => setEditing(null)} />
+        </>
     );
 }
 

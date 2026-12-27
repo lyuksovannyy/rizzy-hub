@@ -13,14 +13,16 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::models::{
-    Backup, Database, DatabaseBackup, Outpost, Proxy, S3Destination, Server, ServerSample, Service, ServiceDomain,
+    Backup, Database, DatabaseBackup, Outpost, Project, Proxy, S3Destination, Server, ServerSample, Service,
+    ServiceDomain,
 };
 use crate::support::live_status::LiveStatuses;
+use crate::support::looks::AppIcons;
 use crate::support::{network, removals};
 
 #[laravel::input]
 #[validate(authenticated)]
-pub struct ServerForm {
+pub struct NewServer {
     #[validate(required, max_length(100))]
     pub name: String,
     #[validate(
@@ -42,6 +44,33 @@ pub struct ServerForm {
     )]
     pub username: String,
     /// `podman` when left out.
+    #[validate(one_of("podman", "docker"))]
+    pub runtime: Option<String>,
+}
+
+/// How the hub reaches a server. Its name is changed in `server_details` and nowhere else.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Connection {
+    #[validate(
+        required,
+        max_length(255),
+        regex("^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+            .message("Enter an IP address or a hostname, like 192.168.1.20 or nas.example.com."),
+        label = "real address"
+    )]
+    pub host: String,
+    #[validate(min_value(1), max_value(65535), label = "SSH port")]
+    pub port: Option<i64>,
+    #[validate(
+        required,
+        max_length(32),
+        regex("^[a-z_][a-z0-9_-]*$")
+            .message("Enter the Linux account name, like rizzy: small letters, digits, dashes and underscores."),
+        label = "SSH user"
+    )]
+    pub username: String,
+    /// Unchanged when left out.
     #[validate(one_of("podman", "docker"))]
     pub runtime: Option<String>,
 }
@@ -84,6 +113,8 @@ pub async fn index() -> laravel::Result<Page> {
             "memory_total_bytes": server.memory_total_bytes,
             "disk_used_bytes": server.disk_used_bytes,
             "disk_total_bytes": server.disk_total_bytes,
+            "icon": server.icon,
+            "color": server.color,
             "created_at": server.created_at,
         }));
     }
@@ -100,7 +131,7 @@ pub async fn index() -> laravel::Result<Page> {
 
 /// Adds a server with its own SSH key and its permanent WireGuard address and key; the person
 /// then adds the public SSH key on the server.
-pub async fn store(hub: Section<Hub>, Valid(form): Valid<ServerForm>) -> laravel::Result<Redirect> {
+pub async fn store(hub: Section<Hub>, Valid(form): Valid<NewServer>) -> laravel::Result<Redirect> {
     let mut server = create!(Server {
         name: &form.name,
         host: &form.host,
@@ -174,48 +205,110 @@ async fn looks(server: &Server) -> laravel::Result<Vec<Value>> {
         .collect())
 }
 
-/// The last two are what its containers are known by and when it last changed.
-type HostedLine = (Uuid, String, String, u64, String, Timestamp);
+#[derive(db::FromRow)]
+struct ServiceLine {
+    id: u64,
+    uuid: Uuid,
+    name: String,
+    status: String,
+    project_id: u64,
+    app_name: String,
+    updated_at: Timestamp,
+    icon: Option<String>,
+    color: Option<String>,
+}
+
+/// A service or a database on a server. `known_as` is what its containers are known by.
+struct HostedLine {
+    uuid: Uuid,
+    name: String,
+    status: String,
+    project_id: u64,
+    known_as: String,
+    updated_at: Timestamp,
+    icon: Option<String>,
+    color: Option<String>,
+}
 
 /// The services and the hub's own databases that run on this server, with their projects.
 async fn hosted(server: &Server) -> laravel::Result<Vec<Value>> {
-    let projects: HashMap<u64, (Uuid, String)> = db::table("projects")
-        .select(["id", "uuid", "name"])
-        .get::<(u64, Uuid, String)>()
+    let projects: HashMap<u64, Value> = Project::query()
+        .get()
         .await?
         .into_iter()
-        .map(|(id, uuid, name)| (id, (uuid, name)))
+        .map(|project| {
+            let named =
+                json!({ "uuid": project.uuid, "name": project.name, "icon": project.icon, "color": project.color });
+            (project.id, named)
+        })
         .collect();
     let here = match server.placement() {
         Some(id) => col("server_id").eq(id),
         None => col("server_id").is_null(),
     };
     let live = LiveStatuses::load().await?;
-    let services: Vec<HostedLine> = db::table("services")
-        .select(["uuid", "name", "status", "project_id", "app_name", "updated_at"])
+    let app_icons = AppIcons::load().await?;
+    let services: Vec<ServiceLine> = db::table("services")
+        .select([
+            "id",
+            "uuid",
+            "name",
+            "status",
+            "project_id",
+            "app_name",
+            "updated_at",
+            "icon",
+            "color",
+        ])
         .filter(here.clone())
         .get()
         .await?;
-    let databases: Vec<HostedLine> = db::table("databases")
+    let services = services.into_iter().map(|service| HostedLine {
+        icon: app_icons.or_own(service.id, service.icon.as_deref()).map(str::to_owned),
+        color: service.color,
+        uuid: service.uuid,
+        name: service.name,
+        status: service.status,
+        project_id: service.project_id,
+        known_as: service.app_name,
+        updated_at: service.updated_at,
+    });
+    let databases: Vec<(Uuid, String, String, u64, String, Timestamp)> = db::table("databases")
         .select(["uuid", "name", "status", "project_id", "container", "updated_at"])
         .filter(here & col("service_id").is_null())
         .get()
         .await?;
+    let databases = databases
+        .into_iter()
+        .map(|(uuid, name, status, project_id, known_as, updated_at)| HostedLine {
+            uuid,
+            name,
+            status,
+            project_id,
+            known_as,
+            updated_at,
+            icon: None,
+            color: None,
+        });
 
-    let rows = |kind: &'static str, found: Vec<HostedLine>| {
-        found
-            .into_iter()
-            .map(|(uuid, name, status, project, known_as, changed_at)| {
-                let shown = live.shown(server.placement(), &known_as, &status, changed_at);
-                let project = projects
-                    .get(&project)
-                    .map(|(uuid, name)| json!({ "uuid": uuid, "name": name }));
-                json!({ "kind": kind, "uuid": uuid, "name": name, "status": shown.status, "seen": shown.seen, "project": project })
-            })
-            .collect::<Vec<_>>()
+    let row = |kind: &'static str, line: HostedLine| {
+        let shown = live.shown(server.placement(), &line.known_as, &line.status, line.updated_at);
+        json!({
+            "kind": kind,
+            "uuid": line.uuid,
+            "name": line.name,
+            "icon": line.icon,
+            "color": line.color,
+            "status": shown.status,
+            "seen": shown.seen,
+            "project": projects.get(&line.project_id),
+        })
     };
 
-    Ok([rows("service", services), rows("database", databases)].concat())
+    Ok(services
+        .map(|line| row("service", line))
+        .chain(databases.map(|line| row("database", line)))
+        .collect())
 }
 
 /// Names of the services and databases on this server that have a backup to restore.
@@ -245,7 +338,7 @@ async fn restorable(server: &Server) -> laravel::Result<Vec<String>> {
 pub async fn update(
     hub: Section<Hub>,
     mut server: Server,
-    Valid(form): Valid<ServerForm>,
+    Valid(form): Valid<Connection>,
 ) -> laravel::Result<Redirect> {
     let port = form.port.unwrap_or(22);
     let moved = server.host != form.host || server.port != port;
@@ -266,7 +359,6 @@ pub async fn update(
     }
 
     update!(server {
-        name: &form.name,
         host: &form.host,
         port,
         username: &form.username,
