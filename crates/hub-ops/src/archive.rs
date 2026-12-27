@@ -4,8 +4,9 @@
 //! Archives land on the hub's disk first so a service is stopped only for as long as its
 //! volumes take to copy, never for as long as a slow S3 upload takes.
 
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -18,6 +19,10 @@ use crate::containers::check_name;
 use crate::{Containers, OpsError, Result, Runtime};
 
 const CHUNK: usize = 1024 * 1024;
+
+/// How much of a file that is replaced in an archive is kept to compare with. The hub edits none
+/// that is larger.
+const MAX_REPLACED: u64 = 1024 * 1024;
 
 /// Copying a large volume over a slow link is the long part...
 const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
@@ -248,21 +253,98 @@ pub fn keep_folder(from: &Path, to: &Path, folder: &Path) -> std::io::Result<()>
             continue;
         }
 
-        let mut header = entry.header().clone();
-        match header.entry_type() {
-            tar::EntryType::Regular | tar::EntryType::Continuous => {
-                builder.append_data(&mut header, &path, &mut entry)?
-            }
-            tar::EntryType::Directory => builder.append_data(&mut header, &path, std::io::empty())?,
-            tar::EntryType::Symlink => {
-                let target = entry.link_name()?.map(|t| t.into_owned()).unwrap_or_default();
-                builder.append_link(&mut header, &path, target)?
-            }
-            _ => {}
-        }
+        copy_entry(&mut builder, &mut entry, &path)?;
     }
 
     builder.into_inner()?.finish()?.flush()
+}
+
+type Tarball = tar::Builder<GzEncoder<File>>;
+
+/// Files, folders and symlinks; anything else in an archive is left out.
+fn copy_entry<R: Read>(builder: &mut Tarball, entry: &mut tar::Entry<R>, path: &Path) -> std::io::Result<()> {
+    let mut header = entry.header().clone();
+
+    match header.entry_type() {
+        tar::EntryType::Regular | tar::EntryType::Continuous => builder.append_data(&mut header, path, entry),
+        tar::EntryType::Directory => builder.append_data(&mut header, path, std::io::empty()),
+        tar::EntryType::Symlink => {
+            let target = entry.link_name()?.map(|t| t.into_owned()).unwrap_or_default();
+            builder.append_link(&mut header, path, target)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Rewrites a repository's archive with `files` in place of its own, by their path in the
+/// repository, and returns what those of them that were there before held. One that would land
+/// in or on something other than a folder or a file is refused: a symlink could lead it out of
+/// the repository.
+pub fn overlay(
+    from: &Path,
+    to: &Path,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+) -> std::io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+    if let Some(path) = files
+        .keys()
+        .find(|path| path.as_os_str().is_empty() || path.components().any(|c| !matches!(c, Component::Normal(_))))
+    {
+        return Err(refused(path, "is not a path inside the repository"));
+    }
+
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(from)?));
+    let mut builder = tar::Builder::new(GzEncoder::new(File::create(to)?, Compression::fast()));
+    let mut top = None;
+    let mut replaced = BTreeMap::new();
+    let mut modes = BTreeMap::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        if kind == tar::EntryType::XGlobalHeader {
+            continue;
+        }
+        let whole = entry.path()?.into_owned();
+        let path: PathBuf = whole.components().skip(1).collect();
+        let first = whole.components().next().map(|first| PathBuf::from(first.as_os_str()));
+        top = top.or(first);
+
+        let folder = kind == tar::EntryType::Directory;
+        if let Some(below) = files
+            .keys()
+            .find(|file| !folder && *file != &path && file.starts_with(&path))
+        {
+            return Err(refused(
+                below,
+                &format!("lies below {}, which is no folder", path.display()),
+            ));
+        }
+        if !files.contains_key(&path) {
+            copy_entry(&mut builder, &mut entry, &whole)?;
+            continue;
+        }
+        if !matches!(kind, tar::EntryType::Regular | tar::EntryType::Continuous) {
+            return Err(refused(&path, "is a folder or a link in the repository"));
+        }
+        let mut before = Vec::new();
+        modes.insert(path.clone(), entry.header().mode()?);
+        (&mut entry).take(MAX_REPLACED).read_to_end(&mut before)?;
+        replaced.insert(path, before);
+    }
+
+    let top = top.unwrap_or_else(|| "source".into());
+    for (path, bytes) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(modes.get(path).copied().unwrap_or(0o644));
+        builder.append_data(&mut header, top.join(path), bytes.as_slice())?;
+    }
+    builder.into_inner()?.finish()?.flush()?;
+
+    Ok(replaced)
+}
+
+fn refused(path: &Path, why: &str) -> std::io::Error {
+    std::io::Error::other(format!("{} can't be overridden: it {why}.", path.display()))
 }
 
 /// Compresses everything `reader` yields into `writer` and returns the compressed size.
@@ -387,6 +469,60 @@ mod tests {
             .map(|e| e.unwrap().path().unwrap().display().to_string())
             .collect();
         assert_eq!(paths, ["index.html"], "a build context is one folder of the repository");
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_are_put_over_those_of_a_repository_but_never_through_a_link() {
+        let dir = std::env::temp_dir().join(format!("hub-ops-overlay-{}", crate::hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("repo.tar.gz"), dir.join("out.tar.gz"));
+        let mut builder = tar::Builder::new(GzEncoder::new(File::create(&from).unwrap(), Compression::fast()));
+        let mut add = |path: &str, mode: u32, data: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            builder.append_data(&mut header, path, data).unwrap();
+        };
+        add("me-blog-abc/run.sh", 0o755, b"old\n");
+        add("me-blog-abc/web/index.html", 0o644, b"hi");
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        link.set_mode(0o777);
+        builder.append_link(&mut link, "me-blog-abc/config", "/etc").unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        let over = |path: &str| overlay(&from, &to, &BTreeMap::from([(PathBuf::from(path), b"new\n".to_vec())]));
+
+        let replaced = over("run.sh").unwrap();
+        assert_eq!(replaced, BTreeMap::from([(PathBuf::from("run.sh"), b"old\n".to_vec())]));
+        assert!(
+            over("web/nginx.conf").unwrap().is_empty(),
+            "a new file replaces nothing"
+        );
+        for path in ["config/passwd", "config", "run.sh/x", "../x", "/etc/passwd", ""] {
+            assert!(over(path).is_err(), "{path}");
+        }
+
+        over("run.sh").unwrap();
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(&to).unwrap()));
+        let found: Vec<(String, u32, String)> = archive
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let mut entry = entry.unwrap();
+                let mut text = String::new();
+                entry.read_to_string(&mut text).unwrap();
+                let path = entry.path().unwrap().display().to_string();
+                (path, entry.header().mode().unwrap() & 0o777, text)
+            })
+            .collect();
+        assert_eq!(
+            found.iter().map(|(path, _, _)| path.as_str()).collect::<Vec<_>>(),
+            ["me-blog-abc/web/index.html", "me-blog-abc/config", "me-blog-abc/run.sh"]
+        );
+        assert_eq!(found[2], ("me-blog-abc/run.sh".into(), 0o755, "new\n".into()));
 
         std::fs::remove_dir_all(dir).unwrap();
     }
