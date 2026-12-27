@@ -1,14 +1,13 @@
-import { Form, router } from '@inertiajs/react';
-import { useState } from 'react';
+import { Form } from '@inertiajs/react';
 import type { ReactNode, RefObject } from 'react';
 
-import GitSourceFields from '@/components/GitSourceFields';
+import RepositoryFiles from '@/components/services/compose/RepositoryFiles';
+import SourceCard from '@/components/services/compose/SourceCard';
 import type { Draft, StackInfo } from '@/components/services/shared';
 import { useSavedText } from '@/components/services/useSavedText';
 import Button from '@/components/ui/Button';
 import CodeEditor from '@/components/ui/CodeEditor';
 import Icon from '@/components/ui/Icon';
-import { confirm } from '@/lib/confirm';
 import type { GitProvider, GitSource, ProjectService } from '@/types';
 
 export default function ComposeTab({
@@ -48,7 +47,8 @@ export default function ComposeTab({
 
     return (
         <>
-            <Source service={service} git={git} providers={providers} />
+            <SourceCard service={service} git={git} providers={providers} />
+            {git && <RepositoryFiles service={service.uuid} git={git} />}
 
             <div ref={composeForm}>
                 <Form
@@ -76,7 +76,9 @@ export default function ComposeTab({
                                     Compose file
                                     {git && (
                                         <span className="ml-2 text-xs text-fg-subtle">
-                                            read-only, from {git.compose_path}
+                                            {git.overrides.some(({ path }) => path === git.compose_path)
+                                                ? `your version of ${git.compose_path}`
+                                                : `read-only, from ${git.compose_path}`}
                                         </span>
                                     )}
                                 </h2>
@@ -152,122 +154,5 @@ export default function ComposeTab({
                 </Form>
             </div>
         </>
-    );
-}
-
-function Source({
-    service,
-    git,
-    providers,
-}: {
-    service: ProjectService;
-    git: GitSource | null;
-    providers: GitProvider[];
-}) {
-    const [editing, setEditing] = useState(false);
-
-    if (!git && providers.length === 0) {
-        return null;
-    }
-
-    return (
-        <section className="card space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
-                <h2 className="font-medium">Source</h2>
-                {git ? (
-                    <span className="text-sm text-fg-muted">
-                        <span className="font-mono">{git.repository}</span> · {git.branch} ·{' '}
-                        <span className="font-mono">{git.compose_path}</span>
-                        {git.commit && <span className="font-mono text-fg-subtle"> @ {git.commit.slice(0, 12)}</span>}
-                        {git.provider ? ` via ${git.provider.name}` : ' (its Git account is gone)'}
-                    </span>
-                ) : (
-                    <span className="text-sm text-fg-subtle">Compose file edited here</span>
-                )}
-                <div className="ml-auto flex gap-2">
-                    <button className="btn-ghost" onClick={() => setEditing(!editing)}>
-                        {editing ? 'Cancel' : git ? 'Change' : 'Deploy from Git'}
-                    </button>
-                    {git && (
-                        <button
-                            className="btn-ghost"
-                            onClick={() =>
-                                void confirm('Stop deploying from Git? The current Compose file stays.').then(
-                                    (yes) =>
-                                        yes &&
-                                        router.delete(`/services/${service.uuid}/git-source`, {
-                                            preserveScroll: true,
-                                        }),
-                                )
-                            }
-                        >
-                            Detach
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            {editing && (
-                <Form
-                    action={`/services/${service.uuid}/git-source`}
-                    method="put"
-                    className="space-y-3"
-                    options={{ preserveScroll: true }}
-                    onSuccess={() => setEditing(false)}
-                >
-                    {({ errors, processing }) => (
-                        <>
-                            <GitSourceFields
-                                providers={providers}
-                                errors={errors}
-                                initial={
-                                    git
-                                        ? {
-                                              provider: git.provider?.uuid,
-                                              repository: git.repository,
-                                              branch: git.branch,
-                                              compose_path: git.compose_path,
-                                          }
-                                        : undefined
-                                }
-                            />
-                            <Button disabled={processing}>{processing ? 'Fetching…' : 'Save source'}</Button>
-                        </>
-                    )}
-                </Form>
-            )}
-
-            {git && git.webhook_secret && (
-                <div className="space-y-2 text-sm">
-                    <p className="text-fg-muted">
-                        Every deploy fetches the branch again. To redeploy on push, add a webhook in the repository
-                        settings: payload URL and secret below, content type <code>application/json</code>, push events
-                        only.
-                    </p>
-                    <label className="block">
-                        <span className="label">Payload URL</span>
-                        <input
-                            className="input font-mono text-xs"
-                            readOnly
-                            value={git.webhook_url}
-                            onFocus={(e) => e.target.select()}
-                        />
-                    </label>
-                    <label className="block">
-                        <span className="label">Secret</span>
-                        <input
-                            className="input font-mono text-xs"
-                            readOnly
-                            value={git.webhook_secret}
-                            onFocus={(e) => e.target.select()}
-                        />
-                    </label>
-                    <p className="text-xs text-fg-subtle">
-                        GitHub can only deliver it if this hub is reachable from the internet at that address. A Forgejo
-                        on your own network can reach it directly.
-                    </p>
-                </div>
-            )}
-        </section>
     );
 }

@@ -259,10 +259,14 @@ export interface GitRepository {
 /** Where a service's Compose file comes from, when it comes from a repository. */
 export interface GitSource {
     provider: Pick<GitProvider, 'uuid' | 'name' | 'kind' | 'base_url'> | null;
-    repository: string;
+    /** `owner/name` at an account, or the address of a public repository in `url`. */
+    repository: string | null;
+    url: string | null;
     branch: string;
     compose_path: string;
     commit: string | null;
+    /** Files the service has of its own; `changed` is only known here for the Compose file. */
+    overrides: { path: string; changed: boolean }[];
     webhook_url: string;
     webhook_secret: string | null;
 }

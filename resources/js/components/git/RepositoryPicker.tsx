@@ -18,13 +18,14 @@ export default function RepositoryPicker({
     answer,
     initial = '',
     error,
-    onPick,
+    onChange,
 }: {
     /** `null` until the provider has answered. */
     answer: RepositoryAnswer | null;
     initial?: string;
     error?: string;
-    onPick: (repository: GitRepository) => void;
+    /** The name as it is typed or picked. */
+    onChange: (name: string) => void;
 }) {
     const id = useId();
     const [name, setName] = useState(initial);
@@ -50,7 +51,7 @@ export default function RepositoryPicker({
         setSearching(false);
         setOpen(false);
         parts.setActive(-1);
-        onPick(repository);
+        onChange(repository.full_name);
     };
     const parts = useOptions({ count: shown ? found.length : 0, onPick: (index) => pick(found[index]) });
 
@@ -81,8 +82,7 @@ export default function RepositoryPicker({
                         setSearching(true);
                         setOpen(true);
                         parts.setActive(-1);
-                        const exact = repositories.find(({ full_name }) => full_name === typed);
-                        if (exact) onPick(exact);
+                        onChange(typed);
                     }}
                     onKeyDown={(event) => {
                         if (!shown && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -107,7 +107,7 @@ export default function RepositoryPicker({
                     {!answer
                         ? 'Reading the list of repositories…'
                         : answer.error
-                          ? `Could not list repositories: ${answer.error} You can still type owner/name.`
+                          ? `Could not list repositories: ${answer.error.replace(/\.?$/, '.')} You can still type owner/name.`
                           : answer.more
                             ? `The first ${repositories.length} repositories are listed. Type owner/name for any other.`
                             : 'Type to search, or enter any owner/name the token can read.'}
