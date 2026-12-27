@@ -34,7 +34,7 @@ const EMPTY_ARCHIVE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x60\
 /// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
 /// its containers and `made` the names of those a deploy has just made, `calls` collects every command about it, a line in `fail` makes that command
 /// fail, and while `hold` exists its volume commands and archives don't return. `hold-exec` does
-/// the same for what runs inside a container.
+/// the same for what runs inside a container. While `helper` exists somebody has its volumes open.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 for dir in "$here"/*/; do
@@ -50,7 +50,11 @@ for dir in "$here"/*/; do
         rename\ * | rm\ *) for name; do sed -i "/^$name\$/d" "$dir/made" 2>/dev/null; done ;;
     esac
     case "$*" in
-        *label=rizzy.helper=*) echo '[]'; exit ;;
+        *label=rizzy.helper=*)
+            [ ! -e "$dir/helper" ] || helper=$(printf '{"Id":"helper-of-%s","Names":["rizzy-hub-volume-1"],"State":"running"}' "$app")
+            echo "[$helper]"
+            exit ;;
+        "rm --force helper-of-"*) rm "$dir/helper" ;;
         ps\ *)
             listed=$(cat "$dir/ps")
             for name in $(cat "$dir/made" 2>/dev/null); do
@@ -137,6 +141,23 @@ impl Machine {
             data_dir: self.dir.join("data").display().to_string(),
             ..app.config().section::<Hub>().clone()
         }
+    }
+
+    /// Somebody has a terminal open on every volume.
+    fn open_a_terminal(&self) {
+        std::fs::write(self.dir.join("helper"), "").unwrap();
+    }
+
+    fn assert_terminal_ended_first(&self) {
+        let calls = self.calls();
+        let changes = ["stop ", "rm ", "run ", "create ", "volume rm ", "volume create "];
+        let first = calls
+            .iter()
+            .find(|call| changes.iter().any(|change| call.starts_with(change)));
+        assert!(
+            first.is_some_and(|call| call.starts_with("rm --force helper-of-")),
+            "{calls:?}"
+        );
     }
 
     fn calls(&self) -> Vec<String> {
@@ -933,13 +954,65 @@ async fn open_files_and_terminals_end_before_a_backup_stops_anything(app: Applic
     let machine = Machine::new().await?;
     destination().await?;
 
+    machine.open_a_terminal();
+
     let backup = backups::create(&machine.service, "schedule").await?;
     backups::run(backup.id, machine.hub(&app)).await?;
+    machine.assert_terminal_ended_first();
 
-    let calls = machine.calls();
-    let looked = calls.iter().position(|call| call.contains("label=rizzy.helper="));
-    let stopped = calls.iter().position(|call| call.starts_with("stop "));
-    assert!(looked.is_some() && looked < stopped, "{calls:?}");
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn open_files_and_terminals_end_before_a_restore_touches_anything(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let machine = Machine::new().await?;
+    destination().await?;
+    let backup = stored_backup(&machine.service).await?;
+    machine.open_a_terminal();
+
+    backups::restore(&backup, None, machine.hub(&app)).await?;
+    until(async || Ok(machine.calls().iter().any(|call| call.contains(" --extract ")))).await?;
+    machine.assert_terminal_ended_first();
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn open_files_and_terminals_end_before_a_removal_with_volumes(app: Application) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    let session = unlocked(&app).await?;
+    machine.open_a_terminal();
+
+    app.delete(format!("/services/{}", machine.service.uuid))
+        .with_cookies_from(&session)
+        .form([("volumes", "1")])
+        .await
+        .assert_redirect();
+    until(async || Ok(Service::find(machine.service.id).await?.is_none())).await?;
+    machine.assert_terminal_ended_first();
+    assert!(machine.calls().iter().any(|call| call.starts_with("volume rm")));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn open_files_and_terminals_end_before_a_database_is_deployed_or_removed(
+    app: Application,
+) -> laravel::Result<()> {
+    for action in [databases::Action::Deploy, databases::Action::Remove { volume: true }] {
+        let machine = Machine::new().await?;
+        let mut database = managed_database(&machine).await?;
+        machine.open_a_terminal();
+
+        databases::start(&mut database, action, machine.hub(&app)).await?;
+        until(async || {
+            let row = Database::find(database.id).await?;
+            Ok(row.is_none_or(|row| !databases::is_busy(&row)))
+        })
+        .await?;
+        machine.assert_terminal_ended_first();
+    }
 
     Ok(())
 }
