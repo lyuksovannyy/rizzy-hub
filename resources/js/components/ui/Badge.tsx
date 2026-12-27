@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 
 import { Badge as BaseBadge } from '@/components/ui/base/badge';
+import Icon from '@/components/ui/Icon';
 import { cn } from '@/lib/utils';
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
@@ -21,7 +22,18 @@ function hue(name: string): number {
     return 75 + (hash % 260);
 }
 
-export function TagBadge({ name, onClick, active }: { name: string; onClick?: () => void; active?: boolean }) {
+export function TagBadge({
+    name,
+    onClick,
+    active,
+    onRemove,
+}: {
+    name: string;
+    onClick?: () => void;
+    active?: boolean;
+    /** Shows a button that takes the tag away. */
+    onRemove?: () => void;
+}) {
     // The text lightness comes from the theme (--tag-ink-l) so every hue stays above 4.5:1.
     const style = {
         '--tag': `hsl(${hue(name)} 65% 55%)`,
@@ -38,8 +50,18 @@ export function TagBadge({ name, onClick, active }: { name: string; onClick?: ()
             {name}
         </button>
     ) : (
-        <span className={classes} style={style}>
-            {name}
+        <span className={cn(classes, onRemove && 'max-w-full pr-1')} style={style}>
+            <span className={cn(onRemove && 'min-w-0 truncate')}>{name}</span>
+            {onRemove && (
+                <button
+                    type="button"
+                    aria-label={`Remove ${name}`}
+                    onClick={onRemove}
+                    className="flex shrink-0 items-center justify-center rounded-full p-0.5 hover:bg-hover pointer-coarse:-my-1 pointer-coarse:size-11"
+                >
+                    <Icon name="close" size={12} />
+                </button>
+            )}
         </span>
     );
 }

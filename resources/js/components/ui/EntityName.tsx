@@ -17,7 +17,7 @@ export default function EntityName({
     strong,
 }: {
     name: string;
-    look?: Look | null;
+    look?: Partial<Look> | null;
     fallback: IconFallback;
     href?: string | null;
     size?: number;

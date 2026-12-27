@@ -31,6 +31,7 @@ export default function Dialog({
     wide = false,
     alert = false,
     instant = false,
+    dirty = false,
     finalFocus = true,
     children,
 }: {
@@ -47,6 +48,8 @@ export default function Dialog({
     alert?: boolean;
     /** Opened with a shortcut, so nothing moves or fades. */
     instant?: boolean;
+    /** Something was changed that no typed-in control shows: chips, an icon, text in a code editor. */
+    dirty?: boolean;
     /** Where focus goes when it closes; by default the control that opened it. */
     finalFocus?: boolean | (() => HTMLElement | boolean | null);
     children: ReactNode;
@@ -63,7 +66,7 @@ export default function Dialog({
             const typed = [...before.current].some(
                 ([control, value]) => control.isConnected && control.value !== value,
             );
-            if (typed && !(await confirm('Discard what you typed?', { action: 'Discard' }))) return;
+            if ((dirty || typed) && !(await confirm('Discard what you typed?', { action: 'Discard' }))) return;
         }
         onClose();
     };
