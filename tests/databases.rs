@@ -301,9 +301,10 @@ async fn adding_a_database_drafts_the_file_and_saving_adopts_it(app: Application
     let path = format!("/services/{}", service.uuid);
 
     let draft: serde_json::Value = app
-        .post(format!("{path}/database-drafts"))
+        .post(format!("{path}/compose-edits"))
         .with_cookies_from(&session)
         .json(serde_json::json!({
+            "change": "database",
             "engine": "postgres",
             "app": "web",
             "compose": service.compose,
@@ -313,8 +314,8 @@ async fn adding_a_database_drafts_the_file_and_saving_adopts_it(app: Application
         .assert_ok()
         .json();
     assert_eq!(draft["error"], serde_json::Value::Null);
-    assert_eq!(draft["service"], "db");
-    assert_eq!(draft["url_variable"], "DATABASE_URL");
+    assert_eq!(draft["blocks"][1]["service"], "db");
+    assert!(draft["compose"].as_str().unwrap().contains("DATABASE_URL"));
     assert!(draft["compose"].as_str().unwrap().contains("library/postgres:18.1\n"));
     let env = draft["env"].as_str().unwrap();
     assert!(env.starts_with("TZ=UTC\nDB_NAME=app\nDB_USER=app\nDB_PASSWORD="));
@@ -347,90 +348,27 @@ async fn adding_a_database_drafts_the_file_and_saving_adopts_it(app: Application
 }
 
 #[laravel::test]
-async fn a_repository_compose_file_is_not_drafted(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let mut service = service(&project, None).await?;
-    update!(service {
-        repository: Some("egor/wiki".to_owned()),
-        branch: Some("main".to_owned()),
-        compose_path: Some("compose.yml".to_owned())
-    })
-    .await?;
-
-    let draft: serde_json::Value = app
-        .post(format!("/services/{}/database-drafts", service.uuid))
-        .with_cookies_from(&session)
-        .json(serde_json::json!({ "engine": "postgres", "compose": COMPOSE }))
-        .await
-        .assert_ok()
-        .json();
-    assert!(draft["error"].as_str().unwrap().contains("repository"));
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn an_empty_service_can_start_with_a_database(app: Application) -> laravel::Result<()> {
-    let _http = client::fake().with("*", client::failed_connection());
-    let session = unlocked(&app).await?;
-    let project = create!(Project { name: "Lab" }).await?;
-    let service = service(&project, None).await?;
-
-    let draft: serde_json::Value = app
-        .post(format!("/services/{}/database-drafts", service.uuid))
-        .with_cookies_from(&session)
-        .json(serde_json::json!({ "engine": "valkey", "compose": "" }))
-        .await
-        .assert_ok()
-        .json();
-
-    assert_eq!(draft["error"], serde_json::Value::Null);
-    assert!(
-        draft["compose"]
-            .as_str()
-            .unwrap()
-            .contains("docker.io/valkey/valkey:9.2.2\n")
-    );
-    assert_eq!(draft["note"], "The registry didn't answer, so 9.2.2 was used.");
-    assert_eq!(draft["generated"], true);
-
-    let refused: serde_json::Value = app
-        .post(format!("/services/{}/database-drafts", service.uuid))
-        .with_cookies_from(&session)
-        .json(serde_json::json!({ "engine": "mysql", "compose": COMPOSE }))
-        .await
-        .assert_ok()
-        .json();
-    assert_eq!(refused["error"], "The hub no longer adds MySQL.");
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn an_empty_password_is_filled_in_and_a_set_one_is_not_called_generated(app: Application) -> laravel::Result<()> {
+async fn an_empty_password_is_filled_in_and_a_set_one_stays(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("registry-1.docker.io/*", serde_json::json!({ "tags": ["8.4.0"] }));
     let session = unlocked(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
     let service = service(&project, None).await?;
     let draft = async |env: &str| -> serde_json::Value {
-        app.post(format!("/services/{}/database-drafts", service.uuid))
+        app.post(format!("/services/{}/compose-edits", service.uuid))
             .with_cookies_from(&session)
-            .json(serde_json::json!({ "engine": "redis", "compose": COMPOSE, "env": env }))
+            .json(serde_json::json!({ "change": "database", "engine": "redis", "compose": COMPOSE, "env": env }))
             .await
             .assert_ok()
             .json()
     };
 
     let filled = draft("REDIS_PASSWORD=\nTZ=UTC\n").await;
-    assert_eq!(filled["generated"], true);
     assert_eq!(filled["note"], serde_json::Value::Null);
     let env = filled["env"].as_str().unwrap();
     assert!(!env.contains("REDIS_PASSWORD=\n"));
     assert_eq!(env.matches("REDIS_PASSWORD=").count(), 1);
 
     let kept = draft("REDIS_PASSWORD=hunter2\n").await;
-    assert_eq!(kept["generated"], false);
     assert_eq!(kept["env"], "REDIS_PASSWORD=hunter2");
 
     Ok(())

@@ -202,7 +202,6 @@ const PROJECTS: Area = Area {
         "/services/{service}/domains",
         "/services/{service}/databases",
         "/services/{service}/compose-edits",
-        "/services/{service}/database-drafts",
         "/services/{service}/text-drafts",
         "/databases/{database}/deployments",
     ],
