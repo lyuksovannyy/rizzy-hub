@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 
 use hub_ops::Stack;
 use hub_ops::proxy::{Bind, Protocol};
@@ -179,6 +180,14 @@ impl Held<'_> {
     fn refuses(&self, stack: &Stack) -> Vec<String> {
         let raw = self.raw.iter().map(|raw| raw.port);
         let ports: BTreeSet<u16> = WEB.into_iter().chain([DNS]).chain(raw).collect();
+        // What the stack publishes, and what it was told to write already.
+        let mut published: Vec<(String, RangeInclusive<u16>)> = stack
+            .services
+            .iter()
+            .flat_map(|service| &service.ports)
+            .filter_map(|port| Mapping::parse(port))
+            .map(|mapping| (mapping.protocol.to_owned(), mapping.first..=mapping.last))
+            .collect();
 
         stack
             .services
@@ -192,11 +201,11 @@ impl Held<'_> {
                     .filter_map(|port| {
                         let holder = self.holder(&mapping, *port)?;
                         let advice = match mapping.first == mapping.last {
-                            true => format!(
-                                "Write {} under ports of {}.",
-                                mapping.on(self.beside(&mapping, *port)),
-                                service.name
-                            ),
+                            true => {
+                                let free = self.beside(&mapping, *port, &published);
+                                published.push((mapping.protocol.to_owned(), free..=free));
+                                format!("Write {} under ports of {}.", mapping.on(free), service.name)
+                            }
                             false => format!("Leave it out of {written} under ports of {}.", service.name),
                         };
                         Some(format!("Port {port} belongs to {holder}. {advice}"))
@@ -206,17 +215,22 @@ impl Held<'_> {
             .collect()
     }
 
-    /// A port next to the one that is taken: 8080 for 80, 8443 for 443, else the next free one.
-    fn beside(&self, mapping: &Mapping<'_>, port: u16) -> u16 {
-        match port {
+    /// The first free port from 8080 on for 80, from 8443 on for 443, else next to the one taken.
+    fn beside(&self, mapping: &Mapping<'_>, port: u16, published: &[(String, RangeInclusive<u16>)]) -> u16 {
+        let first = match port {
             80 => 8080,
             443 => 8443,
             DNS => 5353,
-            _ => (port..u16::MAX)
-                .map(|port| port + 1)
-                .find(|port| self.holder(mapping, *port).is_none())
-                .unwrap_or(8080),
-        }
+            _ => port.saturating_add(1),
+        };
+        let is_free = |port: &u16| {
+            self.holder(mapping, *port).is_none()
+                && !published
+                    .iter()
+                    .any(|(protocol, ports)| protocol == mapping.protocol && ports.contains(port))
+        };
+
+        (first..=u16::MAX).find(is_free).unwrap_or(first)
     }
 }
 
@@ -344,6 +358,37 @@ mod tests {
         for free in ["8080:80", "443:443/udp", "127.0.0.1::80"] {
             assert!(refused_with(free, true).is_empty(), "{free}");
         }
+    }
+
+    #[test]
+    fn the_line_to_write_names_a_port_nobody_has() {
+        let refused = |ports: &str, api: &str| {
+            let yaml = format!(
+                "services:\n  web:\n    image: x\n    ports: [{ports}]\n  api:\n    image: x\n    ports: [{api}]\n"
+            );
+            let held = Held {
+                machine: "vps",
+                wireguard: Some(WIREGUARD),
+                dns: true,
+                raw: vec![RawPort {
+                    protocol: Protocol::Tcp,
+                    port: 8443,
+                    bind: Bind::Everywhere,
+                    hostname: "db.lan".into(),
+                }],
+            };
+            let refusals = held.refuses(&Stack::parse("x", &yaml, &BTreeMap::new()).unwrap());
+            let lines = refusals.iter().map(|refusal| {
+                let (_, line) = refusal.split_once("Write ").expect("a line to write");
+                line.split_once(" under").expect("where to write it").0.to_owned()
+            });
+            lines.collect::<Vec<_>>()
+        };
+
+        assert_eq!(refused("8080, '80'", "80, 443"), ["8081:80", "8082:80", "8444:443"]);
+        assert_eq!(refused("'8080-8089:1-10', 80", "'9000:9000'"), ["8090:80"]);
+        // A port is free for UDP when only TCP has it.
+        assert_eq!(refused("53, 53/udp", "'5353:1'"), ["5354:53", "5353:53/udp"]);
     }
 
     #[test]
