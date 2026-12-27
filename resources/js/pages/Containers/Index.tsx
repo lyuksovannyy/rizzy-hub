@@ -27,7 +27,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
-import { calledName, shownName } from '@/lib/containers';
+import { calledName, portNumbers, shortImage, shownName } from '@/lib/containers';
 import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
 import type { Container, Machine, Owner } from '@/types/containers';
 
@@ -40,12 +40,6 @@ const isUp = (row: Row) => ['running', 'starting', 'unhealthy', 'restarting', 'p
 
 const pageOf = (row: Row, page: 'logs' | 'terminal') =>
     `/containers/${row.machine.id}/${encodeURIComponent(row.name)}/${page}`;
-
-/** `docker.io/library/alpine:3` says no more than `alpine:3`. */
-const shortImage = (image: string) => image.replace(/^docker\.io\/(library\/)?/, '').replace(/@sha256:.*$/, '');
-
-/** What people look for: the port on the machine. */
-const portNumbers = (row: Row) => [...new Set(row.ports.map((port) => port.replace(/^.*?:(\S+)->.*$/, '$1')))];
 
 function columnsFor(machines: Machine[]): Column<Row>[] {
     return [
@@ -105,10 +99,10 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
         {
             id: 'ports',
             label: 'Ports',
-            value: (row) => portNumbers(row).join(', '),
+            value: (row) => portNumbers(row.ports).join(', '),
             cell: (row) => (
                 <span title={row.ports.join('\n')} className="font-mono text-xs/5">
-                    {portNumbers(row).join(', ') || <span className="text-fg-subtle">–</span>}
+                    {portNumbers(row.ports).join(', ') || <span className="text-fg-subtle">–</span>}
                 </span>
             ),
             searchable: true,
