@@ -722,7 +722,8 @@ pub(crate) fn hub_host() -> String {
         .unwrap_or_else(|| "localhost".to_owned())
 }
 
-/// Host ports the services already on a machine publish, read from their Compose files.
+/// Host ports that are taken on a machine: those its services publish, read from their Compose
+/// files, and those its proxy listens on.
 async fn published_ports(server_id: Option<u64>) -> laravel::Result<BTreeSet<u16>> {
     let query = Service::query();
     let services = match server_id {
@@ -730,12 +731,15 @@ async fn published_ports(server_id: Option<u64>) -> laravel::Result<BTreeSet<u16
         None => query.filter(Service::server_id.is_null()).get().await?,
     };
 
-    Ok(services
+    let published = services
         .iter()
         .filter_map(|service| service.stack().ok())
         .flat_map(|stack| stack.services)
         .flat_map(|service| service.ports)
-        .filter_map(|spec| host_port(&spec))
+        .filter_map(|spec| host_port(&spec));
+
+    Ok(published
+        .chain(super::proxy_ports::taken_by_proxy(server_id).await?)
         .collect())
 }
 

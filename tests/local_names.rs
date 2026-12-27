@@ -2,9 +2,10 @@
 //! `ssh`.
 
 use app::config::hub::Hub;
-use app::models::{HeldPorts, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::models::{Deployment, HeldPorts, Project, Proxy, Server, Service, ServiceDomain, User};
 use app::support::proxy_removals::{self, Way};
-use app::support::{proxies, routing};
+use app::support::{databases, proxies, proxy_ports, routing};
+use hub_ops::Engine;
 use hub_ops::proxy::Scope;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -660,6 +661,57 @@ async fn a_dns_server_that_missed_a_move_or_a_change_is_named(app: Application) 
     assert!(error.starts_with("Proxy removed.\nnas now routes play.lan."), "{error}");
     assert_eq!(error.matches(deaf).count(), 1, "{error}");
     assert_eq!(ServiceDomain::find_or_fail(play.id).await?.proxy_id, nas.id);
+
+    Ok(())
+}
+
+/// What `service` published when it was last deployed, whatever became of it since.
+async fn was_deployed(service: &Service, compose: &str) -> laravel::Result<()> {
+    create!(Deployment {
+        service_id: service.id,
+        server_id: service.server_id,
+        action: "deploy",
+        status: "succeeded",
+        compose: Some(compose),
+    })
+    .await
+    .map(drop)
+}
+
+#[laravel::test]
+async fn a_port_has_one_holder_on_a_machine(app: Application) -> laravel::Result<()> {
+    let (mut home, at_home) = proxy_on("home", "ports", "10.213.7.2", Some("192.168.1.5")).await?;
+    route(&home, "db.lan", "tcp", 5432).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let publishing = "services:\n  db:\n    image: x\n    ports: ['5432:5432']\n";
+    let service = create!(Service {
+        project: &project,
+        server_id: Some(home.server_id),
+        name: "Records",
+        app_name: "records",
+        compose: publishing,
+    })
+    .await?;
+    let refusals = async || proxy_ports::refusals(&service.stack()?, service.server_id).await;
+    let refusal = "Port 5432 belongs to the proxy on home for db.lan. Write 5433:5432 under ports of db.";
+
+    // Before a push nobody has the port, and a service that was never deployed has no claim to it.
+    assert!(refusals().await?.is_empty());
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(at_home.routes().contains("address: 10.213.7.2:5432/tcp"));
+    assert_eq!(refusals().await?, [refusal]);
+    assert_eq!(databases::free_port(Engine::Postgres, service.server_id).await?, 5433);
+
+    // One that was there first keeps it, stopped or not.
+    was_deployed(&service, publishing).await?;
+    let notes = proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(
+        notes.contains("! db.lan answers on the LAN only: Records publishes TCP port 5432 on the WireGuard address"),
+        "{notes}"
+    );
+    assert!(at_home.routes().contains("address: 192.168.1.5:5432/tcp"));
+    assert!(!at_home.routes().contains("10.213.7.2:5432"));
+    assert!(refusals().await?.is_empty());
 
     Ok(())
 }

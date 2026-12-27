@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use hub_ops::proxy::{self, Dns, Protocol, Relay, Route, Scope, SignIn, Upstream};
+use hub_ops::proxy::{self, Bind, Dns, Protocol, Relay, Route, Scope, SignIn, Upstream};
 use hub_ops::wireguard::{self, Install};
 use laravel::model::{create, update};
 use laravel::task;
@@ -24,7 +24,7 @@ use crate::support::dns::{self, ProviderKind, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::operations::{self, BEAT};
 use crate::support::routing::{self, Claim};
-use crate::support::{authentik, catalog, certificates, guards, port_pairs, proxy_logs};
+use crate::support::{authentik, catalog, certificates, guards, port_pairs, proxy_logs, proxy_ports};
 
 /// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
 /// take turns, and each reads the routes once it has its turn: an older push that took long can
@@ -161,6 +161,7 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
             guards,
             notes: left_out,
         }) => {
+            let yielded = leave_ports_of_services(&mut config, &server).await?;
             // A route may be older than the Authentik that has its address now. The others still go
             // out: they may close domains, and taking this one away closes the hole it is.
             let refused = guards::refused_routes(&config).await?;
@@ -179,6 +180,7 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
                 })
                 .collect();
             notes.push_str(&left_out);
+            notes.push_str(&yielded);
             let mut held = HeldPorts::default();
             for (id, reason) in refused {
                 held.domains.push(id);
@@ -236,6 +238,45 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
     .await?;
 
     Ok(outcome)
+}
+
+/// Leaves the WireGuard side of a LAN port to a service of the machine that publishes it, also
+/// while that is stopped: Traefik holding the port would keep it from starting again. One line for
+/// each.
+async fn leave_ports_of_services(config: &mut proxy::Proxy, server: &Server) -> laravel::Result<String> {
+    let Some(address) = config.wg_address.map(Bind::Address) else {
+        return Ok(String::new());
+    };
+    let shared: Vec<Route> = config
+        .routes
+        .iter()
+        .filter(|route| route.protocol != Protocol::Http && route.scope == Scope::Lan)
+        .filter(|route| config.bind_addresses(route).contains(&address))
+        .cloned()
+        .collect();
+    if shared.is_empty() {
+        return Ok(String::new());
+    }
+
+    let published = proxy_ports::published_on_wireguard(server).await?;
+    let mut notes = String::new();
+    for route in shared {
+        if let Some(theirs) = published.iter().find(|p| p.holds(route.protocol, route.public_port)) {
+            let left = match config.keep_off_wireguard(route.id) {
+                true => "answers on the LAN only",
+                false => "isn't served",
+            };
+            notes.push_str(&format!(
+                "! {} {left}: {} publishes {} port {} on the WireGuard address\n",
+                route.hostname,
+                theirs.by,
+                route.protocol.slug().to_uppercase(),
+                route.public_port
+            ));
+        }
+    }
+
+    Ok(notes)
 }
 
 /// For as long as the turn is this pusher's: whoever took over writes down its own.
@@ -543,6 +584,94 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
     };
 
     Ok(Ok(Told { config, guards, notes }))
+}
+
+/// A raw port a proxy listens on, and the name it is for.
+#[derive(Clone, Debug)]
+pub struct RawPort {
+    pub protocol: Protocol,
+    pub port: u16,
+    pub bind: Bind,
+    pub hostname: String,
+}
+
+/// Every raw port the proxy on `server` holds, those it passes on for others included, as far as
+/// the last push says.
+pub async fn raw_ports(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<RawPort>> {
+    let held = proxy.off_wireguard.clone().unwrap_or_default();
+    let config = proxy::Proxy {
+        wg_address: server.wireguard_ip(),
+        lan_address: proxy.lan_ip(),
+        off_wireguard: held.domains.iter().copied().collect(),
+        ..proxy::Proxy::default()
+    };
+    let mut ports = Vec::new();
+    for domain in ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::protocol.ne("http"))
+        .order_by(ServiceDomain::id.asc())
+        .get()
+        .await?
+    {
+        let Some(route) = raw_route(&domain).await? else {
+            continue;
+        };
+        // Something else kept a WireGuard-only one out altogether.
+        if route.scope == Scope::Internal && held.domains.contains(&domain.id) {
+            continue;
+        }
+        let on_wireguard = config.wg_address.map(Bind::Address);
+        for bind in config.bind_addresses(&route) {
+            // Before its first push by a hub that knows of them, no LAN port was on WireGuard.
+            if route.scope == Scope::Lan && Some(bind) == on_wireguard && proxy.off_wireguard.is_none() {
+                continue;
+            }
+            ports.push(RawPort {
+                protocol: route.protocol,
+                port: route.public_port,
+                bind,
+                hostname: domain.hostname.clone(),
+            });
+        }
+    }
+    if let Some(address) = lan_side(proxy).filter(|_| proxy.dns) {
+        let relays = PassedOn::by(proxy, &local_names().await?).await?.relays;
+        ports.extend(
+            relays
+                .into_iter()
+                .filter(|relay| relay.protocol != Protocol::Http)
+                .map(|relay| RawPort {
+                    protocol: relay.protocol,
+                    port: relay.public_port,
+                    bind: Bind::Address(address),
+                    hostname: relay.hostname,
+                }),
+        );
+    }
+
+    Ok(ports)
+}
+
+/// The route of a raw domain, without what only a push needs. `None` for one that leads nowhere.
+async fn raw_route(domain: &ServiceDomain) -> laravel::Result<Option<Route>> {
+    let upstream = match domain.service_id {
+        Some(id) => upstream(&Service::find_or_fail(id).await?).await?.map(Upstream::from),
+        None => domain.target_host.as_deref().and_then(Upstream::parse),
+    };
+    let protocol = Protocol::parse(&domain.protocol);
+
+    Ok(upstream.zip(protocol).map(|(upstream, protocol)| Route {
+        id: domain.id,
+        hostname: domain.hostname.clone(),
+        protocol,
+        scope: domain.scope_kind(),
+        upstream,
+        port: u16::try_from(domain.port).unwrap_or_default(),
+        public_port: u16::try_from(domain.public_port).unwrap_or_default(),
+        hub_certificate: false,
+        upstream_https: false,
+        sign_in: None,
+    }))
 }
 
 /// A local name and the proxy that serves it.

@@ -17,7 +17,7 @@ use crate::models::{Database, DatabaseBackup, Server, Service};
 use crate::support::backup_identity::Running;
 use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::registry::Reference;
-use crate::support::{backups, database_backups, deploys};
+use crate::support::{backups, database_backups, deploys, proxy_ports};
 
 /// How long a freshly started engine gets to initialise before a restore gives up on it.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
@@ -149,7 +149,8 @@ pub async fn free_port(engine: Engine, server_id: Option<u64>) -> laravel::Resul
         Some(id) => Database::query().filter(Database::server_id.eq(id)),
         None => Database::query().filter(Database::server_id.is_null()),
     };
-    let taken: Vec<i64> = on_machine.get().await?.into_iter().map(|d| d.port).collect();
+    let mut taken: Vec<i64> = on_machine.get().await?.into_iter().map(|d| d.port).collect();
+    taken.extend(proxy_ports::taken_by_proxy(server_id).await?.into_iter().map(i64::from));
 
     let mut port = i64::from(engine.port());
     while taken.contains(&port) {
