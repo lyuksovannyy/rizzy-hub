@@ -32,7 +32,7 @@ export default function GitIndex({ providers, kinds }: { providers: GitAccountRo
                 kinds={kinds}
                 empty={
                     <EmptyState icon="git" title="No Git account connected">
-                        <p>Connect one, then pick a repository when you create a service.</p>
+                        <p>Connect one, then pick a repository on a service&apos;s Compose tab.</p>
                         <div className="mt-4">{connect}</div>
                     </EmptyState>
                 }
