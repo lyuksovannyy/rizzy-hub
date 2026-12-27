@@ -93,6 +93,8 @@ export function Autocomplete({
                         event.stopPropagation();
                         show(false);
                     } else {
+                        // Closed only by the blur, the list would take the focus down with it.
+                        if (event.key === 'Tab') show(false);
                         parts.inputProps.onKeyDown(event);
                     }
                 }}
