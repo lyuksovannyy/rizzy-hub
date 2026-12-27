@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -12,7 +12,16 @@ import Skeleton from '@/components/ui/Skeleton';
 import { languageOf } from '@/lib/codeLanguage';
 import { confirm } from '@/lib/confirm';
 import { getJson } from '@/lib/http';
+import { download, forgetUnsaved, keepUnsaved, signedIn, unsavedText } from '@/lib/unsavedText';
 import { contentUrl, downloadUrl, inOneLine, mixesLineBreaks, placeOf, withMark } from '@/lib/volumeFiles';
+import type { SharedProps } from '@/types';
+
+const CHANGED = 'The file was changed since you opened it.';
+
+router.on('navigate', ({ detail: { page } }) => {
+    const { auth } = page.props as Partial<SharedProps>;
+    if (auth !== undefined) signedIn(auth?.id ?? null);
+});
 
 interface OpenedFile {
     content: string | null;
@@ -21,7 +30,10 @@ interface OpenedFile {
     error: string | null;
 }
 
-/** One text file of a volume. What is in it is asked for here and never stored by the browser. */
+/**
+ * One text file of a volume. What is in it is asked for here and never stored by the browser. What was
+ * typed and not saved is there again when the file is opened the next time.
+ */
 export default function VolumeFileEditor({
     base,
     path,
@@ -44,6 +56,10 @@ export default function VolumeFileEditor({
     const [text, setText] = useState('');
     const [errors, setErrors] = useState<{ content?: string; checksum?: string }>({});
     const [saving, setSaving] = useState(false);
+    const [isBack, setIsBack] = useState(false);
+    const { auth } = usePage<SharedProps>().props;
+    const account = auth?.id ?? null;
+    const field = useRef<HTMLDivElement>(null);
     const editor = useRef<EditorHandle>(null);
     const { name } = placeOf(path);
 
@@ -58,24 +74,34 @@ export default function VolumeFileEditor({
     );
     const open = useCallback(async () => {
         const next = await read();
-        setFile(next);
-        setText(next.content ?? '');
-        setErrors({});
-        setStart(({ times }) => ({ text: next.content ?? '', times: times + 1 }));
-    }, [read]);
+        const typed = unsavedText(base, path);
+        const text = typed?.text ?? next.content ?? '';
+        setFile(typed ? { ...typed, error: null } : next);
+        setText(text);
+        setIsBack(!!typed);
+        if (typed && next.error) setErrors({ content: next.error });
+        else setErrors(typed && next.checksum !== typed.checksum ? { checksum: CHANGED } : {});
+        setStart(({ times }) => ({ text, times: times + 1 }));
+    }, [read, base, path]);
     useEffect(() => void open(), [open]);
 
     const content = file?.content ?? null;
     const dirty = content !== null && text !== content;
-    useLeaveQuestion(dirty, name);
+    const checksum = file?.checksum ?? null;
+    useEffect(() => {
+        if (content === null) return;
+        if (dirty) keepUnsaved(account, { base, path, text, content, checksum });
+        else forgetUnsaved(base, path);
+    }, [account, base, path, text, content, checksum, dirty]);
+    useLeaveQuestion(dirty, name, () => forgetUnsaved(base, path));
 
-    const save = (checksum = file?.checksum) => {
+    const save = (expected = checksum) => {
         if (content === null || saving || busy) return;
         // Asked for, not `text`: Ctrl+S right after a key is faster than the next render.
         const sent = withMark(content, editor.current?.text() ?? text);
         router.put(
             `${base}/files/content`,
-            { path, content: sent, checksum: checksum ?? 'unknown' },
+            { path, content: sent, checksum: expected ?? 'unknown' },
             {
                 preserveScroll: true,
                 preserveState: true,
@@ -83,8 +109,11 @@ export default function VolumeFileEditor({
                 onStart: () => setSaving(true),
                 onFinish: () => setSaving(false),
                 onError: setErrors,
-                onSuccess: async () => {
+                onSuccess: async (page) => {
+                    // Refused: what was typed waits for the unlock.
+                    if (page.component === 'Locked') return;
                     setErrors({});
+                    setIsBack(false);
                     const saved = await read();
                     // The text that was sent counts as opened, whatever was typed since.
                     // If somebody changed the file since, the next save must meet that change.
@@ -101,7 +130,9 @@ export default function VolumeFileEditor({
     };
     const openSaved = async () => {
         if (await confirm('Discard what you typed? The editor opens the file as it is now.', { action: 'Discard' })) {
+            forgetUnsaved(base, path);
             await open();
+            field.current?.focus();
         }
     };
 
@@ -117,7 +148,7 @@ export default function VolumeFileEditor({
                             type="button"
                             variant="ghost"
                             icon="download"
-                            onClick={() => window.location.assign(downloadUrl(base, path))}
+                            onClick={() => download(downloadUrl(base, path))}
                         >
                             Download
                         </Button>
@@ -159,7 +190,9 @@ export default function VolumeFileEditor({
                 </EmptyState>
             ) : (
                 <div
-                    className="space-y-2"
+                    ref={field}
+                    tabIndex={-1}
+                    className="space-y-2 outline-none"
                     onKeyDown={(event) => {
                         if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
                             event.preventDefault();
@@ -177,8 +210,16 @@ export default function VolumeFileEditor({
                         onChange={setText}
                         handle={editor}
                     />
+                    {dirty && isBack && !errors.checksum && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm text-warning">This is what you typed before.</p>
+                            <Button type="button" variant="ghost" size="sm" onClick={() => void openSaved()}>
+                                Discard it
+                            </Button>
+                        </div>
+                    )}
                     <p role="status" className="text-xs text-fg-muted empty:hidden">
-                        {dirty && 'Not saved yet. '}
+                        {dirty && 'Not saved yet. Download gives the file as it was last saved. '}
                         {mixesLineBreaks(content) &&
                             'Its lines end in two ways, Windows and Unix. Saving makes them all the same.'}
                     </p>
@@ -188,15 +229,21 @@ export default function VolumeFileEditor({
     );
 }
 
-/** Asks before a text that is not saved is left behind. */
-function useLeaveQuestion(dirty: boolean, name: string) {
+/**
+ * Asks before a link leaves a text behind that is not saved. Back and a lock can't be held up; what was
+ * typed is kept for them.
+ */
+function useLeaveQuestion(dirty: boolean, name: string, discard: () => void) {
     const agreed = useRef(false);
+    const onLeave = useRef(discard);
+    useEffect(() => {
+        onLeave.current = discard;
+    });
 
     useEffect(() => {
         if (!dirty) return;
-        const unload = (event: BeforeUnloadEvent) => event.preventDefault();
-        window.addEventListener('beforeunload', unload);
-        const stop = router.on('before', (event) => {
+
+        return router.on('before', (event) => {
             const { visit } = event.detail;
             const here = window.location.pathname + window.location.search;
             const leaves = visit.method === 'get' && !visit.prefetch && visit.url.pathname + visit.url.search !== here;
@@ -205,13 +252,9 @@ function useLeaveQuestion(dirty: boolean, name: string) {
             void confirm(`Leave ${name}? What you typed is not saved.`, { action: 'Leave' }).then((leave) => {
                 if (!leave) return;
                 agreed.current = true;
+                onLeave.current();
                 router.visit(visit.url.href);
             });
         });
-
-        return () => {
-            window.removeEventListener('beforeunload', unload);
-            stop();
-        };
     }, [dirty, name]);
 }

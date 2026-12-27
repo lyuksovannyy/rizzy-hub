@@ -1,5 +1,5 @@
-import { router, usePoll } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { Link, router, usePoll } from '@inertiajs/react';
+import { Fragment, useEffect, useState } from 'react';
 
 import { machineName } from '@/components/containers/fleet';
 import { FileNameDialog, UploadDialog } from '@/components/containers/VolumeFileDialogs';
@@ -16,6 +16,7 @@ import Reason from '@/components/ui/Reason';
 import AppLayout from '@/layouts/AppLayout';
 import { shownName } from '@/lib/containers';
 import { humanSize } from '@/lib/history';
+import { download, unsavedPaths } from '@/lib/unsavedText';
 import { downloadUrl, filesUrl, groupOf, inOneLine, joined, stepsTo, volumePath } from '@/lib/volumeFiles';
 import type { FileGroup } from '@/lib/volumeFiles';
 import type { Machine, VolumeFile, VolumeListing } from '@/types/containers';
@@ -201,6 +202,7 @@ export default function VolumeFiles({
     }
 
     const rows = listing?.rows ?? [];
+    const unsaved = unsavedPaths(base);
     const remove = (row: VolumeFile) =>
         router.delete(action, {
             data: { path: joined(path, row.name), everything: row.kind === 'folder' ? 1 : 0 },
@@ -225,7 +227,7 @@ export default function VolumeFiles({
                       : kind === 'other'
                         ? 'Only files and folders can be downloaded.'
                         : null,
-                onSelect: () => window.location.assign(downloadUrl(base, joined(path, row.name))),
+                onSelect: () => download(downloadUrl(base, joined(path, row.name))),
             },
             menu: [
                 {
@@ -281,10 +283,7 @@ export default function VolumeFiles({
                                     <MenuItem icon="file" disabled={shut} onSelect={() => setAsking({ kind: 'file' })}>
                                         Create an empty file
                                     </MenuItem>
-                                    <MenuItem
-                                        icon="download"
-                                        onSelect={() => window.location.assign(downloadUrl(base, path))}
-                                    >
+                                    <MenuItem icon="download" onSelect={() => download(downloadUrl(base, path))}>
                                         Download the {path ? 'folder' : 'volume'}
                                     </MenuItem>
                                 </>
@@ -295,6 +294,19 @@ export default function VolumeFiles({
             />
             {busy && <Reason>{busy}</Reason>}
             {warnings}
+            {unsaved.length > 0 && (
+                <p className="max-w-prose text-sm text-warning">
+                    Typed but not saved:{' '}
+                    {unsaved.map((file, index) => (
+                        <Fragment key={file}>
+                            {index > 0 && ', '}
+                            <Link href={filesUrl(base, file, true)} className="font-mono text-xs underline">
+                                <Breakable>{inOneLine(file)}</Breakable>
+                            </Link>
+                        </Fragment>
+                    ))}
+                </p>
+            )}
             {isFetching && (
                 <p role="status" className="text-sm text-fg-muted">
                     Fetching the helper image for {machine.name}. This happens once and takes a minute or two.

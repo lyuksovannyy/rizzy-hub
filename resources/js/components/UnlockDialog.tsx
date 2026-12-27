@@ -14,6 +14,7 @@ import {
     useUnlocked,
     useUnlockRequest,
 } from '@/lib/unlock';
+import { hasUnsaved } from '@/lib/unsavedText';
 import type { SharedProps } from '@/types';
 
 /**
@@ -72,7 +73,8 @@ export default function UnlockDialog() {
             )}
             <UnlockForm
                 to={to}
-                reload={arrival}
+                // A whole new page would lose what somebody typed and could not save.
+                reload={arrival && !hasUnsaved()}
                 passkeys={unlockMethods?.passkeys ?? false}
                 totp={unlockMethods?.totp ?? false}
                 onCancel={decline}
