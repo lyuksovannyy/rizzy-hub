@@ -36,7 +36,9 @@ export default function FitRow<T>({
         const widths = [...element.children].map((child) => Math.ceil(child.getBoundingClientRect().width));
         const more = widths.pop() ?? 0;
         const gap = parseFloat(getComputedStyle(element).columnGap) || 0;
-        setCount(fitting(widths, { room: element.clientWidth, rows, gap, more }));
+        // Not `clientWidth`, which rounds up: half a pixel too much room is one more line.
+        const room = Math.floor(element.getBoundingClientRect().width);
+        setCount(fitting(widths, { room, rows, gap, more }));
     };
     const latest = useRef(measure);
     latest.current = measure;

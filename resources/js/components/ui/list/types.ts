@@ -89,8 +89,8 @@ export interface DataListProps<T> {
     order?: { label?: string; onMove?: (row: T, to: number) => void };
     /** The first is the default. A phone shows `table` as rows. */
     views?: View[];
-    /** Draws a card its own way; `actions` is the row's button and menu. */
-    renderCard?: (row: T, actions: ReactNode) => ReactNode;
+    /** Draws a card its own way; `actions` is the row's button and menu, `group` the grouping whose header says it already. */
+    renderCard?: (row: T, actions: ReactNode, group: string | null) => ReactNode;
     /** With `renderCard`: the primary action is a button on the card, instead of the first line of its menu. */
     cardPrimary?: boolean;
     /** Where the row's name leads: its own page, or with `https://` another site, in a new tab. */

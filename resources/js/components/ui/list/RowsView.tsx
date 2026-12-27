@@ -48,7 +48,7 @@ export default function RowsView<T>({
     cards: boolean;
     /** Too narrow for more than a menu beside the name. */
     compact: boolean;
-    renderCard?: (row: T, actions: ReactNode) => ReactNode;
+    renderCard?: (row: T, actions: ReactNode, group: string | null) => ReactNode;
     cardPrimary?: boolean;
     grouping?: ListGrouping<T>;
     onFold: (key: string, folded: boolean) => void;
@@ -58,7 +58,7 @@ export default function RowsView<T>({
 }) {
     const card = (row: T, index: number) =>
         renderCard ? (
-            renderCard(row, <ActionCell parts={parts} row={row} folded={!cardPrimary} />)
+            renderCard(row, <ActionCell parts={parts} row={row} folded={!cardPrimary} />, grouping?.id ?? null)
         ) : (
             <Item parts={parts} row={row} index={index} compact card />
         );

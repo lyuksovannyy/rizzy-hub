@@ -49,7 +49,7 @@ export default function ListCard({
                     {subtitle && <div className="text-xs text-fg-muted">{subtitle}</div>}
                 </div>
                 {actions && (
-                    <div className="relative z-1 -my-1 shrink-0 has-data-[slot=dropdown-menu-trigger]:-mr-1">
+                    <div className="relative z-1 -my-1 shrink-0 pointer-coarse:-my-2.5 has-data-[slot=dropdown-menu-trigger]:-mr-1">
                         {actions}
                     </div>
                 )}
