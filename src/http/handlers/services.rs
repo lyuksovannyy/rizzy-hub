@@ -449,7 +449,7 @@ pub async fn update(
         false => check_compose(&compose, Some(&env))?,
     }
 
-    let before = service.compose.clone();
+    let before = container_icons::wanted(&service).await?;
     let compose = match from_git && differs {
         true => {
             git::save_compose(&mut service, &compose, Opened::Nothing).await?;
@@ -463,7 +463,7 @@ pub async fn update(
         env: Some(env).filter(|e| !e.trim().is_empty()),
     })
     .await?;
-    container_icons::refresh_changed(&hub, &before, &service)?;
+    container_icons::refresh_changed(&hub, &before, &service).await?;
     let adopted = databases::adopt_detected(&service).await?;
     inertia::flash(
         "toast",

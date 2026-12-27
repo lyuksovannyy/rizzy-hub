@@ -46,11 +46,11 @@ pub async fn update(
     check(&source, &in_force.compose, service.env.as_deref().map(String::as_str))?;
 
     let overridden = in_force.overridden;
-    let before = service.compose.clone();
+    let before = container_icons::wanted(&service).await?;
     connect(&mut service, source, snapshot, in_force).await?;
     look_at_others(&hub, &service).await?;
     databases::adopt_detected(&service).await?;
-    container_icons::refresh_changed(&hub, &before, &service)?;
+    container_icons::refresh_changed(&hub, &before, &service).await?;
     let message = match overridden {
         true => "Connected. Your own version of its Compose file is used. Deploy to apply it.",
         false => "Connected. Deploy to apply it.",

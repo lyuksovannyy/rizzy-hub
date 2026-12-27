@@ -2,6 +2,7 @@
 //! container. The hub reads them after a deploy and after a save that changed one, and keeps the
 //! last it could read, so no page ever waits for a machine.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hub_ops::{is_valid_name, labels};
@@ -12,9 +13,12 @@ use sha2::{Digest, Sha256};
 use crate::config::hub::Hub;
 use crate::models::Service;
 use crate::support::git::Reader;
-use crate::support::{deploys, icons, machines};
+use crate::support::{deploys, displays, icons, machines};
 
 const LARGEST: usize = 256 * 1024;
+
+/// A Compose service and the file its icon is.
+pub type IconFile = (String, String);
 
 /// Whether an icon is a file the hub has to fetch.
 pub fn is_file(icon: &str) -> bool {
@@ -24,7 +28,7 @@ pub fn is_file(icon: &str) -> bool {
 /// Reads the icon files a service's saved Compose file names. One that can't be read leaves the
 /// icon the hub has. Says what could not be read, for the deploy's log.
 pub async fn refresh(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
-    let wanted = wanted(&service.compose);
+    let wanted = wanted(service).await?;
     let folder = folder(hub, service.uuid);
     forget_others(&folder, &wanted).await;
 
@@ -49,8 +53,8 @@ pub async fn refresh(hub: &Hub, service: &Service) -> laravel::Result<Option<Str
 }
 
 /// After a save: reads the icon files in the background when the labels ask for others than before.
-pub fn refresh_changed(hub: &Hub, before: &str, service: &Service) -> laravel::Result<()> {
-    if wanted(before) == wanted(&service.compose) {
+pub async fn refresh_changed(hub: &Hub, before: &[IconFile], service: &Service) -> laravel::Result<()> {
+    if before == wanted(service).await? {
         return Ok(());
     }
     let (hub, service) = (hub.clone(), service.clone());
@@ -104,21 +108,29 @@ fn folder(hub: &Hub, service: Uuid) -> PathBuf {
     hub.data_dir().join("container-icons").join(service.to_string())
 }
 
-/// Every Compose service whose icon is a file, with that file.
-fn wanted(compose: &str) -> Vec<(String, String)> {
-    labels::displays_in(compose)
+/// Every Compose service whose icon is a file.
+pub async fn wanted(service: &Service) -> laravel::Result<Vec<IconFile>> {
+    let env = match labels::displays_vary(&service.compose) {
+        true => displays::variables(service).await?,
+        false => BTreeMap::new(),
+    };
+
+    Ok(labels::displays_in(&service.compose, &env)
         .into_iter()
         .filter_map(|(name, display)| Some((name, display.icon?)))
         .filter(|(name, icon)| is_valid_name(name) && is_file(icon) && icons::check(icon, true).is_ok())
-        .collect()
+        .collect())
 }
 
 async fn is_still_wanted(service: &Service, name: &str, icon: &str) -> laravel::Result<bool> {
-    Ok(Service::find(service.id).await?.is_some_and(|service| {
-        wanted(&service.compose)
-            .iter()
-            .any(|(of, file)| of == name && file == icon)
-    }))
+    let Some(service) = Service::find(service.id).await? else {
+        return Ok(false);
+    };
+
+    Ok(wanted(&service)
+        .await?
+        .iter()
+        .any(|(of, file)| of == name && file == icon))
 }
 
 async fn read(hub: &Hub, service: &Service, name: &str, icon: &str) -> Result<Vec<u8>, String> {
@@ -165,7 +177,7 @@ async fn store(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Removes what no label asks for any more.
-async fn forget_others(folder: &Path, wanted: &[(String, String)]) {
+async fn forget_others(folder: &Path, wanted: &[IconFile]) {
     let Ok(mut files) = tokio::fs::read_dir(folder).await else {
         return;
     };

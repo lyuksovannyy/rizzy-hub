@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_norway::Value;
 
-use crate::compose::{pairs, scalar};
+use crate::compose::{interpolate, pairs, scalar};
 
 /// The stack a container, volume or network belongs to.
 pub const STACK_LABEL: &str = "rizzy.stack";
@@ -24,6 +24,10 @@ pub const ICON_LABEL: &str = "rizzy.icon";
 pub const UPDATE_LABEL: &str = "rizzy.update";
 pub const URL_LABEL: &str = "rizzy.url";
 pub const GROUP_LABEL: &str = "rizzy.group";
+
+/// The hub's own first, then Homepage's.
+const NAME_LABELS: [&str; 2] = [NAME_LABEL, "homepage.name"];
+const ICON_LABELS: [&str; 2] = [ICON_LABEL, "homepage.icon"];
 
 const LONGEST_NAME: usize = 60;
 /// As long as a link may be in the hub's own forms.
@@ -50,24 +54,48 @@ impl Display {
         };
 
         Self {
-            name: first([NAME_LABEL, "homepage.name"]).map(|name| {
+            name: first(NAME_LABELS).map(|name| {
                 name.chars()
                     .take(LONGEST_NAME)
                     .collect::<String>()
                     .trim_end()
                     .to_owned()
             }),
-            icon: first([ICON_LABEL, "homepage.icon"]).filter(|icon| icon.len() <= LONGEST_ICON),
+            icon: first(ICON_LABELS).filter(|icon| icon.len() <= LONGEST_ICON),
         }
     }
 }
 
-/// The display of every Compose service in a file, without interpolating or validating the rest.
-/// Only `$$` becomes the one dollar the container's label will have.
-/// Empty for a file that isn't YAML.
-pub fn displays_in(compose: &str) -> BTreeMap<String, Display> {
+/// The display of every Compose service in a file, as the labels of its container will say it once
+/// `env` is filled in. The rest of the file is not validated. A service whose label can't be filled
+/// in is left out. Empty for a file that isn't YAML.
+pub fn displays_in(compose: &str, env: &BTreeMap<String, String>) -> BTreeMap<String, Display> {
+    written_in(compose)
+        .into_iter()
+        .filter_map(|(service, labels)| {
+            let labels: Vec<(String, String)> = labels
+                .into_iter()
+                .map(|(key, value)| Some((key, interpolate(&value, env, &mut Vec::new()).ok()?)))
+                .collect::<Option<_>>()?;
+            let display = Display::of(labels.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+
+            Some((service, display))
+        })
+        .collect()
+}
+
+/// Whether a name or an icon in a file depends on its variables.
+pub fn displays_vary(compose: &str) -> bool {
+    written_in(compose)
+        .iter()
+        .flat_map(|(_, labels)| labels)
+        .any(|(_, value)| value.replace("$$", "").contains('$'))
+}
+
+/// The labels a `Display` is read from, by Compose service, as they stand in the file.
+fn written_in(compose: &str) -> Vec<(String, Vec<(String, String)>)> {
     let Ok(root) = serde_norway::from_str::<Value>(compose) else {
-        return BTreeMap::new();
+        return Vec::new();
     };
 
     root.get("services")
@@ -75,13 +103,10 @@ pub fn displays_in(compose: &str) -> BTreeMap<String, Display> {
         .into_iter()
         .flatten()
         .filter_map(|(name, service)| {
-            let labels: Vec<(String, String)> = pairs(service.get("labels"))
-                .into_iter()
-                .map(|(key, value)| (key, value.replace("$$", "$")))
-                .collect();
-            let display = Display::of(labels.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+            let mut labels = pairs(service.get("labels"));
+            labels.retain(|(key, _)| NAME_LABELS.contains(&key.as_str()) || ICON_LABELS.contains(&key.as_str()));
 
-            Some((scalar(name)?, display))
+            Some((scalar(name)?, labels))
         })
         .collect()
 }
@@ -173,6 +198,7 @@ services:
   7:
     labels: {rizzy.name: Seven}
 "#,
+            &BTreeMap::new(),
         );
 
         assert_eq!(displays.keys().collect::<Vec<_>>(), ["7", "db", "web", "worker"]);
@@ -181,8 +207,32 @@ services:
         assert_eq!(displays["web"].icon.as_deref(), Some("https://example.com/a.png"));
         assert_eq!(displays["db"].name.as_deref(), Some("PostgreSQL 2"));
         assert_eq!(displays["worker"], Display::default());
-        assert!(displays_in("services: [").is_empty());
-        assert!(displays_in("").is_empty());
+        assert!(displays_in("services: [", &BTreeMap::new()).is_empty());
+        assert!(displays_in("", &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_display_has_its_variables_filled_in() {
+        let file = r#"
+services:
+  web:
+    labels: {rizzy.name: "${SITE}", rizzy.icon: "https://${HOST:-icons.lan}/a.png"}
+  open:
+    labels: ["rizzy.name=${UNKNOWN}", "homepage.name=Kept"]
+  broken:
+    labels: {rizzy.name: "${MISSING:?set it}", rizzy.icon: star}
+"#;
+        let displays = displays_in(file, &BTreeMap::from([("SITE".to_owned(), "Shop".to_owned())]));
+
+        assert_eq!(displays["web"].name.as_deref(), Some("Shop"));
+        assert_eq!(displays["web"].icon.as_deref(), Some("https://icons.lan/a.png"));
+        assert_eq!(displays["open"].name.as_deref(), Some("Kept"));
+        assert!(!displays.contains_key("broken"));
+
+        assert!(displays_vary(file));
+        assert!(!displays_vary(
+            "services: {web: {image: 'nginx:${V}', labels: {rizzy.name: Shop $$, other: '${V}'}}}"
+        ));
     }
 
     #[test]

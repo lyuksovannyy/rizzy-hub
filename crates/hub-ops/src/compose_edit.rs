@@ -380,7 +380,7 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
         return Vec::new();
     };
     let file = Lines::of(text);
-    let displays = displays_in(text);
+    let displays = displays_in(text, env);
     let declared = declared_volumes(root.get("volumes"));
     let filled = |text: String| interpolate(&text, env, &mut Vec::new()).unwrap_or(text);
 

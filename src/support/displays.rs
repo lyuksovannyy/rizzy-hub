@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
 use crate::models::Service;
+use crate::support::databases::{self, Links};
 use crate::support::{catalog, container_icons, icons};
 
 /// The displays of every service's containers, read once for a whole page.
@@ -36,6 +37,8 @@ struct ComposeFile {
     brands: HashMap<String, String>,
     /// The catalog app it is.
     app: Option<&'static str>,
+    /// Some of this depends on the service's variables.
+    varies: bool,
 }
 
 impl Displays {
@@ -44,7 +47,14 @@ impl Displays {
             .select(["uuid", "app_name", "compose"])
             .get()
             .await?;
-        let files = ComposeFile::parsed(rows.iter().map(|(_, _, compose)| compose.as_str()));
+        let mut files = ComposeFile::parsed(rows.iter().map(|(_, _, compose)| compose.as_str()));
+        for ((uuid, _, _), file) in rows.iter().zip(&mut files) {
+            if file.varies
+                && let Some(service) = Service::query().filter(Service::uuid.eq(*uuid)).first().await?
+            {
+                *file = Arc::new(ComposeFile::parse(&service.compose, &variables(&service).await?));
+            }
+        }
         let config = laravel::config();
         let hub = config.section::<Hub>();
         let mut services = HashMap::new();
@@ -109,10 +119,11 @@ impl Displays {
         })
     }
 
-    /// How the containers of a service would look once `text` were its saved Compose file.
-    pub async fn drafted(service: &Service, text: &str) -> Self {
-        let file = ComposeFile::parse(text);
-        let saved = labels::displays_in(&service.compose);
+    /// How the containers of a service would look once `text` were its saved Compose file and
+    /// `env` everything it can read.
+    pub async fn drafted(service: &Service, links: &Links, text: &str, env: &BTreeMap<String, String>) -> Self {
+        let file = ComposeFile::parse(text, env);
+        let saved = labels::displays_in(&service.compose, &links.with(service.variables()));
         let config = laravel::config();
         let hub = config.section::<Hub>();
         let mut pictures = HashMap::new();
@@ -154,6 +165,11 @@ impl Displays {
     }
 }
 
+/// Everything a service's saved Compose file can read, its project's databases included.
+pub async fn variables(service: &Service) -> laravel::Result<BTreeMap<String, String>> {
+    Ok(databases::links(service).await?.with(service.variables()))
+}
+
 /// A container in a message that has to say which one it means: two services may both have a "Web".
 pub fn called(name: &str, display: &Display) -> String {
     match &display.name {
@@ -168,9 +184,17 @@ pub fn is_on_trial(name: &str) -> bool {
 }
 
 impl ComposeFile {
-    fn parse(text: &str) -> Self {
-        let displays = labels::displays_in(text);
-        let images = compose::images_by_service(text);
+    fn parse(text: &str, env: &BTreeMap<String, String>) -> Self {
+        let displays = labels::displays_in(text, env);
+        let mut images = compose::images_by_service(text);
+        // A variable in the tag alone doesn't change what it is.
+        let named_by_variable = |image: &str| image.split(':').next().is_some_and(|name| name.contains('$'));
+        let varies = labels::displays_vary(text) || images.iter().any(|(_, image)| named_by_variable(image));
+        for (_, image) in &mut images {
+            if let Ok(filled) = compose::interpolate(image, env, &mut Vec::new()) {
+                *image = filled;
+            }
+        }
         let mut brands: HashMap<String, String> = images
             .iter()
             .filter_map(|(service, image)| Some((service.clone(), brand(Engine::detect(image)?))))
@@ -182,11 +206,16 @@ impl ComposeFile {
             Some(app.key)
         });
 
-        Self { displays, brands, app }
+        Self {
+            displays,
+            brands,
+            app,
+            varies,
+        }
     }
 
     /// Every page that names a container needs all of them, and they seldom change: a text that
-    /// was read before isn't read again.
+    /// was read before isn't read again. Without variables; those that need them are few.
     fn parsed<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<Arc<Self>> {
         static READ: LazyLock<Mutex<HashMap<[u8; 32], Arc<ComposeFile>>>> = LazyLock::new(Mutex::default);
 
@@ -194,7 +223,10 @@ impl ComposeFile {
         let files: Vec<([u8; 32], Arc<Self>)> = texts
             .map(|text| {
                 let hash = Sha256::digest(text.as_bytes()).into();
-                let file = read.get(&hash).cloned().unwrap_or_else(|| Arc::new(Self::parse(text)));
+                let file = read
+                    .get(&hash)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(Self::parse(text, &BTreeMap::new())));
                 (hash, file)
             })
             .collect();
@@ -221,7 +253,7 @@ mod tests {
     use super::*;
 
     fn displays(compose: &str) -> Displays {
-        let file = Arc::new(ComposeFile::parse(compose));
+        let file = Arc::new(ComposeFile::parse(compose, &BTreeMap::new()));
 
         Displays {
             services: HashMap::from([(

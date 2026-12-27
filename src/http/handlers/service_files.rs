@@ -156,10 +156,10 @@ pub async fn update(
         if let Err(error) = Stack::parse("check", &content, &service.variables()) {
             invalid!(content => error.to_string());
         }
-        let before = service.compose.clone();
+        let before = container_icons::wanted(&service).await?;
         let overridden = git::save_compose(&mut service, &content, opened).await?;
         databases::adopt_detected(&service).await?;
-        container_icons::refresh_changed(&hub, &before, &service)?;
+        container_icons::refresh_changed(&hub, &before, &service).await?;
         overridden
     } else {
         let read = async {
@@ -195,10 +195,10 @@ pub async fn destroy(
     let source = service.source().or_abort(404)?;
 
     if asked.path == source.path {
-        let before = service.compose.clone();
+        let before = container_icons::wanted(&service).await?;
         git::restore_compose(&mut service).await?;
         databases::adopt_detected(&service).await?;
-        container_icons::refresh_changed(&hub, &before, &service)?;
+        container_icons::refresh_changed(&hub, &before, &service).await?;
     } else {
         git::restore_file(&service, &asked.path).await?;
     }

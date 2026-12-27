@@ -209,7 +209,7 @@ fn display_name(compose: &str, env: &BTreeMap<String, String>, engine: Engine) -
         .iter()
         .filter(|image| Engine::detect(image) == Some(engine))
         .count();
-    let taken: BTreeSet<String> = displays_in(compose)
+    let taken: BTreeSet<String> = displays_in(compose, env)
         .into_values()
         .filter_map(|display| display.name)
         .collect();
@@ -546,7 +546,7 @@ volumes:
                 draft.compose.contains(&format!("- {service}-data:{target}\n")),
                 "{engine:?}"
             );
-            let display = &displays_in(&draft.compose)[service];
+            let display = &displays_in(&draft.compose, &env)[service];
             assert_eq!(display.name.as_deref(), Some(engine.label()));
             assert_eq!(display.icon.as_deref(), Some(icon));
             assert!(draft.compose.contains("rizzy.update: \"patch\""));

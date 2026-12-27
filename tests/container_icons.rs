@@ -257,6 +257,73 @@ async fn a_save_that_changes_the_label_reads_the_icon(app: Application) -> larav
 }
 
 #[laravel::test(app = app)]
+async fn variables_are_filled_in_before_a_label_is_shown(app: Application) -> laravel::Result<()> {
+    let login = signed_in(&app).await?;
+    let session = unlocked(&app, &login).await;
+    let shop = shop("star").await?;
+    put(&app, PNG);
+    let compose = r#"services:
+  web:
+    image: nginx
+    labels: {rizzy.name: "${SITE}", rizzy.icon: "https://${HOST}/a.png"}
+  logo:
+    image: nginx
+    labels: {rizzy.icon: "container:${ICON:-/gone.png}"}
+  db:
+    image: ${PG_IMAGE}
+  old:
+    image: nginx
+    labels: {rizzy.name: "${UNSET:?set it}"}
+"#;
+    let save = async |env: &str| {
+        app.put(format!("/services/{}", shop.uuid))
+            .with_cookies_from(&session)
+            .form([("compose", compose), ("env", env)])
+            .await
+            .assert_redirect();
+    };
+    let of = async |name: &str| -> laravel::Result<_> { Ok(Displays::load().await?.named(name)) };
+    let all = "SITE=Shop\nHOST=icons.lan\nPG_IMAGE=docker.io/library/postgres:18\nUNSET=Set";
+    save(all).await;
+
+    let web = of("shop-ab12cd-web").await?.unwrap();
+    assert_eq!(web.name.as_deref(), Some("Shop"));
+    assert_eq!(web.icon.as_deref(), Some("https://icons.lan/a.png"));
+    let db = of("shop-ab12cd-db").await?.unwrap();
+    assert_eq!(db.icon.as_deref(), Some("brand:postgresql"));
+
+    // Only a variable changes, and with it the file the icon is.
+    save(&format!("{all}\nICON=/data/icon.png")).await;
+    let copied = format!("cp {}-logo:/data/icon.png -", shop.app_name);
+    let was_asked = || {
+        let calls = std::fs::read_to_string(beside_podman(&app, "calls")).unwrap_or_default();
+        calls.lines().any(|call| call == copied)
+    };
+    for _ in 0..100 {
+        if was_asked() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(was_asked());
+
+    // Nobody knows what it says without its variable, so its container is asked.
+    let mut shop = Service::find_or_fail(shop.id).await?;
+    update!(shop { env: None::<String> }).await?;
+    assert_eq!(of("shop-ab12cd-old").await?, None);
+    let deployed = [
+        ("rizzy.stack", "shop-ab12cd"),
+        ("rizzy.service", "old"),
+        ("rizzy.name", "Set"),
+    ];
+    let labels = deployed.map(|(key, value)| (key.to_owned(), value.to_owned())).into();
+    let old = Displays::load().await?.of("shop-ab12cd-old", "nginx", &labels);
+    assert_eq!(old.name.as_deref(), Some("Set"));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn a_deploy_reads_the_icon_and_says_when_it_could_not(app: Application) -> laravel::Result<()> {
     let login = signed_in(&app).await?;
     let session = unlocked(&app, &login).await;

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use hub_ops::compose_database::{Refusal, add_database};
 use hub_ops::compose_edit::{self, ComposeBlock};
 use hub_ops::compose_ports::fill_ports;
@@ -113,9 +115,11 @@ pub async fn store(service: Service, Valid(form): Valid<ComposeEdit>) -> laravel
 
 /// The cards of a service's saved Compose file, with icons a page can draw.
 pub async fn cards(service: &Service, links: &Links) -> Vec<ComposeBlock> {
-    let blocks = compose_edit::blocks(&service.compose, &links.with(service.variables()));
+    let env = links.with(service.variables());
+    let blocks = compose_edit::blocks(&service.compose, &env);
+    let displays = Displays::drafted(service, links, &service.compose, &env).await;
 
-    with_icons(service, &service.compose, blocks).await
+    with_icons(service, &displays, blocks)
 }
 
 /// What the owner should know about a stack before it is deployed.
@@ -126,8 +130,7 @@ pub async fn warnings(service: &Service, stack: &Stack) -> laravel::Result<Vec<S
     Ok(warnings)
 }
 
-async fn with_icons(service: &Service, compose: &str, mut blocks: Vec<ComposeBlock>) -> Vec<ComposeBlock> {
-    let displays = Displays::drafted(service, compose).await;
+fn with_icons(service: &Service, displays: &Displays, mut blocks: Vec<ComposeBlock>) -> Vec<ComposeBlock> {
     for block in &mut blocks {
         if let Some(display) = displays.in_service(&service.app_name, &block.service) {
             block.display = display;
@@ -144,8 +147,12 @@ struct Page<'a> {
 }
 
 impl Page<'_> {
+    fn env(&self, texts: &Texts) -> BTreeMap<String, String> {
+        self.links.with(parse_env(&texts.env))
+    }
+
     fn blocks(&self, texts: &Texts) -> Vec<ComposeBlock> {
-        compose_edit::blocks(&texts.compose, &self.links.with(parse_env(&texts.env)))
+        compose_edit::blocks(&texts.compose, &self.env(texts))
     }
 
     fn stack(&self, texts: &Texts) -> hub_ops::Result<Stack> {
@@ -172,11 +179,12 @@ impl Page<'_> {
             Err(_) if error.is_some() => Vec::new(),
             Err(_) => self.problem(texts).into_iter().collect(),
         };
+        let displays = Displays::drafted(self.service, &self.links, &texts.compose, &self.env(texts)).await;
 
         Ok(Json(json!({
             "compose": texts.compose,
             "env": texts.env,
-            "blocks": with_icons(self.service, &texts.compose, self.blocks(texts)).await,
+            "blocks": with_icons(self.service, &displays, self.blocks(texts)),
             "warnings": warnings,
             "error": error,
             "note": note,
@@ -190,7 +198,7 @@ async fn edit(form: &ComposeEdit, texts: &Texts, blocks: &[ComposeBlock]) -> Res
     let compose = texts.compose.as_str();
 
     let (compose, note) = match form.change.as_str() {
-        "details" => (details(form, compose, find(blocks, of)?)?, None),
+        "details" => (details(form, compose, &texts.env, find(blocks, of)?)?, None),
         "block" => {
             let block = form.block.as_deref().unwrap_or_default();
             (compose_edit::replace_block(compose, of, block)?, None)
@@ -220,7 +228,7 @@ async fn edit(form: &ComposeEdit, texts: &Texts, blocks: &[ComposeBlock]) -> Res
     })
 }
 
-fn details(form: &ComposeEdit, compose: &str, block: &ComposeBlock) -> Result<String, Refusal> {
+fn details(form: &ComposeEdit, compose: &str, env: &str, block: &ComposeBlock) -> Result<String, Refusal> {
     let of = &block.service;
     let mut text = compose.to_owned();
 
@@ -231,7 +239,11 @@ fn details(form: &ComposeEdit, compose: &str, block: &ComposeBlock) -> Result<St
         }
         if name != block.display.name.as_deref() {
             text = compose_edit::set_label(&text, of, NAME_LABEL, name)?;
-            if name.is_none() && displays_in(&text).get(of).is_some_and(|display| display.name.is_some()) {
+            if name.is_none()
+                && displays_in(&text, &parse_env(env))
+                    .get(of)
+                    .is_some_and(|display| display.name.is_some())
+            {
                 return Err("The name comes from the label homepage.name. Take it out in the full text.".into());
             }
         }
