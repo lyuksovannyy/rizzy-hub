@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use app::config::hub::Hub;
-use app::models::{Deployment, Project, Service, User};
+use app::models::{Deployment, GitProvider, Project, Service, User};
 use app::support::container_icons;
 use app::support::displays::Displays;
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -162,6 +163,54 @@ async fn the_last_icon_that_could_be_read_stays(app: Application) -> laravel::Re
     container_icons::refresh(&hub, &shop).await?;
     assert_eq!(icon().await?.as_deref(), Some("star"));
     assert_eq!(container_icons::stored(&hub, shop.uuid, "web").await, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_icon_comes_from_the_repository_at_the_commit_in_force(app: Application) -> laravel::Result<()> {
+    const COMMIT: &str = "1111111111111111111111111111111111111111";
+    let hub = hub(&app);
+    let mut shop = shop("repo:assets/icon.png").await?;
+    // Written by hand, it has no repository around it.
+    let report = container_icons::refresh(&hub, &shop).await?.unwrap();
+    assert!(report.contains("doesn't deploy from a Git repository"), "{report}");
+
+    let provider = create!(GitProvider {
+        name: "Home",
+        kind: "forgejo",
+        base_url: "https://git.home.test",
+        account: "egor",
+        token: "fj-token",
+    })
+    .await?;
+    update!(shop {
+        git_provider_id: Some(provider.id),
+        repository: Some("egor/shop".to_owned()),
+        branch: Some("main".to_owned()),
+        compose_path: Some("compose.yaml".to_owned()),
+        commit: Some(COMMIT.to_owned()),
+    })
+    .await?;
+    let _fake = client::fake()
+        .with(
+            format!("git.home.test/api/v1/repos/egor/shop/raw/assets/icon.png?ref={COMMIT}").as_str(),
+            client::response().body(PNG.to_vec()),
+        )
+        .with("git.home.test/*", 404)
+        .prevent_stray_requests();
+
+    assert_eq!(container_icons::refresh(&hub, &shop).await?, None);
+    let shown = icon().await?;
+    assert!(shown.as_deref().unwrap().starts_with("/container-icons/"));
+
+    update!(shop {
+        compose: compose("repo:gone.png")
+    })
+    .await?;
+    let report = container_icons::refresh(&hub, &shop).await?.unwrap();
+    assert!(report.contains("the repository has no gone.png at 1111111"), "{report}");
+    assert_eq!(icon().await?, shown);
 
     Ok(())
 }

@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
 use crate::models::Service;
+use crate::support::git::Reader;
 use crate::support::{deploys, icons, machines};
 
 const LARGEST: usize = 256 * 1024;
@@ -121,14 +122,36 @@ async fn is_still_wanted(service: &Service, name: &str, icon: &str) -> laravel::
 }
 
 async fn read(hub: &Hub, service: &Service, name: &str, icon: &str) -> Result<Vec<u8>, String> {
-    let Some(path) = icon.strip_prefix("container:") else {
-        return Err("the hub can't read files of a repository yet".into());
-    };
+    if let Some(path) = icon.strip_prefix("repo:") {
+        return read_from_repository(hub, service, path).await;
+    }
+    let path = icon.strip_prefix("container:").unwrap_or(icon);
     let engine = deploys::containers(service, hub)
         .await
         .map_err(|error| error.to_string())?;
 
     machines::answer(engine.copy_out(&format!("{}-{name}", service.app_name), path, LARGEST)).await
+}
+
+/// As the repository was at the commit the saved Compose file is from. The reader itself takes no
+/// more than `LARGEST`.
+async fn read_from_repository(hub: &Hub, service: &Service, path: &str) -> Result<Vec<u8>, String> {
+    let (Some(source), Some(commit)) = (service.source(), service.commit.as_deref()) else {
+        return Err("the service doesn't deploy from a Git repository".into());
+    };
+    let read = async {
+        let reader = Reader::of(hub, service).await?;
+        reader.file(&source, commit, path).await
+    };
+
+    match read.await {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(format!(
+            "the repository has no {path} at {}",
+            &commit[..commit.len().min(7)]
+        )),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Written beside the old one and renamed, so nobody ever gets half a picture.
