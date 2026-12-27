@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { finishedTags, matchingTags, withTags } from '@/lib/tags';
+import { finishedTags, matchingTags, typeTags, withTags } from '@/lib/tags';
 
 const known = [
     { tag: 'Home lab', count: 2 },
@@ -20,6 +20,23 @@ test('tags are added once, in the spelling in use, up to the limit', () => {
     expect(withTags([], [' INFRA ', 'infra', ''], limits)).toEqual(['infra']);
     expect(withTags(['a b'], ['A B', 'музыка дома'], limits)).toEqual(['a b', 'музыка']);
     expect(withTags(['a', 'b'], ['c', 'd'], limits)).toEqual(['a', 'b', 'c']);
+});
+
+test('a tag of the longest length still ends with a space or a comma', () => {
+    const typing = (text: string) => typeTags([], text, limits);
+    expect(typing('abcdef')).toEqual({ tags: [], typed: 'abcdef', refused: false });
+    expect(typing('abcdefg')).toEqual({ tags: [], typed: 'abcdef', refused: false });
+    expect(typing('abcdef ')).toEqual({ tags: ['abcdef'], typed: '', refused: false });
+    expect(typing('abcdef,')).toEqual({ tags: ['abcdef'], typed: '', refused: false });
+});
+
+test('a full field takes no text and says so', () => {
+    const full = ['a', 'b', 'c'];
+    expect(typeTags(full, 'd', limits)).toEqual({ tags: full, typed: '', refused: true });
+    expect(typeTags(full, ' ', limits)).toEqual({ tags: full, typed: '', refused: false });
+    expect(typeTags(['a', 'b'], 'c ', limits)).toEqual({ tags: full, typed: '', refused: false });
+    expect(typeTags(['a', 'b'], 'c, d, e', limits)).toEqual({ tags: full, typed: '', refused: true });
+    expect(typeTags(['a', 'b'], 'B, c,', limits)).toEqual({ tags: full, typed: '', refused: false });
 });
 
 test('the list follows what is typed', () => {

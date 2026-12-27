@@ -5,7 +5,7 @@ import { TagBadge } from '@/components/ui/Badge';
 import Icon from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import { inWords, useFieldError } from '@/lib/fieldErrors';
-import { finishedTags, hasTag, matchingTags, withTags } from '@/lib/tags';
+import { hasTag, matchingTags, typeTags } from '@/lib/tags';
 import { useOptions } from '@/lib/useOptions';
 import type { KnownTag } from '@/types/inventories';
 
@@ -42,6 +42,8 @@ export default function TagField({
     const [open, setOpen] = useState(false);
     /** What a screen reader hears, because a chip appears without the focus moving. */
     const [said, setSaid] = useState('');
+    /** Something was typed or pasted that there is no room for. */
+    const [refused, setRefused] = useState(false);
     const [error, changed] = useFieldError(given);
 
     const text = typed.trim();
@@ -53,38 +55,41 @@ export default function TagField({
 
     const change = (tags: string[]) => {
         changed();
+        setRefused(false);
         onChange(tags);
     };
-    const add = (added: string[]) => {
-        const tags = withTags(value, added, { known, max, longest });
-        const fresh = tags.slice(value.length);
+    /** The box reads `text` now: takes the tags it ends, and keeps the rest. */
+    const type = (text: string) => {
+        const next = typeTags(value, text, { known, max, longest });
+        const fresh = next.tags.slice(value.length);
         if (fresh.length > 0) {
-            change(tags);
+            change(next.tags);
             setSaid(`Added ${fresh.join(', ')}`);
         }
-        return tags;
+        setTyped(next.typed);
+        if (next.refused) {
+            // Said until a tag goes, not only until the next key, and not under the open list.
+            setRefused(true);
+            setOpen(false);
+        }
+        parts.setActive(-1);
     };
     const remove = (tag: string) => {
         change(value.filter((other) => !hasTag([other], tag)));
         setSaid(`Removed ${tag}`);
         field.current?.focus();
     };
-    /** Takes what is typed, unless there is no room for it. */
-    const finish = () => {
-        if (hasTag(add([typed]), text)) setTyped('');
-        parts.setActive(-1);
-    };
+    const finish = () => type(`${typed},`);
     const parts = useOptions({
         count: isShown ? count : 0,
         isDisabled: (index) => isFull && !(found[index] && hasTag(value, found[index].tag)),
         onPick: (index) => {
             const tag = found[index]?.tag;
             if (tag === undefined) return finish();
-            if (hasTag(value, tag)) remove(tag);
-            else add([tag]);
+            if (!hasTag(value, tag)) return type(`${tag},`);
+            remove(tag);
             setTyped('');
-            // The whole list is back, in which this place holds something else.
-            if (typed !== '') parts.setActive(-1);
+            parts.setActive(-1);
         },
     });
 
@@ -118,10 +123,10 @@ export default function TagField({
                         ref={field}
                         id={id}
                         value={typed}
-                        maxLength={longest}
-                        aria-invalid={error ? true : undefined}
+                        aria-invalid={error || refused ? true : undefined}
                         aria-describedby={
-                            [error && `${id}-error`, help && `${id}-help`].filter(Boolean).join(' ') || undefined
+                            [error && `${id}-error`, (help || isFull) && `${id}-help`].filter(Boolean).join(' ') ||
+                            undefined
                         }
                         autoCapitalize="none"
                         spellCheck={false}
@@ -133,20 +138,11 @@ export default function TagField({
                             const pasted = event.clipboardData.getData('text');
                             if (!/[,\n]/.test(pasted)) return;
                             event.preventDefault();
-                            add(pasted.split(/[,\n]/));
+                            type(`${pasted},`);
                         }}
                         onChange={(event) => {
-                            const { tags, rest } = finishedTags(event.target.value);
-                            setOpen(true);
-                            parts.setActive(-1);
-                            if (tags.length === 0) return setTyped(rest);
-                            const all = add(tags);
-                            // One there was no room for stays in the box.
-                            setTyped(
-                                tags.every((tag) => !tag.trim() || hasTag(all, tag.trim()))
-                                    ? rest
-                                    : event.target.value.trim(),
-                            );
+                            setOpen(!isFull);
+                            type(event.target.value);
                         }}
                         onKeyDown={(event) => {
                             if (event.key === 'Escape' && isShown) {
@@ -218,7 +214,11 @@ export default function TagField({
                     {inWords(error, label, 'Type')}
                 </p>
             )}
-            <p id={`${id}-help`} className="mt-1.5 text-xs text-fg-muted">
+            <p
+                id={`${id}-help`}
+                role={refused ? 'alert' : undefined}
+                className={refused ? 'error' : 'mt-1.5 text-xs text-fg-muted'}
+            >
                 {isFull ? `That is all ${max}. Remove one to add another.` : help}
             </p>
             <p role="status" className="sr-only">

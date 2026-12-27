@@ -33,6 +33,23 @@ export function withTags(
     return all;
 }
 
+/**
+ * What a field of `tags` holds once its box reads `text`: the tags it has then, what stays in the box, and
+ * whether something was turned away. A full field keeps its box empty, so no text is lost when it is sent.
+ */
+export function typeTags(
+    tags: string[],
+    text: string,
+    limits: { known: KnownTag[]; max: number; longest: number },
+): { tags: string[]; typed: string; refused: boolean } {
+    const { tags: finished, rest } = finishedTags(text);
+    const all = withTags(tags, finished, limits);
+    const isFull = all.length >= limits.max;
+    const cut = (tag: string) => Array.from(tag).slice(0, limits.longest).join('');
+    const left = [...finished, ...(isFull ? [rest] : [])].map((tag) => cut(tag.trim()).trim());
+    return { tags: all, typed: isFull ? '' : cut(rest), refused: left.some((tag) => tag && !hasTag(all, tag)) };
+}
+
 /** The tags in use that hold what is typed. */
 export const matchingTags = (known: KnownTag[], typed: string) =>
     known.filter(({ tag }) => tag.toLowerCase().includes(typed.trim().toLowerCase()));
