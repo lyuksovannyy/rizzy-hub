@@ -4,7 +4,7 @@ use laravel::crypt;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{Sometimes, invalid};
 use serde_json::json;
 
 use crate::config::hub::Hub;
@@ -52,8 +52,9 @@ pub struct ServiceChanges {
     /// Ignored while the service deploys from a repository.
     #[validate(max_length(200000))]
     pub compose: Option<String>,
+    /// Left out means unchanged: the page may hide its editor. Sent empty clears it.
     #[validate(max_length(65535))]
-    pub env: Option<String>,
+    pub env: Sometimes<Option<String>>,
     /// The page's `env_opened`: the environment as it was when the editor was opened.
     #[validate(max_length(500000))]
     pub env_opened: Option<String>,
@@ -331,28 +332,34 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
 
 pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {
     let saved = service.env.as_deref().map(String::as_str).unwrap_or_default();
-    let opened = form
-        .env_opened
-        .as_deref()
-        .and_then(|sealed| crypt::decrypt_string(sealed).ok());
-    let (edited, kept) = match (form.env.as_deref().unwrap_or_default(), opened) {
-        (env, Some(opened)) => env_edits::keep_changes(env, &opened, &authentik::hide_secrets(saved)),
-        (env, None) => (env.to_owned(), Vec::new()),
+    let (env, kept) = match form.env {
+        Sometimes::Missing => (saved.to_owned(), Vec::new()),
+        Sometimes::Present(edited) => {
+            let edited = edited.unwrap_or_default();
+            let opened = form
+                .env_opened
+                .as_deref()
+                .and_then(|sealed| crypt::decrypt_string(sealed).ok());
+            let (edited, kept) = match opened {
+                Some(opened) => env_edits::keep_changes(&edited, &opened, &authentik::hide_secrets(saved)),
+                None => (edited, Vec::new()),
+            };
+            (authentik::restore_secrets(&edited, saved), kept)
+        }
     };
-    let env = Some(authentik::restore_secrets(&edited, saved));
     let compose = match (service.source(), form.compose) {
         (Some(_), _) => service.compose.clone(),
         (None, Some(compose)) => compose,
         (None, None) => invalid!(compose => "The Compose file can't be empty."),
     };
     match service.source() {
-        Some(_) => check_repository_compose(&compose, env.as_deref())?,
-        None => check_compose(&compose, env.as_deref())?,
+        Some(_) => check_repository_compose(&compose, Some(&env))?,
+        None => check_compose(&compose, Some(&env))?,
     }
 
     update!(service {
         compose: compose,
-        env: env.as_deref().filter(|e| !e.trim().is_empty()),
+        env: Some(env).filter(|e| !e.trim().is_empty()),
     })
     .await?;
     let adopted = databases::adopt_detected(&service).await?;
