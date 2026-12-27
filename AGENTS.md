@@ -60,6 +60,10 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 - The hub's own engine is `Hub::containers()` and nothing else, so tests never reach a real one. Never call an engine's `prune`.
 - A long operation is claimed before it starts, asks whether it still owns its row before each step, and ends only through its module's `finish()` (`support/operations.rs`).
 - Anything written into Authentik takes a `ReadyAuthentik`. A guard goes on through `support::guards` only and must fail closed: no answer means 503, never an open site.
+- Labels have one scheme, `hub_ops::labels`. The hub writes `rizzy.stack`, `rizzy.service`, `rizzy.database` and `rizzy.helper`, and ignores them in a Compose file. A person writes `rizzy.name`, `rizzy.icon`, `rizzy.update`, `rizzy.url` and `rizzy.group`. No environment variables for display.
+- A Compose file is edited as text (`hub_ops::compose_edit`), never written back from a parsed value: comments and layout belong to the person.
+- Saving a name, look or setting of a service keeps `updated_at` (name it in the `update!`): live status ignores every look at the containers older than it.
+- A deploy removes an old container only through `support/rollouts.rs`. Containers are found by name or id, not by the first label match.
 - Anything a page asks for by itself must not keep the hub unlocked: `usePoll`, `reloadUnattended()`, or the `X-Hub-Poll` header.
 - Every page follows `DESIGN.md`. Every list of records is a `DataList` (`resources/js/components/ui/list/DataList.tsx`) that declares its columns, filters and, when it holds more than one kind of thing, a default grouping; never hand-build a table, a toolbar or paging.
 - `laravel-rust` is pinned with `=`; upgrade deliberately with the `upgrading-laravel-rust` skill.

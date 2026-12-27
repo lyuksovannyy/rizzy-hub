@@ -38,25 +38,50 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 - **Between sections:** 24px, from `AppLayout`'s `space-y-6`. **Between items in a card:** 12px (`space-y-3`). **Label to control:** 6px, from `.label`. A gap between groups is at least twice the gap inside them.
 - **One card padding: 16px**, from `.card`. Never override it. The only exception is a card whose content is a list, which has none (`DataList` handles that). A titled card uses `.card-head`.
 - **No card inside a card.** Separate with space first, then a hairline (`border-line`).
-- **Radius:** cards, dialogs and lists `rounded-2xl`; alerts and logs `rounded-lg`; buttons, badges and tabs `rounded-full`.
+- **Radius:** cards, dialogs and lists `rounded-2xl`; alerts and logs `rounded-lg`; buttons, badges and tabs `rounded-full`; fields `calc(var(--radius) * 1.25)`. The search field is a pill like the buttons beside it.
 - **Density:** one. Table rows are about 44px, controls 36px (`size="sm"` 28px, mouse only). On `pointer: coarse` every control is at least 44px.
 
 ## 4. Colour and status
 
 - Colours only through tokens (`text-fg-muted`, `bg-surface-2`, `text-danger`). Never a Tailwind palette colour or a hex value.
 - Accent as text or border is `accent-ink`. Primary buttons are `inverse`, never the accent. `privilege` belongs to the unlocked tier alone.
-- Text is at least 4.5:1 and control edges 3:1, in both themes. The outline of a field or an unticked checkbox is `control-edge`; `line-strong` is for cards and ghost buttons, whose words already show where they are.
+- Text is at least 4.5:1 and control edges 3:1, in both themes. The outline of a field or an unticked checkbox is `control-edge`; `line-strong` is for cards and ghost buttons, whose words already show where they are, and for the search field, whose icon and words do the same.
+- **A person's own colour** for a project, service or server is one of the seven hues (`--hue-*`: slate, lime, green, teal, blue, violet, pink), never red, amber or orange: a name in those reads as an alarm. It always stands behind the thing's own icon and never says how something is.
+- `--cloudflare` is the orange of the Cloudflare mark and of nothing else.
 
-**Status is a dot plus a word, never colour alone, always from `ui/Status`.** It holds the only status map:
+**Status is an icon plus a word, never colour alone, always from `ui/Status`.** The word stands beside the icon everywhere, on a project card too: Healthy, Unhealthy and Down share one icon and differ only in colour. It holds the only status map:
 
-| Tone | Means | Statuses |
+| Statuses | Tone | Icon |
 |---|---|---|
-| `success` | Working, or finished well | running (service), ready, succeeded, connected, ok, valid |
-| `info`, pulsing | Happening now | queued, waiting, deploying, removing, checking, in progress (a running job) |
-| `warning` | Works, but someone must look | **partial**, needs attention, incomplete, expiring, unhealthy, warning |
-| `danger` | Broken | failed, unreachable, expired |
-| `neutral` | Off, or nothing yet | stopped, cancelled, not deployed yet, not set up, unknown |
+| Healthy | `success` | `activity`, a pulse |
+| Unhealthy | `danger` | `activity` |
+| Down | `warning` | `activity` |
+| Missing | `danger` | `missing` |
+| Failed, Dead, Nowhere to go, Can't be read | `danger` | `failed` |
+| Partial | `warning` | `warning` |
+| Needs attention, Incomplete, Warning, Pending | `warning` | `caution` |
+| Expiring, Missed | `warning` | `expiring`: time ran out |
+| Expired, Too old | `danger` | `expiring` |
+| Unreachable | `danger` | `unreachable` |
+| Suspended | `danger` | `lock` |
+| Restarting, Starting | `info`, live | `restart` |
+| Updating | `info`, live | `update` |
+| Deploying, Installing, Pushing | `info`, live | `deploy` |
+| Restoring | `info`, live | `history` |
+| Backing up | `info`, live | `backups` |
+| Queued, Waiting | `info`, live | `clock` |
+| In progress (a running job), Checking, Verifying, Being set up, Saving, Connecting | `info`, live | `progress` |
+| Removing, Deleting | `info`, live | `delete` |
+| Stopping, Cancelling | `info`, live | `stop` |
+| Update available | `info` | `update` |
+| Ready, Succeeded, Connected, Active, Valid, OK, On, Protected, Up to date | `success` | `done` |
+| Stopped, Off, Cancelled, Not running | `neutral` | `stop` |
+| Paused | `neutral` | `pause` |
+| Scheduled | `neutral` | `clock` |
+| Not deployed yet, Not started, Not set up, Not connected, Not supported, Nothing to back up, anything unknown | `neutral` | `unknown` |
 
+- **Healthy** is the word for a workload that is fine: a service, container, server, proxy, outpost or app. One without a health check is healthy as long as it runs, and its hover text says that it has no check.
+- **What the tones mean:** `success` works or finished well, `info` happens now, `warning` works in part or needs a look, `danger` is broken, `neutral` is off or nothing yet. Down is the one exception: it is broken, and orange because the owner wants it told apart from Unhealthy at a glance. Lists sort by urgency, never by tone.
 - **Partial** is any result where some parts succeeded and some failed. It is never green, and it says how many: "Partial: 2 of 3 copies".
 - A failure shows its reason next to the status, not only in the log.
 - A new status goes into that map, not into a page.
@@ -65,14 +90,14 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 
 **Every list of records is a `DataList`** (`components/ui/list/DataList.tsx`). No hand-made tables, card stacks or `usePagination` in new code. Exceptions: Home widgets, key/value blocks, and a fixed set of at most 5 lines that cannot grow.
 
-- **Categorise.** Every list that holds more than one kind of thing declares a default grouping (`initial.group`) that names the kinds. Hosts group by reach, containers by stack, records by type. Groups keep a fixed order, the most important first; noise the hub manages itself is collapsed by default. A row belongs to exactly one group.
+- **Categorise.** Every list that holds more than one kind of thing declares a default grouping (`initial.group`) that names the kinds. Hosts group by reach, containers by stack, records by type. A list whose rows state their kind under the name needs no default grouping. Groups keep a fixed order, the most important first; noise the hub manages itself is collapsed by default. A row belongs to exactly one group.
 - **Toolbar.** `DataList` shows it from 11 rows, whenever a search, filter or regrouping is active, and always when the list has more than one view. Pages do not decide this. A shorter table still sorts and filters from its headings, and the toolbar joins with the first filter; a shorter list on a phone shows its `optIn` columns behind Details. The search box names the columns it looks through; a column whose heading says something else than what is searched gives a `searchLabel` ("error"). Choosing in a menu (Group, Sort, View) closes it.
 - **Column menu.** Only where there is something to choose: the list declares `optIn` columns and has 11 rows or more. A shorter list always shows its own columns, so a fact the operator needs there is a default column or belongs in the expanded row, not in `optIn`.
 - **Never say the group twice.** A column that repeats the group's name is hidden while that grouping is active: by default the one with the grouping's own id, else name them in `hides`. If a grouping merges cases the column tells apart, split the groups ("Outside routes, Internet") rather than keep the column.
 - **Columns.** The identity column is `required` and comes first. Show at most 6 by default; everything else useful is `optIn`, if the list can grow past 10 rows. Do not drop data the operator may need, offer it.
 - **Columns that do not fit.** A table never scrolls sideways and never cuts off its actions. When its columns do not fit, `DataList` first lets long text wrap earlier, the row's name last, then moves the least important ones into the row's details: first `mobile: 'hidden'`, then `detail`, then `secondary`, each from the right, and last the columns the reader turned on. `required` columns and the actions stay; if even those do not fit, the list is drawn as rows. Text keeps room for its value or for 40 characters, down to 20 when the table is narrow. New data only ever takes columns away; a search, filter, sort or page of the reader's own measures afresh. The column whose heading, filter or cell is in use stays while the others make room. A page's part is to give `mobile` honestly, keep headings short, and add no `min-w-*`.
 - **Filters.** Every column with a small set of values has a filter. A table shows it as a funnel in that column's heading; the toolbar's Filter button holds all of them, also for hidden columns, rows, cards and phones. Dates get a range. Search covers what a person would type: names, addresses, tags.
-- **Row actions.** At most **one** visible action per row, the one used most. The rest go in the row menu, destructive last, in the danger style, always confirmed. A row has a real link on its name if it has a page.
+- **Row actions.** At most **one** visible action per row, the one used most. The rest go in the row menu, destructive last, in the danger style, always confirmed. A row has a real link on its name if it has a page. Right click on a row or card opens the same menu, with "Open in new tab" first when it is a link; Shift + right click keeps the browser's.
 - **Slow actions.** While something is being done to a row, `pending` names it next to the row's name ("Removing"). Nothing else in the panel shows that a request is running. Send it with `async: true` and keep a set of ids, as `HostList` does: a second visit cancels the answer to the first, and people remove several rows in a row.
 - **Counts.** The toolbar owns the total ("34 hosts, 9 folded"), the pager only says which rows are on screen. Never print a second total.
 - **Order as data** (S3 priority): `order` mode. The rows keep their order, sorting is off, and Move up and Move down are the one allowed exception to the single visible action. Without a table the number stands before the name and the moves are in the row's menu.
@@ -90,6 +115,8 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 **Dialogs.** Title is the verb and the object ("Add a proxy"). Buttons sit right, in the order Cancel, then the action, and the action repeats the verb. Focus starts on the first field and returns to the trigger. Escape or a click outside asks "Discard what you typed?" when something was typed; Cancel and the close button do not. Never a dialog over a dialog, except `confirm()`.
 
 **Destructive.** `confirm()` from `lib/confirm` or `ConfirmForm`, never `window.confirm`. The dialog's title is the text up to its first question mark, and what follows is what it costs. The question names the object and what is lost ("Remove grafana.example.com? The site stops answering at once."). The button repeats the verb. Verbs: *Remove* takes something out of the hub, *Delete* destroys data, *Disconnect* ends a link to another account.
+
+**A wait.** A decision that can destroy data against the hub's advice waits: `ui/WaitButton`, 8 seconds, beside words that say exactly what doesn't fit. Nothing else in the panel makes the reader wait.
 
 ## 7. States
 
@@ -121,7 +148,7 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 - **Moves:** menus and popovers scale from 95% out of their trigger (`--transform-origin`); dialogs scale from 95% at the centre; buttons press to 98% and small icon buttons (`.tap`) to 96%; chevrons turn; folding the sidebar lays the page out once, then sidebar and page slide to their new place together (a transform, never a margin or a width).
 - **Fades only:** a tab panel after a switch (never the one the page opens with), rows of a group or detail the user just opened, and all rows after regrouping (nothing under reduced motion). No height animation.
 - **Pages:** a visit swaps the page with no transition. The sidebar entry, section tab or card that was pressed looks chosen at once, while its page loads (`data-loading`, which Inertia sets on a link), and the open one steps back; there is no progress bar. The sidebar must not rebuild, move or lose its scroll.
-- **Never animates:** first paint, sorting, filtering, paging, polling updates, focus rings, theme changes, anything triggered by a keyboard shortcut. No stagger. Only a status that is happening now may pulse.
+- **Never animates:** first paint, sorting, filtering, paging, polling updates, focus rings, theme changes, anything triggered by a keyboard shortcut. No stagger. Only a status that is happening now may pulse: its icon fades in and out, and a restarting or updating one never spins.
 - **Interruptible:** use transitions, not keyframes, for anything the user can reverse. Commit state on input, not when an animation ends.
 - **Reduced motion** keeps opacity and colour and drops every translate, scale, rotate and pulse. A new movement ships with its reduced path in the same commit.
 
@@ -149,11 +176,11 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 - Say the real thing: the command, the port, the scope, the risk.
 - Errors: what failed, why, what to do. "Could not reach nas over SSH: connection timed out. Check that it is on, then check again."
 - Terms are fixed by `PRODUCT.md`: project, service, container, server, machine, app, unlock.
-- Times are relative with the exact time on hover (`ui/Time`). Never a raw ISO string. Where the time is a history row's name, it is the exact one, with the relative one on the line under it (`Moment` in `history/cells`): "2 weeks ago" names five rows at once. Exact times are in the hub's time zone.
+- Times come from `ui/Time`, which shows one form and the opposite on hover: a relative time shows the full one, a full one, a date or a time of day shows the relative one. Relative is the default. Dates are in English with 24 hours, whatever the browser's language, because the panel's text is. Never a raw ISO string. Where the time is a history row's name, it is the exact one, with the relative one on the line under it (`Moment` in `history/cells`): "2 weeks ago" names five rows at once. Exact times are in the hub's time zone.
 
 ## 12. Icons and accessibility
 
-- Icons come from `ui/Icon` by name. One icon means one thing: a project is `projects`, a service `services`, a container `containers`. An icon-only button has an `aria-label`.
+- Icons come from `ui/Icon` by name. One icon means one thing where the hub chose it: a project is `projects`, a service `services`, a container `containers`. What a person picked for a project, service, server or container means what they want. An icon-only button has an `aria-label`.
 - A page opened from a link inside a page is named in a live region and gets the focus at its start. A sidebar entry keeps it.
 - When the focused thing disappears, focus goes to what took its place. `DataList` does this for removed rows: the next row, else the one before, else the list.
 - Everything works from the keyboard with a visible focus ring, clear of the sticky top bar (`scroll-padding-top`). Escape closes the topmost layer and returns focus.
@@ -307,7 +334,7 @@ export function Hosts({ hosts, onEdit }: { hosts: Host[]; onEdit: (host: Host) =
 **Other shapes**
 
 - *Expandable rows:* `expand={(backup) => <Log … />}`, and `openInitially` for the one that starts open.
-- *Cards:* `views={['cards', 'table']}`; the first is the default. `renderCard(row, actions)` draws a custom card and must place `actions`.
+- *Cards:* `views={['cards', 'table']}`; the first is the default, and the View menu calls it "Grid". `renderCard(row, actions)` draws a custom card and must place `actions`.
 - *Order as data:* `order={{ label: 'Priority', onMove: (row, to) => router.put(…) }}`. `to` counts from 0 in the whole list, never the page. Leave out `groupings` and `sortable`.
 - *A group with a note or button of its own:* `detail` on the grouping. `keepEmpty` keeps a declared group's header when it has no rows, such as an account whose zones could not be read.
 - *Page-owned controls:* `toolbar`. *Problems:* `error` above the rows. *Deferred props:* `loading` until the first answer.
