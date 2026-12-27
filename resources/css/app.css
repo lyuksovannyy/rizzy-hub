@@ -27,19 +27,6 @@
     --accent-ink-dark: #10b981;
     --accent-ink-light: #0b7a55;
 
-    /*
-     * The hues a person can give a project, a service or a server (src/support/looks.rs). Kept clear
-     * of the status colours; red, amber and orange are not offered.
-     * Drawn as `text-hue-*`, in the theme's own lightness.
-     */
-    --hue-slate: 215;
-    --hue-lime: 90;
-    --hue-green: 130;
-    --hue-teal: 178;
-    --hue-blue: 222;
-    --hue-violet: 262;
-    --hue-pink: 325;
-
     --motion-fast: 120ms;
     --motion-base: 200ms;
     /* Nothing animates past 300ms, and exits run faster than entrances. DESIGN.md says which is for what. */
@@ -85,6 +72,18 @@
     --privilege-ink: #fbbf24;
     /* The Cloudflare mark alone. */
     --cloudflare: #f6821f;
+    /*
+     * The colours a person can give a project, a service or a server (src/support/looks.rs), drawn as
+     * `text-hue-*`. Names are told apart by them, so each keeps its distance from the others as well
+     * as 4.5:1 on every surface; look.test.ts measures both. Red, amber and orange are not offered.
+     */
+    --hue-slate: #a9bdd6;
+    --hue-lime: #c5e04a;
+    --hue-green: #5ecb52;
+    --hue-teal: #2fd5c8;
+    --hue-blue: #6ea3ff;
+    --hue-violet: #b98ffb;
+    --hue-pink: #ff85c2;
     --input-bg: color-mix(in oklab, var(--fg) 5%, transparent);
     --focus: color-mix(in oklab, var(--fg) 75%, transparent);
     --glow: 0.13;
@@ -123,6 +122,13 @@
     --privilege: #f59e0b;
     --privilege-ink: #a14a07;
     --cloudflare: #d96a0a;
+    --hue-slate: #4b5873;
+    --hue-lime: #6a6300;
+    --hue-green: #0f7000;
+    --hue-teal: #006a66;
+    --hue-blue: #1a4fd8;
+    --hue-violet: #773cd2;
+    --hue-pink: #b5127b;
     --input-bg: color-mix(in oklab, var(--fg) 3%, transparent);
     --focus: color-mix(in oklab, var(--fg) 70%, transparent);
     --glow: 0.1;
@@ -162,13 +168,13 @@
     --color-privilege: var(--privilege);
     --color-privilege-ink: var(--privilege-ink);
     --color-input: var(--input-bg);
-    --color-hue-slate: hsl(var(--hue-slate) 12% var(--tag-ink-l));
-    --color-hue-lime: hsl(var(--hue-lime) 70% var(--tag-ink-l));
-    --color-hue-green: hsl(var(--hue-green) 70% var(--tag-ink-l));
-    --color-hue-teal: hsl(var(--hue-teal) 70% var(--tag-ink-l));
-    --color-hue-blue: hsl(var(--hue-blue) 70% var(--tag-ink-l));
-    --color-hue-violet: hsl(var(--hue-violet) 70% var(--tag-ink-l));
-    --color-hue-pink: hsl(var(--hue-pink) 70% var(--tag-ink-l));
+    --color-hue-slate: var(--hue-slate);
+    --color-hue-lime: var(--hue-lime);
+    --color-hue-green: var(--hue-green);
+    --color-hue-teal: var(--hue-teal);
+    --color-hue-blue: var(--hue-blue);
+    --color-hue-violet: var(--hue-violet);
+    --color-hue-pink: var(--hue-pink);
     --color-focus: var(--focus);
 
     /* shadcn's names for the same tokens, so a newly added component lands in this look. */

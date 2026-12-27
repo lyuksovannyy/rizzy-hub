@@ -1,6 +1,6 @@
 //! The colours a person can give a project, a service or a server.
 
-/// Hues in `resources/css/app.css` (`--hue-*`). Red, amber and orange are left out: a name in
+/// Drawn as in `resources/css/app.css` (`--hue-*`). Red, amber and orange are left out: a name in
 /// them reads as an alarm.
 pub const COLORS: [&str; 7] = ["slate", "lime", "green", "teal", "blue", "violet", "pink"];
 
@@ -16,8 +16,9 @@ mod tests {
 
         let css = include_str!("../../resources/css/app.css");
         for color in COLORS {
-            assert!(css.contains(&format!("--hue-{color}:")), "{color}");
+            let themes = css.matches(&format!("    --hue-{color}: #")).count();
+            assert_eq!(themes, 2, "{color} on the dark and the light theme");
         }
-        assert_eq!(css.matches("    --hue-").count(), COLORS.len());
+        assert_eq!(css.matches("    --hue-").count(), 2 * COLORS.len());
     }
 }

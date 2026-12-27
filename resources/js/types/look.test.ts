@@ -25,33 +25,50 @@ const over = (theme: string, token: string, below: Rgb) => {
     return hex(theme, 'fg').map((channel, i) => channel * share + below[i] * (1 - share)) as Rgb;
 };
 
-function hsl(hue: number, saturation: number, lightness: number): Rgb {
-    const reach = saturation * Math.min(lightness, 1 - lightness);
-    return [0, 8, 4].map((n) => {
-        const k = (n + hue / 30) % 12;
-        return lightness - reach * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-    }) as Rgb;
+/** Where a colour lies in OKLab, in which equal steps look about equally big. */
+function oklab(color: Rgb): Rgb {
+    const [r, g, b] = color.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    const [l, m, s] = [
+        0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b,
+        0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b,
+        0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b,
+    ].map(Math.cbrt);
+    return [
+        0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+    ];
 }
+const distance = (a: Rgb, b: Rgb) => Math.hypot(...oklab(a).map((value, i) => value - oklab(b)[i]));
 
-test.each([
-    ['dark', dark],
-    ['light', light],
-])('a name in every colour reads on the %s theme', (_, theme) => {
-    const lightness = Number(read(theme, '--tag-ink-l: (\\d+)%')) / 100;
+const themes = [
+    ['dark', dark, 0.1],
+    ['light', light, 0.07],
+] as const;
+
+test.each(themes)('a name in every colour reads on the %s theme', (_, theme) => {
     const panel = hex(theme, 'panel');
     const card = over(theme, 'surface', panel);
     const surfaces = { page: hex(theme, 'bg'), panel, card, row: over(theme, 'hover', card) };
 
     for (const color of entityColors) {
-        const [hue, saturation] = [
-            Number(read(css, `    --hue-${color}: (\\d+);`)),
-            Number(read(css, `--color-hue-${color}: hsl\\(var\\(--hue-${color}\\) (\\d+)% var\\(--tag-ink-l\\)\\)`)) /
-                100,
-        ];
         for (const [name, surface] of Object.entries(surfaces)) {
-            const ratio = contrast(hsl(hue, saturation, lightness), surface);
+            const ratio = contrast(hex(theme, `hue-${color}`), surface);
             expect(ratio, `${color} on a ${name}`).toBeGreaterThanOrEqual(4.5);
         }
+        expect(css).toContain(`--color-hue-${color}: var(--hue-${color});`);
         expect(colorClass[color]).toBe(`text-hue-${color}`);
+    }
+});
+
+// Dark ink leaves less room between hues, so the light theme's steps are smaller.
+test.each(themes)('no two colours, and none and plain text, look alike on the %s theme', (_, theme, least) => {
+    const colors = entityColors.map((color) => [color, hex(theme, `hue-${color}`)] as const);
+    const plain = ['plain text', hex(theme, 'fg')] as const;
+
+    for (const [at, [name, color]] of colors.entries()) {
+        for (const [other, beside] of [...colors.slice(at + 1), plain]) {
+            expect(distance(color, beside), `${name} and ${other}`).toBeGreaterThanOrEqual(least);
+        }
     }
 });
