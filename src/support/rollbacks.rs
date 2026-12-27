@@ -21,6 +21,9 @@ use crate::support::{catalog, databases, deploys, forgejo, machines};
 /// How many versions of a service keep their images: the one that runs and the one before it.
 const KEPT_VERSIONS: usize = 2;
 
+/// How many deploys of a service are kept.
+const KEPT_DEPLOYS: usize = 10;
+
 /// How many deployments are searched for the variables a service has now.
 const COMPARED: u64 = 50;
 
@@ -479,10 +482,7 @@ pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<Str
 
     let mut kept: HashMap<u64, Vec<Images>> = HashMap::new();
     for version in versions {
-        let seen = kept.entry(version.service_id).or_default();
-        if seen.len() < KEPT_VERSIONS && !seen.contains(&version.images.0) {
-            seen.push(version.images.0);
-        }
+        note_version(kept.entry(version.service_id).or_default(), &version.images.0);
     }
 
     Ok(kept
@@ -495,6 +495,17 @@ pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<Str
                 .map(move |id| (id, name.clone()))
         })
         .collect())
+}
+
+/// Whether a good deploy that ran `images` is the newest of one of the service's last versions, when
+/// asked about one deploy after the other, newest first.
+fn note_version(seen: &mut Vec<Images>, images: &Images) -> bool {
+    let is_kept = seen.len() < KEPT_VERSIONS && !seen.contains(images);
+    if is_kept {
+        seen.push(images.clone());
+    }
+
+    is_kept
 }
 
 /// Why an image has to stay, given what `kept_images` said.
@@ -586,9 +597,159 @@ async fn remove_old(
     Ok(())
 }
 
+/// A deployment as `trim` looks at it.
+#[derive(Debug, Clone, Default, db::FromRow)]
+struct Past {
+    id: u64,
+    action: String,
+    status: String,
+    changed: Option<bool>,
+    images: Option<Json<Images>>,
+    server_id: Option<u64>,
+    restores_id: Option<u64>,
+}
+
+impl Past {
+    fn is_unfinished(&self) -> bool {
+        matches!(self.status.as_str(), "waiting" | "queued" | "running")
+    }
+
+    /// As in `is_current`: whether it says how the service's containers are, unless a later one does.
+    fn touched_containers(&self) -> bool {
+        !self.is_unfinished() && (self.status == "succeeded" || self.changed != Some(false))
+    }
+}
+
+/// Deletes the service's deployments from before its last ten deploys, except those the hub still
+/// goes by. For after `tidy`, which finds the images of old versions through their rows.
+pub async fn trim(service: &Service) -> laravel::Result<()> {
+    // Without the logs, which are long.
+    let past = db::table("deployments")
+        .select([
+            "id",
+            "action",
+            "status",
+            "changed",
+            "images",
+            "server_id",
+            "restores_id",
+        ])
+        .filter(Deployment::service_id.eq(service.id))
+        .order_by(Deployment::id.desc())
+        .get::<Past>()
+        .await?;
+    let expendable = expendable(&past, service.server_id);
+    if expendable.is_empty() {
+        return Ok(());
+    }
+
+    Deployment::query()
+        .filter(Deployment::id.is_in(expendable))
+        .filter(!Deployment::is_unfinished())
+        .filter(Deployment::held.is_null())
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// Which of a service's deployments, newest first, nobody needs any more.
+fn expendable(past: &[Past], server_id: Option<u64>) -> Vec<u64> {
+    let deploys = past.iter().filter(|one| one.action == "deploy");
+    let Some(oldest_kept) = deploys.clone().nth(KEPT_DEPLOYS - 1).map(|one| one.id) else {
+        return Vec::new();
+    };
+    // Without the last one that touched the containers, a Stop say, an older deploy would pass for
+    // what runs.
+    let mut needed: BTreeSet<u64> = past
+        .iter()
+        .find(|one| one.touched_containers())
+        .map(|one| one.id)
+        .into_iter()
+        .collect();
+    needed.extend(
+        past.iter()
+            .filter(|one| one.is_unfinished())
+            .filter_map(|one| one.restores_id),
+    );
+    let mut versions = Vec::new();
+    let good = deploys.filter(|one| one.status == "succeeded" && one.server_id == server_id);
+    needed.extend(
+        good.filter(|one| {
+            one.images
+                .as_ref()
+                .is_some_and(|images| note_version(&mut versions, &images.0))
+        })
+        .map(|one| one.id),
+    );
+
+    past.iter()
+        .filter(|one| one.id < oldest_kept && !one.is_unfinished() && !needed.contains(&one.id))
+        .map(|one| one.id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn past(id: u64, action: &str, status: &str) -> Past {
+        Past {
+            id,
+            action: action.into(),
+            status: status.into(),
+            changed: Some(status == "succeeded"),
+            ..Past::default()
+        }
+    }
+
+    fn good(id: u64, image: &str) -> Past {
+        Past {
+            images: Some(Json(Images::from([("web".to_owned(), image.to_owned())]))),
+            ..past(id, "deploy", "succeeded")
+        }
+    }
+
+    #[test]
+    fn ten_deploys_stay_and_what_is_newer_than_the_tenth() {
+        let mut rows: Vec<Past> = (1..=14).rev().map(|id| good(id, "a")).collect();
+        rows[3] = past(11, "stop", "succeeded");
+        rows[12] = past(2, "restore", "succeeded");
+        assert_eq!(expendable(&rows, None), [3, 2, 1]);
+        assert!(expendable(&rows[..10], None).is_empty());
+    }
+
+    #[test]
+    fn what_the_hub_goes_by_outlives_ten_failures() {
+        let failures = |from: u64| (from..from + 10).rev().map(|id| past(id, "deploy", "failed"));
+        let mut rows: Vec<Past> = failures(20).collect();
+        rows.extend([
+            good(9, "c"),
+            good(8, "c"),
+            good(7, "b"),
+            good(6, "a"),
+            past(5, "deploy", "failed"),
+        ]);
+        assert_eq!(
+            expendable(&rows, None),
+            [8, 6, 5],
+            "the current one and the one before it"
+        );
+        // The versions of another machine are none to go back to, but the current one stays.
+        assert_eq!(expendable(&rows, Some(1)), [8, 7, 6, 5]);
+
+        let mut stopped = rows.clone();
+        stopped.insert(10, past(10, "stop", "succeeded"));
+        assert_eq!(expendable(&stopped, None), [8, 6, 5]);
+
+        rows[0] = Past {
+            restores_id: Some(6),
+            ..past(29, "deploy", "running")
+        };
+        assert_eq!(expendable(&rows, None), [8, 5]);
+        rows[14] = past(5, "restore", "waiting");
+        assert_eq!(expendable(&rows, None), [8]);
+    }
 
     #[test]
     fn a_rollback_keeps_what_the_hub_writes_itself() {

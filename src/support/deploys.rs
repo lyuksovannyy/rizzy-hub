@@ -793,6 +793,9 @@ pub(crate) async fn record_end(
     deployment.refresh().await?;
 
     if let Some(service) = Service::find(deployment.service_id).await? {
+        if let Err(error) = rollbacks::trim(&service).await {
+            tracing::warn!(service = service.id, %error, "Old deployments were not removed");
+        }
         let kind = match deployment.action.as_str() {
             "stop" => OperationKind::Stop,
             "remove" => OperationKind::Remove,

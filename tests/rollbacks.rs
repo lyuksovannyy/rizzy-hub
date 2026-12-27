@@ -281,6 +281,54 @@ async fn the_images_of_the_last_two_good_versions_stay(app: Application) -> lara
 }
 
 #[laravel::test(app = crate::hub)]
+async fn ten_failures_in_a_row_leave_the_version_that_runs(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let wiki = Wiki::new(&app).await?;
+    let (one, first) = wiki.release("one").await?;
+    let (two, _) = wiki.release("two").await?;
+    let failed = fail_to_deploy(&wiki, 9).await?;
+    assert_eq!(Deployment::query().count().await?, 11, "the second one is the tenth");
+
+    fail_to_deploy(&wiki, 2).await?;
+
+    assert_eq!(Deployment::query().count().await?, 12);
+    assert!(Deployment::find(failed).await?.is_none(), "the oldest failure went");
+    let current = rollbacks::current(&wiki.service().await?).await?;
+    assert_eq!(current.map(|current| current.id), Some(two.id));
+    assert!(!is_gone(&first));
+    app.get(format!("/deployments/{}/rollback", one.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_json_path("reason", json!(null));
+
+    // The Stop is older than the last ten, and still says that nothing runs.
+    let stop = deploys::start(&wiki.service().await?, Action::Stop, wiki.hub()).await?;
+    assert_eq!(wiki.ended(stop.id).await?.status, "succeeded");
+    fail_to_deploy(&wiki, 11).await?;
+    assert!(Deployment::find(stop.id).await?.is_some());
+    assert!(rollbacks::current(&wiki.service().await?).await?.is_none());
+    let last = wiki.latest().await?.log.unwrap_or_default();
+    assert!(last.contains("None of its containers runs."), "{last}");
+
+    Ok(())
+}
+
+/// Lets so many deploys fail before they touch a container, and answers with the first.
+async fn fail_to_deploy(wiki: &Wiki, times: usize) -> laravel::Result<u64> {
+    wiki.put("fail", "^pull");
+    let mut first = None;
+    for _ in 0..times {
+        let failed = wiki.deploy().await?;
+        assert_eq!(failed.status, "failed");
+        first.get_or_insert(failed.id);
+    }
+    wiki.take("fail");
+
+    Ok(first.expect("at least one"))
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_deploy_can_be_cancelled_before_it_touches_a_container(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let wiki = Wiki::new(&app).await?;
