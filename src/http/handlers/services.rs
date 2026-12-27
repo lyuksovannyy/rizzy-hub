@@ -216,6 +216,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             json!([]),
         ),
     };
+    let engines = databases::engines();
     let variables: Vec<&String> = links.variables.keys().collect();
     let git = git_props(&service).await?;
     let target = server
@@ -238,6 +239,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             env_opened,
             stack,
             detected,
+            engines,
             variables,
             activity,
             latest_deployment => latest_deployment(deployed.id).await?,
@@ -327,6 +329,7 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
                 "engine": engine.label(),
                 "image": service.image,
                 "container": container,
+                "dump": engine.dump_extension().is_some(),
                 "database": database.map(|d| d.uuid),
             }))
         })

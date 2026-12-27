@@ -5,15 +5,17 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hub_ops::{Engine, Stack, Step};
+use hub_ops::{Engine, Stack, StackService, Step};
 use laravel::db::{self, Builder};
 use laravel::model::update;
 use laravel::task;
+use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::models::{Database, DatabaseBackup, Server, Service};
 use crate::support::operations::{self, BEAT, CUT_OFF};
+use crate::support::registry::Reference;
 use crate::support::{backups, database_backups, deploys};
 
 /// How long a freshly started engine gets to initialise before a restore gives up on it.
@@ -42,6 +44,29 @@ impl Action {
             Action::Restore { .. } => "restoring",
         }
     }
+}
+
+/// An engine as the pages name it. The one list of them: no page keeps its own.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct EngineChoice {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// Its logo in the panel's set.
+    pub brand: &'static str,
+    /// Whether it can be added to a Compose file. The others are only recognised.
+    pub offered: bool,
+}
+
+pub fn engines() -> Vec<EngineChoice> {
+    Engine::ALL
+        .into_iter()
+        .map(|engine| EngineChoice {
+            key: engine.key(),
+            label: engine.label(),
+            brand: engine.brand(),
+            offered: Engine::OFFERED.contains(&engine),
+        })
+        .collect()
 }
 
 const BUSY: [&str; 4] = ["deploying", "updating", "removing", "restoring"];
@@ -254,10 +279,12 @@ async fn execute(
     log: &mut String,
 ) -> Result<(), String> {
     // Databases made on the hub's machine before it joined WireGuard have no port yet.
-    if action == Action::Deploy && database.port == 0 && database.is_managed() {
-        let port = free_port(database.kind(), database.server_id)
-            .await
-            .map_err(|e| e.to_string())?;
+    if let Some(engine) = database.kind()
+        && action == Action::Deploy
+        && database.port == 0
+        && database.is_managed()
+    {
+        let port = free_port(engine, database.server_id).await.map_err(|e| e.to_string())?;
         update!(row.clone() { port }).await.map_err(|e| e.to_string())?;
         database.port = port;
     }
@@ -287,6 +314,10 @@ async fn restore(
     hub: &Hub,
     log: &mut String,
 ) -> Result<(), String> {
+    let engine = managed.engine;
+    let (Some(extension), Some(load)) = (engine.dump_extension(), engine.load_script()) else {
+        return Err(format!("{} has no dump to restore", engine.label()));
+    };
     let backup = DatabaseBackup::find_or_fail(backup_id)
         .await
         .map_err(|e| e.to_string())?;
@@ -296,7 +327,7 @@ async fn restore(
         .join("restores")
         .join(format!("database-{}-{}", backup.id, laravel::str::random(8)));
     tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
-    let dump = workdir.join(format!("dump.{}", database.kind().dump_extension()));
+    let dump = workdir.join(format!("dump.{extension}"));
 
     let outcome = async {
         backups::fetch(&[(backup.key.clone(), dump.clone())], log).await?;
@@ -306,16 +337,16 @@ async fn restore(
         steps.extend(managed.deploy_steps().map_err(|e| e.to_string())?);
         run_steps(&containers, row, steps, log).await?;
 
-        log.push_str(&format!("▸ Wait for {} to initialise\n", database.kind().label()));
+        log.push_str(&format!("▸ Wait for {} to initialise\n", engine.label()));
         containers
-            .wait_ready(&managed.container, database.kind(), START_TIMEOUT)
+            .wait_ready(&managed.container, engine, START_TIMEOUT)
             .await
             .map_err(|e| e.to_string())?;
 
         keep(row).await?;
         log.push_str("▸ Load the dump\n");
         let complaints = containers
-            .load(&managed.container, database.kind().load_script(), &dump)
+            .load(&managed.container, load, &dump)
             .await
             .map_err(|e| e.to_string())?;
         if !complaints.is_empty() {
@@ -352,7 +383,8 @@ async fn run_steps(
 }
 
 /// Takes every database the service's Compose file runs under management (so backups dump it),
-/// except those the user stopped managing. Returns the Compose names newly adopted.
+/// except those the user stopped managing, and notes the version of those it has already.
+/// Returns the Compose names newly adopted that have a dump.
 pub async fn adopt_detected(service: &Service) -> laravel::Result<Vec<String>> {
     let Ok(stack) = service.stack() else {
         return Ok(Vec::new());
@@ -362,12 +394,43 @@ pub async fn adopt_detected(service: &Service) -> laravel::Result<Vec<String>> {
         if service.unmanaged_databases.contains(&compose.name) {
             continue;
         }
-        if adopt(service, &stack, &compose.name).await?.is_some() {
-            adopted.push(compose.name.clone());
+        match adopt(service, &stack, &compose.name).await? {
+            Some(database) if database.dump_extension().is_some() => adopted.push(compose.name.clone()),
+            Some(_) => {}
+            None => follow_image(service, &stack, compose).await?,
         }
     }
 
     Ok(adopted)
+}
+
+/// A saved file may run another version, or another engine, under the same name.
+async fn follow_image(service: &Service, stack: &Stack, compose: &StackService) -> laravel::Result<()> {
+    let Some(engine) = Engine::detect(&compose.image) else {
+        return Ok(());
+    };
+    let known = Database::query()
+        .filter(Database::service_id.eq(service.id))
+        .filter(Database::container.eq(stack.container_name(&compose.name)))
+        .first()
+        .await?;
+    let version = version_of(&compose.image);
+    if let Some(mut database) = known
+        && (database.engine != engine.key() || database.version != version)
+    {
+        update!(database {
+            engine: engine.key(),
+            version,
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// The tag of an image, which for a database says its version.
+fn version_of(image: &str) -> Option<String> {
+    Reference::parse(image)?.tag
 }
 
 /// Starts looking after one database the Compose file runs. `None` when it isn't a database
@@ -406,7 +469,7 @@ pub async fn adopt(service: &Service, stack: &Stack, compose_name: &str) -> lara
             service_id: Some(service.id),
             name: &name,
             engine: engine.key(),
-            version: compose.image.rsplit_once(':').map(|(_, tag)| tag.to_owned()),
+            version: version_of(&compose.image),
             container: &container,
             database_name: None,
             username: None,

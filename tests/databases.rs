@@ -1,6 +1,7 @@
 use app::models::{Database, Project, Server, Service, User};
 use app::support::databases::{self, links};
 use hub_ops::Engine;
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -212,7 +213,7 @@ async fn a_database_in_a_compose_file_can_be_adopted_without_changing_it(app: Ap
     let adopted = Database::query().first().await?.expect("adopted");
     assert_eq!(adopted.service_id, Some(service.id));
     assert_eq!(adopted.container, "blog-abc123-db");
-    assert_eq!(adopted.kind(), Engine::Postgres);
+    assert_eq!(adopted.kind(), Some(Engine::Postgres));
     assert_eq!(adopted.version.as_deref(), Some("16"));
     assert!(!adopted.is_managed());
     assert_eq!(Service::find_or_fail(service.id).await?.compose, COMPOSE);
@@ -269,6 +270,7 @@ async fn an_operation_cut_off_by_a_restart_stops_blocking_the_database(app: Appl
 
 #[laravel::test]
 async fn adding_a_database_drafts_the_file_and_saving_adopts_it(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("registry-1.docker.io/*", serde_json::json!({ "tags": ["18", "18.1"] }));
     let session = unlocked(&app).await?;
     let project = create!(Project { name: "Lab" }).await?;
     let service = create!(Service {
@@ -295,6 +297,7 @@ async fn adding_a_database_drafts_the_file_and_saving_adopts_it(app: Application
     assert_eq!(draft["error"], serde_json::Value::Null);
     assert_eq!(draft["service"], "db");
     assert_eq!(draft["url_variable"], "DATABASE_URL");
+    assert!(draft["compose"].as_str().unwrap().contains("library/postgres:18.1\n"));
     let env = draft["env"].as_str().unwrap();
     assert!(env.starts_with("TZ=UTC\nDB_NAME=app\nDB_USER=app\nDB_PASSWORD="));
     app.assert_database_count("databases", 0).await;
@@ -345,6 +348,160 @@ async fn a_repository_compose_file_is_not_drafted(app: Application) -> laravel::
         .assert_ok()
         .json();
     assert!(draft["error"].as_str().unwrap().contains("repository"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_empty_service_can_start_with_a_database(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("*", client::failed_connection());
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project, None).await?;
+
+    let draft: serde_json::Value = app
+        .post(format!("/services/{}/database-drafts", service.uuid))
+        .with_cookies_from(&session)
+        .json(serde_json::json!({ "engine": "valkey", "compose": "" }))
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(draft["error"], serde_json::Value::Null);
+    assert!(
+        draft["compose"]
+            .as_str()
+            .unwrap()
+            .contains("docker.io/valkey/valkey:9\n")
+    );
+
+    let refused: serde_json::Value = app
+        .post(format!("/services/{}/database-drafts", service.uuid))
+        .with_cookies_from(&session)
+        .json(serde_json::json!({ "engine": "mysql", "compose": COMPOSE }))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(refused["error"], "The hub no longer adds MySQL.");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn pages_get_the_engines_and_their_versions_from_the_hub(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with(
+        "registry-1.docker.io/*",
+        serde_json::json!({ "tags": ["12.1.2", "11.8.5", "11.8"] }),
+    );
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project, None).await?;
+    let database = database(&project, None, 0).await?;
+
+    for page in [
+        format!("/projects/{}", project.uuid),
+        format!("/services/{}", service.uuid),
+        format!("/databases/{}", database.uuid),
+    ] {
+        app.get(&page)
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .has_count("engines", 6)
+            .equals("engines.0.key", "postgres")
+            .equals("engines.0.brand", "postgresql")
+            .equals("engines.2.key", "mysql")
+            .equals("engines.2.offered", false);
+    }
+
+    let versions: serde_json::Value = app
+        .get("/database-engines/mariadb/versions")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(
+        versions,
+        serde_json::json!({
+            "latest": "12.1.2",
+            "choices": [
+                { "version": "12.1.2", "long_term": false },
+                { "version": "11.8.5", "long_term": true },
+            ],
+            "from_registry": true,
+        })
+    );
+    app.get("/database-engines/oracle/versions")
+        .with_cookies_from(&session)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn mysql_and_redis_in_a_compose_file_are_still_recognised(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let service = service(&project, None).await?;
+    let path = format!("/services/{}", service.uuid);
+    let save = async |compose: &str| {
+        app.put(&path)
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([("compose", compose)])
+            .await
+            .assert_redirect();
+    };
+
+    save("services:\n  db:\n    image: mysql:8.4\n  cache:\n    image: redis:7@sha256:abc\n").await;
+    let found = Database::query().order_by(Database::name.asc()).get().await?;
+    assert_eq!(found.len(), 2);
+    let [cache, db] = [&found[0], &found[1]];
+    assert_eq!((db.kind(), db.version.as_deref()), (Some(Engine::MySql), Some("8.4")));
+    assert_eq!(db.dump_extension(), Some("sql"));
+    assert_eq!(cache.kind(), Some(Engine::Redis));
+    assert_eq!(cache.dump_extension(), None);
+
+    // There is no dump to download, and saying so touches no machine.
+    app.get(format!("/databases/{}", cache.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("dump_tool", Option::<String>::None);
+    app.get(format!("/databases/{}/dump", cache.uuid))
+        .with_cookies_from(&session)
+        .from(&path)
+        .await
+        .assert_redirect();
+
+    // The page names what the file runs now, not what it ran when it was found.
+    save("services:\n  db:\n    image: mysql:9.1.0\n  cache:\n    image: docker.io/valkey/valkey:9.0.1\n").await;
+    let db = Database::find_or_fail(db.id).await?;
+    assert_eq!(db.version.as_deref(), Some("9.1.0"));
+    let cache = Database::find_or_fail(cache.id).await?;
+    assert_eq!(
+        (cache.engine.as_str(), cache.version.as_deref()),
+        ("valkey", Some("9.0.1"))
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_of_an_unknown_engine_still_opens(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    let mut database = database(&project, None, 3306).await?;
+    update!(database { engine: "cockroach" }).await?;
+
+    assert_eq!(database.kind(), None);
+    app.get(format!("/databases/{}", database.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok();
 
     Ok(())
 }

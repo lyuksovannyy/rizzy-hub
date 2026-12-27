@@ -24,10 +24,29 @@ pub enum Engine {
     Postgres,
     #[serde(rename = "mongodb")]
     MongoDb,
+    Redis,
+    Valkey,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 4] = [Engine::MariaDb, Engine::Postgres, Engine::MySql, Engine::MongoDb];
+    /// Every engine the hub recognises.
+    pub const ALL: [Engine; 6] = [
+        Engine::Postgres,
+        Engine::MariaDb,
+        Engine::MySql,
+        Engine::MongoDb,
+        Engine::Redis,
+        Engine::Valkey,
+    ];
+
+    /// The ones it adds to a Compose file. MySQL is only recognised, for the containers that run it.
+    pub const OFFERED: [Engine; 5] = [
+        Engine::Postgres,
+        Engine::MariaDb,
+        Engine::MongoDb,
+        Engine::Redis,
+        Engine::Valkey,
+    ];
 
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|engine| engine.key() == key)
@@ -39,6 +58,16 @@ impl Engine {
             Engine::MySql => "mysql",
             Engine::Postgres => "postgres",
             Engine::MongoDb => "mongodb",
+            Engine::Redis => "redis",
+            Engine::Valkey => "valkey",
+        }
+    }
+
+    /// Its logo's name in the panel's set, as in `brand:postgresql`.
+    pub fn brand(self) -> &'static str {
+        match self {
+            Engine::Postgres => "postgresql",
+            _ => self.key(),
         }
     }
 
@@ -48,6 +77,8 @@ impl Engine {
             Engine::MySql => "MySQL",
             Engine::Postgres => "PostgreSQL",
             Engine::MongoDb => "MongoDB",
+            Engine::Redis => "Redis",
+            Engine::Valkey => "Valkey",
         }
     }
 
@@ -68,27 +99,38 @@ impl Engine {
             "postgres" if official => Some(Engine::Postgres),
             "postgis" | "pgvector" => Some(Engine::Postgres),
             "mongo" if official => Some(Engine::MongoDb),
+            "redis" if official => Some(Engine::Redis),
+            "valkey" if is_valkeys_own(without_digest) => Some(Engine::Valkey),
             _ => None,
         }
     }
 
+    /// Used when the registry can't be asked for the newest release.
     pub fn default_version(self) -> &'static str {
         match self {
             Engine::MariaDb => "11.8",
             Engine::MySql => "8.4",
             Engine::Postgres => "18",
             Engine::MongoDb => "8.0",
+            Engine::Redis => "8",
+            Engine::Valkey => "9",
         }
     }
 
     pub fn image(self, version: &str) -> String {
-        let name = match self {
-            Engine::MariaDb => "mariadb",
-            Engine::MySql => "mysql",
-            Engine::Postgres => "postgres",
-            Engine::MongoDb => "mongo",
-        };
-        format!("docker.io/library/{name}:{version}")
+        format!("{}:{version}", self.repository())
+    }
+
+    /// Where its image lives, without a tag.
+    pub fn repository(self) -> &'static str {
+        match self {
+            Engine::MariaDb => "docker.io/library/mariadb",
+            Engine::MySql => "docker.io/library/mysql",
+            Engine::Postgres => "docker.io/library/postgres",
+            Engine::MongoDb => "docker.io/library/mongo",
+            Engine::Redis => "docker.io/library/redis",
+            Engine::Valkey => "docker.io/valkey/valkey",
+        }
     }
 
     pub fn port(self) -> u16 {
@@ -96,6 +138,7 @@ impl Engine {
             Engine::MariaDb | Engine::MySql => 3306,
             Engine::Postgres => 5432,
             Engine::MongoDb => 27017,
+            Engine::Redis | Engine::Valkey => 6379,
         }
     }
 
@@ -104,46 +147,64 @@ impl Engine {
             Engine::MariaDb | Engine::MySql => "mysql",
             Engine::Postgres => "postgres",
             Engine::MongoDb => "mongodb",
+            // What every client library reads, Valkey's own included.
+            Engine::Redis | Engine::Valkey => "redis",
         }
     }
 
-    /// What a dump file is called after the database it came from.
-    pub fn dump_extension(self) -> &'static str {
+    /// What a dump file is called after the database it came from. `None` for an engine without
+    /// a dump, like every method about dumps: its data is copied with its volume.
+    pub fn dump_extension(self) -> Option<&'static str> {
         match self {
-            Engine::MongoDb => "archive.gz",
-            _ => "sql",
+            Engine::MongoDb => Some("archive.gz"),
+            Engine::MariaDb | Engine::MySql | Engine::Postgres => Some("sql"),
+            Engine::Redis | Engine::Valkey => None,
+        }
+    }
+
+    /// The program that writes the dump, in words for the user.
+    pub fn dump_tool(self) -> Option<&'static str> {
+        match self {
+            Engine::MariaDb => Some("mariadb-dump"),
+            Engine::MySql => Some("mysqldump"),
+            Engine::Postgres => Some("pg_dumpall"),
+            Engine::MongoDb => Some("mongodump"),
+            Engine::Redis | Engine::Valkey => None,
         }
     }
 
     /// The shell script `podman exec` runs to write a consistent dump to stdout. It is a fixed
     /// string: nothing from the user is ever spliced into it.
-    pub fn dump_script(self) -> &'static str {
+    pub fn dump_script(self) -> Option<&'static str> {
         match self {
-            Engine::MariaDb | Engine::MySql => MYSQL_DUMP,
-            Engine::Postgres => POSTGRES_DUMP,
-            Engine::MongoDb => MONGO_DUMP,
+            Engine::MariaDb | Engine::MySql => Some(MYSQL_DUMP),
+            Engine::Postgres => Some(POSTGRES_DUMP),
+            Engine::MongoDb => Some(MONGO_DUMP),
+            Engine::Redis | Engine::Valkey => None,
         }
     }
 
     /// Reads a dump from stdin into a freshly initialised container: the counterpart of
     /// `dump_script`. Postgres reports the roles and databases its own start-up already made as
     /// errors and carries on, which is what makes loading into a fresh container work...
-    pub fn load_script(self) -> &'static str {
+    pub fn load_script(self) -> Option<&'static str> {
         match self {
-            Engine::MariaDb | Engine::MySql => MYSQL_LOAD,
-            Engine::Postgres => POSTGRES_LOAD,
-            Engine::MongoDb => MONGO_LOAD,
+            Engine::MariaDb | Engine::MySql => Some(MYSQL_LOAD),
+            Engine::Postgres => Some(POSTGRES_LOAD),
+            Engine::MongoDb => Some(MONGO_LOAD),
+            Engine::Redis | Engine::Valkey => None,
         }
     }
 
     /// Succeeds once the real server answers. The official images run a temporary server while
     /// they initialise, so the script also waits for the server to be the container's first
     /// process, which only happens when initialisation is over.
-    pub fn ready_script(self) -> &'static str {
+    pub fn ready_script(self) -> Option<&'static str> {
         match self {
-            Engine::MariaDb | Engine::MySql => MYSQL_READY,
-            Engine::Postgres => POSTGRES_READY,
-            Engine::MongoDb => MONGO_READY,
+            Engine::MariaDb | Engine::MySql => Some(MYSQL_READY),
+            Engine::Postgres => Some(POSTGRES_READY),
+            Engine::MongoDb => Some(MONGO_READY),
+            Engine::Redis | Engine::Valkey => None,
         }
     }
 
@@ -154,8 +215,16 @@ impl Engine {
             Engine::Postgres if major(version).is_none_or(|v| v >= 18) => "/var/lib/postgresql",
             Engine::Postgres => "/var/lib/postgresql/data",
             Engine::MongoDb => "/data/db",
+            Engine::Redis | Engine::Valkey => "/data",
         }
     }
+}
+
+fn is_valkeys_own(image: &str) -> bool {
+    image
+        .strip_prefix("docker.io/")
+        .unwrap_or(image)
+        .starts_with("valkey/valkey")
 }
 
 /// `setting NAME` prints a setting of the official images: `$NAME`, or what the file named by
@@ -389,6 +458,8 @@ impl ManagedDatabase {
                 ("MONGO_INITDB_ROOT_USERNAME", user),
                 ("MONGO_INITDB_ROOT_PASSWORD", pass),
             ],
+            // `validate` refuses them: they only run inside a Compose file.
+            Engine::Redis | Engine::Valkey => Vec::new(),
         };
 
         env.into_iter().map(|(key, value)| (key.to_owned(), value)).collect()
@@ -398,6 +469,11 @@ impl ManagedDatabase {
         let checks = [
             ("container name", &self.container, is_valid_name(&self.container)),
             ("network name", &self.network, is_valid_name(&self.network)),
+            (
+                "engine",
+                &self.engine.key().to_owned(),
+                self.engine.dump_script().is_some(),
+            ),
             ("version", &self.version, is_valid_version(&self.version)),
             ("database name", &self.database, is_valid_identifier(&self.database)),
             ("username", &self.username, is_valid_identifier(&self.username)),
@@ -481,6 +557,13 @@ mod tests {
         assert_eq!(Engine::detect("postgis/postgis:16-3.4"), Some(Engine::Postgres));
         assert_eq!(Engine::detect("mysql@sha256:abc"), Some(Engine::MySql));
         assert_eq!(Engine::detect("mongo:7"), Some(Engine::MongoDb));
+        assert_eq!(Engine::detect("redis:8.4-alpine"), Some(Engine::Redis));
+        assert_eq!(Engine::detect("docker.io/valkey/valkey:9.0.1"), Some(Engine::Valkey));
+        assert_eq!(Engine::detect("valkey/valkey@sha256:abc"), Some(Engine::Valkey));
+        assert_eq!(Engine::detect("ghcr.io/me/valkey:9"), None);
+        assert_eq!(Engine::detect("valkey/valkey-bundle:9"), None);
+        assert_eq!(Engine::detect("redis/redis-stack:7"), None);
+        assert_eq!(Engine::detect("bitnami/redis:8"), None);
         assert_eq!(Engine::detect("bitnami/postgresql:16"), None);
         assert_eq!(Engine::detect("bitnami/mongodb:7"), None);
         assert_eq!(Engine::detect("nginx:1.27"), None);
@@ -591,13 +674,38 @@ mod tests {
     #[test]
     fn dump_scripts_take_credentials_from_the_container() {
         for engine in Engine::ALL {
-            for script in [engine.dump_script(), engine.load_script(), engine.ready_script()] {
+            let scripts = [engine.dump_script(), engine.load_script(), engine.ready_script()];
+            assert!(
+                scripts.iter().all(Option::is_some) || scripts.iter().all(Option::is_none),
+                "{engine:?}"
+            );
+            assert_eq!(engine.dump_script().is_some(), engine.dump_extension().is_some());
+            assert_eq!(engine.dump_script().is_some(), engine.dump_tool().is_some());
+            for script in scripts.into_iter().flatten() {
                 assert!(!script.contains('\''));
                 assert!(script.contains("exec "));
             }
         }
-        assert!(Engine::MariaDb.dump_script().contains("--single-transaction"));
-        assert!(Engine::MariaDb.dump_script().ends_with("--all-databases"));
+        let dump = Engine::MariaDb.dump_script().unwrap();
+        assert!(dump.contains("--single-transaction"));
+        assert!(dump.ends_with("--all-databases"));
         assert!(HUB_MARIADB_DUMP.ends_with("\"$db\""));
+    }
+
+    #[test]
+    fn mysql_is_known_but_not_offered() {
+        assert!(!Engine::OFFERED.contains(&Engine::MySql));
+        assert_eq!(Engine::from_key("mysql"), Some(Engine::MySql));
+        assert!(Engine::MySql.dump_script().is_some());
+    }
+
+    #[test]
+    fn an_engine_without_a_dump_never_runs_on_its_own() {
+        let database = ManagedDatabase {
+            engine: Engine::Redis,
+            ..postgres()
+        };
+
+        assert!(database.deploy_steps().is_err());
     }
 }

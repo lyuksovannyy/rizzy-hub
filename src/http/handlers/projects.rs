@@ -9,6 +9,7 @@ use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::models::{Database, GitProvider, Project, Server, Service, ServiceDomain};
+use crate::support;
 use crate::support::live_status::{LiveStatuses, Shown};
 use crate::support::{deploys, removals};
 
@@ -218,9 +219,11 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .map(|p| json!({ "uuid": p.uuid, "name": p.name }))
         .collect();
 
+    let engines = support::databases::engines();
+
     Ok(inertia::render(
         "Projects/Show",
-        props! { project, services, databases, servers, git_providers },
+        props! { project, services, databases, servers, git_providers, engines },
     ))
 }
 

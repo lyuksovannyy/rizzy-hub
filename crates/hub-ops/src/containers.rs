@@ -433,7 +433,9 @@ impl Containers {
     /// file is removed again when the dump fails, so a half-written dump is never mistaken
     /// for a backup.
     pub async fn dump(&self, container: &str, engine: Engine, path: &Path) -> Result<u64> {
-        self.dump_with(container, engine.dump_script(), path).await
+        let script = engine.dump_script().ok_or_else(|| no_dump(engine))?;
+
+        self.dump_with(container, script, path).await
     }
 
     /// Like `dump`, with one of this crate's fixed scripts, such as `HUB_MARIADB_DUMP`.
@@ -554,11 +556,12 @@ impl Containers {
     /// Waits until the engine's ready script succeeds in the container, or `timeout` passes.
     pub async fn wait_ready(&self, container: &str, engine: Engine, timeout: Duration) -> Result<()> {
         check_name(container)?;
+        let script = engine.ready_script().ok_or_else(|| no_dump(engine))?;
         let deadline = tokio::time::Instant::now() + timeout;
 
         loop {
             let ready = self
-                .exec(&["exec", container, "sh", "-c", engine.ready_script()])
+                .exec(&["exec", container, "sh", "-c", script])
                 .await
                 .is_ok_and(|output| output.status.success());
             if ready {
@@ -732,6 +735,13 @@ impl Containers {
                 program: program.into(),
                 source,
             })
+    }
+}
+
+fn no_dump(engine: Engine) -> OpsError {
+    OpsError::Invalid {
+        what: "dump",
+        value: format!("{} has none, its data is copied with its volume", engine.label()),
     }
 }
 

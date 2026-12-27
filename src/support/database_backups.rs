@@ -105,7 +105,7 @@ pub async fn create(database: &Database, trigger: &str) -> laravel::Result<Datab
         database.container,
         laravel::now().format("%Y%m%d-%H%M%S"),
         laravel::str::random(4).to_ascii_lowercase(),
-        database.kind().dump_extension()
+        extension(database)
     );
 
     create!(DatabaseBackup {
@@ -117,6 +117,11 @@ pub async fn create(database: &Database, trigger: &str) -> laravel::Result<Datab
         heartbeat_at: laravel::now(),
     })
     .await
+}
+
+/// Only databases the hub runs come here, and each of those has a dump.
+fn extension(database: &Database) -> &'static str {
+    database.dump_extension().unwrap_or("dump")
 }
 
 /// Whether the database can be dumped now, whatever it was when the caller read it: the nightly
@@ -188,8 +193,8 @@ async fn back_up(mut backup: DatabaseBackup, hub: Hub) -> laravel::Result<()> {
     }
 
     let workdir = hub.data_dir().join("backups").join(format!("database-{id}"));
-    let dump = workdir.join(format!("dump.{}", database.kind().dump_extension()));
-    let mut log = format!("▸ Dump {} ({})\n", database.name, database.kind().label());
+    let dump = workdir.join(format!("dump.{}", extension(&database)));
+    let mut log = format!("▸ Dump {} ({})\n", database.name, database.engine_label());
 
     let outcome = async {
         tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;

@@ -61,7 +61,11 @@ async fn round_trip(engine: Engine, seed: &str) -> Vec<u8> {
     run(&podman, &database.deploy_steps().unwrap()).await;
     wait_for(&podman, &database.container, seed).await;
 
-    let path = std::env::temp_dir().join(format!("rizzy-dump-{}.{}", engine.key(), engine.dump_extension()));
+    let path = std::env::temp_dir().join(format!(
+        "rizzy-dump-{}.{}",
+        engine.key(),
+        engine.dump_extension().unwrap()
+    ));
     let size = podman.dump(&database.container, engine, &path).await.unwrap();
     let dump = std::fs::read(&path).unwrap();
 
@@ -163,6 +167,7 @@ fn probes(engine: Engine) -> (Probe, Probe) {
                 )
             },
         ),
+        Engine::Redis | Engine::Valkey => unreachable!("they have no dump"),
     }
 }
 
@@ -187,7 +192,11 @@ async fn restore_round_trip(engine: Engine) {
     run(&podman, &database.deploy_steps().unwrap()).await;
     wait_for(&podman, &database.container, &create("before_dump")).await;
 
-    let path = std::env::temp_dir().join(format!("rizzy-restore-{}.{}", engine.key(), engine.dump_extension()));
+    let path = std::env::temp_dir().join(format!(
+        "rizzy-restore-{}.{}",
+        engine.key(),
+        engine.dump_extension().unwrap()
+    ));
     podman.dump(&database.container, engine, &path).await.unwrap();
     podman
         .step(&shell(&database.container, &create("after_dump")))
@@ -202,7 +211,7 @@ async fn restore_round_trip(engine: Engine) {
         .await
         .unwrap();
     let complaints = podman
-        .load(&database.container, engine.load_script(), &path)
+        .load(&database.container, engine.load_script().unwrap(), &path)
         .await
         .unwrap();
     eprintln!("{} load said: {complaints}", engine.label());

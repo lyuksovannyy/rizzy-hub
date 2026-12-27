@@ -94,6 +94,17 @@ pub enum Update {
     Patch,
 }
 
+impl Update {
+    /// What to write into the label; an app that doesn't update itself has none.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::SameTag => Some("true"),
+            Self::Patch => Some("patch"),
+        }
+    }
+}
+
 /// What `rizzy.update` says. Anything unknown is off.
 pub fn wants_update(value: Option<&str>) -> Update {
     match value.map(str::trim) {

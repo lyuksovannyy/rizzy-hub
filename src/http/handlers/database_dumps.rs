@@ -8,13 +8,22 @@ use crate::models::Database;
 
 /// Downloads a fresh, consistent dump: the same file a backup uploads.
 pub async fn show(hub: Section<Hub>, database: Database) -> laravel::Result<Response> {
+    let Some(extension) = database.dump_extension() else {
+        inertia::flash(
+            "error",
+            format!(
+                "{} has no dump. Its data is copied with its volume.",
+                database.engine_label()
+            ),
+        )?;
+        return Ok(Redirect::back().into_response());
+    };
     let dir = std::path::absolute(hub.data_dir().join("dumps"))?;
     tokio::fs::create_dir_all(&dir).await?;
     let name = format!(
-        "{}-{}.{}",
+        "{}-{}.{extension}",
         database.name,
         laravel::now().format("%Y%m%d-%H%M%S"),
-        database.kind().dump_extension()
     );
     let path = dir.join(format!("{}-{name}", laravel::str::random(8)));
 

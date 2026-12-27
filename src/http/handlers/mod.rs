@@ -26,6 +26,7 @@ pub mod database_backups;
 pub mod database_deployments;
 pub mod database_dumps;
 pub mod database_restores;
+pub mod database_versions;
 pub mod databases;
 pub mod deployment_cancels;
 pub mod deployment_settings;

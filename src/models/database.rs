@@ -65,8 +65,18 @@ pub struct Endpoint {
 }
 
 impl Database {
-    pub fn kind(&self) -> Engine {
-        Engine::from_key(&self.engine).unwrap_or(Engine::MariaDb)
+    /// `None` for an engine this version of the hub doesn't know.
+    pub fn kind(&self) -> Option<Engine> {
+        Engine::from_key(&self.engine)
+    }
+
+    pub fn engine_label(&self) -> &str {
+        self.kind().map_or(self.engine.as_str(), |engine| engine.label())
+    }
+
+    /// The file ending of its dumps; `None` when it has none and is copied with its volume.
+    pub fn dump_extension(&self) -> Option<&'static str> {
+        self.kind()?.dump_extension()
     }
 
     pub fn is_managed(&self) -> bool {
@@ -91,17 +101,17 @@ impl Database {
     /// database: by container name on the same machine, otherwise over WireGuard.
     pub fn endpoint_from(&self, from: Option<u64>, server: Option<&Server>) -> Option<Endpoint> {
         if from == self.server_id {
-            Some(self.local_endpoint())
+            self.local_endpoint()
         } else {
             self.wireguard_endpoint(server)
         }
     }
 
-    pub fn local_endpoint(&self) -> Endpoint {
-        Endpoint {
+    pub fn local_endpoint(&self) -> Option<Endpoint> {
+        Some(Endpoint {
             host: self.container.clone(),
-            port: self.kind().port(),
-        }
+            port: self.kind()?.port(),
+        })
     }
 
     pub fn wireguard_endpoint(&self, server: Option<&Server>) -> Option<Endpoint> {
@@ -113,18 +123,21 @@ impl Database {
 
     /// `DB_MAIN_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD` and `_URL` for an endpoint.
     pub fn variables(&self, endpoint: &Endpoint) -> Vec<(String, String)> {
+        let Some(engine) = self.kind() else {
+            return Vec::new();
+        };
         let prefix = self.variable_prefix();
         let name = self.database_name.clone().unwrap_or_default();
         let user = self.username.clone().unwrap_or_default();
         let password = self.password.as_deref().cloned().unwrap_or_default();
-        let query = if self.kind() == Engine::MongoDb {
+        let query = if engine == Engine::MongoDb {
             "?authSource=admin"
         } else {
             ""
         };
         let url = format!(
             "{}://{user}:{password}@{}:{}/{name}{query}",
-            self.kind().scheme(),
+            engine.scheme(),
             endpoint.host,
             endpoint.port
         );
@@ -147,6 +160,7 @@ impl Database {
         if !self.is_managed() {
             return None;
         }
+        let engine = self.kind()?;
 
         let publish = server
             .and_then(Server::wireguard_ip)
@@ -154,11 +168,11 @@ impl Database {
 
         Some(ManagedDatabase {
             container: self.container.clone(),
-            engine: self.kind(),
+            engine,
             version: self
                 .version
                 .clone()
-                .unwrap_or_else(|| self.kind().default_version().to_owned()),
+                .unwrap_or_else(|| engine.default_version().to_owned()),
             network: Self::network_for(self.project_id),
             publish,
             database: self.database_name.clone().unwrap_or_default(),
@@ -175,12 +189,15 @@ impl Database {
 
     /// Writes a consistent dump to `path` (on the hub's machine) and returns its size in
     /// bytes. This is the call backups make; the file name should end in
-    /// `.{kind().dump_extension()}`.
+    /// `.{dump_extension()}`.
     pub async fn dump(&self, hub: &Hub, path: &Path) -> laravel::Result<u64> {
+        let engine = self
+            .kind()
+            .ok_or_else(|| laravel::Error::msg(format!("the hub can't dump {}", self.engine)))?;
         let containers = self.containers(hub).await?;
 
         containers
-            .dump(&self.container, self.kind(), path)
+            .dump(&self.container, engine, path)
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))
     }

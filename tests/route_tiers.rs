@@ -170,6 +170,7 @@ const PROJECTS: Area = Area {
         "/deployments/{deployment}/log",
         "/deployments/{deployment}/snapshot",
         "/deployments/{deployment}/rollback",
+        "/database-engines/{engine}/versions",
         "/databases/{database}",
         "/databases/{database}/dump",
     ],

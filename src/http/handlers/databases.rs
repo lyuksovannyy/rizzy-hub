@@ -1,3 +1,4 @@
+use hub_ops::Engine;
 use laravel::config::Section;
 use laravel::db::Json;
 use laravel::inertia::{self, Page, props};
@@ -33,11 +34,8 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
         Some(id) => Some(Service::find_or_fail(id).await?),
         None => None,
     };
-    let engine = json!({
-        "key": database.kind().key(),
-        "label": database.kind().label(),
-        "image": database.kind().image(database.version.as_deref().unwrap_or("latest")),
-    });
+    let engines = databases::engines();
+    let dump_tool = database.kind().and_then(Engine::dump_tool);
     let connections = connections(&database, server.as_ref());
     let destinations = dump_backups::destination_names().await?;
     let tz = hub.timezone();
@@ -62,7 +60,8 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
             project,
             server,
             service,
-            engine,
+            engines,
+            dump_tool,
             connections,
             backing_up,
             last_operation,
@@ -126,7 +125,7 @@ fn connections(database: &Database, server: Option<&Server>) -> serde_json::Valu
     }
 
     let rows = [
-        ("Same machine", Some(database.local_endpoint())),
+        ("Same machine", database.local_endpoint()),
         ("Over WireGuard", database.wireguard_endpoint(server)),
     ];
 

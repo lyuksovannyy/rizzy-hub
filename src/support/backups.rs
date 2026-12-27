@@ -483,8 +483,12 @@ async fn dump_databases(
     let mut total = 0;
 
     for database in databases {
-        let file = format!("{}.{}", database.name, database.kind().dump_extension());
-        log.push_str(&format!("▸ Dump {} ({})\n", database.name, database.kind().label()));
+        let Some(extension) = database.dump_extension() else {
+            log.push_str(&format!("▸ {} is copied with its volume\n", database.name));
+            continue;
+        };
+        let file = format!("{}.{extension}", database.name);
+        log.push_str(&format!("▸ Dump {} ({})\n", database.name, database.engine_label()));
         total += database
             .dump(hub, &workdir.join("dumps").join(&file))
             .await
