@@ -206,6 +206,9 @@ const groupings: ListGrouping<ServiceRow>[] = [
     },
 ];
 
+/** Whether the machines gather services. One is no category, and a header over nearly every card empties the grid. */
+export const isGathered = (services: number, machines: number) => machines > 1 && services >= machines * 2;
+
 /** The services of one project. */
 export default function ServiceList({
     services,
@@ -233,8 +236,10 @@ export default function ServiceList({
                 rowId={({ uuid }) => uuid}
                 columns={columns}
                 groupings={[{ ...groupings[0], format: (key) => names.get(key) ?? key }, ...groupings.slice(1)]}
-                // One machine is not a category.
-                initial={{ group: names.size > 1 ? 'server' : null, sort: [{ id: 'name', desc: false }] }}
+                initial={{
+                    group: isGathered(services.length, names.size) ? 'server' : null,
+                    sort: [{ id: 'name', desc: false }],
+                }}
                 views={['cards', 'table']}
                 renderCard={(service, actions, group) => (
                     <ServiceCard
