@@ -60,7 +60,7 @@ export default function ServiceShow({
     git_providers,
     containers,
 }: {
-    service: ProjectService & { seen?: Seen | null; auto_rollback: boolean };
+    service: ProjectService & { seen?: Seen | null };
     /** It has no Compose file yet, so there is nothing to deploy. */
     blank: boolean;
     /** The logo of the catalog app it is, drawn while nobody chose an icon. */
@@ -305,7 +305,7 @@ export default function ServiceShow({
 
                 {tab === 'deployments' && (
                     <TabPanel tab="deployments">
-                        <DeploymentsTab service={service} deployments={deployments} busy={busyReason} />
+                        <DeploymentsTab deployments={deployments} busy={busyReason} />
                     </TabPanel>
                 )}
 

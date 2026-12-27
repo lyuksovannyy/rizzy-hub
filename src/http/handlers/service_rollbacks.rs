@@ -1,18 +1,11 @@
 use laravel::config::Section;
 use laravel::inertia;
-use laravel::model::update;
 use laravel::prelude::*;
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, Service};
 use crate::support::deploys;
 use crate::support::rollbacks::{self, Preview};
-
-#[laravel::input]
-#[validate(authenticated)]
-pub struct AutoRollback {
-    pub enabled: bool,
-}
 
 /// What returning to this deployment would bring back, and whether its images are still there.
 /// Asks the server, so it can take a while.
@@ -36,24 +29,6 @@ pub async fn store(hub: Section<Hub>, deployment: Deployment) -> laravel::Result
     } else {
         inertia::flash("toast", format!("Rolling {} back…", service.name))?;
     }
-
-    Ok(Redirect::back())
-}
-
-/// Whether a deploy that fails after it replaced containers is rolled back by itself.
-pub async fn update(mut service: Service, Valid(form): Valid<AutoRollback>) -> laravel::Result<Redirect> {
-    update!(service {
-        auto_rollback: form.enabled
-    })
-    .await?;
-    inertia::flash(
-        "toast",
-        if form.enabled {
-            "A deploy that fails over replaced containers now rolls back by itself."
-        } else {
-            "A failed deploy now stays as it is until you act."
-        },
-    )?;
 
     Ok(Redirect::back())
 }

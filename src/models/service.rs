@@ -76,9 +76,6 @@ pub struct Service {
     /// Compose services running a database that the user stopped managing.
     #[default]
     pub unmanaged_databases: Json<Vec<String>>,
-    /// Return to the last good deployment when a deploy fails after it replaced containers.
-    #[default]
-    pub auto_rollback: bool,
     /// What it is, in a line.
     pub summary: Option<String>,
     /// Drawn before the name: a hub icon, `brand:…` or a link (`support::icons`).

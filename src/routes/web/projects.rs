@@ -29,7 +29,6 @@ pub fn routes(route: &mut Router) {
     route.post("/deployments/{deployment}/settings", deployment_settings::store);
     route.get("/deployments/{deployment}/rollback", service_rollbacks::show);
     route.post("/deployments/{deployment}/rollbacks", service_rollbacks::store);
-    route.put("/services/{service}/auto-rollback", service_rollbacks::update);
     route.put("/services/{service}/git-source", service_git_sources::update);
     route.delete("/services/{service}/git-source", service_git_sources::destroy);
     route.get("/services/{service}/files", service_files::index);
