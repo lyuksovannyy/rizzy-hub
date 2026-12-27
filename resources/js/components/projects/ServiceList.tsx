@@ -1,4 +1,5 @@
 import { router } from '@inertiajs/react';
+import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 
 import LiveStatus from '@/components/services/LiveStatus';
@@ -9,18 +10,11 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import { engineLabel, engineOptions } from '@/lib/engines';
+import type { EngineChoice } from '@/lib/engines';
 import { usePending } from '@/lib/pending';
 import { byUrgency, isOff, isWorking, workloadStatusOptions } from '@/lib/workload';
-import type { Database } from '@/types';
 import type { ServiceRow } from '@/types/inventories';
-
-export const engineLabel: Record<Database['engine'], string> = {
-    postgres: 'PostgreSQL',
-    mariadb: 'MariaDB',
-    mysql: 'MySQL',
-    mongodb: 'MongoDB',
-};
-export const engineOptions = Object.entries(engineLabel).map(([value, label]) => ({ value, label }));
 
 const deployStates = ['failed', 'waiting', 'queued', 'running', 'succeeded'];
 
@@ -28,7 +22,7 @@ const deployStates = ['failed', 'waiting', 'queued', 'running', 'succeeded'];
 export const isBusy = ({ status, last_deploy }: ServiceRow) =>
     isWorking(status) || ['waiting', 'queued', 'running'].includes(last_deploy?.status ?? '');
 
-const columns: Column<ServiceRow>[] = [
+const columnsFor = (known: EngineChoice[]): Column<ServiceRow>[] => [
     {
         id: 'name',
         label: 'Service',
@@ -119,11 +113,11 @@ const columns: Column<ServiceRow>[] = [
         value: ({ engines }) => engines,
         cell: ({ engines }) =>
             engines.length > 0 ? (
-                engines.map((engine) => engineLabel[engine]).join(', ')
+                engines.map((engine) => engineLabel(known, engine)).join(', ')
             ) : (
                 <span className="text-fg-muted">None</span>
             ),
-        filter: { kind: 'multi', options: engineOptions },
+        filter: { kind: 'multi', options: engineOptions(known) },
         visibility: 'optIn',
     },
     {
@@ -201,7 +195,16 @@ const groupings: ListGrouping<ServiceRow>[] = [
 ];
 
 /** The services of one project. */
-export default function ServiceList({ services, empty }: { services: ServiceRow[]; empty: ReactNode }) {
+export default function ServiceList({
+    services,
+    engines,
+    empty,
+}: {
+    services: ServiceRow[];
+    engines: EngineChoice[];
+    empty: ReactNode;
+}) {
+    const columns = useMemo(() => columnsFor(engines), [engines]);
     const [asked, during] = usePending();
     const names = new Map(services.map(({ server }) => [server?.uuid ?? '', machineName(server)]));
     const run = ({ uuid }: ServiceRow, action: 'deployments' | 'stops') =>

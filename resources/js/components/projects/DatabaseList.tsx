@@ -1,13 +1,16 @@
-import { engineLabel, engineOptions } from '@/components/projects/ServiceList';
+import { useMemo } from 'react';
+
 import LiveStatus from '@/components/services/LiveStatus';
 import MachineName, { machineName } from '@/components/servers/MachineName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
+import { engineLabel, engineOptions } from '@/lib/engines';
+import type { EngineChoice } from '@/lib/engines';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
 import type { DatabaseRow } from '@/types/inventories';
 
-const columns: Column<DatabaseRow>[] = [
+const columnsFor = (known: EngineChoice[]): Column<DatabaseRow>[] => [
     {
         id: 'name',
         label: 'Database',
@@ -30,9 +33,9 @@ const columns: Column<DatabaseRow>[] = [
         id: 'engine',
         label: 'Engine',
         value: ({ engine }) => engine,
-        cell: ({ engine, version }) => `${engineLabel[engine]} ${version ?? ''}`,
-        filter: { kind: 'multi', options: engineOptions },
-        searchable: ({ engine }) => engineLabel[engine],
+        cell: ({ engine, version }) => `${engineLabel(known, engine)} ${version ?? ''}`,
+        filter: { kind: 'multi', options: engineOptions(known) },
+        searchable: ({ engine }) => engineLabel(known, engine),
         sortable: true,
         mobile: 'secondary',
     },
@@ -77,19 +80,22 @@ const columns: Column<DatabaseRow>[] = [
     },
 ];
 
-const groupings: ListGrouping<DatabaseRow>[] = [
+const groupingsFor = (known: EngineChoice[]): ListGrouping<DatabaseRow>[] => [
     {
         id: 'engine',
         label: 'Engine',
         key: ({ engine }) => engine,
-        groups: engineOptions.map(({ value, label }) => ({ key: value, label })),
+        groups: engineOptions(known).map(({ value, label }) => ({ key: value, label })),
         // The column has the version too.
         hides: [],
     },
 ];
 
 /** The databases the hub runs on their own in a project, outside any Compose file. */
-export default function DatabaseList({ databases }: { databases: DatabaseRow[] }) {
+export default function DatabaseList({ databases, engines }: { databases: DatabaseRow[]; engines: EngineChoice[] }) {
+    const columns = useMemo(() => columnsFor(engines), [engines]);
+    const groupings = useMemo(() => groupingsFor(engines), [engines]);
+
     return (
         <section aria-labelledby="databases-title" className="space-y-3">
             <SectionHeader

@@ -22,6 +22,7 @@ import Reason from '@/components/ui/Reason';
 import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
+import type { EngineChoice } from '@/lib/engines';
 import { postJson } from '@/lib/http';
 import { useFollow } from '@/lib/useFollow';
 import { isOff } from '@/lib/workload';
@@ -38,6 +39,7 @@ export default function ServiceShow({
     env_opened,
     stack,
     detected,
+    engines,
     variables,
     activity,
     latest_deployment,
@@ -61,6 +63,7 @@ export default function ServiceShow({
     env_opened: string;
     stack: StackInfo;
     detected: DetectedDatabase[];
+    engines: EngineChoice[];
     variables: string[];
     /** `finishing`: deployed, and the hub still sets something up in it. */
     activity: { deploying: boolean; backing_up: boolean; finishing: boolean };
@@ -132,6 +135,7 @@ export default function ServiceShow({
 
     const addDatabaseMenu = (
         <AddDatabaseMenu
+            engines={engines}
             git={!!git}
             busy={drafting}
             apps={stack.apps}

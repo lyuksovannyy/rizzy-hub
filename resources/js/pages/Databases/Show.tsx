@@ -9,9 +9,10 @@ import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
+import { BrandIcon } from '@/components/ui/Icon';
 import LogView from '@/components/ui/LogView';
 import Menu, { MenuItem } from '@/components/ui/Menu';
-import PageHeader from '@/components/ui/PageHeader';
+import PageHeader, { PAGE_ICON_SIZE } from '@/components/ui/PageHeader';
 import Reason from '@/components/ui/Reason';
 import Segmented from '@/components/ui/Segmented';
 import Status, { statusLabel } from '@/components/ui/Status';
@@ -20,17 +21,13 @@ import SectionHeader from '@/components/ui/SectionHeader';
 import AppLayout from '@/layouts/AppLayout';
 import type { Database, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
+import { engineLabel } from '@/lib/engines';
+import type { EngineChoice } from '@/lib/engines';
 import { formatTime } from '@/lib/time';
 import { isWorking } from '@/lib/workload';
 import { useFollow } from '@/lib/useFollow';
 import type { Seen } from '@/types/health';
 import type { DumpBackupRow, Paged } from '@/types/history';
-
-const dumpTool: Record<string, string> = {
-    postgres: 'pg_dumpall',
-    mongodb: 'mongodump',
-    mysql: 'mysqldump',
-};
 
 interface Connection {
     label: string;
@@ -44,7 +41,8 @@ export default function DatabaseShow({
     project,
     server,
     service,
-    engine,
+    engines,
+    dump_tool,
     connections,
     backups,
     backing_up,
@@ -56,7 +54,9 @@ export default function DatabaseShow({
     project: Project;
     server: Server | null;
     service: ProjectService | null;
-    engine: { key: string; label: string; image: string };
+    engines: EngineChoice[];
+    /** The program that writes its dump. Null for an engine without one, which is copied with its volume. */
+    dump_tool: string | null;
     connections: Connection[];
     backups: Paged<DumpBackupRow>;
     backing_up: boolean;
@@ -103,12 +103,19 @@ export default function DatabaseShow({
             ]}
         >
             <PageHeader
-                icon="databases"
+                status={
+                    <BrandIcon
+                        name={engines.find(({ key }) => key === database.engine)?.brand ?? database.engine}
+                        fallback="databases"
+                        size={PAGE_ICON_SIZE}
+                    />
+                }
                 title={database.name}
                 description={
                     <>
-                        <LiveStatus status={database.status} seen={database.seen} /> · {engine.label} {database.version}{' '}
-                        · {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
+                        <LiveStatus status={database.status} seen={database.seen} /> ·{' '}
+                        {engineLabel(engines, database.engine)} {database.version} ·{' '}
+                        {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
                     </>
                 }
                 actions={
@@ -123,9 +130,11 @@ export default function DatabaseShow({
                                 {database.status === 'new' ? 'Deploy' : 'Redeploy'}
                             </Button>
                         )}
-                        <a className="btn-ghost" href={`/databases/${database.uuid}/dump`}>
-                            Download dump
-                        </a>
+                        {dump_tool && (
+                            <a className="btn-ghost" href={`/databases/${database.uuid}/dump`}>
+                                Download dump
+                            </a>
+                        )}
                         <Menu label={`Actions for ${database.name}`}>
                             {(close) => (
                                 <MenuItem
@@ -151,8 +160,8 @@ export default function DatabaseShow({
                     <Link href={`/services/${service.uuid}`} className="text-accent-ink hover:underline">
                         {service.name}
                     </Link>
-                    . The hub only dumps it, using the credentials from that container&apos;s environment; deploying and
-                    connecting stay with the service.
+                    . {dump_tool && "The hub only dumps it, using the credentials from that container's environment. "}
+                    Deploying and connecting stay with the service.
                 </section>
             )}
 
@@ -179,20 +188,24 @@ export default function DatabaseShow({
 
             <section className="card space-y-3">
                 <h2 className="text-base font-medium">{service ? 'Backups' : 'Backup schedule'}</h2>
-                <p className="text-sm text-fg-muted">
-                    Backups take a dump with the engine&apos;s own tool ({dumpTool[engine.key] ?? 'mariadb-dump'}),
-                    which is consistent while the database runs, so nothing stops.
-                </p>
+                {dump_tool && (
+                    <p className="text-sm text-fg-muted">
+                        Backups take a dump with the engine&apos;s own tool ({dump_tool}), which is consistent while the
+                        database runs, so nothing stops.
+                    </p>
+                )}
                 {service ? (
                     <p className="text-sm text-fg-muted">
-                        This one is dumped with every backup of{' '}
+                        {dump_tool
+                            ? 'This one is dumped with every backup of'
+                            : `${engineLabel(engines, database.engine)} has no dump. Its volume is copied with every backup of`}{' '}
                         <Link
                             href={`/services/${service.uuid}?tab=backups`}
                             className="text-accent-ink hover:underline"
                         >
                             {service.name}
                         </Link>
-                        , next to its volume, and restored with that service.
+                        {dump_tool ? ', next to its volume,' : ''} and restored with that service.
                     </p>
                 ) : (
                     <>
@@ -267,7 +280,10 @@ export default function DatabaseShow({
                         <>
                             {service ? (
                                 <p className="text-sm text-fg-muted">
-                                    The hub stops dumping it. The container and the Compose file stay as they are.
+                                    {dump_tool
+                                        ? 'The hub stops dumping it.'
+                                        : 'The hub no longer lists it. Its volume is still copied with the service.'}{' '}
+                                    The container and the Compose file stay as they are.
                                 </p>
                             ) : (
                                 <>

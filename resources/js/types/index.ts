@@ -144,7 +144,8 @@ export interface Database {
     server_id: number | null;
     service_id: number | null;
     name: string;
-    engine: 'mariadb' | 'mysql' | 'postgres' | 'mongodb';
+    /** A key of the prop `engines`. */
+    engine: string;
     version: string | null;
     container: string;
     port: number;

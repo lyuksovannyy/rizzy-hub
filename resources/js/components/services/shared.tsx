@@ -1,5 +1,6 @@
-import Icon from '@/components/ui/Icon';
+import Icon, { BrandIcon } from '@/components/ui/Icon';
 import Menu, { MenuItem } from '@/components/ui/Menu';
+import type { EngineChoice } from '@/lib/engines';
 import type { Volume } from '@/types';
 
 /** Asked wherever a service can be stopped. */
@@ -25,14 +26,8 @@ export interface DraftAnswer {
 
 export type Draft = DraftAnswer & { revision: number };
 
-const engines = [
-    { key: 'postgres', label: 'PostgreSQL 18' },
-    { key: 'mariadb', label: 'MariaDB 11.8' },
-    { key: 'mysql', label: 'MySQL 8.4' },
-    { key: 'mongodb', label: 'MongoDB 8.0' },
-];
-
 export function AddDatabaseMenu({
+    engines,
     git,
     busy,
     apps,
@@ -40,6 +35,7 @@ export function AddDatabaseMenu({
     onWireInto,
     onPick,
 }: {
+    engines: EngineChoice[];
     git: boolean;
     busy: string | null;
     apps: string[];
@@ -84,18 +80,20 @@ export function AddDatabaseMenu({
                 }
             >
                 {(close) =>
-                    engines.map((engine) => (
-                        <MenuItem
-                            key={engine.key}
-                            icon="backups"
-                            onSelect={() => {
-                                close();
-                                onPick(engine.key);
-                            }}
-                        >
-                            {engine.label}
-                        </MenuItem>
-                    ))
+                    engines
+                        .filter(({ offered }) => offered)
+                        .map((engine) => (
+                            <MenuItem
+                                key={engine.key}
+                                onSelect={() => {
+                                    close();
+                                    onPick(engine.key);
+                                }}
+                            >
+                                <BrandIcon name={engine.brand} fallback="databases" />
+                                {engine.label}
+                            </MenuItem>
+                        ))
                 }
             </Menu>
         </div>

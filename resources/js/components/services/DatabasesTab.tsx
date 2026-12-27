@@ -12,6 +12,8 @@ export interface DetectedDatabase {
     engine: string;
     image: string;
     container: string;
+    /** Whether the engine writes a dump. The others are copied with their volume. */
+    dump: boolean;
     database: string | null;
 }
 
@@ -37,14 +39,23 @@ const columns: Column<DetectedDatabase>[] = [
     {
         id: 'managed',
         label: 'Backups',
-        value: (row) => row.database !== null,
+        value: (row) => (row.dump ? (row.database ? 'dumped' : 'raw') : 'volume'),
         cell: (row) =>
-            row.database ? (
+            !row.dump ? (
+                <span className="text-fg-muted">Copied with its volume</span>
+            ) : row.database ? (
                 <span className="text-fg-muted">Dumped with the service</span>
             ) : (
                 <span className="text-warning">Raw files only, not managed</span>
             ),
-        filter: { kind: 'boolean', yes: 'Dumped with the service', no: 'Raw files only' },
+        filter: {
+            kind: 'select',
+            options: [
+                { value: 'dumped', label: 'Dumped with the service' },
+                { value: 'volume', label: 'Copied with its volume' },
+                { value: 'raw', label: 'Raw files only' },
+            ],
+        },
         sortable: true,
         mobile: 'secondary',
     },
@@ -84,7 +95,7 @@ export default function DatabasesTab({
         <section className="space-y-3">
             <SectionHeader
                 title="Databases in this file"
-                description="Once the file is saved, backups dump these instead of copying their raw files."
+                description="Once the file is saved, backups dump the ones that can write a dump and copy the volume of the others."
                 actions={detected.length > 0 && addDatabaseMenu}
             />
             <DataList
@@ -117,7 +128,7 @@ export default function DatabasesTab({
                     <EmptyState icon="databases" title="This service runs no database">
                         <p className="mb-4">
                             Add one and the hub writes its Compose block, a password and the connection URL for your
-                            app, then backs it up with dumps.
+                            app, then backs it up with the service.
                         </p>
                         <div className="flex justify-center">{addDatabaseMenu}</div>
                     </EmptyState>

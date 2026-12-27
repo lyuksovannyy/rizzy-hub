@@ -17,6 +17,7 @@ import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
+import type { EngineChoice } from '@/lib/engines';
 import type { GitProvider } from '@/types';
 import type { DatabaseRow, ServiceRow } from '@/types/inventories';
 
@@ -26,12 +27,14 @@ export default function ProjectShow({
     databases,
     servers,
     git_providers,
+    engines,
 }: {
     project: EditedProject;
     services: ServiceRow[];
     databases: DatabaseRow[];
     servers: { uuid: string; name: string }[];
     git_providers: Pick<GitProvider, 'uuid' | 'name'>[];
+    engines: EngineChoice[];
 }) {
     const [creating, setCreating] = useState<ServiceSource | null>(null);
     const [editing, setEditing] = useState(false);
@@ -122,6 +125,7 @@ export default function ProjectShow({
                 <h2 className="text-base font-medium">Services</h2>
                 <ServiceList
                     services={services}
+                    engines={engines}
                     empty={
                         <EmptyState icon="containers" title="No services yet">
                             <p>A service is one Compose file: your app and, if it needs one, its database.</p>
@@ -142,7 +146,7 @@ export default function ProjectShow({
                     }
                 />
             </section>
-            {databases.length > 0 && <DatabaseList databases={databases} />}
+            {databases.length > 0 && <DatabaseList databases={databases} engines={engines} />}
 
             <CreateServiceDialog
                 project={project.uuid}
