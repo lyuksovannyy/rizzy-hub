@@ -1,249 +1,263 @@
 import { router } from '@inertiajs/react';
 import { useState } from 'react';
 
+import ContainerCard, { titleOf } from '@/components/services/ContainerCard';
+import type { ContainerRow } from '@/components/services/ContainerCard';
+import DatabasesBlock from '@/components/services/DatabasesBlock';
+import type { DetectedDatabase } from '@/components/services/DatabasesBlock';
+import LastDeployment from '@/components/services/LastDeployment';
 import type { StackInfo } from '@/components/services/shared';
+import VolumeCard from '@/components/services/VolumeCard';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
-import LogView from '@/components/ui/LogView';
-import Status from '@/components/ui/Status';
-import Time from '@/components/ui/Time';
-import { isActive, operationLabel } from '@/lib/history';
+import SectionHeader from '@/components/ui/SectionHeader';
+import { calledName, portNumbers, shortImage } from '@/lib/containers';
+import { volumesOf } from '@/lib/serviceVolumes';
+import type { ServiceVolume } from '@/lib/serviceVolumes';
 import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
-import type { Container, Volume, VolumeKind } from '@/types';
+import type { ProjectService, ServiceContainer } from '@/types';
 import type { LatestDeployment } from '@/types/history';
 
-const containerColumns: Column<Container>[] = [
+/** What the machine answered about a service's containers. */
+export interface ContainersAnswer {
+    list: ServiceContainer[];
+    error: string | null;
+}
+
+const containerColumns: Column<ContainerRow>[] = [
     {
         id: 'name',
         label: 'Container',
-        value: (row) => row.name,
+        value: titleOf,
+        name: (row) => calledName(row.name, row.display),
         visibility: 'required',
-        mono: true,
-        searchable: true,
+        searchable: (row) => `${row.display.name ?? ''} ${row.name}`,
         sortable: true,
     },
     {
         id: 'state',
         label: 'Status',
-        value: (row) => row.state,
-        cell: (row) => (
-            <span className="block">
-                <Status value={row.state} />
-                <span className="block text-xs text-fg-muted">{row.status}</span>
-            </span>
-        ),
+        value: (row) => row.status,
         filter: { kind: 'multi', options: containerStatusOptions },
         sortable: true,
-        sortValue: (row) => byContainerUrgency({ status: row.state }),
-        mobile: 'secondary',
+        sortValue: byContainerUrgency,
     },
     {
         id: 'image',
         label: 'Image',
-        value: (row) => row.image,
+        value: (row) => shortImage(row.image),
         filter: { kind: 'text' },
-        searchable: true,
+        searchable: (row) => row.image,
         sortable: true,
-        mono: true,
     },
     {
         id: 'ports',
         label: 'Ports',
-        value: (row) => row.ports.join(', '),
+        value: (row) => portNumbers(row.ports).join(', '),
         filter: { kind: 'text' },
         searchable: true,
-        mono: true,
-    },
-    {
-        id: 'id',
-        label: 'ID',
-        value: (row) => row.id.slice(0, 12),
-        searchable: (row) => row.id,
-        mono: true,
-        visibility: 'optIn',
     },
 ];
 
-/** What a volume is, and what that means for its data. */
-const volumeKinds: Record<VolumeKind, { label: string; backups: string }> = {
-    named: { label: 'Named', backups: 'Backed up' },
-    external: { label: 'Shared with other services', backups: 'Not backed up' },
-    bind: { label: 'Host path', backups: 'Not backed up' },
+const kindLabels: Record<ServiceVolume['kind'], string> = {
+    unnamed: 'Unnamed',
+    named: 'Named',
+    external: 'Shared with other services',
+    bind: 'Host path',
 };
-const kinds = Object.keys(volumeKinds) as VolumeKind[];
+/** The service's own data first; what a redeploy deletes must not be the last thing seen. */
+const kinds: ServiceVolume['kind'][] = ['named', 'unnamed', 'external', 'bind'];
+const usersOf = ({ users }: ServiceVolume) => users.map(({ service, display }) => display.name || service);
 
-export const volumeColumns: Column<Volume>[] = [
+export const volumeColumns: Column<ServiceVolume>[] = [
     {
         id: 'source',
         label: 'Volume',
-        value: (row) => row.source,
+        value: (row) => row.name,
         visibility: 'required',
-        mono: true,
-        searchable: true,
+        searchable: (row) => row.source,
         sortable: true,
     },
     {
         id: 'service',
         label: 'Used by',
-        value: (row) => row.service,
+        value: usersOf,
         filter: { kind: 'multi' },
         searchable: true,
-        sortable: true,
-        mono: true,
     },
     {
         id: 'mount',
         label: 'Mounted at',
-        value: (row) => row.target,
-        filter: { kind: 'text' },
+        value: (row) => row.users.map(({ target }) => target),
         searchable: true,
-        sortable: true,
-        mono: true,
-        mobile: 'secondary',
     },
     {
         id: 'kind',
         label: 'Kind',
         value: (row) => row.kind,
-        filter: { kind: 'multi', options: kinds.map((value) => ({ value, label: volumeKinds[value].label })) },
+        filter: { kind: 'multi', options: kinds.map((value) => ({ value, label: kindLabels[value] })) },
         sortable: true,
-        visibility: 'optIn',
-    },
-    {
-        id: 'backups',
-        label: 'Backups',
-        value: (row) => row.kind === 'named',
-        cell: (row) => (
-            <span className={row.kind === 'named' ? 'text-fg-muted' : 'text-warning'}>
-                {volumeKinds[row.kind].backups}
-            </span>
-        ),
-        filter: { kind: 'boolean', yes: 'Backed up', no: 'Not backed up' },
-        nowrap: true,
-        mobile: 'secondary',
+        sortValue: (row) => kinds.indexOf(row.kind),
     },
 ];
 
-export const volumeGroupings: ListGrouping<Volume>[] = [
+export const volumeGroupings: ListGrouping<ServiceVolume>[] = [
     {
         id: 'kind',
         label: 'Kind',
         key: (row) => row.kind,
-        groups: kinds.map((key) => ({ key, label: volumeKinds[key].label })),
+        groups: kinds.map((key) => ({ key, label: kindLabels[key] })),
     },
-    { id: 'service', label: 'Used by', key: (row) => row.service },
 ];
 
+/** Until the machine answers, the containers the saved file promises keep their places. */
+function promised({ displays }: StackInfo, service: ProjectService): ContainerRow[] {
+    if (service.status === 'new') return [];
+    return Object.entries(displays).map(([name, display]) => ({
+        name: `${service.app_name}-${name}`,
+        service: name,
+        display,
+        image: '',
+        status: '',
+        status_detail: null,
+        reason: null,
+        has_check: false,
+        started: null,
+        ports: [],
+        volumes: [],
+        waiting: true,
+    }));
+}
+
 export default function OverviewTab({
+    service,
     machine,
     target,
     containers,
     latest,
     stack,
-    onAllDeployments,
+    detected,
+    onDeployments,
 }: {
+    service: ProjectService;
     /** The name of what it runs on. */
     machine: string;
     target: string;
-    containers: { list: Container[]; error: string | null };
+    /** Undefined until its machine has answered for the first time. */
+    containers?: ContainersAnswer;
     latest: LatestDeployment | null;
     stack: StackInfo;
-    onAllDeployments: () => void;
+    detected: DetectedDatabase[];
+    onDeployments: () => void;
 }) {
-    const [asking, setAsking] = useState(false);
+    const pageOf = (container: string, page: 'logs' | 'terminal') =>
+        `/containers/${target}/${encodeURIComponent(container)}/${page}`;
+    const volumes = volumesOf(service.app_name, stack.volumes, stack.displays, containers?.list ?? []);
 
     return (
         <>
+            {latest && <LastDeployment latest={latest} onOpen={onDeployments} />}
+
             <section className="space-y-3">
-                <h2 className="text-base font-medium">Containers</h2>
+                <SectionHeader title="Containers" />
                 <DataList
                     id="service-containers"
                     label="Containers"
                     noun={['container', 'containers']}
-                    rowId={(container) => container.id}
+                    rowId={(container) => container.name}
                     columns={containerColumns}
-                    initial={{ sort: [{ id: 'name', desc: false }] }}
-                    source={{ kind: 'client', rows: containers.list }}
+                    initial={{
+                        sort: [
+                            { id: 'state', desc: false },
+                            { id: 'name', desc: false },
+                        ],
+                    }}
+                    source={{ kind: 'client', rows: containers?.list ?? promised(stack, service) }}
+                    loading={!containers}
+                    views={['cards']}
+                    href={(container) => pageOf(container.name, 'logs')}
                     actions={(container) => ({
-                        primary: { label: 'Logs', href: `/containers/${target}/${container.name}/logs` },
+                        menu: [
+                            {
+                                label: 'Shell',
+                                icon: 'code',
+                                href: pageOf(container.name, 'terminal'),
+                                reason: ['running', 'starting', 'unhealthy'].includes(container.status)
+                                    ? null
+                                    : 'It has to run first.',
+                            },
+                        ],
                     })}
-                    error={
-                        containers.error && (
-                            <div className="flex items-start gap-3">
-                                <p className="min-w-0">
-                                    <span className="font-medium">Could not read the containers on {machine}.</span>{' '}
-                                    <span className="text-fg-muted">{containers.error}</span>
-                                </p>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    className="-my-1 shrink-0"
-                                    disabled={asking}
-                                    onClick={() =>
-                                        router.reload({
-                                            only: ['containers'],
-                                            onStart: () => setAsking(true),
-                                            onFinish: () => setAsking(false),
-                                        })
-                                    }
-                                >
-                                    {asking ? 'Asking…' : 'Ask again'}
-                                </Button>
-                            </div>
-                        )
-                    }
+                    renderCard={(container, actions) => (
+                        <ContainerCard container={container} href={pageOf(container.name, 'logs')} actions={actions} />
+                    )}
+                    error={containers?.error && <Unread machine={machine} error={containers.error} />}
                     empty={
-                        <EmptyState icon="containers" title="Nothing running">
-                            Deploy to start the containers.
+                        <EmptyState icon="containers" title="No containers yet">
+                            Deploy to create and start them.
                         </EmptyState>
                     }
                 />
             </section>
 
-            {latest && (
-                <section className="card space-y-3">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                        <h2 className="text-base font-medium">Last deployment</h2>
-                        <span className="text-fg-muted">{operationLabel(latest)}</span>
-                        <Status value={latest.status} kind="job" />
-                        <Time value={latest.created_at} className="text-fg-muted" />
-                        <button
-                            type="button"
-                            className="tap ml-auto text-accent-ink hover:underline"
-                            onClick={onAllDeployments}
-                        >
-                            All deployments
-                        </button>
-                    </div>
-                    <LogView
-                        // A new deployment starts at its end again, wherever the last one was scrolled to.
-                        key={latest.uuid}
-                        label="The end of its log"
-                        text={latest.log}
-                        follow
-                        empty={isActive(latest.status) ? 'Waiting for the first line' : 'This one left no log'}
-                        className="max-h-64"
-                    />
-                </section>
-            )}
+            <DatabasesBlock service={service} detected={detected} />
 
             <section className="space-y-3">
-                <h2 className="text-base font-medium">Volumes</h2>
+                <SectionHeader title="Volumes" />
                 <DataList
                     id="service-volumes"
                     label="Volumes"
                     noun={['volume', 'volumes']}
-                    rowId={(volume) => `${volume.service}:${volume.target}`}
+                    rowId={(volume) => volume.source}
                     columns={volumeColumns}
                     groupings={volumeGroupings}
-                    initial={{ group: 'kind', sort: [{ id: 'source', desc: false }] }}
-                    source={{ kind: 'client', rows: stack.volumes }}
+                    // Every card says its kind; headers would only spread a handful of them over the page.
+                    initial={{
+                        sort: [
+                            { id: 'kind', desc: false },
+                            { id: 'source', desc: false },
+                        ],
+                    }}
+                    source={{ kind: 'client', rows: volumes }}
+                    views={['cards']}
+                    renderCard={(volume, actions) => (
+                        <VolumeCard volume={volume} logs={(container) => pageOf(container, 'logs')} actions={actions} />
+                    )}
                     empty={<p className="text-sm text-fg-muted">This service keeps no data.</p>}
                 />
             </section>
         </>
+    );
+}
+
+/** Why the machine could not be read, with a way to ask it again. */
+function Unread({ machine, error }: { machine: string; error: string }) {
+    const [asking, setAsking] = useState(false);
+
+    return (
+        <div className="flex items-start gap-3">
+            <p className="min-w-0">
+                <span className="font-medium">Could not read the containers on {machine}.</span>{' '}
+                <span className="text-fg-muted">{error}</span>
+            </p>
+            <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="-my-1 shrink-0"
+                disabled={asking}
+                onClick={() =>
+                    router.reload({
+                        only: ['containers'],
+                        onStart: () => setAsking(true),
+                        onFinish: () => setAsking(false),
+                    })
+                }
+            >
+                {asking ? 'Asking…' : 'Ask again'}
+            </Button>
+        </div>
     );
 }

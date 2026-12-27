@@ -4,14 +4,14 @@ import { useRef, useState } from 'react';
 import type { ProxyChoice } from '@/components/network/ProxyField';
 import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
-import DatabasesTab from '@/components/services/DatabasesTab';
-import type { DetectedDatabase } from '@/components/services/DatabasesTab';
+import type { DetectedDatabase } from '@/components/services/DatabasesBlock';
 import DeploymentsTab from '@/components/services/DeploymentsTab';
 import MachineName from '@/components/servers/MachineName';
 import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
 import DomainsTab from '@/components/services/DomainsTab';
 import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
+import type { ContainersAnswer } from '@/components/services/OverviewTab';
 import LiveStatus from '@/components/services/LiveStatus';
 import { AddDatabaseMenu, BLANK, stopQuestion } from '@/components/services/shared';
 import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared';
@@ -29,7 +29,7 @@ import type { EngineChoice } from '@/lib/engines';
 import { postJson } from '@/lib/http';
 import { useFollow } from '@/lib/useFollow';
 import { isOff } from '@/lib/workload';
-import type { Container, GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
+import type { GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
 import type { Seen } from '@/types/health';
 import type { BackupPlan } from '@/types/backups';
 import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/history';
@@ -90,7 +90,8 @@ export default function ServiceShow({
     proxies: ProxyChoice[];
     git: GitSource | null;
     git_providers: GitProvider[];
-    containers: { list: Container[]; error: string | null };
+    /** Deferred: its machine is asked once the page is there. */
+    containers?: ContainersAnswer;
 }) {
     const busyReason = activity.deploying
         ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
@@ -115,6 +116,14 @@ export default function ServiceShow({
     };
     const address = bestAddress(domains);
     const [tab, setTab] = useTab(tabKeys, 'overview');
+    // A reload of the whole page asks the machine anew; what it said before stays until it answers.
+    const answered = useRef(containers);
+    if (containers) answered.current = containers;
+    const openDeployments = () => {
+        setTab('deployments');
+        // The card that was pressed is gone; its tab takes the focus.
+        requestAnimationFrame(() => document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+    };
     const [removing, setRemoving] = useState(false);
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState<Draft | null>(null);
@@ -246,10 +255,9 @@ export default function ServiceShow({
                 tabs={[
                     { key: 'overview', label: 'Overview' },
                     { key: 'compose', label: 'Compose' },
-                    { key: 'domains', label: 'Domains', count: domains.length },
-                    { key: 'databases', label: 'Databases', count: detected.length },
-                    { key: 'backups', label: 'Backups' },
                     { key: 'deployments', label: 'Deployments' },
+                    { key: 'domains', label: 'Domains', count: domains.length },
+                    { key: 'backups', label: 'Backups' },
                 ]}
             >
                 {tab === 'overview' && (
@@ -265,12 +273,14 @@ export default function ServiceShow({
                             </EmptyState>
                         ) : (
                             <OverviewTab
+                                service={service}
                                 machine={server?.name ?? 'this machine'}
                                 target={target}
-                                containers={containers}
+                                containers={answered.current}
                                 latest={latest_deployment}
                                 stack={stack}
-                                onAllDeployments={() => setTab('deployments')}
+                                detected={detected}
+                                onDeployments={openDeployments}
                             />
                         )}
                     </TabPanel>
@@ -295,20 +305,15 @@ export default function ServiceShow({
                     />
                 </TabPanel>
 
-                {tab === 'domains' && (
-                    <TabPanel tab="domains">
-                        <DomainsTab service={service} domains={domains} proxies={proxies} signIn={sign_in} />
+                {tab === 'deployments' && (
+                    <TabPanel tab="deployments">
+                        <DeploymentsTab service={service} deployments={deployments} busy={busyReason} />
                     </TabPanel>
                 )}
 
-                {tab === 'databases' && (
-                    <TabPanel tab="databases">
-                        <DatabasesTab
-                            service={service}
-                            detected={detected}
-                            draftError={draftError}
-                            addDatabaseMenu={addDatabaseMenu}
-                        />
+                {tab === 'domains' && (
+                    <TabPanel tab="domains">
+                        <DomainsTab service={service} domains={domains} proxies={proxies} signIn={sign_in} />
                     </TabPanel>
                 )}
 
@@ -326,12 +331,6 @@ export default function ServiceShow({
                             hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
                             busy={busyReason}
                         />
-                    </TabPanel>
-                )}
-
-                {tab === 'deployments' && (
-                    <TabPanel tab="deployments">
-                        <DeploymentsTab service={service} deployments={deployments} busy={busyReason} />
                     </TabPanel>
                 )}
             </Tabs>
@@ -376,4 +375,5 @@ function bestAddress(domains: DomainRow[]): string | undefined {
         .sort((a, b) => reaches.indexOf(a.scope) - reaches.indexOf(b.scope))[0]?.hostname;
 }
 
-const tabKeys = ['overview', 'compose', 'domains', 'databases', 'backups', 'deployments'] as const;
+/** An address of a tab that is gone, such as `databases`, opens the Overview. */
+const tabKeys = ['overview', 'compose', 'deployments', 'domains', 'backups'] as const;

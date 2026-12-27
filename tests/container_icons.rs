@@ -353,7 +353,7 @@ async fn a_locked_session_gets_the_stored_icon_and_nothing_else(app: Application
 /// The engine calls both of these "running" too; only its status line says more.
 #[laravel::test(app = app)]
 async fn a_container_in_trouble_is_not_shown_as_running(app: Application) -> laravel::Result<()> {
-    let shop = shop(FILE).await?;
+    shop(FILE).await?;
     std::fs::write(
         beside_podman(&app, "ps.json"),
         r#"[{"Id":"1","Names":["shop-ab12cd-web"],"Image":"nginx","State":"running","Status":"Up 2 hours (unhealthy)",
@@ -370,17 +370,6 @@ async fn a_container_in_trouble_is_not_shown_as_running(app: Application) -> lar
         .assert_inertia()
         .equals("services.0.status", "unhealthy")
         .equals("services.1.status", "restarting");
-
-    let session = unlocked(&app, &session).await;
-    app.get(format!("/services/{}", shop.uuid))
-        .with_cookies_from(&session)
-        .await
-        .assert_inertia()
-        .reload_only(&["containers"])
-        .await
-        .equals("containers.list.0.state", "unhealthy")
-        .equals("containers.list.0.status", "Up 2 hours (unhealthy)")
-        .equals("containers.list.1.state", "restarting");
 
     Ok(())
 }

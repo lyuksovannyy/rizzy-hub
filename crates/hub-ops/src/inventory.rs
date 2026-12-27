@@ -231,6 +231,18 @@ impl Containers {
             .await
     }
 
+    /// The containers of a deployed stack with their details, running or not.
+    pub async fn stack_details(&self, stack: &str) -> Result<Vec<ContainerDetails>> {
+        check_name(stack)?;
+        let filter = format!("label={STACK_LABEL}={stack}");
+        let ids = self
+            .run(&["ps", "--all", "--quiet", "--no-trunc", "--filter", &filter])
+            .await?;
+
+        self.inspected(&["inspect", "--type", "container"], &ids, parse_details)
+            .await
+    }
+
     /// One container, by name or ID.
     pub async fn detail(&self, name: &str) -> Result<ContainerDetails> {
         check_name(name)?;
@@ -624,11 +636,16 @@ fn parse_images(json: &str, program: &'static str) -> Result<Vec<Image>> {
         .collect())
 }
 
+/// Named by the engine, for a container that asked for a volume without naming one.
+pub fn is_anonymous(volume: &str) -> bool {
+    volume.len() == 64 && volume.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn parse_volumes(json: &str, program: &'static str) -> Result<Vec<Volume>> {
     Ok(parse::<RawVolume>(json, program)?
         .into_iter()
         .map(|raw| Volume {
-            anonymous: raw.name.len() == 64 && raw.name.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            anonymous: is_anonymous(&raw.name),
             name: raw.name,
             driver: raw.driver,
             created: moment(raw.created_at),

@@ -1,21 +1,28 @@
-use hub_ops::Stack;
+use std::collections::BTreeMap;
+
 use hub_ops::compose_ports::fill_ports;
+use hub_ops::inventory::is_anonymous;
+use hub_ops::labels::SERVICE_LABEL;
 use hub_ops::proxy::Scope;
+use hub_ops::rollout::is_on_trial;
+use hub_ops::{ContainerDetails, Stack};
 use laravel::config::Section;
 use laravel::crypt;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::{Sometimes, invalid};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
+use crate::http::handlers::operation_logs::reason;
 use crate::http::handlers::{deployments, dump_backups, service_backups, service_compose_edits};
 use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
 use crate::support::backup_plans;
 use crate::support::deploys::{self, Action};
+use crate::support::displays::Displays;
 use crate::support::git;
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
@@ -180,6 +187,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         .await?;
     let compose_services = service_compose_edits::cards(&service, &links).await;
     let compose_version = service.compose_version();
+    let displays = Displays::load().await?;
     let (stack, detected) = match links.stack(&service) {
         Ok(stack) => (
             json!({
@@ -192,8 +200,13 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
                     .filter(|s| hub_ops::Engine::detect(&s.image).is_none())
                     .map(|s| s.name.as_str())
                     .collect::<Vec<_>>(),
+                "displays": stack
+                    .services
+                    .iter()
+                    .map(|s| (s.name.as_str(), displays.in_service(&stack.name, &s.name).unwrap_or_default()))
+                    .collect::<BTreeMap<_, _>>(),
             }),
-            detected(&stack, &adopted),
+            detected(&stack, &adopted, &displays),
         ),
         Err(error) => (
             json!({
@@ -201,6 +214,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
                 "warnings": [],
                 "error": (!blank).then(|| error.to_string()),
                 "apps": [],
+                "displays": {},
             }),
             json!([]),
         ),
@@ -211,7 +225,6 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
     let target = server
         .as_ref()
         .map_or_else(|| "local".to_owned(), |server| server.uuid.to_string());
-    let app_name = service.app_name.clone();
     let app_icon = AppIcons::load().await?.of(service.id).map(str::to_owned);
     let hub = Hub::clone(&hub);
     let [lookup, on_domains, signing_in, deployed, backed_up] = std::array::from_fn(|_| service.clone());
@@ -252,32 +265,16 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             proxies => inertia::lazy(proxy_choices),
             git,
             git_providers => inertia::lazy(async || GitProvider::query().order_by(GitProvider::name.asc()).get().await),
-            containers => inertia::lazy(async move || {
-                let listed = match deploys::containers(&lookup, &hub).await {
-                    Ok(containers) => machines::answer(containers.stack_containers(&app_name)).await,
-                    Err(error) => Err(error.to_string()),
-                };
-                match listed {
-                    Ok(containers) => {
-                        let list = containers.iter().map(|container| {
-                            let mut row = json!(container);
-                            // The engine calls one that fails its health check "running".
-                            row["state"] = container.condition().into();
-                            row
-                        });
-                        json!({ "list": list.collect::<Vec<_>>(), "error": null })
-                    }
-                    Err(error) => json!({ "list": [], "error": error }),
-                }
-            }),
+            // Asked for after the page is there, so a machine that doesn't answer holds nothing up.
+            containers => inertia::defer(async move || container_rows(&lookup, &hub).await),
         },
     ))
 }
 
 /// Where the Compose file comes from, and what to paste into the provider's webhook form.
-async fn git_props(service: &Service) -> laravel::Result<serde_json::Value> {
+async fn git_props(service: &Service) -> laravel::Result<Value> {
     let Some(source) = service.source() else {
-        return Ok(serde_json::Value::Null);
+        return Ok(Value::Null);
     };
     let provider = match service.git_provider_id {
         Some(id) => GitProvider::find(id).await?,
@@ -307,9 +304,58 @@ async fn git_props(service: &Service) -> laravel::Result<serde_json::Value> {
     }))
 }
 
-/// The last operation with the end of its log, where a failure usually explains itself.
-async fn latest_deployment(service_id: u64) -> laravel::Result<Option<serde_json::Value>> {
-    const LINES: usize = 20;
+/// What of the service is on its machine. A container a deploy is still trying out is left out: it
+/// serves nobody, and it goes or takes the place of the one beside it.
+async fn container_rows(service: &Service, hub: &Hub) -> laravel::Result<Value> {
+    let listed = match deploys::containers(service, hub).await {
+        Ok(containers) => machines::answer(containers.stack_details(&service.app_name)).await,
+        Err(error) => Err(error.to_string()),
+    };
+    let containers = match listed {
+        Ok(containers) => containers,
+        Err(error) => return Ok(json!({ "list": [], "error": error })),
+    };
+    let displays = Displays::load().await?;
+    let list: Vec<Value> = containers
+        .iter()
+        .filter(|container| !is_on_trial(&container.name))
+        .map(|container| container_row(container, &displays))
+        .collect();
+
+    Ok(json!({ "list": list, "error": null }))
+}
+
+fn container_row(container: &ContainerDetails, displays: &Displays) -> Value {
+    let (status, status_detail) = container.condition();
+    let reason = match status {
+        "unhealthy" => container.health_output.as_deref(),
+        "failed" => Some(container.error.as_str()).filter(|error| !error.is_empty()),
+        _ => None,
+    };
+    let volumes: Vec<Value> = container
+        .mounts
+        .iter()
+        .filter(|mount| mount.kind == "volume")
+        .map(|mount| json!({ "name": mount.source, "target": mount.target, "unnamed": is_anonymous(&mount.source) }))
+        .collect();
+
+    json!({
+        "name": container.name,
+        "service": container.labels.get(SERVICE_LABEL),
+        "display": displays.of(&container.name, &container.image, &container.labels),
+        "image": container.image,
+        "status": status,
+        "status_detail": status_detail,
+        "reason": reason,
+        "has_check": container.health.is_some(),
+        "started": container.started,
+        "ports": container.ports,
+        "volumes": volumes,
+    })
+}
+
+/// The last operation, without its log: only the reason, when it failed.
+async fn latest_deployment(service_id: u64) -> laravel::Result<Option<Value>> {
     let latest = Deployment::query()
         .filter(Deployment::service_id.eq(service_id))
         .order_by(Deployment::id.desc())
@@ -317,22 +363,24 @@ async fn latest_deployment(service_id: u64) -> laravel::Result<Option<serde_json
         .await?;
 
     Ok(latest.map(|deployment| {
-        let log = deployment.log.as_deref().unwrap_or_default().trim_end();
-        let lines: Vec<&str> = log.lines().collect();
+        let ended_badly = ["failed", "cancelled"].contains(&deployment.status.as_str());
         json!({
             "uuid": deployment.uuid,
             "action": deployment.action,
             "status": deployment.status,
             "trigger": deployment.trigger,
+            "reason": reason(deployment.log.as_deref().filter(|_| ended_badly)),
+            "commit": deployment.commit,
+            "images": deployments::image_tags(deployment.commit.as_deref(), deployment.compose.as_deref()),
+            "cancelling": deployment.cancel_requested_at.is_some(),
             "created_at": deployment.created_at,
             "finished_at": deployment.finished_at,
-            "log": lines[lines.len().saturating_sub(LINES)..].join("\n"),
         })
     }))
 }
 
 /// Compose services running a database image the hub knows how to dump, offered for adoption.
-fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
+fn detected(stack: &Stack, adopted: &[Database], displays: &Displays) -> Value {
     stack
         .services
         .iter()
@@ -343,6 +391,8 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
             Some(json!({
                 "service": service.name,
                 "engine": engine.label(),
+                "brand": engine.brand(),
+                "display": displays.in_service(&stack.name, &service.name).unwrap_or_default(),
                 "image": service.image,
                 "container": container,
                 "dump": engine.dump_extension().is_some(),
@@ -460,7 +510,7 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
 }
 
 /// Each domain with the proxy's server name and the DNS records the hub made for it.
-async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value>> {
+async fn domain_rows(service: &Service) -> laravel::Result<Vec<Value>> {
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
         .order_by(ServiceDomain::hostname.asc())
@@ -505,7 +555,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<serde_json::Value
 
 /// What the page needs to put Authentik's sign-in in front of a domain, and how the app's own
 /// sign-in stands: the Single sign-on page connects that.
-async fn sign_in_props(service: &Service) -> laravel::Result<serde_json::Value> {
+async fn sign_in_props(service: &Service) -> laravel::Result<Value> {
     let mut installs = Vec::new();
     for install in authentik::installs().await? {
         let project = Project::find_or_fail(install.project_id).await?;
@@ -524,7 +574,7 @@ async fn sign_in_props(service: &Service) -> laravel::Result<serde_json::Value> 
     }))
 }
 
-async fn proxy_choices() -> laravel::Result<Vec<serde_json::Value>> {
+async fn proxy_choices() -> laravel::Result<Vec<Value>> {
     let mut choices = Vec::new();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
         let server = Server::find_or_fail(proxy.server_id).await?;

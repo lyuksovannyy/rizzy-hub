@@ -66,13 +66,20 @@ export interface DeployedVersion {
     variables: string[];
 }
 
-/** The newest deployment with the last lines of its log, for the service's overview. */
-export interface LatestDeployment extends Pick<
+/** The newest deployment, for the service's overview. */
+export type LatestDeployment = Pick<
     DeploymentRow,
-    'uuid' | 'action' | 'status' | 'trigger' | 'created_at' | 'finished_at'
-> {
-    log: string;
-}
+    | 'uuid'
+    | 'action'
+    | 'status'
+    | 'trigger'
+    | 'reason'
+    | 'commit'
+    | 'images'
+    | 'cancelling'
+    | 'created_at'
+    | 'finished_at'
+>;
 
 interface BackupBase extends Operation {
     trigger: 'schedule' | 'manual';

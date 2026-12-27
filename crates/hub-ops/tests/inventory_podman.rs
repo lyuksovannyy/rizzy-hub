@@ -43,6 +43,8 @@ async fn a_machine_is_read_followed_and_cleaned_one_thing_at_a_time() {
             NAME,
             "--env",
             "TOKEN=hunter2",
+            "--label",
+            &format!("rizzy.stack={NAME}"),
             "--volume",
             &format!("{NAME}:/data"),
             IMAGE,
@@ -51,6 +53,10 @@ async fn a_machine_is_read_followed_and_cleaned_one_thing_at_a_time() {
             "i=0; while :; do echo out $i; echo err $i >&2; i=$((i+1)); sleep 0.2; done",
         ],
     );
+
+    let own = engine.stack_details(NAME).await.unwrap();
+    assert_eq!(own.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), [NAME]);
+    assert!(engine.stack_details("rizzy-it-nothing").await.unwrap().is_empty());
 
     let container = engine
         .details()

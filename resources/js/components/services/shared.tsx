@@ -2,6 +2,7 @@ import Icon, { BrandIcon } from '@/components/ui/Icon';
 import Menu, { MenuItem } from '@/components/ui/Menu';
 import type { EngineChoice } from '@/lib/engines';
 import type { Volume } from '@/types';
+import type { Display } from '@/types/look';
 
 /** Asked wherever a service can be stopped. */
 export const stopQuestion = (name: string) =>
@@ -16,6 +17,8 @@ export interface StackInfo {
     error: string | null;
     /** Compose services that aren't databases: where a connection URL can go. */
     apps: string[];
+    /** How each Compose service is shown. */
+    displays: Record<string, Display>;
 }
 
 export interface DraftAnswer {

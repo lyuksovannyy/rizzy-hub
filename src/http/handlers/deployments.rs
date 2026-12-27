@@ -151,7 +151,7 @@ pub async fn page(
             "created_at": row.created_at,
             "finished_at": row.finished_at,
             "commit": row.commit,
-            "images": image_tags(&row),
+            "images": image_tags(row.commit.as_deref(), row.compose.as_deref()),
             "cancelling": row.cancelling,
             "current": row.current,
             "has_snapshot": row.has_snapshot,
@@ -181,12 +181,8 @@ fn operation() -> Raw {
 
 /// What tells a deploy without a commit from the next one: the images its Compose file named, without
 /// their registry. The variables stay sealed, so an image whose tag is in one is left out.
-fn image_tags(row: &Row) -> Vec<String> {
-    let compose = row
-        .compose
-        .as_deref()
-        .filter(|_| row.commit.is_none())
-        .unwrap_or_default();
+pub fn image_tags(commit: Option<&str>, compose: Option<&str>) -> Vec<String> {
+    let compose = compose.filter(|_| commit.is_none()).unwrap_or_default();
     let mut tags: Vec<String> = Vec::new();
     for image in compose::images(compose, &BTreeMap::new()) {
         let name = image.rsplit('/').next().unwrap_or_default();

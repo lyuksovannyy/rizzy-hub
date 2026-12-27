@@ -1,4 +1,4 @@
-import type { Look } from '@/types/look';
+import type { Display, Look } from '@/types/look';
 
 export interface AuthUser {
     id: number;
@@ -40,14 +40,22 @@ export interface SharedProps {
     [key: string]: unknown;
 }
 
-export interface Container {
-    id: string;
+/** A container of a service, as the service's page shows it. */
+export interface ServiceContainer {
     name: string;
+    /** The Compose service it runs. */
+    service: string | null;
+    display: Display;
     image: string;
-    /** For `ui/Status`; the engine's own words are in `status`. */
-    state: string;
+    /** For `ui/Status`. */
     status: string;
+    status_detail: string | null;
+    /** What its health check said last, or why it could not start. */
+    reason: string | null;
+    has_check: boolean;
+    started: string | null;
     ports: string[];
+    volumes: { name: string; target: string; unnamed: boolean }[];
 }
 
 export interface Service {
