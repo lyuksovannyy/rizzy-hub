@@ -476,7 +476,7 @@ async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> la
         .assert_inertia()
         .equals(
             "activity",
-            json!({ "deploying": false, "backing_up": true, "finishing": false }),
+            json!({ "deploying": false, "backing_up": true, "finishing": false, "waits_for": null }),
         );
 
     let waiting = deploys::start(service, deploys::Action::Deploy, machine.hub(&app)).await?;

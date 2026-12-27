@@ -1,9 +1,9 @@
 //! Deploys, stops and removals of a service. Each one is a `Deployment` row whose log grows
 //! step by step while the work runs in the background, so the page can follow it.
 //!
-//! Background work, not a queued job: the hub runs no queue worker. A deploy cut short by a hub
-//! restart is marked failed the next time anyone looks, and is simply deployed again. One that
-//! still waited then is not lost: `resume_waiting` starts it.
+//! Background work, not a queued job: the hub runs no queue worker. What a hub restart cuts short is
+//! marked failed the next time anyone looks. Two things go on instead: a deploy that made containers
+//! by then (`rollout_recovery` finishes or undoes it), and one that still waited (`resume_waiting`).
 //!
 //! What a deploy does with the containers, and how it is undone, is in `rollouts`.
 
@@ -301,9 +301,9 @@ enum Left {
 impl Left {
     fn words(self) -> &'static str {
         match self {
-            Left::Running => "No container was touched: what ran before still runs.",
+            Left::Running => rollouts::STILL_RUNS,
             Left::Down => "None of its containers runs. Deploy it to start them.",
-            Left::Unknown => "No container was touched.",
+            Left::Unknown => rollouts::UNTOUCHED,
         }
     }
 }
@@ -322,7 +322,7 @@ async fn left_by_the_last(deployment: &Deployment) -> laravel::Result<Left> {
 
     Ok(
         match last.as_ref().map(|last| (last.action.as_str(), last.status.as_str())) {
-            Some(("deploy", _)) => Left::Running,
+            Some(("deploy", "succeeded")) => Left::Running,
             Some(("stop" | "restore", "succeeded")) => Left::Down,
             _ => Left::Unknown,
         },
@@ -426,12 +426,28 @@ pub fn running(
 ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<()>> + Send>> {
     Box::pin(async move {
         let deployment = Deployment::find_or_fail(id).await?;
-        let (seen, runner) = (deployment.clone(), deployment.runner.clone());
+        let seen = deployment.clone();
         let work = Box::pin(run(deployment, action, hub.clone()));
-        let outcome = operations::alive(runner, BEAT, || beat(&seen), work).await;
-        run_waiting(seen.service_id, hub).await?;
-        outcome
+        attended(&seen, hub, work).await
     })
+}
+
+/// Does the `work` of an operation whose row is `seen`, with a heartbeat for as long as it takes, and
+/// then the deploy that waited for it.
+pub(crate) async fn attended(
+    seen: &Deployment,
+    hub: Hub,
+    work: impl Future<Output = laravel::Result<()>>,
+) -> laravel::Result<()> {
+    let outcome = operations::alive(seen.runner.clone(), BEAT, || beat(seen), work).await;
+    // A good deploy that still has a runner was cut off in what comes after it.
+    let good = started_by_its_runner(seen)
+        .filter(Deployment::action.eq(Action::Deploy.name()))
+        .filter(Deployment::status.eq("succeeded"));
+    update!(good { runner: None::<String> }).await?;
+    run_waiting(seen.service_id, hub).await?;
+
+    outcome
 }
 
 /// The operation's row for as long as its runner has not finished it. Everything a running
@@ -440,7 +456,7 @@ pub(crate) fn owned(deployment: &Deployment) -> Builder<Deployment> {
     started_by_its_runner(deployment).filter(Deployment::status.is_in(ACTIVE))
 }
 
-fn started_by_its_runner(deployment: &Deployment) -> Builder<Deployment> {
+pub(crate) fn started_by_its_runner(deployment: &Deployment) -> Builder<Deployment> {
     Deployment::query()
         .filter(Deployment::id.eq(deployment.id))
         .filter(Deployment::runner.eq(deployment.runner.clone()))
@@ -483,6 +499,15 @@ pub(crate) async fn keep(deployment: &Deployment) -> Result<(), String> {
     operations::still_owned(&owned(deployment)).await
 }
 
+/// Reads the row again. An error once somebody else has it: with their runner in `deployment`, this
+/// one would take the row for its own.
+pub(crate) async fn read_again(deployment: &mut Deployment) -> Result<(), String> {
+    let row = owned(deployment).first().await.map_err(|e| e.to_string())?;
+    *deployment = row.ok_or(operations::LOST)?;
+
+    Ok(())
+}
+
 /// Shows the log so far. An error once the operation was given up, so it stops there.
 pub(crate) async fn save_log(deployment: &Deployment, log: &str) -> Result<(), String> {
     update!(owned(deployment) { log: Some(tail(log)) })
@@ -492,7 +517,7 @@ pub(crate) async fn save_log(deployment: &Deployment, log: &str) -> Result<(), S
     keep(deployment).await
 }
 
-async fn waiting(service_id: u64) -> laravel::Result<Option<Deployment>> {
+pub(crate) async fn waiting(service_id: u64) -> laravel::Result<Option<Deployment>> {
     Deployment::query()
         .filter(Deployment::service_id.eq(service_id))
         .filter(Deployment::status.eq("waiting"))
@@ -577,11 +602,13 @@ async fn restore_failed_during(wait: &Deployment) -> laravel::Result<bool> {
 
 /// Fails the operations whose hub process stopped before they finished, so they no longer
 /// block the service. One another process still runs, such as the scheduler, is left alone. So is
-/// a deploy that waits: nobody runs it yet, and `resume_waiting` starts it.
+/// a deploy that waits: nobody runs it yet, and `resume_waiting` starts it. And so is one that made
+/// containers, whose only good one may still be called `next.`: `rollout_recovery` has those.
 pub async fn recover() -> laravel::Result<()> {
     backups::recover().await?;
     let started = Deployment::query()
         .filter(Deployment::status.is_in(UNDER_WAY))
+        .filter(Deployment::held.is_null())
         .get()
         .await?;
 
@@ -594,7 +621,7 @@ pub async fn recover() -> laravel::Result<()> {
     Ok(())
 }
 
-fn is_cut_off(deployment: &Deployment) -> bool {
+pub(crate) fn is_cut_off(deployment: &Deployment) -> bool {
     operations::is_cut_off(
         deployment.runner.as_deref(),
         deployment.heartbeat_at,
@@ -602,15 +629,32 @@ fn is_cut_off(deployment: &Deployment) -> bool {
     )
 }
 
-/// Fails a cut-off operation, unless it showed a sign of life, or started, after `deployment`
-/// was read.
+/// Fails a cut-off operation, unless it showed a sign of life, started or made a container after
+/// `deployment` was read. A deploy that got to no container leaves the service as the last operation
+/// that did.
 pub async fn give_up(mut deployment: Deployment) -> laravel::Result<bool> {
     let as_seen = owned(&deployment)
         .filter(Deployment::status.eq(deployment.status.as_str()))
-        .filter(Deployment::heartbeat_at.eq(deployment.heartbeat_at));
+        .filter(Deployment::heartbeat_at.eq(deployment.heartbeat_at))
+        .filter(Deployment::held.is_null());
     let log = deployment.log.take().unwrap_or_default();
+    if deployment.action != Action::Deploy.name() || deployment.changed != Some(false) {
+        return finish(as_seen, &mut deployment, Err(CUT_OFF.into()), log).await;
+    }
 
-    finish(as_seen, &mut deployment, Err(CUT_OFF.into()), log).await
+    let left = left_by_the_last(&deployment).await?;
+    let end = End::Failed {
+        reason: CUT_OFF.to_owned(),
+        left: left.words().to_owned(),
+        still_runs: left == Left::Running,
+    };
+    let status = match left {
+        Left::Running => "running",
+        Left::Down => "stopped",
+        Left::Unknown => "failed",
+    };
+
+    record_end(as_seen, &mut deployment, Ending::with_status(end, Some(status)), log).await
 }
 
 /// How an operation ended.
@@ -625,6 +669,8 @@ pub(crate) enum End {
         still_runs: bool,
     },
     Cancelled(String),
+    /// Failed because its owner gave it up, so it is no news to him.
+    GivenUp(String),
 }
 
 impl End {
@@ -639,7 +685,7 @@ impl End {
     fn status(&self) -> &'static str {
         match self {
             End::Succeeded => "succeeded",
-            End::Failed { .. } => "failed",
+            End::Failed { .. } | End::GivenUp(_) => "failed",
             End::Cancelled(_) => "cancelled",
         }
     }
@@ -762,7 +808,7 @@ pub(crate) async fn record_end(
         End::Succeeded => {}
         End::Failed { reason, left, .. } if left.is_empty() => log.push_str(&format!("\n✗ {reason}\n")),
         End::Failed { reason, left, .. } => log.push_str(&format!("\n✗ {}\n", sentences(reason, left))),
-        End::Cancelled(reason) => log.push_str(&format!("\n✗ {reason}\n")),
+        End::Cancelled(reason) | End::GivenUp(reason) => log.push_str(&format!("\n✗ {reason}\n")),
     }
 
     // Together: the next deploy may start the moment this one has ended, and its "deploying" must
@@ -819,7 +865,7 @@ pub(crate) async fn record_end(
                 };
                 operations::announce(kind, subject, &service.name, &Err(error)).await;
             }
-            End::Cancelled(_) => operations::announce_cancelled(kind, subject, &service.name).await,
+            End::Cancelled(_) | End::GivenUp(_) => operations::announce_cancelled(kind, subject, &service.name).await,
         }
     }
 
@@ -877,10 +923,10 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
     ))
     .await;
     let way = match (outcome, action) {
-        (Ok(()), Action::Deploy) => {
-            deployment.refresh().await?;
-            Box::pin(rollouts::settle(&hub, &mut deployment, progress.log)).await?
-        }
+        (Ok(()), Action::Deploy) => match read_again(&mut deployment).await {
+            Ok(()) => Box::pin(rollouts::settle(&hub, &mut deployment, progress.log)).await?,
+            Err(_) => Way::Lost,
+        },
         (Err(failure), Action::Deploy) => {
             let way = Box::pin(call_off(&hub, &service, &mut deployment, failure, progress)).await?;
             if way != Way::Lost {
@@ -945,8 +991,7 @@ async fn call_off(
         progress.cancelled = true;
         reason = format!("Cancelled. The step that still ran failed: {reason}");
     }
-    deployment.refresh().await?;
-    if keep(deployment).await.is_err() {
+    if read_again(deployment).await.is_err() {
         return Ok(Way::Lost);
     }
     if deployment.restores_id.is_some() {

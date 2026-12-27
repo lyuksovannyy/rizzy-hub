@@ -31,6 +31,7 @@ use crate::support::deploys::{self, Trigger, tail};
 use crate::support::nightly;
 use crate::support::operations::{self, BEAT};
 use crate::support::registry::Reference;
+use crate::support::rollout_recovery;
 
 /// Not finished: about to start, or under way.
 const ACTIVE: [&str; 2] = ["queued", "running"];
@@ -989,10 +990,15 @@ pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize
     let mut started = 0;
 
     for service in services {
-        if busy(&service).await? {
+        let Some(backup) = Backup::latest_restorable(service.id).await? else {
             continue;
-        }
-        if let Some(backup) = Backup::latest_restorable(service.id).await? {
+        };
+        rollout_recovery::abandon(
+            &service,
+            "Given up: its machine was replaced and restored from backups.",
+        )
+        .await?;
+        if !busy(&service).await? {
             restore(&backup, Some(server), hub.clone()).await?;
             started += 1;
         }

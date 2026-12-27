@@ -30,7 +30,7 @@ use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
     agents, authentik, authentik_setup, backups, container_icons, databases, env_edits, guards, machines, outposts,
-    port_pairs, proxy_logs, sso_wiring,
+    port_pairs, proxy_logs, rollout_recovery, sso_wiring,
 };
 
 #[laravel::input]
@@ -161,6 +161,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         "deploying": deploys::unfinished(&service).await?,
         "backing_up": backups::running(&service).await?,
         "finishing": deploys::finishing(&service).await?,
+        "waits_for": rollout_recovery::waits_for(&service).await?,
     });
     proxies::internal_host(&service).await?;
     service.refresh().await?;
@@ -485,6 +486,11 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
 
     if form.forget {
         proxies::detach(&hub, &service).await?;
+        rollout_recovery::abandon(
+            &service,
+            "Given up: the service was removed from the hub without asking its machine.",
+        )
+        .await?;
         let removed = service.clone();
         sso_wiring::removing(&removed).await?;
         outposts::delete_service(&hub, service).await?;

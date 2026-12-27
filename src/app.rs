@@ -9,7 +9,7 @@ use crate::config::hub::Hub;
 use crate::http::middleware::{HandleInertiaRequests, forget_expired_unlock};
 use crate::models::User;
 use crate::routes;
-use crate::support::{deploys, guards};
+use crate::support::{deploys, guards, rollout_recovery};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -70,6 +70,12 @@ pub fn configure() -> ApplicationBuilder {
                     deploys::resume_waiting(&hub).await
                 })
                 .name("waiting-deploys")
+                .when(|host| host.is_server());
+            ticks
+                .every(1.minutes(), async |hub: Section<Hub>| {
+                    rollout_recovery::settle_cut_off(&hub).await
+                })
+                .name("cut-off-rollouts")
                 .when(|host| host.is_server());
         })
 }

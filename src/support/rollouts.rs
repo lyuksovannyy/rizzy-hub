@@ -17,6 +17,7 @@ use hub_ops::{Container, Containers, Stack};
 use laravel::db::Json;
 use laravel::model::update;
 use laravel::task;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
@@ -31,6 +32,9 @@ const TRIES: u32 = 3;
 const BETWEEN_TRIES: Duration = Duration::from_secs(1);
 
 const BACK_AGAIN: &str = "The version before it runs again.";
+
+pub(crate) const UNTOUCHED: &str = "No container was touched.";
+pub(crate) const STILL_RUNS: &str = "No container was touched: what ran before still runs.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +63,9 @@ pub struct Held {
     /// The owner heard that its machine is silent.
     #[serde(default)]
     pub told: bool,
+    /// Since when the way out can't go on, because the machine is silent or refuses.
+    #[serde(default)]
+    pub since: Option<Timestamp>,
     /// The containers that stop for a new one, as they were, in the order they come back.
     #[serde(default)]
     pub old: Vec<Old>,
@@ -142,7 +149,7 @@ pub fn placement(deployment: &Deployment) -> Placement {
         .unwrap_or_default()
 }
 
-fn json(value: &impl Serialize) -> Result<Option<String>, String> {
+pub(crate) fn json(value: &impl Serialize) -> Result<Option<String>, String> {
     serde_json::to_string(value).map(Some).map_err(|e| e.to_string())
 }
 
@@ -167,7 +174,7 @@ pub(crate) async fn call_off(deployment: &mut Deployment, reason: &str, cancelle
     held.cancelled = cancelled;
     hold(deployment, &held).await?;
 
-    deployment.refresh().await.map_err(|e| e.to_string())
+    deploys::read_again(deployment).await
 }
 
 /// A deploy under way on its machine.
@@ -240,6 +247,7 @@ pub(crate) async fn roll_out(
         reason: None,
         cancelled: false,
         told: false,
+        since: None,
         old: Vec::new(),
         new: Vec::new(),
         remove: plan.dropped.clone(),
@@ -822,8 +830,9 @@ where
     }
 }
 
-/// Takes the new containers away, puts the old ones back and ends the deployment, all as its row
-/// says. The machine may go silent meanwhile: the row stays then, for somebody to try again.
+/// Takes the new containers away, puts back the old ones that stopped for them, and ends the
+/// deployment, all as its row says. The machine may go silent meanwhile: the row stays then, for
+/// somebody to try again.
 pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> laravel::Result<Way> {
     let Some(held) = held(deployment) else {
         return Ok(Way::Lost);
@@ -831,7 +840,8 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
     let service = Service::find_or_fail(deployment.service_id).await?;
     let containers = deploys::containers(&service, hub).await?;
     let is_new = held.old.is_empty() && held.status == "failed";
-    log.push_str(match is_new {
+    let is_untouched = held.phase == Phase::Prepare;
+    log.push_str(match is_new || is_untouched {
         true => "▸ Remove the new containers\n",
         false => "▸ Put the version before it back\n",
     });
@@ -843,8 +853,10 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
     let left = match (troubles.is_empty(), runs) {
         (false, true) => format!("The version before it runs again, but {}", troubles.join(" ")),
         (false, false) => format!("The version before it is not back: {}", troubles.join(" ")),
+        (true, true) if is_untouched => STILL_RUNS.to_owned(),
         (true, true) => BACK_AGAIN.to_owned(),
         (true, false) if is_new => String::new(),
+        (true, false) if is_untouched => UNTOUCHED.to_owned(),
         (true, false) => "The version before it is in place again and stopped, as it was.".to_owned(),
     };
     let reason = held.reason.unwrap_or_else(|| operations::CUT_OFF.to_owned());
@@ -1020,11 +1032,19 @@ async fn ended(deployment: &mut Deployment, ending: Ending, log: String) -> lara
     Ok(if ended { Way::Ended } else { Way::Lost })
 }
 
+/// The service's machine in a sentence.
+pub(crate) async fn machine_of(service: &Service) -> laravel::Result<String> {
+    let server = Server::machine(service.server_id).await?;
+
+    Ok(server.map_or_else(|| "This machine".to_owned(), |server| server.name))
+}
+
 /// Leaves the row to whoever tries again, with what was done so far in its log.
-async fn let_go(deployment: &Deployment, service: &Service, mut log: String, stuck: Stuck) -> laravel::Result<Way> {
-    let machine = Server::machine(service.server_id)
-        .await?
-        .map_or_else(|| "This machine".to_owned(), |server| server.name);
+async fn let_go(deployment: &Deployment, service: &Service, log: String, stuck: Stuck) -> laravel::Result<Way> {
+    let Some(mut held) = held(deployment) else {
+        return Ok(Way::Lost);
+    };
+    let machine = machine_of(service).await?;
     let (error, line) = match stuck {
         Stuck::Lost => return Ok(Way::Lost),
         Stuck::Machine(error) => (
@@ -1036,16 +1056,39 @@ async fn let_go(deployment: &Deployment, service: &Service, mut log: String, stu
             format!("▸ {machine} did not let the hub finish this. It tries again."),
         ),
     };
-    if !log.contains(&line) {
-        log.push_str(&format!("  {error}\n{line}\n"));
-    }
+    held.since = held.since.or_else(|| Some(laravel::now().timestamp()));
+    let log = tried_again(
+        deployment.log.as_deref().unwrap_or_default(),
+        log,
+        &format!("  {error}\n{line}\n"),
+        &line,
+    );
     update!(deploys::owned(deployment) {
         log: Some(deploys::tail(&log)),
+        held: json(&held).map_err(laravel::Error::msg)?,
         runner: None::<String>,
     })
     .await?;
 
     Ok(Way::LetGo)
+}
+
+/// The log of a way out that did not get through. It is tried every minute, so a line that stands in
+/// the log `before` it is not said again, and neither is `why` when its last `line` is known.
+fn tried_again(before: &str, log: String, why: &str, line: &str) -> String {
+    let mut log = match log.strip_prefix(before) {
+        Some(tried) if before.contains(line) => {
+            let known: BTreeSet<&str> = before.lines().collect();
+            let news = tried.lines().filter(|line| !known.contains(line));
+            news.fold(before.to_owned(), |log, line| format!("{log}{line}\n"))
+        }
+        _ => log,
+    };
+    if !log.contains(line) {
+        log.push_str(why);
+    }
+
+    log
 }
 
 #[cfg(test)]
@@ -1072,6 +1115,19 @@ mod tests {
             serde_json::to_string(&rollback).unwrap(),
             r#"{"kind":"rollback","replaces":"ab"}"#
         );
+    }
+
+    #[test]
+    fn a_way_out_tried_every_minute_says_everything_once() {
+        let line = "▸ nas does not answer.";
+        let why = format!("  timed out\n{line}\n");
+        let first = tried_again("▸ Stop db\n", "▸ Stop db\n▸ Put it back\n".into(), &why, line);
+        assert_eq!(first, format!("▸ Stop db\n▸ Put it back\n{why}"));
+
+        let same = tried_again(&first, format!("{first}▸ Put it back\n"), &why, line);
+        assert_eq!(same, first);
+        let further = tried_again(&first, format!("{first}▸ Put it back\n▸ Start db again\n"), &why, line);
+        assert_eq!(further, format!("{first}▸ Start db again\n"));
     }
 
     #[test]
