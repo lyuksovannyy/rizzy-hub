@@ -15,6 +15,8 @@ const line = (change: Partial<Connection>): Connection => ({
     kind: 'app',
     name: 'Grafana',
     app: 'grafana',
+    icon: null,
+    color: null,
     service: '1',
     state: 'wired',
     connected: true,

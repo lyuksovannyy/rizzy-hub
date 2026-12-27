@@ -49,7 +49,7 @@ interface LocalName {
     scope: Reach;
     /** Whose proxy serves it. */
     server: Named & Look;
-    service: Named | null;
+    service: (Named & Look) | null;
 }
 
 const addressesOf = ({ lan_address, wg_address }: DnsServer) => [lan_address, wg_address].filter((a) => a !== null);
@@ -176,9 +176,12 @@ const nameColumns: Column<LocalName>[] = [
         value: ({ service }) => service?.name,
         cell: ({ service }) =>
             service ? (
-                <Link href={`/services/${service.uuid}?tab=domains`} className="text-accent-ink hover:underline">
-                    {service.name}
-                </Link>
+                <EntityName
+                    name={service.name}
+                    look={service}
+                    fallback="services"
+                    href={`/services/${service.uuid}?tab=domains`}
+                />
             ) : (
                 <span className="text-fg-muted">Outside the hub</span>
             ),

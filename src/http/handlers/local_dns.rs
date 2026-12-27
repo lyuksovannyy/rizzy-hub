@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server};
-use crate::support::looks;
+use crate::support::looks::{self, AppIcons};
 use crate::support::proxies::{self, PassedOn};
 
 /// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one,
@@ -21,6 +21,7 @@ pub async fn index() -> laravel::Result<Page> {
         .order_by(Proxy::id.asc())
         .get()
         .await?;
+    let app_icons = AppIcons::load().await?;
     let mut names: Vec<serde_json::Value> = Vec::new();
     let local_names = proxies::local_names().await?;
     let mut homes = Vec::new();
@@ -56,7 +57,12 @@ pub async fn index() -> laravel::Result<Page> {
             "lan": lan,
             "scope": domain.scope,
             "server": looks::machine(server),
-            "service": domain.service.as_ref().map(|s| json!({ "uuid": s.uuid, "name": s.name })),
+            "service": domain.service.as_ref().map(|s| json!({
+                "uuid": s.uuid,
+                "name": s.name,
+                "icon": app_icons.or_own(s.id, s.icon.as_deref()),
+                "color": s.color,
+            })),
         }));
     }
     let servers: Vec<_> = proxies

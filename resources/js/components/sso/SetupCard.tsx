@@ -7,9 +7,12 @@ import MachineName from '@/components/servers/MachineName';
 import AdminFields from '@/components/sso/AdminFields';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
-import Icon, { BrandIcon } from '@/components/ui/Icon';
+import EntityIcon from '@/components/ui/EntityIcon';
+import Icon from '@/components/ui/Icon';
 import Skeleton from '@/components/ui/Skeleton';
 import Status from '@/components/ui/Status';
+import { colorClass } from '@/lib/entityIcon';
+import { cn } from '@/lib/utils';
 import type { AdminDefaults, AuthentikSetup, NextStep, Provider } from '@/types/sso';
 
 export const isSettingUp = (setup: AuthentikSetup) =>
@@ -39,10 +42,13 @@ export default function SetupCard({
     return (
         <section className="card space-y-4">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-                <BrandIcon name="authentik" size={28} />
+                <EntityIcon icon={provider.icon} color={provider.color} fallback="brand:authentik" size={28} />
                 <div className="min-w-0 flex-1 basis-56 space-y-1">
                     <h2 className="text-base font-medium">
-                        <Link href={`/services/${provider.uuid}`} className="break-words hover:underline">
+                        <Link
+                            href={`/services/${provider.uuid}`}
+                            className={cn('break-words hover:underline', provider.color && colorClass[provider.color])}
+                        >
                             {provider.name}
                         </Link>
                     </h2>

@@ -118,6 +118,9 @@ pub struct Connection {
     /// The catalog app it is, or the one behind the domain.
     pub app: Option<&'static str>,
     pub service: Option<Uuid>,
+    /// What was chosen for the app's service. The page draws the app's logo where there is no icon.
+    pub icon: Option<String>,
+    pub color: Option<String>,
     pub state: State,
     /// Connected at this moment, whatever the last attempt to wire it came to.
     pub connected: bool,
@@ -294,6 +297,8 @@ impl View {
         );
         line.app = Some(app.key);
         line.service = Some(service.uuid);
+        line.icon = service.icon.clone();
+        line.color = service.color.clone();
         line.attached |= authentik::is_stranded(&service);
         if authentik::is_stranded(&service) && line.state != State::Queued && line.state != State::Wiring {
             line.state = State::Failed;
@@ -391,6 +396,8 @@ impl View {
             name,
             app: None,
             service: None,
+            icon: None,
+            color: None,
             state,
             connected,
             attached: connected,

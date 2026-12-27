@@ -21,6 +21,7 @@ import OpenRegistrationNote from '@/components/apps/OpenRegistrationNote';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
+import EntityName from '@/components/ui/EntityName';
 import { BrandIcon } from '@/components/ui/Icon';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
@@ -36,7 +37,7 @@ const columns: Column<AppInstall>[] = [
         value: (install) => install.name,
         cell: (install) => (
             <span className="inline-flex flex-wrap items-center gap-2">
-                {install.name}
+                <EntityName name={install.name} look={install} fallback="services" />
                 {install.main && <Badge tone="accent">Main</Badge>}
             </span>
         ),

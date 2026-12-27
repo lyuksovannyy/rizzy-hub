@@ -216,7 +216,11 @@ async fn handmade(name: &str, image: &str, server: &Server) -> laravel::Result<S
 async fn the_catalog_lists_every_app_with_its_rule_and_where_it_runs(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", Some("10.213.7.2")).await?;
-    handmade("Dashboards", "docker.io/grafana/grafana:12.0.0", &home).await?;
+    let mut dashboards = handmade("Dashboards", "docker.io/grafana/grafana:12.0.0", &home).await?;
+    update!(dashboards {
+        color: Some("teal".to_owned())
+    })
+    .await?;
     handmade("Web", "docker.io/library/nginx:1.27", &home).await?;
 
     app.get("/apps")
@@ -237,6 +241,8 @@ async fn the_catalog_lists_every_app_with_its_rule_and_where_it_runs(app: Applic
         .equals("catalog.3.key", "grafana")
         .has_count("catalog.3.installs", 1)
         .equals("catalog.3.installs.0.name", "Dashboards")
+        .equals("catalog.3.installs.0.icon", "brand:grafana")
+        .equals("catalog.3.installs.0.color", "teal")
         .equals("catalog.3.installs.0.host.name", "home")
         .equals("catalog.3.installs.0.managed", false)
         .equals(

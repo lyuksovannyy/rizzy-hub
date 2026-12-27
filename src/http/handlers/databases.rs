@@ -15,6 +15,7 @@ use crate::support::databases::{self, Action};
 use crate::support::displays::Displays;
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
+use crate::support::looks::AppIcons;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -63,6 +64,10 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
         None => None,
     };
     let database = live_status::row(&database, shown);
+    let app_icon = match &service {
+        Some(service) => AppIcons::load().await?.of(service.id).map(str::to_owned),
+        None => None,
+    };
     let service_backs_up = service
         .as_ref()
         .is_some_and(|service| plan_of(service, &project).enabled);
@@ -75,6 +80,7 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
             project,
             server,
             service,
+            app_icon,
             engines,
             dump_tool,
             connections,

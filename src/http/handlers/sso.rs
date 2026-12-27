@@ -211,6 +211,8 @@ async fn service_row(service: &Service) -> laravel::Result<Value> {
     Ok(json!({
         "uuid": service.uuid,
         "name": service.name,
+        "icon": service.icon,
+        "color": service.color,
         "status": service.status,
         "project": project.name,
         "server": server,

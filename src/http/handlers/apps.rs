@@ -31,6 +31,9 @@ struct Install {
     /// Where it is looked after.
     page: String,
     name: String,
+    /// What to draw: the service's own, else the app's logo.
+    icon: Option<String>,
+    color: Option<String>,
     status: String,
     /// The last line of the deploy that failed, or why storage doesn't take a file.
     failure: Option<String>,
@@ -254,6 +257,13 @@ async fn install_row(
         uuid: service.uuid,
         page: format!("/services/{}", service.uuid),
         name: service.name.clone(),
+        icon: Some(
+            service
+                .icon
+                .clone()
+                .unwrap_or_else(|| format!("brand:{}", install.app.key)),
+        ),
+        color: service.color.clone(),
         status: status.to_owned(),
         failure: latest
             .filter(|_| status == "failed")
@@ -285,6 +295,8 @@ fn garage_row((destination, server): (S3Destination, Server)) -> Install {
         uuid: destination.uuid,
         page: "/s3".to_owned(),
         name: destination.name,
+        icon: Some(format!("brand:{}", GARAGE.key)),
+        color: None,
         status: status.to_owned(),
         failure: destination.status_detail,
         role: InstallRole::Instance,

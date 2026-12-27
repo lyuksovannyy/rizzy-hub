@@ -1,6 +1,7 @@
 /** The Single sign-on page, as `src/http/handlers/sso.rs` and `src/support/sso_wiring.rs` send it. */
 
 import type { Machine } from '@/types/inventories';
+import type { Look } from '@/types/look';
 
 export interface AuthentikSetup {
     state: 'installing' | 'creating_admin' | 'verifying' | 'ready' | 'incomplete' | 'suspended';
@@ -9,7 +10,7 @@ export interface AuthentikSetup {
 }
 
 /** An Authentik install, and how far its setup got. */
-export interface Provider {
+export interface Provider extends Look {
     uuid: string;
     name: string;
     status: string;
@@ -31,7 +32,7 @@ export type NextStep =
 export type WiringState = 'wired' | 'queued' | 'wiring' | 'failed' | 'not_wired' | 'waiting_for_authentik';
 
 /** Something that signs in through Authentik, or could: the hub, an app or a guarded domain. */
-export interface Connection {
+export interface Connection extends Look {
     /** `panel`, `app:<service>` or `guard:<domain>`. */
     target: string;
     kind: 'panel' | 'app' | 'guard';

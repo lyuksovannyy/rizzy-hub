@@ -12,6 +12,7 @@ import {
     shownStates,
 } from '@/components/sso/connections';
 import EmptyState from '@/components/ui/EmptyState';
+import EntityName from '@/components/ui/EntityName';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
@@ -30,18 +31,26 @@ const columns: Column<Connection>[] = [
         id: 'target',
         label: 'Target',
         value: (line) => line.name,
-        cell: (line) => (
-            <span className="flex items-center gap-2.5">
-                {line.kind === 'panel' ? (
-                    <Icon name="home" size={20} className="shrink-0 text-fg-muted" />
-                ) : line.app ? (
-                    <BrandIcon name={line.app} size={20} className="shrink-0" />
-                ) : (
-                    <Icon name="proxy" size={20} className="shrink-0 text-fg-muted" />
-                )}
-                <span className="min-w-0 wrap-anywhere">{line.name}</span>
-            </span>
-        ),
+        cell: (line) =>
+            line.kind === 'app' ? (
+                <EntityName
+                    name={line.name}
+                    look={line}
+                    fallback={line.app ? `brand:${line.app}` : 'services'}
+                    size={20}
+                />
+            ) : (
+                <span className="flex items-center gap-1.5">
+                    {line.kind === 'panel' ? (
+                        <Icon name="home" size={20} className="shrink-0 text-fg-muted" />
+                    ) : line.app ? (
+                        <BrandIcon name={line.app} size={20} className="shrink-0" />
+                    ) : (
+                        <Icon name="proxy" size={20} className="shrink-0 text-fg-muted" />
+                    )}
+                    <span className="min-w-0 wrap-anywhere">{line.name}</span>
+                </span>
+            ),
         visibility: 'required',
         searchable: true,
         sortable: true,

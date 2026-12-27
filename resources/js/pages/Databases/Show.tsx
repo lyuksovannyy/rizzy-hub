@@ -5,10 +5,12 @@ import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
 import LiveStatus from '@/components/services/LiveStatus';
 import { Checkbox } from '@/components/ui/base/checkbox';
+import MachineName from '@/components/servers/MachineName';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
+import EntityName from '@/components/ui/EntityName';
 import LogView from '@/components/ui/LogView';
 import Menu, { MenuItem } from '@/components/ui/Menu';
 import PageHeader from '@/components/ui/PageHeader';
@@ -42,6 +44,7 @@ export default function DatabaseShow({
     project,
     server,
     service,
+    app_icon,
     engines,
     dump_tool,
     connections,
@@ -58,6 +61,8 @@ export default function DatabaseShow({
     project: Project;
     server: Server | null;
     service: ProjectService | null;
+    /** The logo of the catalog app its service is, drawn while nobody chose an icon. */
+    app_icon: `brand:${string}` | null;
     engines: EngineChoice[];
     /** The program that writes its dump. Null for an engine without one, which is copied with its volume. */
     dump_tool: string | null;
@@ -118,7 +123,21 @@ export default function DatabaseShow({
                     <>
                         <LiveStatus status={database.status} seen={database.seen} /> ·{' '}
                         {engineLabel(engines, database.engine)} {database.version} ·{' '}
-                        {service ? `in ${service.name}` : `on ${server?.name ?? 'this machine'}`}
+                        {service ? (
+                            <>
+                                in{' '}
+                                <EntityName
+                                    name={service.name}
+                                    look={service}
+                                    fallback={app_icon ?? 'services'}
+                                    href={`/services/${service.uuid}`}
+                                />
+                            </>
+                        ) : (
+                            <>
+                                on <MachineName server={server} />
+                            </>
+                        )}
                     </>
                 }
                 actions={

@@ -1,4 +1,4 @@
-use app::models::{Database, Project, Server, Service, User};
+use app::models::{AppInstall, Database, InstallRole, Project, Server, Service, User};
 use app::support::databases::{self, links};
 use app::support::health_watch;
 use hub_ops::Engine;
@@ -219,6 +219,21 @@ async fn a_database_in_a_compose_file_can_be_adopted_without_changing_it(app: Ap
     assert_eq!(adopted.version.as_deref(), Some("16"));
     assert!(!adopted.is_managed());
     assert_eq!(Service::find_or_fail(service.id).await?.compose, COMPOSE);
+
+    // Its page draws the service it is in as every other page does.
+    create!(AppInstall {
+        app_key: "grafana",
+        role: InstallRole::Instance,
+        service_id: service.id,
+    })
+    .await?;
+    app.get(format!("/databases/{}", adopted.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("service.name", service.name.as_str())
+        .equals("service.icon", Option::<String>::None)
+        .equals("app_icon", "brand:grafana");
 
     app.delete(format!("/databases/{}", adopted.uuid))
         .with_cookies_from(&session)

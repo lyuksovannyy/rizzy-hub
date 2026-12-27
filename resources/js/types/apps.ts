@@ -37,8 +37,11 @@ export interface OpenRegistration {
     place: 'environment' | 'compose';
 }
 
-/** A service that runs a catalog app, or a Garage, which the hub knows as an S3 destination. */
-export interface AppInstall {
+/**
+ * A service that runs a catalog app, or a Garage, which the hub knows as an S3 destination. `icon` is what to
+ * draw: the app's logo where nobody chose one.
+ */
+export interface AppInstall extends Look {
     uuid: string;
     /** Where it is looked after: its service, or S3 storage. */
     page: string;

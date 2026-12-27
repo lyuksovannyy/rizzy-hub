@@ -541,7 +541,12 @@ async fn the_hostname_decides_the_reach(_app: Application) -> laravel::Result<()
 #[laravel::test]
 async fn the_proxy_and_local_dns_tabs_list_every_proxy(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let Setup { proxy, service } = setup(None).await?;
+    let Setup { proxy, mut service } = setup(None).await?;
+    update!(service {
+        icon: Some("note".to_owned()),
+        color: Some("pink".to_owned())
+    })
+    .await?;
     let spare = server("spare", "10.213.7.3", None).await?;
     for (hostname, managed) in [("blog.internal", true), ("mail.example.com", false)] {
         create!(ServiceDomain {
@@ -583,7 +588,9 @@ async fn the_proxy_and_local_dns_tabs_list_every_proxy(app: Application) -> lara
         .equals("names.0.hostname", "blog.internal")
         .equals("names.0.address", "10.213.7.1")
         .equals("names.0.server.name", "vps")
-        .equals("names.0.service.name", "Blog");
+        .equals("names.0.service.name", "Blog")
+        .equals("names.0.service.icon", "note")
+        .equals("names.0.service.color", "pink");
 
     Ok(())
 }

@@ -1178,6 +1178,12 @@ async fn an_app_that_is_stopped_is_left_alone(app: Application) -> laravel::Resu
 async fn the_page_lists_what_signs_in_and_keeps_secrets_to_itself(app: Application) -> laravel::Result<()> {
     let lab = lab(&app, "page").await?;
     lab.wire_everything(&app).await?;
+    let mut grafana = Service::find_or_fail(lab.grafana.id).await?;
+    update!(grafana {
+        icon: Some("chart".to_owned()),
+        color: Some("teal".to_owned())
+    })
+    .await?;
 
     let page = app.get("/sso").with_cookies_from(&lab.session).await;
     page.assert_inertia()
@@ -1188,9 +1194,10 @@ async fn the_page_lists_what_signs_in_and_keeps_secrets_to_itself(app: Applicati
         .equals("connections.0.state", "wired")
         .equals("connections.0.group", "rizzy-hub-panel")
         .equals("connections.1.app", "grafana")
+        .equals("connections.1.icon", "chart")
+        .equals("connections.1.color", "teal")
         .equals("connections.2.kind", "guard");
     let text = page.text();
-    let grafana = Service::find_or_fail(lab.grafana.id).await?;
     let provider = SsoProvider::query().first_or_fail().await?;
     assert!(!text.contains(&grafana.variables()["SSO_CLIENT_SECRET"]));
     assert!(!text.contains(&provider.client_secret.reveal().unwrap()));
