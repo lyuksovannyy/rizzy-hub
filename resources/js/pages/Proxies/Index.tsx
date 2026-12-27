@@ -36,7 +36,14 @@ interface Proxy {
     server: { uuid: string; name: string } & Look;
     hosts: number;
     /** Where its services' names go when it is removed. */
-    moves: { hostname: string; to: string; /** The hub doesn't keep its DNS record. */ by_hand: boolean }[];
+    moves: {
+        hostname: string;
+        to: string;
+        /** The DNS servers answer it. */
+        local: boolean;
+        /** The hub doesn't keep its DNS record. */
+        by_hand: boolean;
+    }[];
     /** Why it can't be removed yet. */
     kept_by: string | null;
 }
@@ -148,6 +155,23 @@ const columns: Column<Proxy>[] = [
     },
 ];
 
+/** What goes with its DNS server, for the question before removing it. */
+function withoutDns({ dns, lan_address, wg_address }: Proxy): string {
+    if (!dns) return '';
+    const addresses = [lan_address, wg_address].filter((address) => address !== null).join(' and ');
+
+    return ` Its DNS server${addresses && ` at ${addresses}`} stops too, and whoever uses only that one can't look up any name, the internet's included: point routers and devices at another one first.`;
+}
+
+/** How long stopping it takes when others have to learn the new addresses first. */
+function untilHeard(proxy: Proxy, proxies: Proxy[]): string {
+    const others = proxies.some(({ uuid, dns }) => dns && uuid !== proxy.uuid);
+
+    return others && proxy.moves.some(({ local }) => local)
+        ? ' It stops about a minute after that, when devices have the new addresses.'
+        : '';
+}
+
 /** What removing it does to the names it serves, for the question before it. */
 function afterwards({ moves }: Proxy): string {
     if (moves.length === 0) return 'The names it serves stop answering at once.';
@@ -220,7 +244,7 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
                             label: 'Remove',
                             icon: 'delete',
                             danger: true,
-                            confirm: `Remove the proxy on ${proxy.server.name}? ${afterwards(proxy)} Its certificates stay on the server.`,
+                            confirm: `Remove the proxy on ${proxy.server.name}? ${afterwards(proxy)}${untilHeard(proxy, proxies)}${withoutDns(proxy)} Its certificates stay on the server.`,
                             reason: proxy.kept_by,
                             onSelect: () => router.delete(`/proxies/${proxy.uuid}`, during(proxy.uuid, 'removing')),
                         },

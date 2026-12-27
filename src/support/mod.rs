@@ -40,6 +40,7 @@ pub mod port_pairs;
 pub mod proxies;
 pub mod proxy_logs;
 pub mod proxy_ports;
+pub mod proxy_removals;
 pub mod public_ids;
 pub mod registry;
 pub mod removals;

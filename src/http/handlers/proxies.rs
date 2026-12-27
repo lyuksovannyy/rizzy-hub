@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::reason;
 use crate::models::{ManagedDnsRecord, Proxy, Server, ServiceDomain};
+use crate::support::proxy_removals::{self, Way};
 use crate::support::{looks, proxies, routing};
 
 /// Every proxy with how many hosts it serves, and the machines that could run one.
@@ -52,9 +53,13 @@ pub async fn index() -> laravel::Result<Page> {
             "moves": rehoming.moves.iter().map(|(domain, to)| json!({
                 "hostname": domain.hostname,
                 "to": to.server.name,
+                "local": domain.scope_kind() != Scope::Public,
                 "by_hand": domain.scope_kind() == Scope::Public && !kept.contains(&domain.dns_owner()),
             })).collect::<Vec<_>>(),
-            "kept_by": rehoming.refusal(),
+            "kept_by": match proxies::is_leaving(&proxy) {
+                true => Some("It is being removed.".to_owned()),
+                false => rehoming.refusal(),
+            },
         }));
     }
     let machines: Vec<_> = Server::query()
@@ -163,44 +168,9 @@ pub async fn update(
 
 /// Moves its services' names to other proxies, stops Traefik and forgets it. Its certificates stay
 /// on the server.
-pub async fn destroy(hub: Section<Hub>, mut proxy: Proxy) -> laravel::Result<Redirect> {
-    let moved = match routing::rehome(&hub, &proxy).await? {
-        Ok(moved) => moved,
-        Err(refusal) => {
-            inertia::flash("error", refusal)?;
-            return Ok(Redirect::back());
-        }
-    };
-    if !moved.is_empty() {
-        // The DNS servers lead to the new places before this one stops.
-        let _ = proxies::sync_affected(&hub, proxy.id).await?;
-    }
-
-    let server = Server::find_or_fail(proxy.server_id).await?;
-    if let Err(error) = hub_ops::proxy::Proxy::remove(&server.ssh(&hub)).await {
-        let error = format!("Couldn't stop Traefik: {error}");
-        // The list offers to forget a proxy only once something about it failed.
-        update!(proxy {
-            status: "failed",
-            status_detail: Some(error.clone()),
-        })
-        .await?;
-        inertia::flash(
-            "error",
-            [
-                moved,
-                vec![
-                    error,
-                    "If that server is gone for good, choose Forget in the proxy's menu.".into(),
-                ],
-            ]
-            .concat()
-            .join("\n"),
-        )?;
-        return Ok(Redirect::back());
-    }
-    proxies::forget(&hub, proxy).await?;
-    inertia::flash("toast", [vec!["Proxy removed.".to_owned()], moved].concat().join("\n"))?;
+pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirect> {
+    let (said, failed) = proxy_removals::remove(&hub, &proxy, Way::Stop).await?;
+    inertia::flash(if failed { "error" } else { "toast" }, said)?;
 
     Ok(Redirect::back())
 }

@@ -2,14 +2,15 @@
 //! reach of a name and the machine of its service decide.
 
 use hub_ops::proxy::Scope;
-use laravel::db;
+use laravel::db::{self, Builder};
 use laravel::str::Uuid;
 use laravel::validation::InvalidInput;
 use serde::Serialize;
 
 use crate::config::hub::Hub;
 use crate::models::{Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::proxies::{self, Change, lan_side, public_address};
+use crate::support::operations;
+use crate::support::proxies::{self, Change, is_leaving, lan_side, public_address};
 
 /// A host name somebody has already.
 #[derive(Clone, Debug, Serialize)]
@@ -97,14 +98,19 @@ pub async fn proxy_for(
         return Ok(Ok(Proxy::find_or_fail(served.proxy_id).await?));
     }
     let own = Server::machine(server_id).await?.map(|machine| machine.id);
-    let proxies = Proxy::query()
+    let (leaving, proxies): (Vec<Proxy>, Vec<Proxy>) = Proxy::query()
         .with(Proxy::server)
         .order_by(Proxy::id.asc())
         .get()
-        .await?;
+        .await?
+        .into_iter()
+        .partition(is_leaving);
 
     Ok(match best(&proxies, own, scope) {
         Some(proxy) => Ok(proxy.clone()),
+        None if proxies.is_empty() && !leaving.is_empty() => {
+            Err("The only proxy is being removed. Install another one under Proxies in Network.".to_owned())
+        }
         None if proxies.is_empty() => {
             Err("No proxy is installed yet. Install one under Proxies in Network.".to_owned())
         }
@@ -142,6 +148,8 @@ pub struct Rehoming {
     pub moves: Vec<(ServiceDomain, Proxy)>,
     /// Outside routes: where they lead means something only from this machine.
     pub outside: Vec<String>,
+    /// Services' names whose place on the best other proxy is taken, one reason each.
+    pub taken: Vec<String>,
     /// Services' names that no other proxy can serve.
     pub nowhere: Vec<String>,
 }
@@ -153,6 +161,13 @@ impl Rehoming {
             return Some(format!(
                 "Outside routes are reached from this machine: {}. Move or remove them first.",
                 listed(&self.outside)
+            ));
+        }
+
+        if !self.taken.is_empty() {
+            return Some(format!(
+                "{} Change or remove one of the two first.",
+                self.taken.join(" ")
             ));
         }
 
@@ -179,7 +194,10 @@ pub async fn rehoming(leaving: &Proxy) -> laravel::Result<Rehoming> {
         .filter(Proxy::id.ne(leaving.id))
         .order_by(Proxy::id.asc())
         .get()
-        .await?;
+        .await?
+        .into_iter()
+        .filter(|proxy| !is_leaving(proxy))
+        .collect::<Vec<_>>();
     let answered = others.iter().any(|proxy| proxy.dns);
 
     let mut rehoming = Rehoming::default();
@@ -200,7 +218,10 @@ pub async fn rehoming(leaving: &Proxy) -> laravel::Result<Rehoming> {
             // One that isn't on a home network needs a DNS server that leads there.
             .filter(|proxy| scope != Scope::Lan || answered || lan_side(proxy).is_some());
         match next {
-            Some(proxy) => rehoming.moves.push((domain, proxy.clone())),
+            Some(proxy) => match place_taken(&domain, proxy).await? {
+                Some(reason) => rehoming.taken.push(reason),
+                None => rehoming.moves.push((domain, proxy.clone())),
+            },
             None => rehoming.nowhere.push(domain.hostname),
         }
     }
@@ -208,19 +229,65 @@ pub async fn rehoming(leaving: &Proxy) -> laravel::Result<Rehoming> {
     Ok(rehoming)
 }
 
+/// Why `domain` can't move to `proxy`, when a route there has its port or its name.
+async fn place_taken(domain: &ServiceDomain, proxy: &Proxy) -> laravel::Result<Option<String>> {
+    let there = ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::protocol.eq(domain.protocol.as_str()));
+    let web = domain.protocol == "http";
+    let holder = match web {
+        true => there.filter(ServiceDomain::hostname.eq(domain.hostname.as_str())),
+        false => there.filter(ServiceDomain::public_port.eq(domain.public_port)),
+    };
+    let (hostname, server) = (&domain.hostname, &proxy.server.name);
+
+    Ok(holder.first().await?.map(|holder| match web {
+        true => format!("{hostname} can't move to {server}: that name is served there already."),
+        false => format!(
+            "{hostname} can't move to {server}: {} port {} serves {} there.",
+            domain.protocol.to_uppercase(),
+            domain.public_port,
+            holder.hostname
+        ),
+    }))
+}
+
+/// How far the names of a proxy that goes have moved.
+#[derive(Default)]
+pub struct Moved {
+    /// What happened, one line for each name.
+    pub said: Vec<String>,
+    /// Whether one of them is a name the DNS servers answer.
+    pub local: bool,
+    /// Why the rest stays, and the proxy with it.
+    pub held_by: Option<String>,
+}
+
 /// Moves every name of a proxy that goes to another one, each served there before its DNS follows.
-/// `leaving` itself hears nothing: whoever calls stops it, or knows that it is gone. Answers with
-/// what happened, one line for each. `Err` says what holds the proxy back; what moved until then
-/// stays moved.
-pub async fn rehome(hub: &Hub, leaving: &Proxy) -> laravel::Result<Result<Vec<String>, String>> {
+/// `leaving` itself hears nothing, and neither do the DNS servers: that is for whoever `owned`, the
+/// row of `leaving` while it is claimed, belongs to. What moved until something held it back stays
+/// moved.
+pub async fn rehome(hub: &Hub, leaving: &Proxy, owned: &Builder<Proxy>) -> laravel::Result<Moved> {
     let rehoming = rehoming(leaving).await?;
-    if let Some(refusal) = rehoming.refusal() {
-        return Ok(Err(refusal));
+    let mut moved = Moved {
+        held_by: rehoming.refusal(),
+        ..Moved::default()
+    };
+    if moved.held_by.is_some() {
+        return Ok(moved);
     }
 
-    let mut report = Vec::new();
     for (domain, to) in rehoming.moves {
+        if let Err(lost) = operations::still_owned(owned).await {
+            moved.held_by = Some(lost);
+            return Ok(moved);
+        }
+        // It may have been removed while the ones before it moved.
+        let Some(domain) = ServiceDomain::find(domain.id).await? else {
+            continue;
+        };
         let (id, hostname, server) = (domain.id, domain.hostname.clone(), to.server.name.clone());
+        let local = domain.scope_kind() != Scope::Public;
         let change = Change {
             proxy: to,
             outside: None,
@@ -242,11 +309,12 @@ pub async fn rehome(hub: &Hub, leaving: &Proxy) -> laravel::Result<Result<Vec<St
             .await?
             .is_some_and(|now| now.proxy_id == leaving.id)
         {
-            report.push(format!("{hostname} can't move to {server}: {said}"));
-            return Ok(Err(report.join("\n")));
+            moved.held_by = Some(format!("{hostname} can't move to {server}: {said}"));
+            return Ok(moved);
         }
-        report.push(said);
+        moved.local |= local;
+        moved.said.push(said);
     }
 
-    Ok(Ok(report))
+    Ok(moved)
 }

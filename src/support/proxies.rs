@@ -37,7 +37,12 @@ pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String
 pub async fn sync_when(hub: &Hub, proxy: &mut Proxy, no_answer: NoAnswer) -> laravel::Result<Result<String, String>> {
     let (hub, id) = (hub.clone(), proxy.id);
     // A task of its own, so someone leaving the page doesn't stop a push halfway...
-    let outcome = task::spawn(async move { push_in_turn(&hub, id, no_answer).await }).await??;
+    let outcome = task::spawn(async move { push_in_turn(&hub, id, no_answer).await }).await?;
+    // Somebody may have removed it while this waited for its turn.
+    if Proxy::find(id).await?.is_none() {
+        return Ok(Err("The proxy was removed meanwhile.".into()));
+    }
+    let outcome = outcome?;
     proxy.refresh().await?;
 
     Ok(outcome)
@@ -52,6 +57,18 @@ const TURN_POLL: Duration = Duration::from_millis(250);
 const TURN_LOST: Duration = Duration::from_secs(90);
 
 async fn push_in_turn(hub: &Hub, id: u64, no_answer: NoAnswer) -> laravel::Result<Result<String, String>> {
+    let hub = hub.clone();
+    let outcome = in_turn(id, |pusher| async move { push(&hub, id, &pusher, no_answer).await }).await?;
+
+    Ok(outcome.and_then(|outcome| outcome))
+}
+
+/// Does `work` on a proxy while nobody pushes to it. It is told who holds the turn. `Err` when the
+/// turn doesn't come or is lost.
+pub async fn in_turn<T, W>(id: u64, work: impl FnOnce(String) -> W) -> laravel::Result<Result<T, String>>
+where
+    W: Future<Output = laravel::Result<T>>,
+{
     let Some(pusher) = take_turn(id).await? else {
         return Ok(Err(
             "Earlier updates of this proxy are still running. Sync it again when they are done.".into(),
@@ -87,7 +104,7 @@ async fn push_in_turn(hub: &Hub, id: u64, no_answer: NoAnswer) -> laravel::Resul
     };
     let work = async {
         task::select! {
-            outcome = push(hub, id, &pusher, no_answer) => outcome,
+            outcome = work(pusher.clone()) => outcome.map(Ok),
             () = lost.notified() => Ok(Err("Another update of this proxy took over.".to_owned())),
         }
     };
@@ -233,6 +250,31 @@ pub fn is_being_pushed(proxy: &Proxy) -> bool {
     proxy.pusher.is_some() && !operations::is_cut_off(proxy.pusher.as_deref(), proxy.pusher_seen_at, proxy.updated_at)
 }
 
+/// Whether somebody is removing the proxy right now. Its names are moving away, so none may be
+/// added or changed there.
+pub fn is_leaving(proxy: &Proxy) -> bool {
+    proxy.remover.is_some()
+        && !operations::is_cut_off(proxy.remover.as_deref(), proxy.remover_seen_at, proxy.updated_at)
+}
+
+/// Why none of `proxies` may get or change a name: one of them is on its way out.
+async fn why_closed(proxies: &[u64]) -> laravel::Result<Option<String>> {
+    for id in proxies {
+        let Some(proxy) = Proxy::find(*id).await? else {
+            return Ok(Some("its proxy was removed meanwhile. Try again.".into()));
+        };
+        if is_leaving(&proxy) {
+            let server = Server::find_or_fail(proxy.server_id).await?;
+            return Ok(Some(format!(
+                "the proxy on {} is being removed. Try again when it is gone.",
+                server.name
+            )));
+        }
+    }
+
+    Ok(None)
+}
+
 /// Installs Traefik on a server. Binding 80 and 443 as the rootless user needs one root
 /// change, which the WireGuard helper makes; older helpers are reinstalled first. `Err` says
 /// what the person has to do.
@@ -266,11 +308,13 @@ pub async fn install(hub: &Hub, server: &Server, acme_email: Option<&str>) -> la
 }
 
 /// Drops a proxy that no longer runs, with everything the hub kept for it. The services' own
-/// .internal names move to another proxy on their next deploy.
-pub async fn forget(hub: &Hub, proxy: Proxy) -> laravel::Result<()> {
+/// .internal names move to another proxy on their next deploy; every other name must have moved
+/// already. One line for each proxy that didn't hear of it.
+pub async fn forget(hub: &Hub, proxy: Proxy) -> laravel::Result<Vec<String>> {
     let proxy_id = proxy.id;
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy_id))
+        .filter(ServiceDomain::managed.eq(true))
         .get()
         .await?;
     let removed = domains.clone();
@@ -280,15 +324,16 @@ pub async fn forget(hub: &Hub, proxy: Proxy) -> laravel::Result<()> {
     authentik::forget_guards_later(hub, removed)?;
     let gone = proxy.clone();
     proxy.delete().await?;
+    let mut missed = Vec::new();
     if gone.dns {
         // Those it passed names on to stop believing what it says about who asks.
-        let _ = sync_served_through(hub, &gone).await?;
+        missed = sync_served_through(hub, &gone).await?;
     }
     // It serves no names any more, so this drops what was signed for them.
     certificates::local(proxy_id, &[]).await?;
-    let _ = sync_affected(hub, proxy_id).await?;
+    missed.extend(sync_dns_servers(hub, None).await?.missed);
 
-    Ok(())
+    Ok(missed)
 }
 
 /// What came of telling the proxies about a change.
@@ -309,20 +354,38 @@ pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<S
     if let Some(mut proxy) = Proxy::find(proxy_id).await? {
         outcome = sync(hub, &mut proxy).await?;
     }
-    let mut missed = Vec::new();
-    for mut other in Proxy::query().filter(Proxy::dns.eq(true)).get().await? {
-        if other.id != proxy_id
-            && let Err(error) = sync(hub, &mut other).await?
-        {
-            let server = Server::find_or_fail(other.server_id).await?;
-            missed.push(format!(
+    let missed = sync_dns_servers(hub, Some(proxy_id)).await?.missed;
+
+    Ok(outcome.map(|output| Synced { output, missed }))
+}
+
+/// What came of telling the DNS servers.
+#[derive(Debug, Default)]
+pub struct DnsSynced {
+    /// How many there are.
+    pub asked: usize,
+    /// One line for each that didn't take the names.
+    pub missed: Vec<String>,
+}
+
+/// Tells every DNS server where the local names lead now, but for the one beside `except`.
+pub async fn sync_dns_servers(hub: &Hub, except: Option<u64>) -> laravel::Result<DnsSynced> {
+    let mut synced = DnsSynced::default();
+    for mut proxy in Proxy::query().filter(Proxy::dns.eq(true)).get().await? {
+        if Some(proxy.id) == except {
+            continue;
+        }
+        synced.asked += 1;
+        if let Err(error) = sync(hub, &mut proxy).await? {
+            let server = Server::find_or_fail(proxy.server_id).await?;
+            synced.missed.push(format!(
                 "{}'s DNS server didn't take the new names: {error}",
                 server.name
             ));
         }
     }
 
-    Ok(outcome.map(|output| Synced { output, missed }))
+    Ok(synced)
 }
 
 /// Tells the proxies about every domain `authentik` guards, whether it still can or not.
@@ -971,6 +1034,10 @@ pub async fn attach(
     };
     // Only Cloudflare can stand in front of a name, and only one whose record the hub makes there.
     let on_cloudflare = matches!(&zone, Ok(Some((account, _))) if account.provider_kind() == ProviderKind::Cloudflare);
+    // Asked last: a removal looks for new names once more before it ends.
+    if let Some(refusal) = why_closed(&[proxy.id]).await? {
+        invalid!(hostname => format!("{hostname} was not added: {refusal}"));
+    }
     let domain = create!(ServiceDomain {
         service_id: service_id,
         target_host: target_host,
@@ -1095,6 +1162,11 @@ async fn change_now(
     let moves = to.proxy.id != before.proxy_id;
     let public_port = if raw { to.public_port.unwrap_or(to.port) } else { 443 };
     let server = Server::find_or_fail(to.proxy.server_id).await?;
+    if old == OldProxy::GoesOn
+        && let Some(refusal) = why_closed(&[before.proxy_id, to.proxy.id]).await?
+    {
+        return Ok(Some((format!("Nothing was changed: {refusal}"), true)));
+    }
 
     // The proxy that serves it has checked its name already, and holds its port itself.
     if moves {
@@ -1200,7 +1272,14 @@ async fn change_now(
             report.push(format!("DNS: created the record for {hostname}."));
         }
         let left = match old {
-            OldProxy::GoesOn => sync_affected(hub, before.proxy_id).await?,
+            // The DNS servers lead to the new place before the old one drops the name.
+            OldProxy::GoesOn => {
+                let missed = sync_dns_servers(hub, Some(before.proxy_id)).await?.missed;
+                match Proxy::find(before.proxy_id).await? {
+                    Some(mut old) => sync(hub, &mut old).await?.map(|output| Synced { output, missed }),
+                    None => Ok(Synced::default()),
+                }
+            }
             OldProxy::Leaves => Ok(Synced::default()),
         };
         match left {
@@ -1218,7 +1297,13 @@ async fn change_now(
         }
     } else {
         match sync_affected(hub, before.proxy_id).await? {
-            Ok(_) => report.push(format!("{} routes {hostname} as you set it.", server.name)),
+            Ok(synced) => {
+                report.push(format!("{} routes {hostname} as you set it.", server.name));
+                if !public {
+                    failed |= !synced.missed.is_empty();
+                    report.extend(synced.missed);
+                }
+            }
             Err(error) => {
                 failed = true;
                 report.push(format!("Saved, but the proxy didn't take it: {error}"));

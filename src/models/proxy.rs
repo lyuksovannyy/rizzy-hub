@@ -34,6 +34,11 @@ pub struct Proxy {
     pub pusher: Option<String>,
     #[serde(skip)]
     pub pusher_seen_at: Option<Timestamp>,
+    /// Who is removing it. Only `support::proxy_removals` writes this.
+    #[serde(skip)]
+    pub remover: Option<String>,
+    #[serde(skip)]
+    pub remover_seen_at: Option<Timestamp>,
     /// What its server was told about guarded domains. Only `support::proxies` writes this, and
     /// only `support::guards` decides by it.
     #[serde(skip)]

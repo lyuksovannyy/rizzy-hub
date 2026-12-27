@@ -65,6 +65,12 @@ pub struct Hub {
     /// How many seconds a deployed container has to run before its deploy counts as good.
     #[env("HUB_DEPLOY_WATCH_SECONDS", default = 5)]
     pub deploy_watch_seconds: u32,
+
+    /// How many seconds a proxy that is removed goes on serving its local names after the DNS
+    /// servers lead elsewhere: they look for new names every 5 seconds, and an answer is kept for
+    /// 60.
+    #[env("HUB_NAME_MOVE_SECONDS", default = 65)]
+    pub name_move_seconds: u32,
 }
 
 impl Hub {

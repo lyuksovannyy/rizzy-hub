@@ -5,12 +5,13 @@ use laravel::prelude::*;
 
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server};
-use crate::support::{proxies, routing};
+use crate::support::proxy_removals::{self, Way};
+use crate::support::routing;
 
 /// Forgets a proxy whose server is gone for good, without stopping it there. The services' names
-/// it served go to other proxies first. What the hub kept
-/// about its guarded domains goes as well, so nothing may still run on that server: it would
-/// go on asking at an address that anything can have from now on.
+/// it served go to other proxies first. What the hub kept about its guarded domains goes as well,
+/// so nothing may still run on that server: it would go on asking at an address that anything can
+/// have from now on.
 pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirect> {
     let server = Server::find_or_fail(proxy.server_id).await?;
     if let Some(refusal) = why_kept(&hub, &proxy, &server).await? {
@@ -18,16 +19,8 @@ pub async fn destroy(hub: Section<Hub>, proxy: Proxy) -> laravel::Result<Redirec
         return Ok(Redirect::back());
     }
 
-    let mut said = match routing::rehome(&hub, &proxy).await? {
-        Ok(moved) => moved,
-        Err(refusal) => {
-            inertia::flash("error", refusal)?;
-            return Ok(Redirect::back());
-        }
-    };
-    proxies::forget(&hub, proxy).await?;
-    said.insert(0, format!("The proxy on {} is forgotten.", server.name));
-    inertia::flash("toast", said.join("\n"))?;
+    let (said, failed) = proxy_removals::remove(&hub, &proxy, Way::Forget).await?;
+    inertia::flash(if failed { "error" } else { "toast" }, said)?;
 
     Ok(Redirect::back())
 }

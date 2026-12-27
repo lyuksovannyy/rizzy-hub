@@ -3,7 +3,9 @@
 
 use app::config::hub::Hub;
 use app::models::{HeldPorts, Project, Proxy, Server, Service, ServiceDomain, User};
-use app::support::proxies;
+use app::support::proxy_removals::{self, Way};
+use app::support::{proxies, routing};
+use hub_ops::proxy::Scope;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -488,6 +490,176 @@ async fn a_name_no_other_proxy_can_serve_keeps_its_proxy(app: Application) -> la
         .assert_redirect_to("/proxies");
     assert!(Proxy::find(old.id).await?.is_none());
     assert_eq!(ServiceDomain::find_or_fail(web.id).await?.proxy_id, nas.id);
+
+    Ok(())
+}
+
+/// What the page says about the last action.
+async fn said(app: &Application, session: &TestResponse, kind: &str) -> String {
+    let page = app.get("/proxies").with_cookies_from(session).await;
+    let page = serde_json::json!(page.assert_inertia().page());
+
+    page["flash"][kind]
+        .as_str()
+        .unwrap_or_else(|| panic!("no {kind}: {}", page["flash"]))
+        .to_owned()
+}
+
+async fn remove(app: &Application, session: &TestResponse, proxy: &Proxy) {
+    app.delete(format!("/proxies/{}", proxy.uuid))
+        .with_cookies_from(session)
+        .from("/proxies")
+        .await
+        .assert_redirect_to("/proxies");
+}
+
+/// A proxy `old` that can go, `nas` for its local names, and `vps` with a DNS server and the
+/// internet.
+async fn three_proxies(test: &str) -> laravel::Result<[(Proxy, FakeServer); 3]> {
+    let old = proxy_on("old", test, "10.213.7.2", Some("192.168.1.5")).await?;
+    let nas = proxy_on("nas", test, "10.213.7.3", Some("192.168.1.9")).await?;
+    let mut vps = proxy_on("vps", test, "10.213.7.1", None).await?;
+    for (proxy, endpoint) in [(&nas.0, "192.168.1.9"), (&vps.0, "203.0.113.10")] {
+        let mut server = Server::find_or_fail(proxy.server_id).await?;
+        update!(server {
+            wg_endpoint: Some(endpoint)
+        })
+        .await?;
+    }
+    let row = &mut vps.0;
+    update!(row { dns: true }).await?;
+
+    Ok([old, nas, vps])
+}
+
+#[laravel::test]
+async fn a_port_that_is_taken_keeps_every_name_where_it_is(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let [(old, _), (nas, _), _] = three_proxies("taken").await?;
+    let blog = served(&old, "a.lan", "http").await?;
+    served(&old, "b.lan", "tcp").await?;
+    let mut game = route(&nas, "game.lan", "tcp", 25565).await?;
+    let kept_by =
+        "b.lan can't move to nas: TCP port 25565 serves game.lan there. Change or remove one of the two first.";
+
+    app.get("/proxies")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("proxies.0.kept_by", kept_by);
+    remove(&app, &session, &old).await;
+    assert_eq!(said(&app, &session, "error").await, kept_by);
+    assert_eq!(ServiceDomain::find_or_fail(blog.id).await?.proxy_id, old.id);
+
+    update!(game { public_port: 25566 }).await?;
+    remove(&app, &session, &old).await;
+    assert!(said(&app, &session, "toast").await.starts_with("Proxy removed.\n"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_removal_held_back_halfway_leaves_no_name_between_two_proxies(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let [(old, at_old), (nas, _), (mut vps, on_vps)] = three_proxies("halfway").await?;
+    let blog = served(&old, "a.lan", "http").await?;
+    // Goes second, to a proxy that refuses it.
+    let web = served(&old, "web.example.com", "http").await?;
+    update!(vps { dns: false }).await?;
+    let (mut dns, at_dns) = proxy_on("dns", "halfway", "10.213.7.5", None).await?;
+    update!(dns { dns: true }).await?;
+    proxies::sync(&hub(&app), &mut old.clone()).await?.unwrap();
+    assert!(at_old.routes().contains("Host(`a.lan`)"));
+    on_vps.refuses_routes();
+
+    remove(&app, &session, &old).await;
+
+    let error = said(&app, &session, "error").await;
+    assert!(error.starts_with("web.example.com can't move to vps: "), "{error}");
+    assert!(error.contains("nas now routes a.lan."), "{error}");
+    assert_eq!(ServiceDomain::find_or_fail(blog.id).await?.proxy_id, nas.id);
+    assert_eq!(ServiceDomain::find_or_fail(web.id).await?.proxy_id, old.id);
+    // Whoever asks is led to where the name went, and the old one keeps what is still its own.
+    assert!(at_dns.routes().contains("10.213.7.3 a.lan"), "{}", at_dns.routes());
+    assert!(!at_old.routes().contains("Host(`a.lan`)"));
+    assert!(at_old.routes().contains("Host(`web.example.com`)"));
+    assert!(!proxies::is_leaving(&Proxy::find_or_fail(old.id).await?));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_new_goes_to_a_proxy_that_is_being_removed(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let [(old, at_old), (nas, _), (_, on_vps)] = three_proxies("leaving").await?;
+    let blog = served(&old, "blog.lan", "http").await?;
+    let service = Service::find_or_fail(blog.service_id.unwrap()).await?;
+    on_vps.stall();
+
+    let removal = {
+        let (hub, old) = (hub(&app), old.clone());
+        laravel::task::spawn(async move { proxy_removals::remove(&hub, &old, Way::Stop).await })
+    };
+    // The name is served at its new place, and the DNS server is just being told...
+    on_vps.stalled().await;
+    assert!(!at_old.commands().contains("--remove"), "it stops last");
+    app.get("/proxies")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("proxies.0.kept_by", "It is being removed.");
+    app.post(format!("/proxies/{}/routes", old.uuid))
+        .with_cookies_from(&session)
+        .from("/proxies")
+        .form([
+            ("hostname", "new.lan"),
+            ("protocol", "http"),
+            ("target", "127.0.0.1:8080"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["hostname"]);
+    // Its own machine's proxy is on its way out, so a new name of the service goes past it.
+    let next = routing::proxy_for(service.server_id, Some(&service), "new.lan", Scope::Lan).await?;
+    assert_eq!(next.unwrap().id, nas.id);
+    let (again, failed) = proxy_removals::remove(&hub(&app), &old, Way::Stop).await?;
+    assert_eq!((again.as_str(), failed), ("This proxy is being removed already.", true));
+    // One that slipped in before all that is moved like the others.
+    let late = served(&old, "late.lan", "http").await?;
+
+    on_vps.go_on();
+    let (report, failed) = removal.await??;
+    assert!(!failed, "{report}");
+    assert!(report.contains("nas now routes late.lan."), "{report}");
+    assert!(at_old.commands().contains("--remove"));
+    assert_eq!(ServiceDomain::find_or_fail(late.id).await?.proxy_id, nas.id);
+    assert!(Proxy::find(old.id).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_dns_server_that_missed_a_move_or_a_change_is_named(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let [(old, _), (nas, _), (_, on_vps)] = three_proxies("deaf").await?;
+    let play = served(&old, "play.lan", "tcp").await?;
+    on_vps.refuses_routes();
+    let deaf = "vps's DNS server didn't take the new names: ";
+
+    app.put(format!("/service-domains/{}", play.uuid))
+        .with_cookies_from(&session)
+        .from("/proxies")
+        .form([("port", "8080"), ("public_port", "25570")])
+        .await
+        .assert_redirect_to("/proxies");
+    let error = said(&app, &session, "error").await;
+    assert!(error.starts_with("old routes play.lan as you set it.\n"), "{error}");
+    assert!(error.contains(deaf), "{error}");
+
+    remove(&app, &session, &old).await;
+    let error = said(&app, &session, "error").await;
+    assert!(error.starts_with("Proxy removed.\nnas now routes play.lan."), "{error}");
+    assert_eq!(error.matches(deaf).count(), 1, "{error}");
+    assert_eq!(ServiceDomain::find_or_fail(play.id).await?.proxy_id, nas.id);
 
     Ok(())
 }
