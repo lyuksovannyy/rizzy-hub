@@ -198,7 +198,12 @@ async fn edit(form: &ComposeEdit, texts: &Texts, blocks: &[ComposeBlock]) -> Res
     let compose = texts.compose.as_str();
 
     let (compose, note) = match form.change.as_str() {
-        "details" => (details(form, compose, &texts.env, find(blocks, of)?)?, None),
+        "details" => {
+            let block = find(blocks, of)?;
+            let compose = details(form, compose, &texts.env, block)?;
+            let version = form.version.as_deref().unwrap_or_default();
+            (compose, data_note(block, version))
+        }
         "block" => {
             let block = form.block.as_deref().unwrap_or_default();
             (compose_edit::replace_block(compose, of, block)?, None)
@@ -346,6 +351,43 @@ fn shared_note(before: &[ComposeBlock], service: &str, volume: &str) -> Option<S
         others.join(", "),
         if others.len() == 1 { "both" } else { "all" },
     ))
+}
+
+/// Said when a database with data gets a version that keeps its data in another form.
+fn data_note(block: &ComposeBlock, version: &str) -> Option<String> {
+    let engine = Engine::from_key(block.engine?)?;
+    let old = release_line(engine, block.version.as_deref()?)?;
+    let new = release_line(engine, version)?;
+    if old == new || block.volumes.is_empty() {
+        return None;
+    }
+
+    let written = |line: &[u32]| line.iter().map(u32::to_string).collect::<Vec<_>>().join(".");
+    let (label, is_newer) = (engine.label(), new > old);
+    let (old, new) = (written(&old), written(&new));
+    if is_newer && engine != Engine::Postgres {
+        return Some(format!(
+            "{label} {new} changes the data of {old}, and {old} can't read it afterwards. Make a backup first."
+        ));
+    }
+    let way_out = match engine.dump_tool() {
+        Some(_) => "Make a dump first and load it into a new database.".to_owned(),
+        None => format!("Give it a new volume, or keep {old}."),
+    };
+
+    Some(format!("{label} {new} can't read the data of {old}. {way_out}"))
+}
+
+/// The numbers of a tag within which an engine keeps the form of its data: `[17]` of `17.2-alpine`
+/// and of pgvector's `0.8.0-pg17`.
+fn release_line(engine: Engine, tag: &str) -> Option<Vec<u32>> {
+    let release = tag
+        .split('-')
+        .find_map(|part| part.strip_prefix("pg"))
+        .or_else(|| tag.split('-').next())?;
+    let parts = if engine == Engine::MariaDb { 2 } else { 1 };
+
+    release.split('.').take(parts).map(|part| part.parse().ok()).collect()
 }
 
 /// Said when a volume isn't in the file any more: taking it out deletes nothing.

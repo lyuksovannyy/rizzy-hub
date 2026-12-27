@@ -215,6 +215,66 @@ async fn a_volume_goes_by_the_name_the_file_gives_it(app: Application) -> larave
 }
 
 #[laravel::test]
+async fn a_database_that_changes_its_data_is_told_of(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service(COMPOSE).await?;
+    let note = async |image: &str, version: &str, mount: &str| {
+        let compose = format!("services:\n  db:\n    image: {image}\n{mount}");
+        let body = json!({ "change": "details", "service": "db", "compose": compose, "version": version });
+        let answer = edit(&app, &session, &service, body).await;
+        assert_eq!(answer["error"], Value::Null);
+        answer["note"].clone()
+    };
+    let mount = "    volumes:\n      - db:/data\nvolumes:\n  db:\n";
+
+    for (image, version, said) in [
+        (
+            "postgres:17.2",
+            "18.1",
+            "PostgreSQL 18 can't read the data of 17. Make a dump first and load it into a new database.",
+        ),
+        (
+            "postgres:18-alpine",
+            "17.2-alpine",
+            "PostgreSQL 17 can't read the data of 18. Make a dump first and load it into a new database.",
+        ),
+        (
+            "pgvector/pgvector:0.8.0-pg17",
+            "0.8.1-pg18",
+            "PostgreSQL 18 can't read the data of 17. Make a dump first and load it into a new database.",
+        ),
+        (
+            "mariadb:11.4.2",
+            "11.8.1",
+            "MariaDB 11.8 changes the data of 11.4, and 11.4 can't read it afterwards. Make a backup first.",
+        ),
+        (
+            "mariadb:11.8.1",
+            "11.4.2",
+            "MariaDB 11.4 can't read the data of 11.8. Make a dump first and load it into a new database.",
+        ),
+        (
+            "redis:8.2",
+            "7.4",
+            "Redis 7 can't read the data of 8. Give it a new volume, or keep 8.",
+        ),
+    ] {
+        assert_eq!(note(image, version, mount).await, said, "{image} to {version}");
+    }
+    for (image, version, mount) in [
+        ("postgres:17.2", "17.5", mount),
+        ("mariadb:11.4.2", "11.4.9", mount),
+        ("postgres:latest", "18.1", mount),
+        ("postgres:17.2", "18.1", ""),
+        ("nginx:1.27", "2.0", mount),
+    ] {
+        assert_eq!(note(image, version, mount).await, Value::Null, "{image} to {version}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn parsing_answers_with_cards_and_leaves_what_is_typed(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let service = service(COMPOSE).await?;
