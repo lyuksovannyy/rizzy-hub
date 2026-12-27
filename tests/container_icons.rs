@@ -152,6 +152,25 @@ async fn the_last_icon_that_could_be_read_stays(app: Application) -> laravel::Re
         assert_eq!(icon().await?.as_ref(), Some(&second));
     }
 
+    // So does one that was mistyped, and nobody goes looking for it.
+    let calls = || std::fs::read_to_string(beside_podman(&app, "calls")).unwrap();
+    let asked = calls();
+    for mistyped in ["container:data/icon.png", "repo:/assets/icon.png"] {
+        update!(shop {
+            compose: compose(mistyped)
+        })
+        .await?;
+        let report = container_icons::refresh(&hub, &shop).await?.unwrap();
+        assert!(
+            report.starts_with(&format!(
+                "! The icon {mistyped} of web could not be read: Write repo:path"
+            )),
+            "{report}"
+        );
+        assert_eq!(icon().await?.as_ref(), Some(&second));
+    }
+    assert_eq!(calls(), asked);
+
     // Another file that isn't there keeps it too, an icon that is no file takes its place.
     update!(shop {
         compose: compose("container:/gone.png")

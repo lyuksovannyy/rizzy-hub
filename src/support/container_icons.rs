@@ -34,7 +34,11 @@ pub async fn refresh(hub: &Hub, service: &Service) -> laravel::Result<Option<Str
 
     let mut report = String::new();
     for (name, icon) in &wanted {
-        let read = match read(hub, service, name, icon).await {
+        let read = match icons::check(icon, true) {
+            Err(shape) => Err(shape.to_owned()),
+            Ok(()) => read(hub, service, name, icon).await,
+        };
+        let read = match read {
             Ok(bytes) if image_type(&bytes).is_none() => Err("it is no PNG, JPEG, GIF, WebP or ICO image".to_owned()),
             read => read,
         };
@@ -108,7 +112,7 @@ fn folder(hub: &Hub, service: Uuid) -> PathBuf {
     hub.data_dir().join("container-icons").join(service.to_string())
 }
 
-/// Every Compose service whose icon is a file.
+/// Every Compose service whose icon is a file, also one written in a way no file can be read by.
 pub async fn wanted(service: &Service) -> laravel::Result<Vec<IconFile>> {
     let env = match labels::displays_vary(&service.compose) {
         true => displays::variables(service).await?,
@@ -118,7 +122,7 @@ pub async fn wanted(service: &Service) -> laravel::Result<Vec<IconFile>> {
     Ok(labels::displays_in(&service.compose, &env)
         .into_iter()
         .filter_map(|(name, display)| Some((name, display.icon?)))
-        .filter(|(name, icon)| is_valid_name(name) && is_file(icon) && icons::check(icon, true).is_ok())
+        .filter(|(name, icon)| is_valid_name(name) && is_file(icon))
         .collect())
 }
 
