@@ -39,6 +39,10 @@ pub struct Display {
     pub name: Option<String>,
     /// As it was written: a hub icon, `brand:…`, a link or a file.
     pub icon: Option<String>,
+    /// The logo of what it runs, for when `icon` can't be drawn. No label says it: whoever knows
+    /// the image fills it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
 }
 
 impl Display {
@@ -62,6 +66,7 @@ impl Display {
                     .to_owned()
             }),
             icon: first(ICON_LABELS).filter(|icon| icon.len() <= LONGEST_ICON),
+            logo: None,
         }
     }
 }

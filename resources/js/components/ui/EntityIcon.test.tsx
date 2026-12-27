@@ -4,6 +4,7 @@ import { expect, test } from 'vite-plus/test';
 import ContainerName from '@/components/containers/ContainerName';
 import EntityIcon from '@/components/ui/EntityIcon';
 import EntityName from '@/components/ui/EntityName';
+import type { Display } from '@/types/look';
 
 const drawn = (icon: string | null) => renderToStaticMarkup(<EntityIcon icon={icon} fallback="projects" />);
 const text = (html: string) => html.replaceAll(/<[^>]*>/g, '');
@@ -50,4 +51,12 @@ test('a container keeps its raw name in sight', () => {
     expect(text(one)).toBe('Wiki');
     expect(one).toContain('title="wiki-ab12cd-web"');
     expect(text(renderToStaticMarkup(<ContainerName name="web" />))).toBe('web');
+});
+
+test('a container whose icon cannot be drawn wears the logo of what it runs', () => {
+    const drawnWith = (display: Display) => renderToStaticMarkup(<ContainerName name="db" display={display} />);
+    const plain = drawnWith({ name: null, icon: null });
+    const withLogo = drawnWith({ name: null, icon: 'repo:gone.png', logo: 'brand:postgresql' });
+    expect(withLogo).toBe(drawnWith({ name: null, icon: 'brand:postgresql', logo: 'brand:postgresql' }));
+    expect(withLogo).not.toBe(plain);
 });

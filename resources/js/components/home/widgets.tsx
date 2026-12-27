@@ -1466,7 +1466,7 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
                                     title={`${service.name}\n${service.url}`}
                                     className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 text-sm font-medium hover:bg-hover"
                                 >
-                                    <EntityIcon icon={service.icon} fallback="containers" size={20} />
+                                    <EntityIcon icon={service.icon} fallback={service.logo ?? 'containers'} size={20} />
                                     <span className="min-w-0">
                                         <span className="block truncate">{service.name}</span>
                                         <span className="block text-xs font-normal text-fg-muted">

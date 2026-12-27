@@ -13,4 +13,6 @@ export interface Look {
 export interface Display {
     name: string | null;
     icon: string | null;
+    /** The logo of what it runs, for an `icon` that can't be drawn. */
+    logo?: `brand:${string}`;
 }

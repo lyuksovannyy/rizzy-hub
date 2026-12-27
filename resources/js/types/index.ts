@@ -63,6 +63,8 @@ export interface Service {
     url: string;
     group: string;
     icon: string | null;
+    /** As in `Display`. */
+    logo?: Display['logo'];
     /** For `ui/Status`. */
     status: string;
 }

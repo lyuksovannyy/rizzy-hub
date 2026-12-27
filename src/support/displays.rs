@@ -87,14 +87,13 @@ impl Displays {
         {
             return display;
         }
-        let Display { name, icon } = Display::of(labels.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+        let Display { name, icon, .. } = Display::of(labels.iter().map(|(key, value)| (key.as_str(), value.as_str())));
 
-        Display {
+        drawn(
             name,
-            icon: icon
-                .filter(|icon| is_drawable(icon))
-                .or_else(|| Engine::detect(image).map(brand)),
-        }
+            icon.filter(|icon| is_drawable(icon)),
+            Engine::detect(image).map(brand),
+        )
     }
 
     /// The display of a container of one of the hub's services, told by its raw name alone.
@@ -108,15 +107,12 @@ impl Displays {
     /// The display of a Compose service. `None` when its saved file has no such service.
     pub fn in_service(&self, app_name: &str, compose_service: &str) -> Option<Display> {
         let Saved { file, pictures } = self.services.get(app_name)?;
-        let Display { name, icon } = file.displays.get(compose_service)?.clone();
+        let Display { name, icon, .. } = file.displays.get(compose_service)?.clone();
+        let icon = icon
+            .filter(|icon| is_drawable(icon))
+            .or_else(|| pictures.get(compose_service).cloned());
 
-        Some(Display {
-            name,
-            icon: icon
-                .filter(|icon| is_drawable(icon))
-                .or_else(|| pictures.get(compose_service).cloned())
-                .or_else(|| file.brands.get(compose_service).cloned()),
-        })
+        Some(drawn(name, icon, file.brands.get(compose_service).cloned()))
     }
 
     /// How the containers of a service would look once `text` were its saved Compose file and
@@ -242,6 +238,23 @@ pub fn brand(engine: Engine) -> String {
     format!("brand:{}", engine.label().to_lowercase())
 }
 
+/// The logo is the icon of a container without one of its own, and stands in for one that a
+/// browser can't load.
+fn drawn(name: Option<String>, icon: Option<String>, logo: Option<String>) -> Display {
+    match icon {
+        Some(icon) => Display {
+            name,
+            logo: logo.filter(|logo| *logo != icon),
+            icon: Some(icon),
+        },
+        None => Display {
+            name,
+            icon: logo,
+            logo: None,
+        },
+    }
+}
+
 /// Whether a browser may try to draw it: one of `support::icons`' forms, or a bare name as
 /// Homepage's labels hold it. Never a file, and never an address of the hub itself.
 fn is_drawable(icon: &str) -> bool {
@@ -277,6 +290,7 @@ mod tests {
         Display {
             name: name.map(str::to_owned),
             icon: icon.map(str::to_owned),
+            logo: None,
         }
     }
 
@@ -348,6 +362,23 @@ mod tests {
         assert_eq!(icon("worker"), None);
         assert_eq!(icon("db").as_deref(), Some("brand:postgresql"));
         assert_eq!(displays.app_brand("wiki-ab12cd").as_deref(), Some("brand:authentik"));
+    }
+
+    #[test]
+    fn the_logo_stands_by_for_an_icon_that_cannot_be_loaded() {
+        const LINK: &str = "https://icons.lan/a.png";
+        let displays = displays(
+            "services:\n  web:\n    image: grafana/grafana:12\n    labels: {rizzy.icon: 'https://icons.lan/a.png'}\n  db:\n    image: postgres:18\n    labels: {rizzy.icon: 'brand:postgresql'}\n",
+        );
+        let of = |service| displays.in_service("wiki-ab12cd", service).unwrap();
+
+        assert_eq!(of("web").icon.as_deref(), Some(LINK));
+        assert_eq!(of("web").logo.as_deref(), Some("brand:grafana"));
+        assert_eq!(of("db"), shown(None, Some("brand:postgresql")));
+
+        let foreign = Displays::default().of("db", "postgres:18", &labels(&[("rizzy.icon", LINK)]));
+        assert_eq!(foreign.icon.as_deref(), Some(LINK));
+        assert_eq!(foreign.logo.as_deref(), Some("brand:postgresql"));
     }
 
     #[test]

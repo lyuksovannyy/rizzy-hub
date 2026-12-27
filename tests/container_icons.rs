@@ -283,7 +283,7 @@ async fn variables_are_filled_in_before_a_label_is_shown(app: Application) -> la
     put(&app, PNG);
     let compose = r#"services:
   web:
-    image: nginx
+    image: grafana/grafana:12
     labels: {rizzy.name: "${SITE}", rizzy.icon: "https://${HOST}/a.png"}
   logo:
     image: nginx
@@ -308,6 +308,7 @@ async fn variables_are_filled_in_before_a_label_is_shown(app: Application) -> la
     let web = of("shop-ab12cd-web").await?.unwrap();
     assert_eq!(web.name.as_deref(), Some("Shop"));
     assert_eq!(web.icon.as_deref(), Some("https://icons.lan/a.png"));
+    assert_eq!(web.logo.as_deref(), Some("brand:grafana"));
     let db = of("shop-ab12cd-db").await?.unwrap();
     assert_eq!(db.icon.as_deref(), Some("brand:postgresql"));
 

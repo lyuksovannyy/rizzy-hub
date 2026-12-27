@@ -102,6 +102,7 @@ async fn service_links(containers: &[Container]) -> laravel::Result<Vec<Service>
             Some(Service {
                 name: display.name.unwrap_or_else(|| container.name.clone()),
                 icon: display.icon,
+                logo: display.logo,
                 ..container.service()?
             })
         })

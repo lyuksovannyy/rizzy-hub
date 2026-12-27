@@ -32,7 +32,7 @@ export default function ContainerCard({
 
     return (
         <ListCard
-            icon={<EntityIcon icon={display.icon} fallback="containers" size={20} />}
+            icon={<EntityIcon icon={display.icon} fallback={display.logo ?? 'containers'} size={20} />}
             title={title}
             subtitle={
                 title !== name && (

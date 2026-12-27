@@ -103,6 +103,7 @@ impl Container {
                 .unwrap_or("Services")
                 .to_owned(),
             icon: self.label(&[ICON_LABEL, "homepage.icon"]).map(str::to_owned),
+            logo: None,
             status: self.condition().to_owned(),
         })
     }
@@ -121,6 +122,9 @@ pub struct Service {
     pub url: String,
     pub group: String,
     pub icon: Option<String>,
+    /// As in `Display`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
     /// Its container's `condition`.
     pub status: String,
 }
