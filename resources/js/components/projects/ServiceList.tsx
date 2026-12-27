@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -13,11 +13,14 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import { confirm } from '@/lib/confirm';
 import { engineLabel, engineOptions } from '@/lib/engines';
 import type { EngineChoice } from '@/lib/engines';
 import { useLast } from '@/lib/last';
 import { usePending } from '@/lib/pending';
+import { hasDraft } from '@/lib/textDraft';
 import { byUrgency, isOff, isWorking, workloadStatusOptions } from '@/lib/workload';
+import type { SharedProps } from '@/types';
 import type { ServiceRow } from '@/types/inventories';
 
 const deployStates = ['failed', 'cancelled', 'waiting', 'queued', 'running', 'succeeded'];
@@ -220,12 +223,19 @@ export default function ServiceList({
     empty: ReactNode;
 }) {
     const columns = useMemo(() => columnsFor(engines), [engines]);
+    const account = usePage<SharedProps>().props.auth?.id ?? 0;
     const [asked, during] = usePending();
     const [editing, setEditing] = useState<ServiceRow | null>(null);
     const edited = useLast(editing);
     const names = new Map(services.map(({ server }) => [server?.uuid ?? '', machineName(server)]));
     const run = ({ uuid }: ServiceRow, action: 'deployments' | 'stops') =>
         router.post(`/services/${uuid}/${action}`, {}, during(uuid, action === 'stops' ? 'stopping' : 'deploying'));
+
+    const deploy = async (service: ServiceRow) => {
+        const question = 'This service has a draft in this browser. Deploy the saved file?';
+        const asks = hasDraft(account, service.uuid);
+        if (!asks || (await confirm(question, { action: 'Deploy', danger: false }))) run(service, 'deployments');
+    };
 
     return (
         <>
@@ -259,7 +269,7 @@ export default function ServiceList({
                             label: service.last_deploy ? 'Redeploy' : 'Deploy',
                             icon: 'deploy',
                             reason: busy ?? (service.blank ? BLANK : null),
-                            onSelect: () => run(service, 'deployments'),
+                            onSelect: () => void deploy(service),
                         },
                         menu: [
                             {
