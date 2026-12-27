@@ -106,6 +106,9 @@ pub async fn update(
     {
         invalid!(lan_address => "Use the server's private IPv4 address on your home network, such as 192.168.1.5.");
     }
+    if lan_address.is_some_and(|address| address.parse().is_ok_and(hub_ops::proxy::is_wireguard)) {
+        invalid!(lan_address => "That is an address in the hub's WireGuard network, where devices at home can't reach it. Use the one your router gave the server.");
+    }
     if lan_address.is_none()
         && ServiceDomain::query()
             .filter(ServiceDomain::proxy_id.eq(proxy.id))
@@ -122,7 +125,8 @@ pub async fn update(
     .await?;
 
     match proxies::sync_affected(&hub, proxy.id).await? {
-        Ok(output) => inertia::flash("toast", output)?,
+        Ok(synced) if synced.missed.is_empty() => inertia::flash("toast", synced.output)?,
+        Ok(synced) => inertia::flash("error", format!("Saved. {}", synced.missed.join("\n")))?,
         Err(error) => inertia::flash("error", format!("Saved, but the proxy didn't update: {error}"))?,
     }
 

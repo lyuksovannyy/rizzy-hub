@@ -353,7 +353,7 @@ async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Ap
         .await;
     http.assert_not_sent(|request| *request.method() == Method::POST);
     assert_eq!(
-        proxies::local_hosts().await?,
+        proxies::answers_for(&proxy).await?.lan,
         vec![("192.168.1.5".parse().unwrap(), "mail.lan".to_owned())]
     );
     let local = Certificate::named(&format!("local:{}", proxy.id))
@@ -388,7 +388,7 @@ async fn the_wireguard_name_is_chosen_once_and_survives_a_rename(app: Applicatio
     app.assert_database_has("service_domains", json!({ "hostname": host, "scope": "internal" }))
         .await;
     assert_eq!(
-        proxies::local_hosts().await?,
+        proxies::answers_for(&proxy).await?.wireguard,
         vec![("10.213.7.1".parse().unwrap(), host.clone())]
     );
 

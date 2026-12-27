@@ -2,9 +2,10 @@
 //! `ssh`.
 
 use app::config::hub::Hub;
-use app::models::{Proxy, Server, ServiceDomain};
+use app::models::{Proxy, Server, ServiceDomain, User};
 use app::support::proxies;
-use laravel::model::create;
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
 mod fake_ssh;
@@ -13,6 +14,25 @@ use fake_ssh::FakeServer;
 
 fn hub(app: &Application) -> Hub {
     app.config().section::<Hub>().clone()
+}
+
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
 }
 
 /// A proxy on a machine of its own, `test` keeping the servers of different tests apart.
@@ -106,6 +126,121 @@ async fn a_raw_port_without_any_address_is_left_out_with_a_note(app: Application
     assert!(notes.contains("! play.lan isn't served on port 25565"), "{notes}");
     assert!(fake.routes().contains("web.example.com"));
     assert!(!fake.routes().contains("25565"));
+
+    Ok(())
+}
+
+/// What the DNS server beside `proxy` answers, as `address name` lines: WireGuard, then the LAN.
+async fn answered(proxy: &Proxy) -> laravel::Result<(Vec<String>, Vec<String>)> {
+    let lines = |answers: Vec<(std::net::Ipv4Addr, String)>| {
+        let mut lines: Vec<String> = answers.iter().map(|(ip, name)| format!("{ip} {name}")).collect();
+        lines.sort();
+        lines
+    };
+    let dns = proxies::answers_for(proxy).await?;
+
+    Ok((lines(dns.wireguard), lines(dns.lan)))
+}
+
+#[laravel::test]
+async fn whoever_asks_gets_an_address_they_can_reach(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (mut home, at_home) = proxy_on("home", "asker", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (nas, _) = proxy_on("nas", "asker", "10.213.7.3", Some("192.168.1.9")).await?;
+    let (cabin, _) = proxy_on("cabin", "asker", "10.213.7.4", Some("192.168.50.5")).await?;
+    let (vps, _) = proxy_on("vps", "asker", "10.213.7.1", None).await?;
+    for proxy in [&home, &cabin, &vps] {
+        let mut proxy = proxy.clone();
+        update!(proxy { dns: true }).await?;
+    }
+    home.refresh().await?;
+    route(&home, "blog.lan", "http", 443).await?;
+    route(&nas, "films.home", "http", 443).await?;
+    route(&cabin, "stove.lan", "http", 443).await?;
+    route(&vps, "wiki.lan", "http", 443).await?;
+    route(&vps, "wiki.internal", "http", 443).await?;
+
+    // The WireGuard side is the same everywhere: every proxy listens there...
+    let on_wireguard = [
+        "10.213.7.1 wiki.internal",
+        "10.213.7.1 wiki.lan",
+        "10.213.7.2 blog.lan",
+        "10.213.7.3 films.home",
+        "10.213.7.4 stove.lan",
+    ];
+    for (proxy, on_lan) in [
+        (&home, vec!["192.168.1.5 blog.lan", "192.168.1.9 films.home"]),
+        (&cabin, vec!["192.168.50.5 stove.lan"]),
+        (&vps, vec![]),
+    ] {
+        let (wireguard, lan) = answered(proxy).await?;
+        assert_eq!(wireguard, on_wireguard);
+        assert_eq!(lan, on_lan);
+    }
+    // ...and nobody on a home network is sent to an address that isn't on it.
+    assert!(proxies::is_on_lan(&home).await? && proxies::is_on_lan(&nas).await?);
+    assert!(!proxies::is_on_lan(&vps).await?);
+
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    let told = at_home.routes();
+    assert!(
+        told.contains("bind 192.168.1.5\n    hosts /etc/coredns/zone/hosts-lan"),
+        "{told}"
+    );
+
+    let page = app.get("/local-dns").with_cookies_from(&session).await.assert_inertia();
+    page.has_count("names", 5)
+        .equals("names.0.hostname", "blog.lan")
+        .equals("names.0.address", "10.213.7.2")
+        .equals("names.0.lan.0.server", "home")
+        .equals("names.0.lan.0.address", "192.168.1.5")
+        .equals("names.0.lan.1.server", "cabin")
+        .equals("names.0.lan.1.address", serde_json::Value::Null)
+        .equals("names.3.hostname", "wiki.internal")
+        .has_count("names.3.lan", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_dns_server_that_did_not_hear_of_a_name_is_named(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (home, _) = proxy_on("home", "missed", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut nas, at_nas) = proxy_on("nas", "missed", "10.213.7.3", Some("192.168.1.9")).await?;
+    update!(nas { dns: true }).await?;
+    at_nas.refuses_routes();
+    let add = async |hostname: &str| {
+        app.post(format!("/proxies/{}/routes", home.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .form([
+                ("hostname", hostname),
+                ("protocol", "http"),
+                ("target", "127.0.0.1:8080"),
+            ])
+            .await
+    };
+
+    add("blog.lan").await.assert_redirect_to("/proxies");
+    let page = app.get("/proxies").with_cookies_from(&session).await;
+    let page = serde_json::json!(page.assert_inertia().page());
+    let said = page["flash"]["error"].as_str().unwrap_or_default();
+    assert!(
+        said.starts_with("home now routes blog.lan.\nnas's DNS server didn't take the new names: "),
+        "{page}"
+    );
+    app.assert_database_has("service_domains", serde_json::json!({ "hostname": "blog.lan" }))
+        .await;
+
+    let mut home = home.clone();
+    app.put(format!("/proxies/{}", home.uuid))
+        .with_cookies_from(&session)
+        .from("/proxies")
+        .form([("lan_address", "10.213.7.2")])
+        .await
+        .assert_redirect_back_with_errors(&["lan_address"]);
+    home.refresh().await?;
+    assert_eq!(home.lan_address.as_deref(), Some("192.168.1.5"));
 
     Ok(())
 }

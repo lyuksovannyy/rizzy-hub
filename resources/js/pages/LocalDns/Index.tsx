@@ -30,9 +30,18 @@ interface DnsServer {
     server: Named;
 }
 
+/** What devices on the home network of one DNS server are told; no address when they can't reach the name. */
+interface LanAnswer {
+    server: string;
+    address: string | null;
+}
+
 interface LocalName {
     hostname: string;
-    address: string;
+    /** Where machines inside WireGuard are sent. */
+    address: string | null;
+    /** One for each DNS server on a home network; none for .internal names. */
+    lan: LanAnswer[];
     scope: Reach;
     /** Whose proxy serves it. */
     server: Named;
@@ -97,6 +106,25 @@ const serverColumns: Column<DnsServer>[] = [
 
 const reaches: Reach[] = ['lan', 'internal'];
 
+function LanAnswers({ scope, lan }: LocalName) {
+    if (scope === 'internal') return <span className="font-sans text-fg-muted">Only inside WireGuard</span>;
+    if (lan.length === 0) return <span className="font-sans text-fg-muted">No DNS server on it</span>;
+    const [first] = lan;
+    if (first?.address && lan.every(({ address }) => address === first.address)) return first.address;
+
+    return lan.map(({ server, address }) => (
+        <span key={server} className="block">
+            {address ? (
+                <>
+                    {address} <span className="font-sans text-xs text-fg-muted">at {server}</span>
+                </>
+            ) : (
+                <span className="font-sans text-fg-muted">Not reachable from {server}&apos;s network yet</span>
+            )}
+        </span>
+    ));
+}
+
 const nameColumns: Column<LocalName>[] = [
     {
         id: 'name',
@@ -108,13 +136,23 @@ const nameColumns: Column<LocalName>[] = [
         mono: true,
     },
     {
-        id: 'address',
-        label: 'Address',
-        value: ({ address }) => address,
+        id: 'lan',
+        label: 'On the local network',
+        value: ({ lan }) => lan.flatMap(({ address }) => address ?? []),
+        cell: (name) => <LanAnswers {...name} />,
         searchable: true,
-        sortable: true,
+        searchLabel: 'address',
         mono: true,
         mobile: 'secondary',
+    },
+    {
+        id: 'address',
+        label: 'Inside WireGuard',
+        value: ({ address }) => address,
+        searchable: true,
+        searchLabel: 'WireGuard address',
+        sortable: true,
+        mono: true,
         nowrap: true,
     },
     {
@@ -152,7 +190,9 @@ const nameColumns: Column<LocalName>[] = [
 
 export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]; names: LocalName[] }) {
     const [editing, setEditing] = useState<DnsServer | null>(null);
-    const resolvers = servers.filter(({ dns }) => dns).flatMap(addressesOf);
+    const running = servers.filter(({ dns }) => dns);
+    const atHome = running.flatMap(({ lan_address }) => lan_address ?? []);
+    const onWireGuard = running.flatMap(({ wg_address }) => wg_address ?? []);
     const machines = new Map(servers.map(({ server }) => [server.uuid, server.name]));
     const groupings: ListGrouping<LocalName>[] = [
         {
@@ -192,16 +232,22 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                         DNS servers
                     </h2>
                     <p className="max-w-prose text-sm text-fg-muted">
-                        {resolvers.length > 0 ? (
+                        {running.length === 0 && 'Turn one on, then point your router or a device at it.'}
+                        {atHome.length > 0 && (
                             <>
                                 Point your router&apos;s DNS, or a single device&apos;s, at{' '}
-                                <span className="font-mono">{resolvers.join(' or ')}</span>.
+                                <span className="font-mono">{atHome.join(' or ')}</span>.
                             </>
-                        ) : (
-                            'Turn one on, then point your router or a device at it.'
                         )}{' '}
-                        Every server answers every local name. If the only one goes down, so does name lookup for
-                        whoever uses it, so run a second one and give the router both.
+                        {onWireGuard.length > 0 && (
+                            <>
+                                Machines inside WireGuard ask{' '}
+                                <span className="font-mono">{onWireGuard.join(' or ')}</span>.
+                            </>
+                        )}{' '}
+                        Every server answers every local name, with the address that whoever asks can reach. If the only
+                        one goes down, so does name lookup for whoever uses it, so run a second one and give the router
+                        both.
                     </p>
                 </div>
                 <DataList

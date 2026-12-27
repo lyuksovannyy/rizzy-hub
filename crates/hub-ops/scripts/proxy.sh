@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs or updates the Rizzy Hub reverse proxy (Traefik) as a rootless Podman Quadlet.
-# Arguments: image static_config dynamic_config [dns_image corefile hosts]
+# Arguments: image static_config dynamic_config [dns_image corefile wireguard_hosts lan_hosts]
 #        or: --remove
 # Routes reload on their own; Traefik restarts only when its entry points (ports) change.
 # Certificates live in $dir/acme and survive removal.
@@ -46,7 +46,7 @@ if [ "${1:-}" = "--remove" ]; then
     exit 0
 fi
 
-image=$1 static=$2 dynamic=$3 dns_image=${4:-} corefile=${5:-} hosts=${6:-}
+image=$1 static=$2 dynamic=$3 dns_image=${4:-} corefile=${5:-} wireguard_hosts=${6:-} lan_hosts=${7:-}
 
 command -v podman >/dev/null 2>&1 || { echo "error: Podman is not installed" >&2; exit 1; }
 
@@ -104,10 +104,14 @@ if [ -z "$dns_image" ]; then
     exit 0
 fi
 
-# The hosts file sits in a mounted directory so CoreDNS sees each replacement and reloads it.
+# The hosts files sit in a mounted directory so CoreDNS sees each replacement and reloads it.
 mkdir -p "$dns_dir/zone"
-printf '%s\n' "$hosts" > "$dns_dir/zone/.hosts.new"
-mv "$dns_dir/zone/.hosts.new" "$dns_dir/zone/hosts"
+write_hosts() {
+    printf '%s\n' "$2" > "$dns_dir/zone/.$1.new"
+    mv "$dns_dir/zone/.$1.new" "$dns_dir/zone/$1"
+}
+write_hosts hosts-wireguard "$wireguard_hosts"
+write_hosts hosts-lan "$lan_hosts"
 
 dns_restart=no
 if [ ! -e "$dns_dir/Corefile" ] || [ "$(cat "$dns_dir/Corefile")" != "$corefile" ]; then
@@ -151,3 +155,5 @@ if [ "$dns_restart" = yes ] || ! systemctl --user is-active --quiet "$dns_unit.s
 else
     echo "dns: names updated"
 fi
+# From before each side had its own.
+rm -f "$dns_dir/zone/hosts"

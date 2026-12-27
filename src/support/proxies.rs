@@ -277,20 +277,38 @@ pub async fn forget(hub: &Hub, proxy: Proxy) -> laravel::Result<()> {
     Ok(())
 }
 
+/// What came of telling the proxies about a change.
+#[derive(Debug, Default)]
+pub struct Synced {
+    /// What the push to the proxy that serves the changed domain printed.
+    pub output: String,
+    /// One line for each other DNS server that didn't take the names. The proxy serves what
+    /// changed, but whoever asks one of these doesn't hear of it. Nothing to say about a public
+    /// name, which they never answer.
+    pub missed: Vec<String>,
+}
+
 /// Syncs the proxy that serves a changed domain, then every proxy running a DNS server, since
-/// each of those answers for every local name.
-pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<String, String>> {
+/// each of those answers for every local name. `Err` when the first didn't take it.
+pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<Synced, String>> {
     let mut outcome = Ok(String::new());
     if let Some(mut proxy) = Proxy::find(proxy_id).await? {
         outcome = sync(hub, &mut proxy).await?;
     }
+    let mut missed = Vec::new();
     for mut other in Proxy::query().filter(Proxy::dns.eq(true)).get().await? {
-        if other.id != proxy_id {
-            let _ = sync(hub, &mut other).await?;
+        if other.id != proxy_id
+            && let Err(error) = sync(hub, &mut other).await?
+        {
+            let server = Server::find_or_fail(other.server_id).await?;
+            missed.push(format!(
+                "{}'s DNS server didn't take the new names: {error}",
+                server.name
+            ));
         }
     }
 
-    Ok(outcome)
+    Ok(outcome.map(|output| Synced { output, missed }))
 }
 
 /// Tells the proxies about every domain `authentik` guards, whether it still can or not.
@@ -414,8 +432,8 @@ async fn config_with_guards(
     }
     let dns = if proxy.dns {
         Some(Dns {
-            hosts: local_hosts().await?,
             upstreams: proxy.upstreams(),
+            ..answers_for(proxy).await?
         })
     } else {
         None
@@ -435,41 +453,107 @@ async fn config_with_guards(
     Ok(Ok((config, guards)))
 }
 
-/// Every local name on every proxy, with the address its proxy serves it on.
-pub async fn local_hosts() -> laravel::Result<Vec<(Ipv4Addr, String)>> {
-    let mut hosts = Vec::new();
+/// A local name and the proxy that serves it.
+pub struct LocalName {
+    pub domain: ServiceDomain,
+    pub proxy: Proxy,
+    pub server: Server,
+}
+
+impl LocalName {
+    /// Where a machine in the WireGuard network reaches it.
+    pub fn on_wireguard(&self) -> Option<Ipv4Addr> {
+        self.server.wireguard_ip()
+    }
+
+    /// Where a device that asks the DNS server beside `asked` on its LAN address reaches it: on
+    /// the proxy that serves it, when that is in the same home network.
+    pub fn on_lan_of(&self, asked: &Proxy) -> Option<Ipv4Addr> {
+        if self.domain.scope_kind() != Scope::Lan {
+            return None;
+        }
+        let (here, serving) = (lan_side(asked)?, lan_side(&self.proxy)?);
+
+        (asked.id == self.proxy.id || proxy::on_same_network(here, serving)).then_some(serving)
+    }
+}
+
+/// A proxy's address on the home network. Its WireGuard address isn't one, whatever was entered.
+pub fn lan_side(proxy: &Proxy) -> Option<Ipv4Addr> {
+    proxy.lan_ip().filter(|address| !proxy::is_wireguard(*address))
+}
+
+/// Every local name on every proxy.
+pub async fn local_names() -> laravel::Result<Vec<LocalName>> {
+    let mut names = Vec::new();
     for proxy in Proxy::query().order_by(Proxy::id.asc()).get().await? {
         let server = Server::find_or_fail(proxy.server_id).await?;
         let domains = ServiceDomain::query()
+            .with(ServiceDomain::service)
             .filter(ServiceDomain::proxy_id.eq(proxy.id))
             .filter(ServiceDomain::scope.is_in(["lan", "internal"]))
             .order_by(ServiceDomain::hostname.asc())
             .get()
             .await?;
-        for domain in domains {
-            let address = match domain.scope_kind() {
-                Scope::Lan => proxy.lan_ip(),
-                _ => server.wireguard_ip(),
-            };
-            if let Some(address) = address
-                && !hosts.contains(&(address, domain.hostname.clone()))
-            {
-                hosts.push((address, domain.hostname));
+        names.extend(domains.into_iter().map(|domain| LocalName {
+            domain,
+            proxy: proxy.clone(),
+            server: server.clone(),
+        }));
+    }
+
+    Ok(names)
+}
+
+/// What the DNS server beside `proxy` answers on each of its addresses. A name nobody on its home
+/// network could open is left out there, instead of leading nowhere.
+pub async fn answers_for(proxy: &Proxy) -> laravel::Result<Dns> {
+    let names = local_names().await?;
+
+    Ok(Dns {
+        wireguard: answers(&names, LocalName::on_wireguard),
+        lan: answers(&names, |name| name.on_lan_of(proxy)),
+        upstreams: Vec::new(),
+    })
+}
+
+/// Whether a device on the home network can open a `.lan` or `.home` name that `serving` serves:
+/// some DNS server answers it there with an address such a device reaches.
+pub async fn is_on_lan(serving: &Proxy) -> laravel::Result<bool> {
+    let Some(address) = lan_side(serving) else {
+        return Ok(false);
+    };
+
+    Ok(Proxy::query()
+        .filter(Proxy::dns.eq(true))
+        .get()
+        .await?
+        .iter()
+        .filter_map(lan_side)
+        .any(|asked| proxy::on_same_network(asked, address)))
+}
+
+fn answers(names: &[LocalName], address: impl Fn(&LocalName) -> Option<Ipv4Addr>) -> Vec<(Ipv4Addr, String)> {
+    let mut answers = Vec::new();
+    for name in names {
+        if let Some(address) = address(name) {
+            let answer = (address, name.domain.hostname.clone());
+            if !answers.contains(&answer) {
+                answers.push(answer);
             }
         }
     }
 
-    Ok(hosts)
+    answers
 }
 
 /// The WireGuard-only names and the address serving each, which deployed containers resolve
 /// without DNS.
 pub async fn internal_hosts() -> laravel::Result<Vec<(Ipv4Addr, String)>> {
-    Ok(local_hosts()
-        .await?
-        .into_iter()
-        .filter(|(_, hostname)| hostname.ends_with(".internal"))
-        .collect())
+    Ok(answers(&local_names().await?, |name| {
+        name.on_wireguard()
+            .filter(|_| name.domain.hostname.ends_with(".internal"))
+    }))
 }
 
 /// The hub-issued wildcard that covers a public hostname, if one was issued.
@@ -650,7 +734,13 @@ pub async fn attach(
         }
     }
     match sync_affected(hub, proxy.id).await? {
-        Ok(_) => report.push(format!("{} now routes {hostname}.", proxy_server.name)),
+        Ok(synced) => {
+            report.push(format!("{} now routes {hostname}.", proxy_server.name));
+            if !public {
+                failed |= !synced.missed.is_empty();
+                report.extend(synced.missed);
+            }
+        }
         Err(error) => {
             failed = true;
             report.push(format!("Proxy: {error}"));
@@ -777,11 +867,18 @@ async fn change_now(hub: &Hub, mut domain: ServiceDomain, to: Change) -> laravel
             return Ok(Some((refused(format!("DNS: {error}")), true)));
         }
         report.push(format!("{} now routes {hostname}.", server.name));
-        if let Err(error) = sync_affected(hub, before.proxy_id).await? {
-            failed = true;
-            report.push(format!(
-                "The proxy it left didn't update and may still serve it: {error}"
-            ));
+        match sync_affected(hub, before.proxy_id).await? {
+            Ok(synced) if !public => {
+                failed |= !synced.missed.is_empty();
+                report.extend(synced.missed);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                failed = true;
+                report.push(format!(
+                    "The proxy it left didn't update and may still serve it: {error}"
+                ));
+            }
         }
     } else {
         match sync_affected(hub, before.proxy_id).await? {

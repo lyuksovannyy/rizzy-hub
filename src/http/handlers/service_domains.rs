@@ -149,11 +149,15 @@ pub async fn destroy(hub: Section<Hub>, service_domain: ServiceDomain) -> larave
     }
 
     let proxy_id = service_domain.proxy_id;
+    let public = service_domain.scope_kind() == Scope::Public;
     let removed = service_domain.clone();
     service_domain.delete().await?;
     authentik::forget_guards_later(&hub, vec![removed])?;
 
     match proxies::sync_affected(&hub, proxy_id).await? {
+        Ok(synced) if !public && !synced.missed.is_empty() => {
+            inertia::flash("error", format!("Domain removed.\n{}", synced.missed.join("\n")))?;
+        }
         Ok(_) => inertia::flash("toast", "Domain removed.")?,
         Err(error) => inertia::flash("error", format!("Domain removed, but the proxy didn't update: {error}"))?,
     }

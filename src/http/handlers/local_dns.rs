@@ -8,57 +8,61 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::models::{Proxy, Server, ServiceDomain};
+use crate::models::{Proxy, Server};
 use crate::support::proxies;
 
 /// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one,
-/// and the names themselves. Every server answers every name; the proxy listed serves it.
+/// and the names themselves: where a WireGuard machine is sent, and where a device on the home
+/// network of each server.
 pub async fn index() -> laravel::Result<Page> {
-    let (mut servers, mut names) = (Vec::new(), Vec::new());
-    for proxy in Proxy::query()
+    let proxies = Proxy::query()
         .with(Proxy::server)
         .order_by(Proxy::id.asc())
         .get()
-        .await?
-    {
-        let server = &proxy.server;
-        for domain in ServiceDomain::query()
-            .with(ServiceDomain::service)
-            .filter(ServiceDomain::proxy_id.eq(proxy.id))
-            .filter(ServiceDomain::scope.is_in(["lan", "internal"]))
-            .order_by(ServiceDomain::hostname.asc())
-            .get()
-            .await?
-        {
-            let address = match domain.scope_kind() {
-                Scope::Lan => proxy.lan_ip(),
-                _ => server.wireguard_ip(),
-            };
-            // The same name on another port is one answer.
-            let seen = |name: &serde_json::Value| {
-                name["hostname"] == domain.hostname.as_str() && name["server"]["uuid"] == server.uuid.to_string()
-            };
-            if let Some(address) = address
-                && !names.iter().any(seen)
-            {
-                names.push(json!({
-                    "hostname": domain.hostname,
-                    "address": address.to_string(),
-                    "scope": domain.scope,
-                    "server": { "uuid": server.uuid, "name": server.name },
-                    "service": domain.service.as_ref().map(|s| json!({ "uuid": s.uuid, "name": s.name })),
-                }));
-            }
+        .await?;
+    let on_a_lan: Vec<&Proxy> = proxies
+        .iter()
+        .filter(|proxy| proxy.dns && proxies::lan_side(proxy).is_some())
+        .collect();
+
+    let mut names: Vec<serde_json::Value> = Vec::new();
+    for name in proxies::local_names().await? {
+        let (domain, server) = (&name.domain, &name.server);
+        // The same name on another port is one answer.
+        let seen = |name: &serde_json::Value| {
+            name["hostname"] == domain.hostname.as_str() && name["server"]["uuid"] == server.uuid.to_string()
+        };
+        if names.iter().any(seen) {
+            continue;
         }
-        servers.push(json!({
-            "uuid": proxy.uuid,
-            "dns": proxy.dns,
-            "dns_upstream": proxy.dns_upstream,
-            "lan_address": proxy.lan_address,
-            "wg_address": server.wg_address,
+        let lan: Vec<_> = on_a_lan
+            .iter()
+            .filter(|_| domain.scope_kind() == Scope::Lan)
+            .map(|asked| json!({ "server": asked.server.name, "address": name.on_lan_of(asked) }))
+            .collect();
+        names.push(json!({
+            "hostname": domain.hostname,
+            "address": name.on_wireguard(),
+            "lan": lan,
+            "scope": domain.scope,
             "server": { "uuid": server.uuid, "name": server.name },
+            "service": domain.service.as_ref().map(|s| json!({ "uuid": s.uuid, "name": s.name })),
         }));
     }
+    let servers: Vec<_> = proxies
+        .iter()
+        .map(|proxy| {
+            let server = &proxy.server;
+            json!({
+                "uuid": proxy.uuid,
+                "dns": proxy.dns,
+                "dns_upstream": proxy.dns_upstream,
+                "lan_address": proxies::lan_side(proxy),
+                "wg_address": server.wg_address,
+                "server": { "uuid": server.uuid, "name": server.name },
+            })
+        })
+        .collect();
 
     Ok(inertia::render("LocalDns/Index", props! { servers, names }))
 }

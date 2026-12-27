@@ -271,11 +271,34 @@ pub struct Certificate {
     pub key_pem: String,
 }
 
-/// The names the proxy's DNS server answers for itself; it forwards everything else.
+/// The names the proxy's DNS server answers for itself; it forwards everything else. The address
+/// it is asked on tells which network the asker is in, and so which addresses it can reach.
 #[derive(Debug, Clone, Default)]
 pub struct Dns {
-    pub hosts: Vec<(Ipv4Addr, String)>,
+    /// What machines in the WireGuard network get.
+    pub wireguard: Vec<(Ipv4Addr, String)>,
+    /// What devices on the home network get. A WireGuard-only name among them is left out.
+    pub lan: Vec<(Ipv4Addr, String)>,
     pub upstreams: Vec<IpAddr>,
+}
+
+/// CoreDNS's files: its Corefile and the hosts file of each side.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DnsFiles {
+    pub corefile: String,
+    pub wireguard: String,
+    pub lan: String,
+}
+
+/// Whether devices of one home network reach both addresses. Only the addresses are known, so it
+/// goes by the size home networks have.
+pub fn on_same_network(one: Ipv4Addr, other: Ipv4Addr) -> bool {
+    one.octets()[..3] == other.octets()[..3]
+}
+
+/// Whether the address is in the hub's WireGuard network, and so none of a home network.
+pub fn is_wireguard(address: Ipv4Addr) -> bool {
+    on_same_network(address, wireguard::SUBNET)
 }
 
 /// Where Traefik sends its access log: a Loki OTLP endpoint, and the name its lines carry.
@@ -325,23 +348,31 @@ impl Proxy {
         ssh.run_with_input(&["sh", "-c", CERTS_SCRIPT], &self.certificates_config())
             .await?;
 
-        let (static_config, dynamic) = (self.static_config(), self.dynamic_config());
-        let (dns_image, corefile, hosts) = match self.dns_files() {
-            Some((corefile, hosts)) => (DNS_IMAGE, corefile, hosts),
-            None => ("", String::new(), String::new()),
-        };
-        let args = [
-            IMAGE,
-            static_config.trim_end(),
-            dynamic.trim_end(),
-            dns_image,
-            corefile.trim_end(),
-            hosts.trim_end(),
-        ];
+        let args = self.script_arguments();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = ssh.run_script_with(SCRIPT, &args, TIMEOUT).await?;
         let pruned = self.prune_certificates(ssh).await?;
 
         Ok(format!("{ports}\n{}\n{pruned}", output.trim()).trim().to_owned())
+    }
+
+    /// What `SCRIPT` is given: the images and every file but the certificates.
+    pub fn script_arguments(&self) -> [String; 7] {
+        let (dns_image, dns) = match self.dns_files() {
+            Some(files) => (DNS_IMAGE, files),
+            None => ("", DnsFiles::default()),
+        };
+
+        [
+            IMAGE,
+            &self.static_config(),
+            &self.dynamic_config(),
+            dns_image,
+            &dns.corefile,
+            &dns.wireguard,
+            &dns.lan,
+        ]
+        .map(|argument| argument.trim_end().to_owned())
     }
 
     /// Traefik serves a name's own Let's Encrypt certificate over a wildcard that covers it,
@@ -572,18 +603,20 @@ impl Proxy {
         yaml(&json!({ "tls": { "certificates": certificates } }))
     }
 
-    /// CoreDNS's Corefile and hosts file. It listens on the proxy's WireGuard and LAN addresses
-    /// only, so a proxy on a public server never becomes an open resolver. `.internal` names and
-    /// their reverse lookups are refused to anyone outside WireGuard, whichever address they ask
-    /// on, and never forwarded upstream.
-    pub fn dns_files(&self) -> Option<(String, String)> {
+    /// CoreDNS's files. It listens on the proxy's WireGuard and LAN addresses only, so a proxy on
+    /// a public server never becomes an open resolver, and answers on each from a hosts file of
+    /// its own. `.internal` names and their reverse lookups are refused to anyone outside
+    /// WireGuard, whichever address they ask on, and never forwarded upstream.
+    pub fn dns_files(&self) -> Option<DnsFiles> {
         let dns = self.dns.as_ref()?;
-        let binds: Vec<String> = [self.wg_address, self.lan_address]
-            .into_iter()
-            .flatten()
-            .map(|ip| ip.to_string())
-            .collect();
-        if binds.is_empty() {
+        let sides: Vec<(Ipv4Addr, &str)> = [
+            self.wg_address.map(|ip| (ip, "hosts-wireguard")),
+            self.lan_only_address().map(|ip| (ip, "hosts-lan")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if sides.is_empty() {
             return None;
         }
         let upstreams: Vec<String> = dns.upstreams.iter().map(IpAddr::to_string).collect();
@@ -593,16 +626,32 @@ impl Proxy {
             upstreams.join(" ")
         };
 
+        let binds: Vec<String> = sides.iter().map(|(ip, _)| ip.to_string()).collect();
         let binds = binds.join(" ");
         let [a, b, c, _] = wireguard::SUBNET.octets();
-        let corefile = format!(
-            "internal {c}.{b}.{a}.in-addr.arpa {{\n    bind {binds}\n    acl {{\n        allow net {}/{}\n        block\n    }}\n    hosts /etc/coredns/zone/hosts {{\n        ttl 60\n        reload 5s\n    }}\n    errors\n}}\n\n. {{\n    bind {binds}\n    hosts /etc/coredns/zone/hosts {{\n        ttl 60\n        reload 5s\n        fallthrough\n    }}\n    forward . {upstreams}\n    cache 60\n    errors\n}}\n",
+        let mut corefile = format!(
+            "internal {c}.{b}.{a}.in-addr.arpa {{\n    bind {binds}\n    acl {{\n        allow net {}/{}\n        block\n    }}\n    hosts /etc/coredns/zone/hosts-wireguard {{\n        ttl 60\n        reload 5s\n    }}\n    errors\n}}\n",
             wireguard::SUBNET,
             wireguard::PREFIX,
         );
-        let hosts = dns.hosts.iter().map(|(ip, name)| format!("{ip} {name}\n")).collect();
+        for (ip, file) in &sides {
+            corefile.push_str(&format!(
+                "\n. {{\n    bind {ip}\n    hosts /etc/coredns/zone/{file} {{\n        ttl 60\n        reload 5s\n        fallthrough\n    }}\n    forward . {upstreams}\n    cache 60\n    errors\n}}\n"
+            ));
+        }
+        let hosts = |answers: &[(Ipv4Addr, String)], internal: bool| {
+            answers
+                .iter()
+                .filter(|(_, name)| internal || !name.ends_with(".internal"))
+                .map(|(ip, name)| format!("{ip} {name}\n"))
+                .collect()
+        };
 
-        Some((corefile, hosts))
+        Some(DnsFiles {
+            corefile,
+            wireguard: hosts(&dns.wireguard, true),
+            lan: hosts(&dns.lan, false),
+        })
     }
 
     /// Where a raw route listens: a public one everywhere, a LAN one on the LAN and the WireGuard
@@ -975,9 +1024,13 @@ mod tests {
             wg_address: Some(Ipv4Addr::new(10, 213, 7, 1)),
             lan_address: Some(Ipv4Addr::new(192, 168, 1, 5)),
             dns: Some(Dns {
-                hosts: vec![
+                wireguard: vec![
                     (Ipv4Addr::new(10, 213, 7, 1), "home-blog.internal".into()),
+                    (Ipv4Addr::new(10, 213, 7, 1), "mail.lan".into()),
+                ],
+                lan: vec![
                     (Ipv4Addr::new(192, 168, 1, 5), "mail.lan".into()),
+                    (Ipv4Addr::new(10, 213, 7, 1), "home-blog.internal".into()),
                 ],
                 upstreams: vec![],
             }),
@@ -1197,16 +1250,39 @@ mod tests {
     #[test]
     fn the_dns_server_binds_private_addresses_and_forwards_the_rest() {
         let proxy = local_proxy();
-        let (corefile, hosts) = proxy.dns_files().unwrap();
+        let files = proxy.dns_files().unwrap();
+        let corefile = &files.corefile;
 
-        assert!(corefile.contains("bind 10.213.7.1 192.168.1.5\n"));
-        assert!(corefile.starts_with("internal 7.213.10.in-addr.arpa {"));
+        assert!(corefile.starts_with("internal 7.213.10.in-addr.arpa {\n    bind 10.213.7.1 192.168.1.5\n"));
         assert!(corefile.contains("allow net 10.213.7.0/24\n        block\n"));
-        assert!(corefile.contains("forward . 1.1.1.1 1.0.0.1\n"));
-        assert!(corefile.contains("fallthrough"));
-        assert_eq!(hosts, "10.213.7.1 home-blog.internal\n192.168.1.5 mail.lan\n");
+        assert_eq!(corefile.matches("forward . 1.1.1.1 1.0.0.1\n").count(), 2);
+        assert_eq!(corefile.matches("fallthrough").count(), 2);
+        for (address, file) in [("10.213.7.1", "hosts-wireguard"), ("192.168.1.5", "hosts-lan")] {
+            let block = format!("\n. {{\n    bind {address}\n    hosts /etc/coredns/zone/{file} {{");
+            assert_eq!(corefile.matches(&block).count(), 1, "{corefile}");
+        }
+        assert_eq!(files.wireguard, "10.213.7.1 home-blog.internal\n10.213.7.1 mail.lan\n");
+        assert_eq!(files.lan, "192.168.1.5 mail.lan\n", "no .internal name on the LAN side");
         assert_eq!(proxy.ports(), "tcp 53\ntcp 80\ntcp 443\ntcp 2525\nudp 53\n");
         assert!(Proxy::default().dns_files().is_none());
+
+        let mut vps = proxy.clone();
+        vps.lan_address = None;
+        let corefile = vps.dns_files().unwrap().corefile;
+        assert_eq!(corefile.matches("\n. {").count(), 1);
+        assert!(!corefile.contains("hosts-lan"));
+        // The WireGuard address entered as the LAN one is still WireGuard, not a second side of it.
+        vps.lan_address = vps.wg_address;
+        assert_eq!(vps.dns_files().unwrap().corefile, corefile);
+    }
+
+    #[test]
+    fn a_home_network_is_a_slash_24() {
+        let ip = |text: &str| text.parse::<Ipv4Addr>().unwrap();
+
+        assert!(on_same_network(ip("192.168.1.5"), ip("192.168.1.113")));
+        assert!(!on_same_network(ip("192.168.1.5"), ip("192.168.2.5")));
+        assert!(is_wireguard(ip("10.213.7.9")) && !is_wireguard(ip("10.213.8.9")));
     }
 
     #[test]

@@ -1372,7 +1372,6 @@ pub async fn own_host(provider: &SsoProvider) -> laravel::Result<Option<OwnHost>
     let on_wireguard = Server::find_or_fail(proxy.server_id).await?.wireguard_ip();
     let addresses = match domain.scope.as_str() {
         "internal" => vec![on_wireguard],
-        "lan" => vec![proxy.lan_ip()],
         _ => vec![proxy.lan_ip(), on_wireguard],
     };
     let authority = match certificates::is_local_name(&name) {
