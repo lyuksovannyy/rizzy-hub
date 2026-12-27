@@ -242,7 +242,8 @@ pub async fn seal_and_store(
     log.push_str("▸ Seal with the recovery key\n");
     let data_dir = std::path::absolute(hub.data_dir()).map_err(|e| e.to_string())?;
     let sealed = workdir.join("hub.tar.gz.age");
-    let skip = ["backups", "restores", "dumps", "builds"]
+    // Scratch space, half-sent uploads and icons a deploy reads again.
+    let skip = ["backups", "restores", "dumps", "builds", "uploads", "container-icons"]
         .map(|dir| data_dir.join(dir))
         .to_vec();
     let size = {

@@ -13,14 +13,17 @@ use app::models::{
     Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy, RecoveryKey,
     S3Destination, Server, Service, ServiceDomain, User,
 };
+use app::support::backup_identity::Identity;
 use app::support::{backups, database_backups, databases, deploys, hub_backups, operations};
 use laravel::db;
 use laravel::event::{self, Event};
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::Method;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql']\n  web:\n    image: docker.io/library/nginx:1.27\nvolumes:\n  data:\n";
@@ -1730,6 +1733,143 @@ async fn a_database_backup_given_up_during_the_dump_uploads_nothing(app: Applica
 
     assert!(http.sent().is_empty());
     assert_eq!(DatabaseBackup::find_or_fail(backup.id).await?.status, "failed");
+
+    Ok(())
+}
+
+/// What went to the storage under an address ending in `name`.
+fn uploaded(http: &client::HttpFake, name: &str) -> Vec<u8> {
+    http.sent()
+        .iter()
+        .find(|request| *request.method() == Method::PUT && request.url().contains(name))
+        .unwrap_or_else(|| panic!("{name} was not uploaded"))
+        .body()
+        .to_vec()
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_says_what_it_belongs_to_and_gives_no_secret_away(app: Application) -> laravel::Result<()> {
+    let http = client::fake();
+    let mut machine = Machine::new().await?;
+    destination().await?;
+    let account = create!(GitProvider {
+        name: "Forgejo",
+        kind: "forgejo",
+        base_url: "https://git.example.test/",
+        account: "egor",
+        token: "secret-token",
+    })
+    .await?;
+    let service = &mut machine.service;
+    let needs = "      MARIADB_ROOT_PASSWORD: ${DB_PASSWORD}\n";
+    update!(service {
+        compose: COMPOSE.replace("  web:", &format!("    environment:\n{needs}  web:")),
+        env: Some("DB_PASSWORD=hunter2-hunter2\n".to_owned()),
+        git_provider_id: Some(account.id),
+        repository: Some("egor/wiki".to_owned()),
+        branch: Some("main".to_owned()),
+        compose_path: Some("compose.yaml".to_owned()),
+    })
+    .await?;
+    databases::adopt_detected(service).await?;
+    let service = &machine.service;
+
+    let backup = backups::create(service, "manual").await?;
+    backups::run(backup.id, machine.hub(&app)).await?;
+
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(backup.status, "succeeded", "{:?}", backup.log);
+    let first = http.sent()[0].url().to_owned();
+    assert!(first.contains(&backup.manifest_key()), "{first} comes first");
+    let manifest = String::from_utf8(uploaded(&http, "/manifest.json")).expect("text");
+    let archive = uploaded(&http, "_data.tar.gz").len();
+    let dump = uploaded(&http, "/dumps/db.sql").len();
+    assert_eq!(backup.size_bytes, (archive + dump) as i64);
+    let kept = &backup.identity.as_ref().expect("it is on the row too").0;
+    assert_eq!(serde_json::from_str::<Identity>(&manifest)?, *kept);
+    for secret in ["hunter2", "secret-token", "MARIADB_ROOT_PASSWORD"] {
+        assert!(!manifest.contains(secret), "{secret}");
+    }
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&manifest)?,
+        json!({
+            "format": 1,
+            "service": {
+                "uuid": service.uuid,
+                "name": "Wiki",
+                "app_name": service.app_name,
+                "project": "Lab",
+            },
+            "compose": { "sha256": service.compose_version() },
+            "git": {
+                "url": "https://git.example.test/egor/wiki",
+                "branch": "main",
+                "path": "compose.yaml",
+                "commit": null,
+            },
+            "volumes": [{
+                "name": "data",
+                "file": "volumes/data.tar.gz",
+                "size": archive,
+                "used_by": [{ "service": "db", "target": "/var/lib/mysql" }],
+            }],
+            "databases": [{
+                "service": "db",
+                "engine": "mariadb",
+                "version": "11",
+                "file": "dumps/db.sql",
+                "size": dump,
+            }],
+            "images": {
+                "db": "docker.io/library/mariadb:11",
+                "web": "docker.io/library/nginx:1.27",
+            },
+            "variables": ["DB_PASSWORD"],
+            "created_at": backup.created_at,
+        })
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_covers_what_runs_and_not_an_edit_nobody_deployed(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let mut machine = Machine::new().await?;
+    destination().await?;
+    // A required variable only the hub knows: the password of the project's database.
+    managed_database(&machine).await?;
+    let ran = COMPOSE.replace(
+        "  web:",
+        "    environment:\n      PASSWORD: ${DB_MAIN_PASSWORD:?set by the hub}\n  web:",
+    );
+    create!(Deployment {
+        service: &machine.service,
+        action: "deploy",
+        status: "succeeded",
+        compose: Some(ran.clone()),
+        commit: Some("0123abcd".to_owned()),
+    })
+    .await?;
+    // Saved since: another volume and another database, which no container uses yet.
+    let edited = COMPOSE.replace("data", "elsewhere").replace(
+        "volumes:\n  elsewhere",
+        "  cache:\n    image: docker.io/library/postgres:18\nvolumes:\n  elsewhere",
+    );
+    let service = &mut machine.service;
+    update!(service { compose: edited }).await?;
+    databases::adopt_detected(service).await?;
+    let service = &machine.service;
+
+    let backup = backups::create(service, "manual").await?;
+    backups::run(backup.id, machine.hub(&app)).await?;
+
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(backup.status, "succeeded", "{:?}", backup.log);
+    assert_eq!(backup.volume_names(), [format!("{}_data", service.app_name)]);
+    assert_eq!(backup.dump_names(), ["db.sql"]);
+    let kept = &backup.identity.as_ref().expect("identity").0;
+    assert_eq!(kept.compose.sha256, hex::encode(Sha256::digest(&ran)));
 
     Ok(())
 }

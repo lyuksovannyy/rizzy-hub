@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::{failed_with, failure, reason};
 use crate::models::{Backup, BackupCopy, S3Destination, Service};
+use crate::support::backup_identity::Running;
 use crate::support::lists::{ListQuery, Paged, day_of};
 use crate::support::{backups, deploys};
 
@@ -131,15 +132,8 @@ fn lines(text: Option<&str>) -> Vec<&str> {
 pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redirect> {
     if !backups::has_destinations().await? {
         inertia::flash("error", "Add an S3 destination before backing up.")?;
-    } else if service
-        .stack()
-        .map(|s| s.backed_up_volumes().is_empty())
-        .unwrap_or(true)
-    {
-        inertia::flash(
-            "error",
-            "This service declares no named volumes, so there is nothing to back up.",
-        )?;
+    } else if let Some(reason) = nothing_to_back_up(&service).await? {
+        inertia::flash("error", reason)?;
     } else if backups::start(&service, "manual", Hub::clone(&hub)).await?.is_some() {
         inertia::flash("toast", "Backing up…")?;
     } else {
@@ -147,4 +141,14 @@ pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redir
     }
 
     Ok(Redirect::back())
+}
+
+async fn nothing_to_back_up(service: &Service) -> laravel::Result<Option<String>> {
+    Ok(match Running::of(service).await? {
+        Ok(running) if running.stack.backed_up_volumes().is_empty() => {
+            Some("This service declares no named volumes, so there is nothing to back up.".into())
+        }
+        Ok(_) => None,
+        Err(error) => Some(format!("Could not read the Compose file: {error}")),
+    })
 }

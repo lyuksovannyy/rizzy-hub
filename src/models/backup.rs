@@ -1,9 +1,10 @@
-use laravel::db::{self, Condition};
+use laravel::db::{self, Condition, Json};
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::{Database, S3Destination, Service};
+use crate::support::backup_identity::Identity;
 
 /// One archive of every volume a service owns, kept under `prefix` on each destination.
 #[model(route_key = "uuid", hooks)]
@@ -22,6 +23,12 @@ pub struct Backup {
     pub volumes: Option<String>,
     /// Database dumps taken alongside, as file names, one per line.
     pub dumps: Option<String>,
+    /// What it belongs to, also stored as `manifest_key`. None on backups from before the hub
+    /// kept it.
+    #[serde(skip)]
+    pub identity: Option<Json<Identity>>,
+    /// What a good backup left out besides copies, one phrase per line.
+    pub left: Option<String>,
     #[default]
     pub size_bytes: i64,
     pub log: Option<String>,
@@ -65,6 +72,10 @@ impl Backup {
 
     pub fn dump_key(&self, file: &str) -> String {
         format!("{}/dumps/{file}", self.prefix)
+    }
+
+    pub fn manifest_key(&self) -> String {
+        format!("{}/manifest.json", self.prefix)
     }
 
     pub fn is_active(&self) -> bool {

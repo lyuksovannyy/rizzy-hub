@@ -3,6 +3,7 @@ pub mod agents;
 pub mod authentik;
 pub mod authentik_setup;
 pub mod authentik_shell;
+pub mod backup_identity;
 pub mod backups;
 pub mod catalog;
 pub mod certificates;

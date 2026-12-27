@@ -283,6 +283,15 @@ impl Stack {
         owned.into_iter().map(str::to_owned).collect()
     }
 
+    /// What the Compose file calls a volume the stack owns: `data` for `wiki-ab12cd_data`. Also
+    /// for one the file doesn't declare any more; None for another stack's.
+    pub fn logical_name<'a>(&self, source: &'a str) -> Option<&'a str> {
+        source
+            .strip_prefix(self.name.as_str())?
+            .strip_prefix('_')
+            .filter(|name| !name.is_empty())
+    }
+
     pub fn container_name(&self, service: &str) -> String {
         format!("{}-{service}", self.name)
     }
@@ -1303,6 +1312,17 @@ volumes:
 
     fn stack() -> Stack {
         Stack::parse("blog-x1y2z3", APP, &env()).unwrap()
+    }
+
+    #[test]
+    fn a_volume_is_known_by_the_name_the_file_gives_it() {
+        let stack = stack();
+
+        assert_eq!(stack.logical_name("blog-x1y2z3_site"), Some("site"));
+        assert_eq!(stack.logical_name("blog-x1y2z3_from_before"), Some("from_before"));
+        for other in ["blog-x1y2z3", "blog-x1y2z3_", "blog-x1y2z34_site", "common-files"] {
+            assert_eq!(stack.logical_name(other), None, "{other}");
+        }
     }
 
     #[test]
