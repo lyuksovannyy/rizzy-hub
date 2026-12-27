@@ -115,7 +115,10 @@ async fn a_container_is_made_beside_the_old_one_and_takes_its_place() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let both = answers(&engine, &asker, "web").await;
     println!("while both run: {both:?}");
-    assert!(both.contains(&"new".to_owned()) || both.contains(&"old".to_owned()));
+    assert!(
+        both.iter().all(|answer| ["new", "old"].contains(&answer.as_str())),
+        "once the new one serves, every question is answered"
+    );
     let secret = engine
         .exec_in(&web.name, &["sh", "-c", "printf %s \"$SECRET\""])
         .await
@@ -416,6 +419,46 @@ async fn a_trial_runs_where_nobody_asks_for_it() {
     clear(&engine, name, &[]).await;
 }
 
+/// A neighbour that changes too keeps a trial back until its turn, and still nobody meets a broken
+/// /// version. (A container can't just get its alias once it is good: no engine adds one to a
+/// container that is on the network already.)
+#[tokio::test]
+#[ignore]
+async fn a_broken_version_answers_no_neighbour() {
+    let engine = common::engine();
+    let name = "rizzy-probe-rollout-turn";
+    let of = |says: &str, end: &str, db: u8| {
+        let page = page_of_variable(end);
+        stack(
+            &engine,
+            name,
+            &format!(
+                "services: {{db: {{image: ALPINE, command: sleep 60{db}, volumes: ['data:/d']}}, web: {{image: ALPINE, command: {page}, environment: {{SAYS: {says}}}, depends_on: [db]}}}}\nvolumes: {{data: {{}}}}"
+            ),
+        )
+    };
+    let volume = format!("{name}_data");
+    clear(&engine, name, &[&volume]).await;
+    worked(deploy(&engine, &of("old", "", 0)).await);
+
+    let bad = of("new", "exit 4\n", 1);
+    let old = standing(&engine, name).await;
+    let (rollout, made) = create(&engine, &bad, &old).await;
+    let turns = rollout.turns(&bad, &old, &made, true);
+    worked(run(&engine, &[turns[0].hold.clone(), turns[0].start.clone()].concat()).await);
+    let trial = turns[1].trial.as_ref().expect("its neighbours are there now");
+    worked(run(&engine, std::slice::from_ref(&trial.start)).await);
+    assert_eq!(answers(&engine, &format!("next.{name}-db"), "web").await, ["old"]);
+    let started = BTreeMap::from([("web".to_owned(), trial.container.clone())]);
+    let fallen = engine.stay_up(&bad, &started, Duration::from_secs(1)).await.unwrap();
+    assert!(fallen.is_some());
+
+    let alias = ["network", "connect", "--alias", "other", name, &format!("{name}-web")];
+    assert!(run(&engine, &[command(&alias)]).await.is_err());
+
+    clear(&engine, name, &[&volume]).await;
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_paused_or_crashing_container_can_be_set_aside() {
@@ -437,7 +480,7 @@ async fn a_paused_or_crashing_container_can_be_set_aside() {
     worked(run(&engine, &[command(&["pause", &format!("{name}-paused")])]).await);
     let old = standing(&engine, name).await;
     println!("{old:#?}");
-    assert!(old.iter().all(|container| container.running));
+    assert!(old.iter().all(|container| container.running && !container.up));
 
     worked(deploy(&engine, &of(1)).await);
     let now = one(&engine, &format!("{name}-paused")).await;

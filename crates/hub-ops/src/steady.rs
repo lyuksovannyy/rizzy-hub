@@ -93,10 +93,11 @@ fn watched(stack: &Stack, containers: &BTreeMap<String, String>) -> Vec<Watched>
 }
 
 impl Watched {
-    /// `None` is a container the engine doesn't list, about which there is nothing to say.
+    /// `None` is a container the engine doesn't list, though it lists the others: somebody took it
+    /// away.
     fn look(&mut self, container: Option<&Container>, needs: Duration, now: Instant) -> Verdict {
         let Some(container) = container else {
-            return Verdict::Steady;
+            return Verdict::Fallen(self.reason(None));
         };
         if container.is_running() {
             let started = (container.restarts, container.started_at.clone());
@@ -154,7 +155,7 @@ impl Watched {
 impl Containers {
     /// Watches `started`, the container by service of what a deploy of `stack` started, until each
     /// ran for `needs` without being started again, and answers with the first that doesn't get
-    /// there.
+    /// there. An error says that the engine didn't answer, and nothing about the containers.
     pub async fn stay_up(
         &self,
         stack: &Stack,
@@ -269,7 +270,10 @@ mod tests {
 
         assert_eq!(web.look(Some(&up), NEEDS, start), Verdict::Waiting);
         assert_eq!(web.look(Some(&up), NEEDS, start + NEEDS), Verdict::Steady);
-        assert_eq!(one("always").look(None, NEEDS, start), Verdict::Steady);
+        assert_eq!(
+            one("always").look(None, NEEDS, start),
+            Verdict::Fallen("is gone".into())
+        );
     }
 
     #[test]

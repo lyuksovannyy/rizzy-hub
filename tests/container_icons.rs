@@ -18,15 +18,15 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe first picture";
 const OTHER_PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe second picture";
 const FILE: &str = "container:/data/icon.png";
 
-/// Hands out `icon.tar` beside it for `cp`, and lists what `ps.json` says. The rest is up to the
-/// stand-in every test has.
+/// Hands out `icon.tar` beside it for `cp`, and lists what `ps.json` says when a test wrote one.
+/// The rest is up to the stand-in every test has.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >> "$here/calls"
 case "$*" in
     "cp shop-ab12cd-web:/data/icon.png -") cat "$here/icon.tar" ;;
     cp\ *) echo "Error: could not be found" >&2; exit 125 ;;
-    ps\ *) cat "$here/ps.json" ;;
+    ps\ *) cat "$here/ps.json" 2>/dev/null || exec "$here/engine" "$@" ;;
     *) exec "$here/engine" "$@" ;;
 esac
 "#;
@@ -42,7 +42,6 @@ fn app() -> Application {
     let podman = dir.join("podman");
     std::fs::write(&podman, PODMAN).unwrap();
     std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(dir.join("ps.json"), "[]").unwrap();
     let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/podman");
     std::os::unix::fs::symlink(engine, dir.join("engine")).unwrap();
 

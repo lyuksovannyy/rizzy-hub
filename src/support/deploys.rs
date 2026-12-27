@@ -1056,6 +1056,9 @@ async fn call_off(
 
 /// What the rest of the hub does once a deploy worked, each with a line in the log.
 pub(crate) async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Deployment) -> laravel::Result<()> {
+    if deployment.status != "succeeded" {
+        return Ok(());
+    }
     if let Err(error) = databases::follow_running(service).await {
         append_log(deployment, &format!("! Databases: {error}")).await?;
     }

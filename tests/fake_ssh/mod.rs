@@ -9,7 +9,7 @@ use std::time::Duration;
 
 /// `<host>.routes` is the last proxy configuration a server took, `<host>.commands` every other
 /// command it ran, `<host>.inspect` what its engine knows about any container but a deploy's new ones, and `<host>.ps` the
-/// containers it lists. A server with
+/// containers it lists besides the new ones of a deploy, whose names are in `<host>.made`. A server with
 /// `<host>.down` can't be reached, and one with `<host>.refuses` takes no proxy configuration. While `<host>.stall` exists, the first proxy push waits right
 /// before writing its routes, and says so with `<host>.stalled`. `<host>.hasty` lists the containers
 /// that went less than two seconds after new routes, which Traefik may not serve by then.
@@ -21,6 +21,14 @@ cat > /dev/null
 case "$command" in
     *traefik:v*) ;;
     *) printf '%s\n' "$command" >> "$dir/$host.commands"
+        case "$command" in
+            *"'podman' 'create'"*"'--name' 'next."*)
+                name=${command#*"'--name' '"}
+                echo "${name%%\'*}" >> "$dir/$host.made" ;;
+            *"'rename' 'next."* | *"'rm' '--force' '--volumes' 'next."*)
+                name=next.${command#*"'next."}
+                sed -i "/^${name%%\'*}\$/d" "$dir/$host.made" 2> /dev/null ;;
+        esac
         case "$command" in
             *"'inspect' '--type' 'container' 'next."*)
                 # What a deploy has just made, under its name for an ID.
@@ -38,7 +46,16 @@ case "$command" in
             *"'inspect'"*) cat "$dir/$host.inspect" 2> /dev/null ;;
             *"'podman' 'rm'"*|*"'podman' 'stop'"*)
                 [ -n "$(find "$dir/$host.routes" -newermt '2 seconds ago' 2> /dev/null)" ] && printf '%s\n' "$command" >> "$dir/$host.hasty" ;;
-            *"'podman' 'ps'"*) cat "$dir/$host.ps" 2> /dev/null || echo '[]' ;;
+            *"'podman' 'ps'"*)
+                listed=$(cat "$dir/$host.ps" 2> /dev/null || echo '[]')
+                stack=${command#*"label=rizzy.stack="}
+                stack=${stack%%\'*}
+                for name in $(cat "$dir/$host.made" 2> /dev/null); do
+                    case "$name" in "next.$stack-"*) ;; *) continue ;; esac
+                    [ "$listed" = '[]' ] && listed='[' || listed="${listed%]},"
+                    listed="$listed{\"Id\":\"$name\",\"Names\":[\"$name\"],\"Image\":\"i\",\"State\":\"running\"}]"
+                done
+                echo "$listed" ;;
         esac
         exit 0 ;;
 esac

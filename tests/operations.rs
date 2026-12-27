@@ -32,7 +32,7 @@ const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11
 const EMPTY_ARCHIVE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x60\x18\x05\xa3\x60\x14\x8c\x54\x00\x00\x2e\xaf\xb5\xef\x00\x04\x00\x00";
 
 /// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
-/// its containers, `calls` collects every command about it, a line in `fail` makes that command
+/// its containers and `made` the names of those a deploy has just made, `calls` collects every command about it, a line in `fail` makes that command
 /// fail, and while `hold` exists its volume commands and archives don't return. `hold-exec` does
 /// the same for what runs inside a container.
 const PODMAN: &str = r#"#!/bin/sh
@@ -46,8 +46,19 @@ for dir in "$here"/*/; do
         exit 125
     fi
     case "$*" in
+        create\ *) all="$*"; made=${all#*--name }; echo "${made%% *}" >> "$dir/made" ;;
+        rename\ * | rm\ *) for name; do sed -i "/^$name\$/d" "$dir/made" 2>/dev/null; done ;;
+    esac
+    case "$*" in
         *label=rizzy.helper=*) echo '[]'; exit ;;
-        ps\ *) cat "$dir/ps"; exit ;;
+        ps\ *)
+            listed=$(cat "$dir/ps")
+            for name in $(cat "$dir/made" 2>/dev/null); do
+                [ "$listed" = '[]' ] && listed='[' || listed="${listed%]},"
+                listed="$listed{\"Id\":\"$name\",\"Names\":[\"$name\"],\"Image\":\"i\",\"State\":\"running\"}]"
+            done
+            echo "$listed"
+            exit ;;
         inspect\ *)
             shift 3
             separator=[

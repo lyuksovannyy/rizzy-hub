@@ -48,10 +48,7 @@ pub async fn run(engine: &Containers, steps: &[Step]) -> Done {
 
 /// The stack's containers as they stand.
 pub async fn standing(engine: &Containers, stack: &str) -> Vec<Existing> {
-    let listed = engine.stack_containers(stack).await.unwrap();
-    let names: Vec<String> = listed.into_iter().map(|container| container.name).collect();
-
-    engine.standing(&names).await.unwrap()
+    engine.stack_standing(stack).await.unwrap()
 }
 
 /// Makes the new container of every service and answers with them, not one of them started.
@@ -107,7 +104,12 @@ pub async fn replace(engine: &Containers, stack: &Stack) -> Done {
     let (rollout, new) = create(engine, stack, &old).await;
     let mut done = Vec::new();
     for turn in rollout.turns(stack, &old, &new, true) {
-        done.extend(run(engine, &[turn.waits, turn.hold, turn.start].concat()).await?);
+        done.extend(run(engine, &turn.waits).await?);
+        if let Some(trial) = turn.trial {
+            done.extend(run(engine, &[vec![trial.start], Vec::from_iter(trial.check)].concat()).await?);
+            engine.discard(&trial.container).await.unwrap();
+        }
+        done.extend(run(engine, &[turn.hold, turn.start].concat()).await?);
     }
     done.extend(run(engine, &rollout.last_waits(stack)).await?);
     for change in &rollout.changes {

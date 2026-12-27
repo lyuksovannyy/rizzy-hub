@@ -288,7 +288,7 @@ pub(crate) async fn roll_out(
         held.phase = Phase::Switch;
         held.old = turns.iter().flat_map(|turn| &turn.aside).map(Old::from).collect();
         hold(deployment, &held).await?;
-        let interruptions = Box::pin(rolling.switch(turns)).await?;
+        let interruptions = Box::pin(rolling.switch(&plan, turns)).await?;
         Box::pin(rolling.prove(&plan)).await?;
         for interruption in &interruptions {
             rolling.say(interruption);
@@ -368,6 +368,12 @@ impl Rolling<'_> {
         deploys::stop_if_asked(self.deployment, self.progress, next).await
     }
 
+    async fn standing(&self) -> Result<Vec<Existing>, Failure> {
+        let found = self.containers.stack_standing(&self.service.app_name).await;
+
+        Ok(found.map_err(|e| e.to_string())?)
+    }
+
     async fn show(&self) -> Result<(), Failure> {
         Ok(deploys::save_log(self.deployment, &self.progress.log).await?)
     }
@@ -399,7 +405,7 @@ impl Rolling<'_> {
     /// Takes away what an earlier deploy left half done, and answers with the service's
     /// containers.
     async fn clear(&mut self, current: Option<&Deployment>) -> Result<Vec<Existing>, Failure> {
-        let found = standing(&self.containers, &self.service.app_name).await?;
+        let found = self.standing().await?;
         let left = leftovers(&found, current);
         if left.is_empty() {
             return Ok(found);
@@ -414,7 +420,7 @@ impl Rolling<'_> {
             self.containers.take_over(name, id).await.map_err(|e| e.to_string())?;
         }
 
-        Ok(standing(&self.containers, &self.service.app_name).await?)
+        self.standing().await
     }
 
     /// The services an automatic update changes, which compares nothing.
@@ -448,7 +454,7 @@ impl Rolling<'_> {
         {
             let name = self.stack.container_name(&service.name);
             let container = old.iter().find(|container| container.name == name);
-            if !container.is_some_and(|container| container.running) && !rollout::is_one_shot(&self.stack, service) {
+            if !container.is_some_and(|container| container.up) && !rollout::is_one_shot(&self.stack, service) {
                 return Err(format!("{} doesn't run, so nothing was updated.", service.name).into());
             }
             let image = container
@@ -527,12 +533,13 @@ impl Rolling<'_> {
             match &change.rehearsal {
                 Rehearsal::None => {}
                 Rehearsal::Skipped(why) => {
-                    let stops = if change.exclusive {
-                        " It stops while the new one starts."
-                    } else {
-                        ""
-                    };
-                    self.say(&format!("▸ {} is not tried out first: {why}.{stops}", change.service));
+                    let service = &change.service;
+                    self.say(&match change.exclusive {
+                        true => {
+                            format!("▸ {service} is not tried out first: {why}. It stops while the new one starts.")
+                        }
+                        false => format!("▸ {service} is not tried out yet: {why}."),
+                    });
                 }
                 Rehearsal::Wanted => {
                     let Some(trial) = Trial::of(&self.stack, &change.service) else {
@@ -629,13 +636,25 @@ impl Rolling<'_> {
 
     /// Answers with how long each service was down, which is only true once the new ones are
     /// proven: until then an old one may have to come back.
-    async fn switch(&mut self, turns: Vec<Turn>) -> Result<Vec<String>, Failure> {
+    async fn switch(&mut self, plan: &Rollout, turns: Vec<Turn>) -> Result<Vec<String>, Failure> {
         let mut interruptions = Vec::new();
         let mut stopped: BTreeMap<String, Instant> = BTreeMap::new();
         for turn in turns {
             let service = turn.service.as_str();
             for step in &turn.waits {
                 self.step(step, Some((service, "started"))).await?;
+            }
+            let is_beside = |change: &&rollout::Change| change.service == service && !change.exclusive;
+            let change = plan.changes.iter().find(is_beside);
+            match &turn.trial {
+                Some(trial) => Box::pin(self.try_out(service, trial)).await?,
+                None if change.is_some_and(|change| matches!(change.rehearsal, Rehearsal::Skipped(_))) => {
+                    self.say(&format!(
+                        "! {service} is not tried out: a neighbour starts after it. The others can reach it before it is \
+                         proven."
+                    ));
+                }
+                None => {}
             }
             let now = Instant::now();
             let stops = turn.aside.iter().filter(|old| old.running);
@@ -680,8 +699,8 @@ impl Rolling<'_> {
         Ok(())
     }
 
-    /// Fails a deploy whose containers don't stay up. Not one whose containers can't be looked at
-    /// any more: every step of it worked.
+    /// Fails a deploy whose containers don't stay up, and one that can't see whether they do: the old
+    /// ones go only for new ones that are proven.
     async fn see_them_up(&mut self, started: &BTreeMap<String, String>) -> Result<(), Failure> {
         match self.containers.stay_up(&self.stack, started, self.watch).await {
             Ok(None) => Ok(()),
@@ -689,10 +708,7 @@ impl Rolling<'_> {
                 reason: format!("{} doesn't stay up: it {}.", fallen.service, fallen.reason),
                 service: Some(fallen.service),
             }),
-            Err(error) => {
-                self.say(&format!("! Could not see whether they do: {error}"));
-                Ok(())
-            }
+            Err(error) => Err(format!("Could not see whether the new containers stay up: {error}").into()),
         }
     }
 
@@ -745,14 +761,6 @@ impl Rolling<'_> {
     }
 }
 
-/// The service's containers as they stand.
-async fn standing(containers: &Containers, app_name: &str) -> Result<Vec<Existing>, String> {
-    let listed = containers.stack_containers(app_name).await.map_err(|e| e.to_string())?;
-    let names: Vec<String> = listed.into_iter().map(|container| container.name).collect();
-
-    containers.standing(&names).await.map_err(|e| e.to_string())
-}
-
 /// Containers of a deploy that ended without them, and one in service that was never renamed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leftovers {
@@ -780,7 +788,11 @@ pub fn leftovers(containers: &[Existing], current: Option<&Deployment>) -> Lefto
 
     for container in containers.iter().filter(|container| is_on_trial(&container.name)) {
         match container.name.strip_prefix(NEXT) {
-            Some(name) if in_service.contains(&container.id) => {
+            // Without another one of its name, one that runs is all there is of its service.
+            Some(name)
+                if in_service.contains(&container.id)
+                    || container.running && containers.iter().all(|other| other.name != name) =>
+            {
                 left.rename.push((container.id.clone(), name.to_owned()));
             }
             _ => left.remove.push(container.name.clone()),
@@ -792,7 +804,7 @@ pub fn leftovers(containers: &[Existing], current: Option<&Deployment>) -> Lefto
 
 /// Removes what a deploy made that never got to the switch.
 pub(crate) async fn drop_trials(containers: &Containers, app_name: &str) -> Result<(), String> {
-    for container in standing(containers, app_name).await? {
+    for container in containers.stack_containers(app_name).await.map_err(|e| e.to_string())? {
         if is_on_trial(&container.name) {
             containers.discard(&container.name).await.map_err(|e| e.to_string())?;
         }
@@ -846,11 +858,15 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
         false => "▸ Put the version before it back\n",
     });
 
-    let (runs, troubles) = match Box::pin(put_back(&containers, &service, deployment, &held, &mut log)).await {
+    let Back {
+        runs,
+        troubles,
+        leftovers,
+    } = match Box::pin(put_back(&containers, &service, deployment, &held, &mut log)).await {
         Ok(back) => back,
         Err(stuck) => return let_go(deployment, &service, log, stuck).await,
     };
-    let left = match (troubles.is_empty(), runs) {
+    let mut left = match (troubles.is_empty(), runs) {
         (false, true) => format!("The version before it runs again, but {}", troubles.join(" ")),
         (false, false) => format!("The version before it is not back: {}", troubles.join(" ")),
         (true, true) if is_untouched => STILL_RUNS.to_owned(),
@@ -859,6 +875,13 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
         (true, false) if is_untouched => UNTOUCHED.to_owned(),
         (true, false) => "The version before it is in place again and stopped, as it was.".to_owned(),
     };
+    if !leftovers.is_empty() {
+        let names = leftovers.join(", ");
+        left.push_str(&format!(
+            " Not removed, but stopped: {names}. The next deploy tries again."
+        ));
+        left = left.trim_start().to_owned();
+    }
     let reason = held.reason.unwrap_or_else(|| operations::CUT_OFF.to_owned());
     let end = match held.cancelled {
         true => End::Cancelled(deploys::sentences(&reason, &left)),
@@ -881,14 +904,23 @@ pub async fn undo(hub: &Hub, deployment: &mut Deployment, mut log: String) -> la
     ended(deployment, ending, log).await
 }
 
-/// Whether anything of the service runs afterwards, and what could not be put back.
+/// How the way back ended.
+struct Back {
+    /// Whether anything of the service runs.
+    runs: bool,
+    /// What could not be put back.
+    troubles: Vec<String>,
+    /// New containers that are stopped, because they could not be removed.
+    leftovers: Vec<String>,
+}
+
 async fn put_back(
     containers: &Containers,
     service: &Service,
     deployment: &Deployment,
     held: &Held,
     log: &mut String,
-) -> Result<(bool, Vec<String>), Stuck> {
+) -> Result<Back, Stuck> {
     let look = || machines::answer(containers.stack_containers(&service.app_name));
     let listed = look().await.map_err(Stuck::Machine)?;
     let mut trials: Vec<&str> = listed
@@ -899,18 +931,23 @@ async fn put_back(
     // The last to start is the first to go.
     trials.sort_by_key(|name| std::cmp::Reverse(held.new.iter().position(|new| new.name == *name)));
     let mut troubles = Vec::new();
+    let mut leftovers = Vec::new();
+    let mut still_run = Vec::new();
 
     for name in trials {
         if let Err(error) = insist(containers, service, deployment, || containers.discard(name)).await? {
             log.push_str(&format!("! {name} was not removed: {error}\n"));
+            match Box::pin(stop_instead(containers, service, deployment, name)).await? {
+                Some(new) if new.running => still_run.push(new),
+                Some(new) => leftovers.push(new.name),
+                None => {}
+            }
         }
     }
 
+    let mut waits = None;
     for old in &held.old {
-        let label = old
-            .name
-            .strip_prefix(&format!("{}-", service.app_name))
-            .unwrap_or(&old.name);
+        let label = label_of(service, old);
         let asked = [old.id.clone()];
         let now = insist(containers, service, deployment, || containers.standing(&asked)).await?;
         let now = match now.map(|mut found| found.pop()) {
@@ -924,24 +961,18 @@ async fn put_back(
                 continue;
             }
         };
-        for step in rollout::return_steps(&now, &service.app_name, &old.restart, old.running) {
-            let is_start = step.args.first().is_some_and(|verb| verb == "start");
-            if is_start {
-                log.push_str(&format!("▸ {}\n", step.title));
-            }
-            match insist(containers, service, deployment, || containers.step(&step)).await? {
-                Ok(_) => {}
-                Err(error) if is_start => {
-                    troubles.push(deploys::sentences(
-                        &format!("{label} could not be started again: {error}"),
-                        "",
-                    ));
-                }
-                Err(error) => log.push_str(&format!(
-                    "! {label} does not start with the machine any more: {error}\n"
-                )),
-            }
+        // Two of them on the same data can destroy it, which is worse than none.
+        if let Some(new) = still_run.iter().find(|new| now.is_in_the_way_of(new)) {
+            waits = Some(format!(
+                "{label} can't start again while {} runs, and that can't be stopped.",
+                new.name
+            ));
+            continue;
         }
+        troubles.extend(Box::pin(bring_back(containers, service, deployment, old, &now, log)).await?);
+    }
+    if let Some(waits) = waits {
+        return Err(Stuck::Refused(waits));
     }
 
     let runs = look()
@@ -950,7 +981,78 @@ async fn put_back(
         .iter()
         .any(|container| container.is_running() && !is_on_trial(&container.name));
 
-    Ok((runs, troubles))
+    Ok(Back {
+        runs,
+        troubles,
+        leftovers,
+    })
+}
+
+/// The Compose service of an old container.
+fn label_of<'a>(service: &Service, old: &'a Old) -> &'a str {
+    old.name
+        .strip_prefix(&format!("{}-", service.app_name))
+        .unwrap_or(&old.name)
+}
+
+/// Stops a new container that can't be removed, for good, and answers with how it stands then. `None`
+/// when it is gone after all.
+async fn stop_instead(
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    name: &str,
+) -> Result<Option<Existing>, Stuck> {
+    let asked = [name.to_owned()];
+    let look = async || {
+        let found = insist(containers, service, deployment, || containers.standing(&asked)).await?;
+        found.map(|mut found| found.pop()).map_err(Stuck::Refused)
+    };
+    let Some(new) = look().await? else {
+        return Ok(None);
+    };
+    let can_change_restart = insist(containers, service, deployment, || containers.can_change_restart())
+        .await?
+        .map_err(Stuck::Refused)?;
+    for step in rollout::hold_steps(&new, &service.app_name, can_change_restart) {
+        // Whether it worked is what the next look tells.
+        let _ = insist(containers, service, deployment, || containers.step(&step)).await?;
+    }
+
+    look().await
+}
+
+/// Makes an old container what it was before the switch. Answers with what kept it from that.
+async fn bring_back(
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    old: &Old,
+    now: &Existing,
+    log: &mut String,
+) -> Result<Option<String>, Stuck> {
+    let label = label_of(service, old);
+    let mut trouble = None;
+    for step in rollout::return_steps(now, &service.app_name, &old.restart, old.running) {
+        let is_start = step.args.first().is_some_and(|verb| verb == "start");
+        if is_start {
+            log.push_str(&format!("▸ {}\n", step.title));
+        }
+        match insist(containers, service, deployment, || containers.step(&step)).await? {
+            Ok(_) => {}
+            Err(error) if is_start => {
+                trouble = Some(deploys::sentences(
+                    &format!("{label} could not be started again: {error}"),
+                    "",
+                ));
+            }
+            Err(error) => log.push_str(&format!(
+                "! {label} does not start with the machine any more: {error}\n"
+            )),
+        }
+    }
+
+    Ok(trouble)
 }
 
 /// Finishes a deploy whose new containers are good: saves what it leaves, gives them the names
@@ -963,29 +1065,31 @@ pub async fn settle(hub: &Hub, deployment: &mut Deployment, mut log: String) -> 
     let service = Service::find_or_fail(deployment.service_id).await?;
     let containers = deploys::containers(&service, hub).await?;
 
-    if let Err(stuck) = Box::pin(take_over(&containers, &service, deployment, &held, &mut log)).await {
-        return let_go(deployment, &service, log, stuck).await;
-    }
-
-    ended(
-        deployment,
-        Ending {
+    let ending = match Box::pin(take_over(&containers, &service, deployment, &held, &mut log)).await {
+        Ok(None) => Ending {
             end: End::Succeeded,
             service_status: Some("running".into()),
             changed: None,
         },
-        log,
-    )
-    .await
+        Ok(Some(missing)) => Ending {
+            end: missing,
+            service_status: Some("failed".into()),
+            changed: Some(true),
+        },
+        Err(stuck) => return let_go(deployment, &service, log, stuck).await,
+    };
+
+    ended(deployment, ending, log).await
 }
 
+/// Answers with how the deploy ends when a new container is no longer there to take over.
 async fn take_over(
     containers: &Containers,
     service: &Service,
     deployment: &Deployment,
     held: &Held,
     log: &mut String,
-) -> Result<(), Stuck> {
+) -> Result<Option<End>, Stuck> {
     deploys::keep(deployment).await.map_err(|_| Stuck::Lost)?;
     match &held.save {
         Some(Save::Rollback { replaces }) => {
@@ -999,16 +1103,25 @@ async fn take_over(
 
     let look = || machines::answer(containers.stack_containers(&service.app_name));
     let before: Vec<Container> = look().await.map_err(Stuck::Machine)?;
+    let mut gone = Vec::new();
     for new in &held.new {
         let name = format!("{}-{}", service.app_name, new.service);
         match insist(containers, service, deployment, || containers.take_over(&name, &new.id)).await? {
             Ok(true) => {}
-            Ok(false) => log.push_str(&format!(
-                "! The new container of {} is gone from the machine\n",
-                new.service
-            )),
+            Ok(false) => gone.push(new.service.as_str()),
             Err(error) => return Err(Stuck::Refused(error)),
         }
+    }
+    if !gone.is_empty() {
+        let left = Box::pin(stand_in(containers, service, deployment, held, log)).await?;
+        return Ok(Some(End::Failed {
+            reason: format!(
+                "The new container of {} is gone from the machine",
+                gone.join(" and of ")
+            ),
+            left,
+            still_runs: false,
+        }));
     }
     for name in &held.remove {
         if before.iter().any(|container| container.name == *name) {
@@ -1023,7 +1136,44 @@ async fn take_over(
         Err(error) => log.push_str(&format!("! Old images not removed: {error}\n")),
     }
 
-    Ok(())
+    Ok(None)
+}
+
+/// Starts every old container again that nothing took the place of. Answers with what that came to.
+async fn stand_in(
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    held: &Held,
+    log: &mut String,
+) -> Result<String, Stuck> {
+    let standing = insist(containers, service, deployment, || {
+        containers.stack_standing(&service.app_name)
+    })
+    .await?
+    .map_err(Stuck::Refused)?;
+    let mut back = Vec::new();
+    let mut troubles = Vec::new();
+    for old in &held.old {
+        let Some(now) = standing.iter().find(|container| container.id == old.id) else {
+            continue;
+        };
+        let is_replaced = |other: &Existing| other.id != now.id && other.running && now.is_in_the_way_of(other);
+        if standing.iter().any(is_replaced) {
+            continue;
+        }
+        match Box::pin(bring_back(containers, service, deployment, old, now, log)).await? {
+            Some(trouble) => troubles.push(trouble),
+            None if old.running => back.push(label_of(service, old)),
+            None => {}
+        }
+    }
+    if !back.is_empty() {
+        troubles.insert(0, format!("The old {} runs again.", back.join(" and the old ")));
+    }
+    troubles.push("Deploy it again.".to_owned());
+
+    Ok(troubles.join(" "))
 }
 
 async fn ended(deployment: &mut Deployment, ending: Ending, log: String) -> laravel::Result<Way> {

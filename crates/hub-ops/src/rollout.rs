@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::compose::{Condition, Role, Step};
 use crate::containers::{bare_id, check_name};
 use crate::health::Until;
-use crate::{Containers, Health, OpsError, Result, Runtime, Stack, StackService};
+use crate::{Container, Containers, Health, OpsError, Result, Runtime, Stack, StackService};
 
 /// In front of a container's name while it waits for its deploy to succeed.
 pub const NEXT: &str = "next.";
@@ -37,6 +37,10 @@ pub struct Existing {
     pub image_id: String,
     /// It runs, or its engine is about to start it again.
     pub running: bool,
+    /// It runs at this moment, and not only between two crashes.
+    pub up: bool,
+    /// Its own check says so.
+    pub unhealthy: bool,
     pub paused: bool,
     /// As `update --restart` takes it.
     pub restart: String,
@@ -106,7 +110,9 @@ fn contains(outer: &str, inner: &str) -> bool {
 }
 
 impl Existing {
-    fn is_in_the_way_of(&self, new: &Self) -> bool {
+    /// Whether the two can't run at once: they share a port of the machine, or data one of them
+    /// writes.
+    pub fn is_in_the_way_of(&self, new: &Self) -> bool {
         let same_port = self
             .ports
             .iter()
@@ -159,6 +165,15 @@ struct RawState {
     running: bool,
     /// Podman's.
     stopped_by_user: bool,
+    health: Option<RawHealth>,
+    /// Older Podman's word for it.
+    healthcheck: Option<RawHealth>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawHealth {
+    status: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -207,12 +222,15 @@ impl From<Raw> for Existing {
             && matches!(raw.state.status.as_str(), "exited" | "stopped")
             && !raw.state.stopped_by_user;
         let paused = raw.state.status == "paused";
+        let health = raw.state.health.or(raw.state.healthcheck).unwrap_or_default();
 
         Self {
             id: raw.id,
             name: raw.name.trim_start_matches('/').to_owned(),
             image_id: bare_id(&raw.image),
             running: raw.state.running || paused || raw.state.status == "restarting" || comes_back,
+            up: raw.state.running && !paused && raw.state.status != "restarting",
+            unhealthy: health.status == "unhealthy",
             paused,
             restart,
             mounts: raw
@@ -326,6 +344,9 @@ pub struct Turn {
     pub aside: Vec<Existing>,
     /// Until what it depends on is there.
     pub waits: Vec<Step>,
+    /// A trial that had to wait for the neighbours that change with it, for one that starts beside
+    /// the old container: its neighbours reach both as soon as it runs.
+    pub trial: Option<Trial>,
     /// Stops what is in the way and keeps it stopped through a reboot.
     pub hold: Vec<Step>,
     /// Starts the new one and waits for its check.
@@ -346,7 +367,9 @@ impl Rollout {
                 return false;
             };
 
-            old.running
+            // One that crashes or is unwell is what a redeploy is asked for.
+            old.up
+                && !old.unhealthy
                 && old.id == placed.id
                 && known.images.get(service.image_to_run()) == Some(&old.image_id)
                 && stack.settings_of(&service.name).as_ref() == Some(&placed.settings)
@@ -497,6 +520,7 @@ impl Rollout {
             if later_ones_answer && has_check(service) {
                 start.push(self.wait(stack, &service.name, Until::Healthy));
             }
+            let is_untried = !change.exclusive && matches!(change.rehearsal, Rehearsal::Skipped(_));
 
             turns.push(Turn {
                 service: service.name.clone(),
@@ -507,6 +531,9 @@ impl Rollout {
                 aside: aside.into_iter().cloned().collect(),
                 container,
                 waits,
+                trial: (is_untried && later_ones_answer)
+                    .then(|| Trial::of(stack, &service.name))
+                    .flatten(),
                 start,
             });
         }
@@ -607,8 +634,8 @@ fn has_fixed_port(service: &StackService) -> bool {
     })
 }
 
-/// Stops an old container and keeps it stopped through a reboot.
-fn hold_steps(old: &Existing, stack: &str, can_change_restart: bool) -> Vec<Step> {
+/// Stops a container and keeps it stopped through a reboot.
+pub fn hold_steps(old: &Existing, stack: &str, can_change_restart: bool) -> Vec<Step> {
     let label = old_one(&old.name, stack);
     let mut steps = Vec::new();
     if old.paused {
@@ -673,6 +700,20 @@ pub fn return_steps(now: &Existing, stack: &str, restart: &str, was_running: boo
 }
 
 impl Containers {
+    /// The containers of a stack as they stand.
+    pub async fn stack_standing(&self, stack: &str) -> Result<Vec<Existing>> {
+        let listed = self.stack_containers(stack).await?;
+        let names: Vec<String> = listed.iter().map(|container| container.name.clone()).collect();
+        let mut found = self.standing(&names).await?;
+        // `inspect` can't tell the moments a crashing one runs from the life of a good one.
+        for container in &mut found {
+            let is_crashing = |listed: &&Container| listed.id == container.id && listed.condition() == "restarting";
+            container.up &= !listed.iter().any(|listed| is_crashing(&listed));
+        }
+
+        Ok(found)
+    }
+
     /// These containers as they stand; one that is gone is left out.
     pub async fn standing(&self, names: &[String]) -> Result<Vec<Existing>> {
         if names.is_empty() {
@@ -826,7 +867,11 @@ pub(crate) mod tests {
                         "{name} is there"
                     );
                 }
-                "start" | "stop" => self.containers.get_mut(last).unwrap().running = verb == "start",
+                "start" | "stop" => {
+                    let container = self.containers.get_mut(last).unwrap();
+                    container.running = verb == "start";
+                    container.up = container.running;
+                }
                 "update" => self.containers.get_mut(last).unwrap().restart = step.args[2].clone(),
                 "network" | "volume" | "pull" | "build" => {}
                 other => panic!("{other}"),
@@ -1112,14 +1157,17 @@ volumes: {data: {}}
         assert_eq!(turns[0].waits[0].wait.as_ref().unwrap().container, "s-db");
         assert!(rollout.last_waits(&changed).is_empty(), "nothing new has a check");
 
-        // ...unless its image moved on, or it isn't the container that deploy left, or is down.
+        // ...unless its image moved on, or it isn't the container that deploy left, or it crashes or
+        // is unwell.
         let mut newer = images.clone();
         newer.insert("postgres:17".into(), "newer".into());
         let mut other = old.clone();
         other[0].id = "somebody made it again".into();
         let mut down = old.clone();
-        down[0].running = false;
-        for (images, old) in [(&newer, &old), (&images, &other), (&images, &down)] {
+        down[0].up = false;
+        let mut sick = old.clone();
+        sick[0].unhealthy = true;
+        for (images, old) in [(&newer, &old), (&images, &other), (&images, &down), (&images, &sick)] {
             let rollout = decide(&stack(PAIR), images, old);
             assert_eq!(rollout.unchanged, ["web"]);
             assert_eq!(rollout.changes[0].service, "db");
@@ -1171,6 +1219,31 @@ volumes: {data: {}}
                 .iter()
                 .all(|change| change.rehearsal == Rehearsal::None)
         );
+    }
+
+    #[test]
+    fn one_that_starts_beside_the_old_one_is_tried_out_when_its_turn_comes() {
+        let web = |tag: u8| format!("  web: {{image: 'x:{tag}', depends_on: [db]}}\n");
+        let of = |rest: &str| {
+            stack(&format!(
+                "services:\n  db: {{image: x, volumes: ['data:/d']}}\n{rest}{DATA}"
+            ))
+        };
+        let mut machine = Machine::default();
+        machine.deploy(&of(&web(1)));
+        let old = machine.all();
+        let tried = |after: &Stack| {
+            let mut machine = Machine::default();
+            let (_, turns) = switch(&mut machine, after, &plan(after, &old), &old);
+            let web = turns.into_iter().find(|turn| turn.service == "web").unwrap();
+            web.trial.map(|trial| trial.container)
+        };
+
+        assert_eq!(tried(&of(&web(2))).as_deref(), Some("try.s-web"));
+        let with_a_port = web(2).replace("depends_on", "ports: ['80:80'], depends_on");
+        assert_eq!(tried(&of(&with_a_port)), None, "nobody reaches it beside the old one");
+        let before_a_new_one = format!("{}  zoo: {{image: x, depends_on: [web]}}\n", web(2));
+        assert_eq!(tried(&of(&before_a_new_one)), None, "a neighbour is yet to come");
     }
 
     #[test]
@@ -1283,7 +1356,7 @@ volumes: {data: {}}
             {"Type":"volume","Name":"s_data","Source":"/w/_data","Destination":"/data","RW":true},
             {"Type":"bind","Source":"/srv","Destination":"/srv","RW":false},{"Type":"tmpfs","Destination":"/tmp"}]}]"#;
         let web = Existing::parse(podman).unwrap().remove(0);
-        assert!(web.running, "between two starts of a crash loop");
+        assert!(web.running && !web.up, "between two starts of a crash loop");
         assert_eq!(web.unnamed_volumes().collect::<Vec<_>>(), ["/anon"]);
         let mounts: Vec<_> = web
             .mounts
@@ -1303,6 +1376,31 @@ volumes: {data: {}}
         assert_eq!((web.name.as_str(), web.image_id.as_str()), ("s-web", "dead"));
         assert_eq!(web.restart, "on-failure:5");
         assert!(!web.running && web.ports.is_empty() && web.mounts.is_empty());
+
+        for (state, up, unhealthy) in [
+            (
+                r#"{"Status":"running","Running":true,"Health":{"Status":"unhealthy"}}"#,
+                true,
+                true,
+            ),
+            (
+                r#"{"Status":"running","Running":true,"Healthcheck":{"Status":"unhealthy"}}"#,
+                true,
+                true,
+            ),
+            (
+                r#"{"Status":"running","Running":true,"Health":{"Status":"starting"}}"#,
+                true,
+                false,
+            ),
+            (r#"{"Status":"restarting","Running":true}"#, false, false),
+            (r#"{"Status":"paused","Running":true,"Paused":true}"#, false, false),
+        ] {
+            let web = Existing::parse(&format!(r#"[{{"Id":"c3","State":{state}}}]"#))
+                .unwrap()
+                .remove(0);
+            assert_eq!((web.running, web.up, web.unhealthy), (true, up, unhealthy), "{state}");
+        }
     }
 
     #[test]
