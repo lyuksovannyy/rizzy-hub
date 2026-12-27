@@ -5,8 +5,11 @@
 //! restart is marked failed the next time anyone looks, and is simply deployed again. One that
 //! still waited then is not lost: `resume_waiting` starts it.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hub_ops::archive;
 use hub_ops::compose::{self, Step};
 use hub_ops::{Container, Containers, Stack, VolumeKind};
 use laravel::db::{self, Builder, Json};
@@ -17,7 +20,8 @@ use laravel::time::Timestamp;
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::http::handlers::operation_logs;
-use crate::models::{Deployment, GitProvider, Server, Service};
+use crate::models::{Deployment, Server, Service};
+use crate::support::git::{self, Reader};
 use crate::support::notifications::{self, Kind, Message};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
@@ -937,7 +941,7 @@ async fn attempt(
                 .map_err(|e| e.to_string())?;
             if service.source().is_some() {
                 stop_if_asked(deployment, progress, "the fetch from Git").await?;
-                Box::pin(pull(service, deployment, &mut progress.log)).await?;
+                Box::pin(pull(service, hub, deployment, &mut progress.log)).await?;
             }
         }
         _ => {}
@@ -1096,22 +1100,36 @@ async fn append_log(deployment: &mut Deployment, line: &str) -> laravel::Result<
 }
 
 /// A service that deploys from a repository fetches its Compose file again before every deploy.
-async fn pull(service: &mut Service, deployment: &Deployment, log: &mut String) -> Result<(), String> {
+/// The service's own version of it, if there is one, stays in force.
+async fn pull(service: &mut Service, hub: &Hub, deployment: &Deployment, log: &mut String) -> Result<(), String> {
     let Some(source) = service.source() else {
         return Ok(());
     };
-    let provider = provider(service).await?;
+    let reader = Reader::of(hub, service).await.map_err(|e| e.to_string())?;
 
     log.push_str(&format!(
         "▸ Fetch {} from {} ({})\n",
-        source.path, source.repository, source.branch
+        source.path, source.origin, source.branch
     ));
-    let snapshot = provider.api().snapshot(&source).await.map_err(|e| e.to_string())?;
+    let snapshot = reader.snapshot(&source).await.map_err(|e| e.to_string())?;
     log.push_str(&format!("  commit {}\n", short(&snapshot.commit)));
+    let in_force = git::in_force(service, &source.path, &snapshot.compose)
+        .await
+        .map_err(|e| e.to_string())?;
+    if in_force.overridden {
+        log.push_str(&format!(
+            "▸ Your version of {} is used, not the repository's\n",
+            source.path
+        ));
+    }
+    if in_force.changed {
+        log.push_str(&changed_since(&source.path));
+    }
 
     keep(deployment).await?;
     update!(service {
-        compose: snapshot.compose,
+        compose: in_force.compose,
+        repository_compose: Some(snapshot.compose),
         commit: Some(snapshot.commit),
     })
     .await
@@ -1123,13 +1141,8 @@ async fn pull(service: &mut Service, deployment: &Deployment, log: &mut String) 
     Ok(())
 }
 
-async fn provider(service: &Service) -> Result<GitProvider, String> {
-    let provider = match service.git_provider_id {
-        Some(id) => GitProvider::find(id).await.map_err(|e| e.to_string())?,
-        None => None,
-    };
-
-    provider.ok_or_else(|| "The Git account this service deploys from is gone. Reconnect it.".into())
+fn changed_since(path: &str) -> String {
+    format!("! The repository's {path} changed since you overrode it\n")
 }
 
 /// Copies the repository, at the commit just fetched, to the machine that builds the images.
@@ -1145,7 +1158,7 @@ async fn upload_source(
     let (Some(source), Some(commit)) = (service.source(), service.commit.as_deref()) else {
         return Err("Building images needs the service to deploy from a Git repository.".into());
     };
-    let provider = provider(service).await?;
+    let reader = Reader::of(hub, service).await.map_err(|e| e.to_string())?;
 
     let compose_dir = source.path.rsplit_once('/').map_or("", |(dir, _)| dir);
     // A name of its own: a deploy that was given up may still write to and remove its folder...
@@ -1156,17 +1169,15 @@ async fn upload_source(
     tokio::fs::create_dir_all(&workdir).await.map_err(|e| e.to_string())?;
     let archive = workdir.join("source.tar.gz");
 
-    log.push_str(&format!("▸ Download {} at {}\n", source.repository, short(commit)));
+    log.push_str(&format!("▸ Download {} at {}\n", source.origin, short(commit)));
     let built = async {
-        let size = provider
-            .api()
+        let size = reader
             .archive(&source, commit, &archive)
             .await
             .map_err(|e| e.to_string())?;
-        log.push_str(&format!(
-            "  {:.1} MB\n▸ Copy it to the build machine\n",
-            size as f64 / 1e6
-        ));
+        log.push_str(&format!("  {:.1} MB\n", size as f64 / 1e6));
+        let archive = with_overrides(service, archive, log).await?;
+        log.push_str("▸ Copy it to the build machine\n");
         // The volume it goes to is the service's, and so its successor's...
         keep(deployment).await?;
         containers
@@ -1179,6 +1190,33 @@ async fn upload_source(
     log.push_str(&built?);
 
     Ok(())
+}
+
+/// Puts the service's own files in place of the repository's.
+async fn with_overrides(service: &Service, archive: PathBuf, log: &mut String) -> Result<PathBuf, String> {
+    let own = git::overrides(service).await.map_err(|e| e.to_string())?;
+    if own.is_empty() {
+        return Ok(archive);
+    }
+
+    let files: BTreeMap<PathBuf, Vec<u8>> = own
+        .iter()
+        .map(|file| (PathBuf::from(&file.path), file.content.as_bytes().to_vec()))
+        .collect();
+    let overlaid = archive.with_file_name("overlaid.tar.gz");
+    let (from, to) = (archive, overlaid.clone());
+    let replaced = tokio::task::spawn_blocking(move || archive::overlay(&from, &to, &files))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    for file in own {
+        log.push_str(&format!("▸ Use your version of {}\n", file.path));
+        if file.is_outdated(replaced.get(Path::new(&file.path)).map(Vec::as_slice)) {
+            log.push_str(&changed_since(&file.path));
+        }
+    }
+
+    Ok(overlaid)
 }
 
 fn short(commit: &str) -> &str {

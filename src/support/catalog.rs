@@ -561,6 +561,10 @@ pub async fn free_port(server_id: Option<u64>, wanted: u16) -> laravel::Result<u
 /// only the variables it reads change. Returns lines for the deploy log when something changed, or
 /// when an edited file of an install left something out.
 pub async fn keep_current(service: &mut Service) -> laravel::Result<Option<String>> {
+    // Its repository keeps it, and so do the files overridden there...
+    if service.source().is_some() {
+        return Ok(None);
+    }
     let vars = service.variables();
     let Some(bind_ip) = vars.get("BIND_IP") else {
         return Ok(None);

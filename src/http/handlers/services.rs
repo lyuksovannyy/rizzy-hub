@@ -14,6 +14,7 @@ use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
 use crate::support::deploys::{self, Action};
+use crate::support::git;
 use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::looks::{self, AppIcons};
@@ -41,6 +42,9 @@ pub struct NewService {
     pub git_provider: Option<String>,
     #[validate(max_length(201))]
     pub repository: Option<String>,
+    /// A public repository's address, in place of an account and `repository`.
+    #[validate(max_length(500))]
+    pub git_url: Option<String>,
     #[validate(max_length(200))]
     pub branch: Option<String>,
     #[validate(max_length(300))]
@@ -50,7 +54,7 @@ pub struct NewService {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct ServiceChanges {
-    /// Ignored while the service deploys from a repository.
+    /// Overrides the repository's file while the service deploys from one.
     #[validate(max_length(200000))]
     pub compose: Option<String>,
     /// `Service::compose_version` of the file `compose` was edited from. Left out, nothing is compared.
@@ -94,18 +98,21 @@ fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
     }
 }
 
-pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
-    let git = match &form.git_provider {
-        Some(provider) => {
-            let source = GitSource {
-                git_provider: provider.clone(),
-                repository: form.repository.clone().unwrap_or_default(),
-                branch: form.branch.clone().unwrap_or_default(),
+pub async fn store(hub: Section<Hub>, project: Project, Valid(form): Valid<NewService>) -> laravel::Result<Redirect> {
+    let git = match form.git_provider.is_some() || form.git_url.is_some() {
+        true => {
+            let asked = GitSource {
+                git_provider: form.git_provider.clone(),
+                repository: form.repository.clone(),
+                git_url: form.git_url.clone(),
+                branch: form.branch.clone(),
                 compose_path: form.compose_path.clone().unwrap_or_default(),
             };
-            Some(service_git_sources::fetch(&source, form.env.as_deref()).await?)
+            let (source, snapshot) = service_git_sources::fetch(&hub, &asked).await?;
+            service_git_sources::check(&source, &snapshot.compose, form.env.as_deref())?;
+            Some((source, snapshot))
         }
-        None => {
+        false => {
             let Some(compose) = form.compose.as_deref() else {
                 invalid!(compose => "Paste a Compose file, or pick a repository.");
             };
@@ -134,17 +141,9 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
     })
     .await?;
 
-    if let Some((provider, source, snapshot)) = git {
-        update!(service {
-            git_provider_id: Some(provider.id),
-            repository: Some(source.repository),
-            branch: Some(source.branch),
-            compose_path: Some(source.path),
-            commit: Some(snapshot.commit),
-            compose: snapshot.compose,
-            webhook_secret: Some(hub_ops::hex(24)),
-        })
-        .await?;
+    if let Some((source, snapshot)) = git {
+        let in_force = git::in_force(&service, &source.path, &snapshot.compose).await?;
+        service_git_sources::connect(&mut service, source, snapshot, in_force).await?;
     }
 
     databases::adopt_detected(&service).await?;
@@ -284,11 +283,23 @@ async fn git_props(service: &Service) -> laravel::Result<serde_json::Value> {
         None => None,
     };
 
+    let original = service.repository_compose.as_deref().map(str::as_bytes);
+    let overrides: Vec<_> = git::overrides(service)
+        .await?
+        .iter()
+        .map(|file| {
+            let changed = file.path == source.path && file.is_outdated(original);
+            json!({ "path": file.path, "changed": changed })
+        })
+        .collect();
+
     Ok(json!({
         "provider": provider.as_ref().map(|p| json!({ "uuid": p.uuid, "name": p.name, "kind": p.kind, "base_url": p.base_url })),
-        "repository": source.repository,
+        "url": service.git_url,
+        "repository": service.repository,
         "branch": source.branch,
         "compose_path": source.path,
+        "overrides": overrides,
         "commit": service.commit,
         "webhook_url": laravel::url::to(&format!("/api/git/webhooks/{}", service.uuid)),
         "webhook_secret": service.webhook_secret.as_deref(),
@@ -370,17 +381,26 @@ pub async fn update(
             (authentik::restore_secrets(&edited, saved), kept)
         }
     };
-    let compose = match (service.source(), form.compose) {
-        (Some(_), _) => service.compose.clone(),
-        (None, Some(compose)) => compose,
-        (None, None) => invalid!(compose => "The Compose file can't be empty."),
+    let from_git = service.source().is_some();
+    let compose = match (from_git, form.compose) {
+        (_, Some(compose)) => compose,
+        (true, None) => service.compose.clone(),
+        (false, None) => invalid!(compose => "The Compose file can't be empty."),
     };
-    match service.source() {
-        Some(_) => check_repository_compose(&compose, Some(&env))?,
-        None => check_compose(&compose, Some(&env))?,
+    match from_git {
+        true => check_repository_compose(&compose, Some(&env))?,
+        false => check_compose(&compose, Some(&env))?,
     }
 
     let before = service.compose.clone();
+    let compose = match from_git && differs {
+        true => {
+            git::save_compose(&mut service, &compose).await?;
+            service.compose.clone()
+        }
+        // Unedited, it is no override: after a rollback it differs from the repository's.
+        false => compose,
+    };
     update!(service {
         compose: compose,
         env: Some(env).filter(|e| !e.trim().is_empty()),

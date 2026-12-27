@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use laravel::Application;
@@ -44,7 +44,7 @@ pub fn without_refresh() -> ApplicationBuilder {
 }
 
 /// Like `create`, with a Podman that accepts everything, does nothing and remembers it for
-/// `podman_calls`.
+/// `podman_calls`, and a Git that serves `https://git.example.test/` from `repositories`.
 pub fn with_fake_podman() -> Application {
     static APPS: AtomicU32 = AtomicU32::new(0);
 
@@ -52,12 +52,26 @@ pub fn with_fake_podman() -> Application {
     let dir = std::env::temp_dir().join(format!("rizzy-fake-podman-{}-{app}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
-    // A link, so that every test has a `calls` file of its own beside it...
-    let podman = dir.join("podman");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/podman");
-    std::os::unix::fs::symlink(script, &podman).expect("the link is new");
+    // Links, so that every test has files of its own beside them...
+    let stand_in = |program: &str| {
+        let link = dir.join(program);
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(program);
+        std::os::unix::fs::symlink(script, &link).expect("the link is new");
+        link.to_string_lossy().into_owned()
+    };
 
-    configure().with_env("HUB_PODMAN", podman.to_string_lossy()).create()
+    configure()
+        .with_env("HUB_PODMAN", stand_in("podman"))
+        .with_env("HUB_GIT", stand_in("git"))
+        .with_env("HUB_DATA_DIR", dir.join("data").to_string_lossy())
+        .create()
+}
+
+/// Where the fake Git of this app has its repositories.
+pub fn repositories(app: &Application) -> PathBuf {
+    Path::new(&app.config().section::<Hub>().git).with_file_name("repositories")
 }
 
 /// Every command the fake Podman of this app got, one line each.

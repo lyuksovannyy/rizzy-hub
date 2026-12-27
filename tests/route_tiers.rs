@@ -124,7 +124,7 @@ const CONTAINERS: Area = Area {
 };
 
 const GIT: Area = Area {
-    gets: &["/git", "/git/{git_provider}/repositories"],
+    gets: &["/git", "/git/{git_provider}/repositories", "/git-files"],
     posts: &["/git"],
     puts: &[],
     deletes: &["/git/{git_provider}"],
@@ -167,6 +167,8 @@ const PROJECTS: Area = Area {
         "/projects",
         "/projects/{project}",
         "/services/{service}",
+        "/services/{service}/files",
+        "/services/{service}/files/{*path}",
         "/deployments",
         "/deployments/{deployment}/log",
         "/deployments/{deployment}/snapshot",
@@ -193,6 +195,7 @@ const PROJECTS: Area = Area {
         "/services/{service}",
         "/services/{service}/details",
         "/services/{service}/git-source",
+        "/services/{service}/files/{*path}",
         "/services/{service}/auto-rollback",
         "/service-domains/{service_domain}",
     ],
@@ -200,6 +203,7 @@ const PROJECTS: Area = Area {
         "/projects/{project}",
         "/services/{service}",
         "/services/{service}/git-source",
+        "/services/{service}/files/{*path}",
         "/service-domains/{service_domain}",
         "/databases/{database}",
     ],

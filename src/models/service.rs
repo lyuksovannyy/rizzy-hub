@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 
 use crate::models::{Backup, Deployment, GitProvider, Project, Server};
-use crate::support::git::Source;
+use crate::support::git::{Origin, Source};
 
 /// One Compose file deployed as a unit on one machine.
 #[model(route_key = "uuid", hooks)]
@@ -106,8 +106,17 @@ impl Service {
 
     /// Where the Compose file comes from, when it comes from a repository.
     pub fn source(&self) -> Option<Source> {
+        let origin = match (&self.git_url, &self.repository) {
+            (Some(url), _) => Origin::Url(url.clone()),
+            (None, Some(repository)) => Origin::Account {
+                provider_id: self.git_provider_id,
+                repository: repository.clone(),
+            },
+            (None, None) => return None,
+        };
+
         Some(Source {
-            repository: self.repository.clone()?,
+            origin,
             branch: self.branch.clone()?,
             path: self.compose_path.clone()?,
         })

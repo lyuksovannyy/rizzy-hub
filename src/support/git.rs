@@ -1,5 +1,8 @@
-//! GitHub and Forgejo behind one set of calls: who a token belongs to, which repositories it
-//! sees, and a branch's Compose file pinned to the commit it was read at.
+//! Repositories, read through an account at GitHub or Forgejo or by their public address: which
+//! ones a token sees, what is in them at a commit, and what a service puts in place of its files.
+
+mod overrides;
+mod reader;
 
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client::{self, PendingRequest, Response};
@@ -9,9 +12,15 @@ use sha2::Sha256;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-const MAX_COMPOSE: usize = 200_000;
-/// Pages of repositories read for the picker: up to 1000 on Forgejo, 2000 on GitHub.
-const MAX_REPOSITORY_PAGES: u32 = 20;
+pub use overrides::{InForce, in_force, overrides, restore_compose, restore_file, save_compose, save_file, version};
+pub use reader::{Checkout, Reader};
+
+/// A Compose file, or a file put in place of one of the repository's.
+pub const MAX_TEXT: usize = 200_000;
+/// Any file read out of a repository, an icon for example.
+const MAX_FILE: usize = 256 * 1024;
+/// Pages of a list that are read: up to 1000 repositories or branches on Forgejo, 2000 on GitHub.
+const MAX_PAGES: u32 = 20;
 /// A repository archive larger than this is refused rather than copied to a server.
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 
@@ -48,46 +57,59 @@ impl ProviderKind {
 pub enum GitError {
     #[error("{0}")]
     Api(String),
+    /// The branch isn't there.
+    #[error("{0}")]
+    Branch(String),
+    /// The file isn't there, or can't be used.
+    #[error("{0}")]
+    File(String),
     #[error("Couldn't reach the Git provider: {0}")]
     Http(#[from] client::Error),
+}
+
+impl From<hub_ops::git::GitError> for GitError {
+    fn from(error: hub_ops::git::GitError) -> Self {
+        match error {
+            hub_ops::git::GitError::NoBranch(_) => Self::Branch(error.to_string()),
+            error => Self::Api(error.to_string()),
+        }
+    }
+}
+
+/// How the hub gets at a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Through a connected account, `None` once that is gone. `repository` is `owner/name`.
+    Account {
+        provider_id: Option<u64>,
+        repository: String,
+    },
+    /// By its public address, without an account.
+    Url(String),
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Account { repository, .. } => repository,
+            Self::Url(url) => url,
+        })
+    }
 }
 
 /// A repository's branch and the Compose file in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
-    /// `owner/name`.
-    pub repository: String,
+    pub origin: Origin,
     pub branch: String,
     pub path: String,
 }
 
 impl Source {
-    /// Refuses anything that isn't a plain repository name, branch and relative file path, so
-    /// none of them can steer the API request somewhere else.
-    pub fn new(repository: &str, branch: &str, path: &str) -> Result<Self, &'static str> {
-        let repository = repository.trim();
-        let repository = match repository.split_once("://") {
-            Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
-            None => repository,
-        };
-        let repository = repository.trim_end_matches('/').trim_end_matches(".git");
+    /// Refuses anything that isn't a plain branch and relative file path, so neither can steer an
+    /// API request or a command somewhere else.
+    pub fn new(origin: Origin, branch: &str, path: &str) -> Result<Self, GitError> {
         let branch = branch.trim();
-        let path = path.trim().trim_start_matches("./");
-
-        let plain = |part: &str| {
-            !part.is_empty()
-                && part.len() <= 100
-                && part != "."
-                && part != ".."
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        };
-
-        match repository.split_once('/') {
-            Some((owner, name)) if plain(owner) && plain(name) => {}
-            _ => return Err("Use owner/name, like egor/blog, or the repository's web address."),
-        }
 
         let branch_ok = !branch.is_empty()
             && branch.len() <= 200
@@ -98,23 +120,61 @@ impl Source {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
         if !branch_ok {
-            return Err("That isn't a branch name.");
-        }
-
-        if path.len() > 300 || !path.split('/').all(plain) {
-            return Err("Use a path inside the repository, like compose.yaml or deploy/compose.yaml.");
+            return Err(GitError::Branch("That isn't a branch name.".into()));
         }
 
         Ok(Self {
-            repository: repository.to_owned(),
+            origin,
             branch: branch.to_owned(),
-            path: path.to_owned(),
+            path: file_path(path).map_err(|message| GitError::File(message.into()))?,
         })
     }
+}
 
-    fn owner_and_name(&self) -> (&str, &str) {
-        self.repository.split_once('/').expect("validated as owner/name")
+/// `owner/name` out of what was typed: that itself, or the repository's web address.
+pub fn repository_name(typed: &str) -> Result<String, &'static str> {
+    let typed = typed.trim();
+    let name = match typed.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
+        None => typed,
+    };
+    let name = name.trim_end_matches('/').trim_end_matches(".git");
+
+    match name.split_once('/') {
+        Some((owner, repository)) if is_plain(owner) && is_plain(repository) => Ok(name.to_owned()),
+        _ => Err("Use owner/name, like egor/blog, or the repository's web address."),
     }
+}
+
+/// A path inside a repository, without a leading `./`.
+pub fn file_path(typed: &str) -> Result<String, &'static str> {
+    let path = typed.trim().trim_start_matches("./");
+    if path.len() > 300 || !path.split('/').all(is_plain) {
+        return Err("Use a path inside the repository, like compose.yaml or deploy/compose.yaml.");
+    }
+
+    Ok(path.to_owned())
+}
+
+fn is_plain(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 100
+        && part != "."
+        && part != ".."
+        && part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `compose.yaml`, `docker-compose.prod.yml` and what else Compose files are called.
+pub fn is_compose_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let name = name.strip_prefix("docker-").unwrap_or(name);
+    let middle = name
+        .strip_prefix("compose")
+        .and_then(|rest| rest.strip_suffix(".yaml").or_else(|| rest.strip_suffix(".yml")));
+
+    middle.is_some_and(|middle| middle.is_empty() || middle.starts_with(['.', '-']))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -142,6 +202,24 @@ struct Commit {
     sha: String,
 }
 
+#[derive(Deserialize)]
+struct Branch {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Tree {
+    tree: Vec<TreeEntry>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct TreeEntry {
+    path: String,
+    mode: String,
+}
+
 pub struct Api<'a> {
     kind: ProviderKind,
     base_url: &'a str,
@@ -161,93 +239,121 @@ impl<'a> Api<'a> {
     }
 
     pub async fn repositories(&self) -> Result<(Vec<Repository>, bool), GitError> {
-        let (size, sort) = match self.kind {
-            ProviderKind::GitHub => (("per_page", "100"), Some(("sort", "updated"))),
-            ProviderKind::Forgejo => (("limit", "50"), None),
+        let sort: &[(&str, &str)] = match self.kind {
+            ProviderKind::GitHub => &[("sort", "updated")],
+            ProviderKind::Forgejo => &[],
         };
 
+        self.pages(&["user", "repos"], sort).await
+    }
+
+    /// The branches of a repository and the one it opens with.
+    pub async fn branches(&self, repository: &str) -> Result<hub_ops::git::Branches, GitError> {
+        let repo = repo(repository);
+        let response = self.request(&[&repo], &[])?.await?;
+        if response.status() == 404 {
+            return Err(GitError::Api(format!(
+                "There is no repository {repository} this token can see."
+            )));
+        }
+        let about = json::<Repository>(response, self.kind)?;
+        let (branches, _) = self.pages::<Branch>(&[&repo[..], &["branches"]].concat(), &[]).await?;
+
+        Ok(hub_ops::git::Branches {
+            default: Some(about.default_branch),
+            all: branches.into_iter().map(|branch| branch.name).collect(),
+        })
+    }
+
+    /// The newest commit of a branch.
+    pub async fn newest(&self, repository: &str, branch: &str) -> Result<String, GitError> {
+        let query: &[(&str, &str)] = match self.kind {
+            ProviderKind::GitHub => &[("sha", branch), ("per_page", "1")],
+            ProviderKind::Forgejo => &[("sha", branch), ("limit", "1"), ("stat", "false"), ("files", "false")],
+        };
+        let response = self.request(&[&repo(repository), &["commits"]], query)?.await?;
+        if response.status() == 404 || response.status() == 409 {
+            return Err(GitError::Branch(format!(
+                "{repository} has no branch {branch} this token can see."
+            )));
+        }
+
+        json::<Vec<Commit>>(response, self.kind)?
+            .into_iter()
+            .next()
+            .map(|commit| commit.sha)
+            .ok_or_else(|| GitError::Branch(format!("Branch {branch} has no commits.")))
+    }
+
+    /// The path of every file at `commit`, without symlinks and submodules.
+    pub async fn files(&self, repository: &str, commit: &str) -> Result<Vec<String>, GitError> {
         let mut found = Vec::new();
-        for page in 1..=MAX_REPOSITORY_PAGES {
+        for page in 1..=MAX_PAGES {
             let page = page.to_string();
-            let query: Vec<(&str, &str)> = [size, ("page", &page)].into_iter().chain(sort).collect();
-            let response = self.request(&[&["user", "repos"]], &query)?.await?;
-            let more = response
-                .header("link")
-                .is_some_and(|links| links.contains("rel=\"next\""));
-            found.extend(json::<Vec<Repository>>(response, self.kind)?);
-            if !more {
-                return Ok((found, false));
+            let query: &[(&str, &str)] = match self.kind {
+                ProviderKind::GitHub => &[("recursive", "1")],
+                ProviderKind::Forgejo => &[("recursive", "true"), ("per_page", "1000"), ("page", &page)],
+            };
+            let response = self
+                .request(&[&repo(repository), &["git", "trees", commit]], query)?
+                .await?;
+            let part = json::<Tree>(response, self.kind)?;
+            let more = part.truncated && !part.tree.is_empty();
+            found.extend(
+                part.tree
+                    .into_iter()
+                    .filter(|entry| entry.mode.starts_with("100"))
+                    .map(|entry| entry.path),
+            );
+            // GitHub leaves the rest of a huge tree out; Forgejo has it on the next page.
+            if !more || self.kind == ProviderKind::GitHub {
+                break;
             }
         }
 
-        Ok((found, true))
+        Ok(found)
     }
 
-    /// The branch's newest commit and the Compose file in it.
-    pub async fn snapshot(&self, source: &Source) -> Result<Snapshot, GitError> {
-        let (owner, name) = source.owner_and_name();
-        let repo = ["repos", owner, name];
-
-        let query: &[(&str, &str)] = match self.kind {
-            ProviderKind::GitHub => &[("sha", &source.branch), ("per_page", "1")],
-            ProviderKind::Forgejo => &[
-                ("sha", &source.branch),
-                ("limit", "1"),
-                ("stat", "false"),
-                ("files", "false"),
-            ],
-        };
-        let response = self.request(&[&repo, &["commits"]], query)?.await?;
-        if response.status() == 404 || response.status() == 409 {
-            return Err(GitError::Api(format!(
-                "{} has no branch {} this token can see.",
-                source.repository, source.branch
-            )));
-        }
-        let commit = json::<Vec<Commit>>(response, self.kind)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| GitError::Api(format!("Branch {} has no commits.", source.branch)))?
-            .sha;
-
-        let path: Vec<&str> = source.path.split('/').collect();
-        let file = match self.kind {
+    /// A file at `commit`, or `None` where there is none.
+    pub async fn file(&self, repository: &str, commit: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+        let segments: Vec<&str> = path.split('/').collect();
+        let request = match self.kind {
             ProviderKind::GitHub => self
-                .request(&[&repo, &["contents"], &path], &[("ref", &commit)])?
+                .request(&[&repo(repository), &["contents"], &segments], &[("ref", commit)])?
                 .accept("application/vnd.github.raw+json"),
-            ProviderKind::Forgejo => self.request(&[&repo, &["raw"], &path], &[("ref", &commit)])?,
+            ProviderKind::Forgejo => self.request(&[&repo(repository), &["raw"], &segments], &[("ref", commit)])?,
         };
-        let response = file.await?;
+
+        let response = request.stream().await?;
         if response.status() == 404 {
-            return Err(GitError::Api(format!(
-                "{} isn't in {} on {}.",
-                source.path, source.repository, source.branch
-            )));
+            return Ok(None);
         }
         if !response.successful() {
-            return Err(refused(&response, self.kind));
+            return Err(refused(&response.into_response().await?, self.kind));
         }
-        if response.bytes().len() > MAX_COMPOSE {
-            return Err(GitError::Api(format!("{} is larger than 200 KB.", source.path)));
+        let mut chunks = response.chunks();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chunks.try_next().await? {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > MAX_FILE {
+                return Err(GitError::File(format!("{path} is larger than 256 KB.")));
+            }
         }
-        let compose = std::str::from_utf8(response.bytes())
-            .map_err(|_| GitError::Api(format!("{} isn't a text file.", source.path)))?
-            .to_owned();
 
-        Ok(Snapshot { commit, compose })
+        Ok(Some(bytes))
     }
 
     /// Downloads the repository as it stood at `commit` into `path`, as a gzipped tar with one
     /// top folder. The token never leaves the hub; the server gets the files, not the access.
-    pub async fn archive(&self, source: &Source, commit: &str, path: &std::path::Path) -> Result<u64, GitError> {
+    pub async fn archive(&self, repository: &str, commit: &str, path: &std::path::Path) -> Result<u64, GitError> {
         if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(GitError::Api(format!("`{commit}` isn't a commit.")));
         }
-        let (owner, name) = source.owner_and_name();
         let file = format!("{commit}.tar.gz");
+        let repo = repo(repository);
         let segments: [&[&str]; 2] = match self.kind {
-            ProviderKind::GitHub => [&["repos", owner, name], &["tarball", commit]],
-            ProviderKind::Forgejo => [&["repos", owner, name], &["archive", &file]],
+            ProviderKind::GitHub => [&repo, &["tarball", commit]],
+            ProviderKind::Forgejo => [&repo, &["archive", &file]],
         };
 
         let response = self
@@ -272,7 +378,7 @@ impl<'a> Api<'a> {
         while let Some(chunk) = chunks.try_next().await? {
             size += chunk.len() as u64;
             if size > MAX_ARCHIVE {
-                return Err(GitError::Api(format!("{} is larger than 512 MB.", source.repository)));
+                return Err(GitError::Api(format!("{repository} is larger than 512 MB.")));
             }
             out.write_all(&chunk)
                 .await
@@ -283,6 +389,34 @@ impl<'a> Api<'a> {
             .map_err(|e| GitError::Api(format!("Couldn't save the repository archive: {e}")))?;
 
         Ok(size)
+    }
+
+    /// Every row of a paged list, and whether there are more than the hub reads.
+    async fn pages<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &[&str],
+        also: &[(&str, &str)],
+    ) -> Result<(Vec<T>, bool), GitError> {
+        let size = match self.kind {
+            ProviderKind::GitHub => ("per_page", "100"),
+            ProviderKind::Forgejo => ("limit", "50"),
+        };
+
+        let mut found = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let page = page.to_string();
+            let query = [&[size, ("page", page.as_str())], also].concat();
+            let response = self.request(&[path], &query)?.await?;
+            let more = response
+                .header("link")
+                .is_some_and(|links| links.contains("rel=\"next\""));
+            found.extend(json::<Vec<T>>(response, self.kind)?);
+            if !more {
+                return Ok((found, false));
+            }
+        }
+
+        Ok((found, true))
     }
 
     /// Path segments are encoded one by one, so a name can never add a segment of its own.
@@ -302,6 +436,13 @@ impl<'a> Api<'a> {
             ProviderKind::Forgejo => request,
         })
     }
+}
+
+/// Where a repository, checked by `repository_name`, is in the API.
+fn repo(repository: &str) -> [&str; 3] {
+    let (owner, name) = repository.split_once('/').unwrap_or((repository, ""));
+
+    ["repos", owner, name]
 }
 
 /// `https://github.com` and similar web addresses as entered, without a trailing slash.
@@ -388,22 +529,50 @@ mod tests {
 
     #[test]
     fn sources_refuse_anything_that_could_leave_the_repository() {
-        assert!(Source::new("egor/blog", "main", "compose.yaml").is_ok());
-        assert!(Source::new("egor/blog.git", "feature/x", "./deploy/compose.yml").is_ok());
+        let source = |branch, path| Source::new(Origin::Url("https://git.home.lan/egor/blog".into()), branch, path);
+
+        assert_eq!(repository_name("egor/blog.git"), Ok("egor/blog".to_owned()));
         assert_eq!(
-            Source::new("https://git.home.lan/egor/blog.git", "main", "compose.yaml")
-                .unwrap()
-                .repository,
-            "egor/blog"
+            repository_name("https://git.home.lan/egor/blog.git"),
+            Ok("egor/blog".to_owned())
         );
-        assert!(Source::new("egor", "main", "compose.yaml").is_err());
-        assert!(Source::new("egor/blog/x", "main", "compose.yaml").is_err());
-        assert!(Source::new("../blog", "main", "compose.yaml").is_err());
-        assert!(Source::new("egor/blog", "-x", "compose.yaml").is_err());
-        assert!(Source::new("egor/blog", "a..b", "compose.yaml").is_err());
-        assert!(Source::new("egor/blog", "main", "../etc/passwd").is_err());
-        assert!(Source::new("egor/blog", "main", "/etc/passwd").is_err());
-        assert!(Source::new("egor/blog", "main", "a?b").is_err());
+        for name in ["egor", "egor/blog/x", "../blog", ""] {
+            assert!(repository_name(name).is_err(), "{name}");
+        }
+        assert_eq!(
+            source("feature/x", "./deploy/compose.yml").unwrap().path,
+            "deploy/compose.yml"
+        );
+        for branch in ["-x", "a..b", "", "/x", "a b"] {
+            assert!(
+                matches!(source(branch, "compose.yaml"), Err(GitError::Branch(_))),
+                "{branch}"
+            );
+        }
+        for path in ["../etc/passwd", "/etc/passwd", "a?b", "a//b", ""] {
+            assert!(matches!(source("main", path), Err(GitError::File(_))), "{path}");
+        }
+    }
+
+    #[test]
+    fn compose_files_are_known_by_their_name() {
+        for path in [
+            "compose.yaml",
+            "docker-compose.yml",
+            "deploy/compose.prod.yml",
+            "docker-compose-dev.yaml",
+        ] {
+            assert!(is_compose_file(path), "{path}");
+        }
+        for path in [
+            "composer.yaml",
+            "compose.json",
+            "compose/app.yaml",
+            "my-compose.yaml",
+            "compose",
+        ] {
+            assert!(!is_compose_file(path), "{path}");
+        }
     }
 
     #[test]

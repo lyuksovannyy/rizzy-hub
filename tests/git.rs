@@ -1,7 +1,7 @@
 use app::config::hub::Hub;
 use app::models::{Deployment, GitProvider, Project, Service, User};
 use app::support::deploys::{self, Action};
-use app::support::git::Source;
+use app::support::git::overrides;
 use app::testing::podman_calls;
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client::{self, Request};
@@ -93,6 +93,7 @@ async fn git_service(provider: &GitProvider) -> laravel::Result<Service> {
         branch: Some("main".to_owned()),
         compose_path: Some("compose.yaml".to_owned()),
         commit: Some(FIRST.to_owned()),
+        repository_compose: Some(COMPOSE.to_owned()),
         webhook_secret: Some("hook-secret".to_owned()),
     })
     .await?;
@@ -257,10 +258,10 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
     let path = format!("/projects/{}", project.uuid);
     let _fake = fake_forgejo(FIRST, COMPOSE);
 
-    for (branch, file) in [
-        ("dev", "compose.yaml"),
-        ("main", "docker-compose.yml"),
-        ("main", "../x"),
+    for (branch, file, field) in [
+        ("dev", "compose.yaml", "branch"),
+        ("main", "docker-compose.yml", "compose_path"),
+        ("main", "../x", "compose_path"),
     ] {
         app.post(format!("{path}/services"))
             .with_cookies_from(&session)
@@ -274,7 +275,7 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
                 ("compose_path", file),
             ])
             .await
-            .assert_redirect_back_with_errors(&["repository"]);
+            .assert_redirect_back_with_errors(&[field]);
     }
 
     assert!(Service::query().first().await?.is_none());
@@ -352,22 +353,27 @@ async fn the_repository_is_downloaded_at_the_deployed_commit(_app: Application) 
         format!("git.home.test/api/v1/repos/egor/blog/archive/{FIRST}.tar.gz").as_str(),
         "tarball bytes",
     );
-    let source = Source::new("egor/blog", "main", "compose.yaml").unwrap();
     let path = std::env::temp_dir().join(format!("rizzy-archive-{}", hub_ops::hex(6)));
 
-    let size = provider.api().archive(&source, FIRST, &path).await.unwrap();
+    let size = provider.api().archive("egor/blog", FIRST, &path).await.unwrap();
 
     assert_eq!(size, 13);
     assert_eq!(std::fs::read(&path)?, b"tarball bytes");
     fake.assert_sent(|request: &Request| request.header("authorization").is_some());
-    assert!(provider.api().archive(&source, "main; rm -rf /", &path).await.is_err());
+    assert!(
+        provider
+            .api()
+            .archive("egor/blog", "main; rm -rf /", &path)
+            .await
+            .is_err()
+    );
     std::fs::remove_file(path)?;
 
     Ok(())
 }
 
 #[laravel::test]
-async fn the_compose_file_of_a_repository_service_is_not_edited_by_hand(app: Application) -> laravel::Result<()> {
+async fn an_edited_compose_file_overrides_the_repositorys(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
     let service = git_service(&provider).await?;
@@ -380,8 +386,14 @@ async fn the_compose_file_of_a_repository_service_is_not_edited_by_hand(app: App
         .assert_redirect();
 
     let service = Service::find_or_fail(service.id).await?;
-    assert_eq!(service.compose, COMPOSE);
+    assert_eq!(service.compose, NEWER);
+    assert_eq!(service.repository_compose.as_deref(), Some(COMPOSE));
     assert_eq!(service.variables().get("A").map(String::as_str), Some("1"));
+    let own = overrides(&service).await?;
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].path, "compose.yaml");
+    app.assert_database_missing("service_files", json!({ "content": NEWER }))
+        .await;
 
     app.delete(format!("/services/{}/git-source", service.uuid))
         .with_cookies_from(&session)
@@ -392,7 +404,8 @@ async fn the_compose_file_of_a_repository_service_is_not_edited_by_hand(app: App
     let service = Service::find_or_fail(service.id).await?;
     assert!(service.source().is_none());
     assert!(service.webhook_secret.is_none());
-    assert_eq!(service.compose, COMPOSE);
+    assert_eq!(service.compose, NEWER, "the text in force is the one that goes on");
+    assert!(overrides(&service).await?.is_empty());
 
     Ok(())
 }

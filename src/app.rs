@@ -1,6 +1,7 @@
 use laravel::config::Section;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::MiddlewareConfig;
+use laravel::http::middleware::TrimStrings;
 use laravel::time::ToSpan;
 use laravel::{Application, inertia, model};
 
@@ -20,6 +21,7 @@ pub const SECRET_FIELDS: &[&str] = &[
     "client_secret",
     "code",
     "compose",
+    "content",
     "credential",
     "env",
     "recovery_key",
@@ -49,6 +51,8 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, config| {
             trust_proxies(middleware, config.section::<Hub>());
+            // Files are saved to the byte: a line break less at the end would be an edit...
+            middleware.replace(TrimStrings::except(["compose", "content"]));
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(forget_expired_unlock);
