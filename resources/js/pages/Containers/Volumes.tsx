@@ -72,7 +72,7 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
                 row.used_by.length > 0 ? (
                     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-0.5">
                         {row.used_by.map(({ container, display }) => (
-                            <ContainerName key={container} name={container} display={display} lines="one" />
+                            <ContainerName key={container} name={container} display={display} />
                         ))}
                     </span>
                 ) : (

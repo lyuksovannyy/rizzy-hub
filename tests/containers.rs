@@ -65,6 +65,17 @@ case "$*" in
 esac
 "#;
 
+/// One volume that belongs to nobody the hub knows, and the container on it.
+const SHARING_PODMAN: &str = r#"#!/bin/sh
+case "$*" in
+    ps\ *|"volume ls "*) echo shared ;;
+    "inspect --type container "*)
+        echo '[{"Id":"1","Name":"notes-web","State":{"Status":"running"},"Config":{"Labels":{"rizzy.name":"Web"}},
+            "Mounts":[{"Type":"volume","Name":"shared","Destination":"/data","RW":true}]}]' ;;
+    "volume inspect "*) echo '[{"Name":"shared","Driver":"local"}]' ;;
+esac
+"#;
+
 const DOCKER: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >> "$here/docker-calls"
@@ -98,6 +109,7 @@ static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
     for (name, script) in [
         ("podman", PODMAN),
         ("slow-podman", SLOW_PODMAN),
+        ("sharing-podman", SHARING_PODMAN),
         ("docker", DOCKER),
         ("ssh", SSH),
     ] {
@@ -129,6 +141,10 @@ fn app() -> Application {
 
 fn slow_app() -> Application {
     app_with("slow-podman")
+}
+
+fn sharing_app() -> Application {
+    app_with("sharing-podman")
 }
 
 fn app_with(podman: &str) -> Application {
@@ -579,6 +595,22 @@ async fn a_volume_goes_alone_and_only_once_its_name_is_typed(app: Application) -
 
     delete(ANONYMOUS, ANONYMOUS).await.assert_redirect_to("/volumes");
     assert!(asked("podman", &format!("volume rm {ANONYMOUS}")));
+
+    Ok(())
+}
+
+#[laravel::test(app = sharing_app)]
+async fn a_volume_in_use_says_which_container_it_means(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+
+    app.get("/volumes")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .equals("on_local.rows.0.used_by.0.display.name", "Web")
+        .equals("on_local.rows.0.kept", "Used by Web (notes-web).");
 
     Ok(())
 }

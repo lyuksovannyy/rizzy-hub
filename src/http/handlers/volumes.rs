@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::support::displays::Displays;
+use crate::support::displays::{self, Displays};
 use crate::support::machines::{self, Machine, Owner, Owners};
 use crate::support::volume_helpers::users;
 
@@ -67,7 +67,7 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
 
                     Row {
                         size: sizes.get(&volume.name).copied(),
-                        kept: kept_because(&volume, &users, owner.as_ref()),
+                        kept: kept_because(&volume, &users, owner.as_ref(), &displays),
                         used_by: users
                             .into_iter()
                             .map(|container| User {
@@ -104,7 +104,8 @@ pub async fn destroy(
         invalid!(name => "Type the volume's name exactly as it is shown.");
     }
     let machine = Machine::find(&server, &hub).await?;
-    let owners = Owners::load(&Displays::load().await?).await?;
+    let displays = Displays::load().await?;
+    let owners = Owners::load(&displays).await?;
 
     let found = machines::answer(async { task::try_join!(machine.engine.volumes(), machine.engine.details()) });
     let refused = match found.await {
@@ -114,7 +115,7 @@ pub async fn destroy(
                 .find(|found| found.name == volume)
                 .ok_or_else(|| laravel::abort(404))?;
             let owner = owners.of(&volume.name, &volume.labels);
-            kept_because(volume, &users(&volume.name, &containers), owner.as_ref())
+            kept_because(volume, &users(&volume.name, &containers), owner.as_ref(), &displays)
         }
         Err(error) => Some(error),
     };
@@ -138,7 +139,12 @@ pub async fn destroy(
 
 /// Unused isn't unwanted: a service that is stopped or being deployed has no containers, but its
 /// data is still its data.
-fn kept_because(volume: &inventory::Volume, users: &[&ContainerDetails], owner: Option<&Owner>) -> Option<String> {
+fn kept_because(
+    volume: &inventory::Volume,
+    users: &[&ContainerDetails],
+    owner: Option<&Owner>,
+    displays: &Displays,
+) -> Option<String> {
     match owner {
         _ if inventory::hubs_part(&volume.name, &volume.labels).is_some() => {
             Some("Rizzy Hub keeps its data in it.".into())
@@ -148,7 +154,13 @@ fn kept_because(volume: &inventory::Volume, users: &[&ContainerDetails], owner: 
             owner.kind, owner.name
         )),
         _ if !users.is_empty() => {
-            let names: Vec<_> = users.iter().map(|container| container.name.as_str()).collect();
+            let names: Vec<_> = users
+                .iter()
+                .map(|container| {
+                    let display = displays.of(&container.name, &container.image, &container.labels);
+                    displays::called(&container.name, &display)
+                })
+                .collect();
             Some(format!("Used by {}.", names.join(", ")))
         }
         _ => None,

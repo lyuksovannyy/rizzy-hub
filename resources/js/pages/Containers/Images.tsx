@@ -134,7 +134,7 @@ function Users({ row }: { row: Row }) {
                     owner ? (
                         <OwnerName key={owner.key} owner={owner} />
                     ) : (
-                        <ContainerName key={container} name={container} display={display} lines="one" />
+                        <ContainerName key={container} name={container} display={display} />
                     ),
                 )}
             {users.length > 3 && <span className="text-fg-muted">and {users.length - 3} more</span>}
