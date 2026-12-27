@@ -15,8 +15,7 @@ use serde_norway::{Mapping, Value};
 use crate::health::{Health, Until, WAIT_CAP, Wait};
 use crate::{OpsError, Result, Runtime, is_valid_name, run_env};
 
-pub const STACK_LABEL: &str = "rizzy.stack";
-pub const SERVICE_LABEL: &str = "rizzy.service";
+pub use crate::labels::{SERVICE_LABEL, STACK_LABEL};
 
 pub(crate) const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
@@ -945,7 +944,7 @@ fn list(value: Option<&Value>) -> Vec<&Value> {
 }
 
 /// Compose accepts both `KEY: value` mappings and `KEY=value` lists.
-fn pairs(value: Option<&Value>) -> Vec<(String, String)> {
+pub(crate) fn pairs(value: Option<&Value>) -> Vec<(String, String)> {
     match value {
         Some(Value::Mapping(map)) => map
             .iter()

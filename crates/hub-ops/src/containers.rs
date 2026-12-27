@@ -11,6 +11,7 @@ use tokio::process::Command;
 use crate::compose::Step;
 use crate::database::Engine;
 use crate::health::{State, Verdict, Wait};
+use crate::labels::{GROUP_LABEL, HELPER_LABEL, ICON_LABEL, NAME_LABEL, URL_LABEL};
 use crate::{OpsError, Result, Runtime, Target, is_valid_name, run_env};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -18,6 +19,8 @@ const DUMP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// `t3 environment link` probes the peer and signs in to it, which can take a while.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const HEALTH_POLL: Duration = Duration::from_secs(1);
+/// Looks for helper containers before the hub gives up on removing them.
+const HELPER_ATTEMPTS: u32 = 4;
 /// Inspects of a waited-on container that may fail in a row before the wait gives up.
 const INSPECT_ATTEMPTS: u32 = 5;
 
@@ -60,19 +63,19 @@ impl Container {
 
     /// A container that advertises a web address, through Rizzy's own labels or Homepage's...
     pub fn service(&self) -> Option<Service> {
-        let url = self.label(&["rizzy.url", "homepage.href"])?;
+        let url = self.label(&[URL_LABEL, "homepage.href"])?;
 
         Some(Service {
             name: self
-                .label(&["rizzy.name", "homepage.name"])
+                .label(&[NAME_LABEL, "homepage.name"])
                 .unwrap_or(&self.name)
                 .to_owned(),
             url: url.to_owned(),
             group: self
-                .label(&["rizzy.group", "homepage.group"])
+                .label(&[GROUP_LABEL, "homepage.group"])
                 .unwrap_or("Services")
                 .to_owned(),
-            icon: self.label(&["rizzy.icon", "homepage.icon"]).map(str::to_owned),
+            icon: self.label(&[ICON_LABEL, "homepage.icon"]).map(str::to_owned),
             running: self.is_running(),
         })
     }
@@ -333,6 +336,45 @@ impl Containers {
         let filter = format!("label={}={stack}", crate::compose::STACK_LABEL);
 
         self.list(Some(&filter)).await
+    }
+
+    /// Ends every helper container (`rizzy.helper`) on these volumes, and with it the files or
+    /// terminal somebody has open there. Once it returns `Ok`, none of them can write any more.
+    pub async fn remove_helpers(&self, volumes: &[String]) -> Result<()> {
+        let filter = format!("label={HELPER_LABEL}");
+        let mut refusal = None;
+
+        for _ in 0..HELPER_ATTEMPTS {
+            let helpers: Vec<Container> = self
+                .list(Some(&filter))
+                .await?
+                .into_iter()
+                .filter(|container| {
+                    container
+                        .labels
+                        .get(HELPER_LABEL)
+                        .is_some_and(|volume| volumes.contains(volume))
+                })
+                .collect();
+            if helpers.is_empty() {
+                return Ok(());
+            }
+            if refusal.is_some() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            for helper in helpers {
+                // One that ends by itself meanwhile can't be removed; the next look tells.
+                refusal = self.act(&helper.id, Action::Remove).await.err();
+            }
+        }
+
+        match refusal {
+            Some(error) => Err(error),
+            None => Err(OpsError::Failed {
+                program: self.runtime.program().into(),
+                stderr: "a helper container on the volume could not be removed".into(),
+            }),
+        }
     }
 
     /// Removes an image unless anything still uses it. Never forced, so the engine refuses an
@@ -950,6 +992,39 @@ mod tests {
         let output = containers.exec(&["/proc/self/fd/0"]).await.unwrap();
 
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "/dev/null");
+    }
+
+    #[tokio::test]
+    async fn helpers_are_removed_from_the_named_volumes_only() {
+        let dir = std::env::temp_dir().join(format!("rizzy-helpers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["helpers", "busy"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        // A link: a script written here could still be open for writing when it is run.
+        let podman = dir.join("podman");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/podman-with-helpers");
+        std::os::unix::fs::symlink(script, &podman).unwrap();
+        for (id, volume) in [("a1", "wiki_data"), ("b2", "wiki_data"), ("c3", "shop_data")] {
+            std::fs::write(dir.join("helpers").join(id), volume).unwrap();
+        }
+        std::fs::write(dir.join("busy/b2"), "").unwrap();
+
+        let engine = Containers::local_through(&podman);
+        engine
+            .remove_helpers(&["wiki_data".into(), "wiki_cache".into()])
+            .await
+            .unwrap();
+
+        let left: Vec<_> = std::fs::read_dir(dir.join("helpers"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["c3"]);
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        let removals: Vec<&str> = calls.lines().filter(|call| call.starts_with("rm")).collect();
+        assert_eq!(removals, ["rm --force a1", "rm --force b2", "rm --force b2"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

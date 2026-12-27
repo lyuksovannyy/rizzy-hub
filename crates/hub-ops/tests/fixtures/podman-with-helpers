@@ -1,0 +1,26 @@
+#!/bin/sh
+# Stands in for podman: a file in `helpers/` beside it is a helper container, named by its ID and
+# holding its volume's name. One that is also in `busy/` refuses to go the first time.
+dir=$(dirname "$0")
+echo "$*" >>"$dir/calls"
+case "$1" in
+    ps)
+        separator='['
+        for helper in "$dir"/helpers/*; do
+            [ -e "$helper" ] || continue
+            printf '%s{"Id":"%s","State":"running","Labels":{"rizzy.helper":"%s"}}' \
+                "$separator" "$(basename "$helper")" "$(cat "$helper")"
+            separator=','
+        done
+        [ "$separator" = '[' ] && printf '['
+        echo ']'
+        ;;
+    rm)
+        if [ -e "$dir/busy/$3" ]; then
+            rm "$dir/busy/$3"
+            echo "Error: removal of container $3 is already in progress" >&2
+            exit 1
+        fi
+        rm "$dir/helpers/$3"
+        ;;
+esac

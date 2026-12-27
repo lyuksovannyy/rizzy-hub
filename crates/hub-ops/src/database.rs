@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::compose::{PULL_TIMEOUT, Step};
 use crate::{OpsError, Result, Runtime, hex, is_valid_name};
 
-pub const DATABASE_LABEL: &str = "rizzy.database";
+pub use crate::labels::DATABASE_LABEL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
