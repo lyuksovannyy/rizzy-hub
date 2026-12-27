@@ -27,11 +27,24 @@ pub struct Service {
     pub env: Option<Encrypted<String>>,
     #[default]
     pub status: String,
-    /// `daily`, `weekly` or `off`.
+    /// Whether it is backed up by itself. This and the other backup columns are read by
+    /// `support::backup_plans` and nothing else, because the project may decide.
     #[default]
+    #[serde(skip)]
+    pub backup_enabled: bool,
+    /// Schedule, hour and number to keep come from the project.
+    #[default]
+    #[serde(skip)]
+    pub backup_inherits: bool,
+    #[serde(skip)]
+    pub backup_enabled_at: Option<Timestamp>,
+    /// `daily` or `weekly`.
+    #[default]
+    #[serde(skip)]
     pub backup_schedule: String,
-    /// How many finished backups to keep; older ones are deleted from every destination.
+    /// How many good backups to keep; older ones are deleted from every destination.
     #[default]
+    #[serde(skip)]
     pub backup_keep: i64,
     /// Set when the Compose file comes from a repository: every deploy fetches it again.
     pub git_provider_id: Option<u64>,
@@ -53,6 +66,7 @@ pub struct Service {
     pub webhook_secret: Option<Encrypted<String>>,
     /// The hour of the night (in the hub's timezone) scheduled backups start.
     #[default]
+    #[serde(skip)]
     pub backup_hour: i64,
     /// `<project>-<service>-<hash>.internal`, chosen once so renames never break it.
     pub internal_host: Option<String>,
@@ -86,7 +100,21 @@ pub struct Service {
     pub backups: HasMany<Backup>,
 }
 
+/// Whether a new service is backed up, for its two columns.
+pub struct NewBackups {
+    pub backup_enabled: bool,
+    pub backup_enabled_at: Option<Timestamp>,
+}
+
 impl Service {
+    /// What a service made in `project` starts with. Everybody who makes one asks here.
+    pub fn backups_for(project: &Project) -> NewBackups {
+        NewBackups {
+            backup_enabled: project.backup_enabled,
+            backup_enabled_at: project.backup_enabled.then(|| laravel::now().timestamp()),
+        }
+    }
+
     pub fn app_name_for(name: &str) -> String {
         let slug: String = name
             .to_ascii_lowercase()

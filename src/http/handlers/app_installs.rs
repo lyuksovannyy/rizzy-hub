@@ -6,6 +6,7 @@ use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
+use crate::config::backups::DEFAULTS;
 use crate::config::hub::Hub;
 use crate::models::{AppInstall, InstallRole, PendingAdmin, Project, Proxy, Server, Service, User};
 use crate::support::catalog::Topology;
@@ -141,6 +142,7 @@ pub async fn create_service(
         catalog::take_turn().await?;
         let project = apps_project().await?;
         let name = unique_name(&project, app.name).await?;
+        let backups = Service::backups_for(&project);
         let service = create!(Service {
             project: &project,
             server_id,
@@ -154,6 +156,8 @@ pub async fn create_service(
                         .map(|(key, value)| format!("{key}={value}\n"))
                         .collect::<String>()
             ),
+            backup_enabled: backups.backup_enabled,
+            backup_enabled_at: backups.backup_enabled_at,
         })
         .await?;
         create!(AppInstall {
@@ -269,7 +273,16 @@ async fn furnish(
 pub async fn apps_project() -> laravel::Result<Project> {
     match Project::query().filter(Project::name.eq(APPS_PROJECT)).first().await? {
         Some(project) => Ok(project),
-        None => create!(Project { name: APPS_PROJECT }).await,
+        None => {
+            create!(Project {
+                name: APPS_PROJECT,
+                backup_enabled: DEFAULTS.enabled,
+                backup_schedule: DEFAULTS.schedule,
+                backup_hour: DEFAULTS.hour,
+                backup_keep: DEFAULTS.keep,
+            })
+            .await
+        }
     }
 }
 

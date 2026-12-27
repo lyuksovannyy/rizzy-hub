@@ -92,11 +92,13 @@ export function timing<T extends Operation>(label: string): Column<T>[] {
 
 /**
  * The columns every backup list has. `copies` says which destinations hold the backup and how many
- * were meant to.
+ * were meant to; `down`, how many containers did not start again. `others` are results only this
+ * kind of backup can have.
  */
 export function backupColumns<T extends Operation & { trigger: string; size_bytes: number }>(
     destinations: string[],
-    copies: (row: T) => { held: string[]; of: number },
+    copies: (row: T) => { held: string[]; of: number; down?: number },
+    others: string[] = [],
 ): Column<T>[] {
     const [created, took] = timing<T>('Made');
 
@@ -107,11 +109,15 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
             label: 'Result',
             value: (row) => row.status,
             cell: (row) => {
-                const { held, of } = copies(row);
-                const detail = row.status === 'partial' ? `${held.length} of ${of} copies` : undefined;
+                const { held, of, down = 0 } = copies(row);
+                const what = held.length < of ? `${held.length} of ${of} copies` : `${down} not started again`;
+                const detail = row.status === 'partial' ? what : undefined;
                 return <JobStatus status={row.status} detail={detail} reason={row.reason} />;
             },
-            filter: { kind: 'multi', options: statusOptions(['running', 'queued', 'failed', 'partial', 'succeeded']) },
+            filter: {
+                kind: 'multi',
+                options: statusOptions(['running', 'queued', 'failed', ...others, 'partial', 'succeeded']),
+            },
             searchable: (row) => row.reason ?? '',
             searchLabel: 'reason',
             mobile: 'secondary',

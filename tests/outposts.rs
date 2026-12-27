@@ -617,6 +617,7 @@ async fn an_authentik_that_guards_nothing_is_seen_within_a_minute(app: Applicati
 #[laravel::test]
 async fn a_server_takes_only_one_outpost(app: Application) -> laravel::Result<()> {
     let lab = lab(&app, "one").await?;
+    update!(Project::query() { backup_enabled: true }).await?;
     let nas = lab.nas.0.uuid.to_string();
     let (twice, once) = ([nas.as_str(), &nas], [nas.as_str()]);
     let _ = tokio::join!(lab.add(&app, &twice), lab.add(&app, &once));
@@ -627,6 +628,14 @@ async fn a_server_takes_only_one_outpost(app: Application) -> laravel::Result<()
         .count()
         .await?;
     assert_eq!(services, 1, "the one that lost leaves nothing behind");
+    assert_eq!(
+        Service::query()
+            .filter(Service::backup_enabled.eq(true))
+            .count()
+            .await?,
+        0,
+        "an outpost holds nothing to back up, whatever its project says"
+    );
     lab.add(&app, &[&nas])
         .await
         .assert_invalid_messages(&[("servers", "already has an outpost")]);

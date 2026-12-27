@@ -101,6 +101,8 @@ async fn create(core: &Service, server: &Server) -> laravel::Result<Service> {
             app_name: Service::app_name_for(&name),
             compose: OUTPOST.compose,
             env: Some(format!("BIND_IP={}\nPORT={}\n", placement.bind_ip, placement.web_port)),
+            // It holds nothing of its own, whatever its project says.
+            backup_enabled: false,
         })
         .await?;
         let parent = AppInstall::query()

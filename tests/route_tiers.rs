@@ -101,6 +101,7 @@ const BACKUPS: Area = Area {
     ],
     puts: &[
         "/services/{service}/backup-schedule",
+        "/projects/{project}/backup-settings",
         "/databases/{database}/backup-schedule",
         "/s3/{s3_destination}",
         "/s3/{s3_destination}/priority",

@@ -46,6 +46,7 @@ export interface ServiceRow extends Look {
     branch: string | null;
     commit: string | null;
     internal_host: string | null;
+    /** `off` unless the service opted in; else how often, by its own settings or its project's. */
     backup_schedule: 'daily' | 'weekly' | 'off';
     /** The hostnames somebody attached, without the service's own .internal name; the widest reach first. */
     domains: string[];

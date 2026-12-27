@@ -7,6 +7,7 @@
 //! they still run, so a backup holds an engine-level copy next to the raw volume. Background
 //! work like deploys: a backup cut short by a restart is simply retried by the next scheduled run.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,8 +21,11 @@ use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
-use crate::models::{Backup, BackupCopy, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
+use crate::models::{
+    Backup, BackupCopy, Database, DatabaseBackup, Deployment, Project, S3Destination, Server, Service,
+};
 use crate::support::backup_identity::{DumpedDatabase, Identity, Running};
+use crate::support::backup_plans::{self, plan_of};
 use crate::support::database_backups;
 use crate::support::deploys::{self, Trigger, tail};
 use crate::support::nightly;
@@ -93,29 +97,41 @@ fn owned(backup: &Backup) -> Builder<Backup> {
         .filter(Backup::status.is_in(ACTIVE))
 }
 
-/// The services whose schedule says a backup is due: running, owning at least one volume, inside
-/// their nightly window, and not yet tried in it. A failed attempt counts, so a broken backup is
-/// retried the next night rather than every few minutes.
+/// The services whose plan says a backup is due: opted in, running, owning at least one volume,
+/// inside their nightly window, and not yet tried in it. A failed attempt counts, so a broken
+/// backup is retried the next night rather than every few minutes; an uploaded one doesn't.
 pub async fn due(tz: &TimeZone) -> laravel::Result<Vec<Service>> {
     let mut due = Vec::new();
     let now = laravel::now();
+    let projects: HashMap<u64, Project> = Project::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|project| (project.id, project))
+        .collect();
 
     for service in Service::query().filter(Service::status.eq("running")).get().await? {
-        if service
-            .stack()
-            .map(|s| s.backed_up_volumes().is_empty())
-            .unwrap_or(true)
-        {
+        let Some(project) = projects.get(&service.project_id) else {
+            continue;
+        };
+        let plan = plan_of(&service, project);
+        if !plan.enabled {
             continue;
         }
 
         let last = Backup::query()
             .filter(Backup::service_id.eq(service.id))
+            .filter(Backup::was_made_here())
             .order_by(Backup::id.desc())
             .first()
             .await?
             .map(|b| b.created_at);
-        if is_due(&service.backup_schedule, service.backup_hour, last, &now, tz) {
+        if !is_due(&plan.settings.schedule, plan.settings.hour, last, &now, tz) {
+            continue;
+        }
+        if let Ok(running) = Running::of(&service).await?
+            && !running.stack.backed_up_volumes().is_empty()
+        {
             due.push(service);
         }
     }
@@ -155,14 +171,17 @@ pub struct Stored {
 impl Stored {
     /// `refused` as a backup's row keeps it, a line each.
     pub fn missed(&self) -> Option<String> {
-        let lines: Vec<String> = self
-            .refused
-            .iter()
-            .map(|phrase| phrase.split_whitespace().collect::<Vec<_>>().join(" "))
-            .collect();
-
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        a_line_each(&self.refused)
     }
+}
+
+fn a_line_each(phrases: &[String]) -> Option<String> {
+    let lines: Vec<String> = phrases
+        .iter()
+        .map(|phrase| phrase.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// Uploads every file to every destination in priority order. No destination taking all of them
@@ -288,19 +307,20 @@ pub async fn create(service: &Service, trigger: &str) -> laravel::Result<Backup>
 /// Records a backup if nothing else is going on with the service. The web server and the
 /// scheduler agree on one like `deploys::claim`: each looks again once its own row is there, and
 /// the older one stays. The nightly run lists its services hours before the last one's turn, so
-/// it skips one that no longer runs: a restore that failed halfway leaves contents that must not
-/// push out a good backup.
+/// it skips one that was switched off since or no longer runs: a restore that failed halfway
+/// leaves contents that must not push out a good backup.
 pub async fn claim(service: &Service, trigger: &str) -> laravel::Result<Option<Backup>> {
     let _handover = deploys::HANDOVER.lock().await;
     if busy(service).await? {
         return Ok(None);
     }
-    if trigger == "schedule"
-        && Service::find(service.id)
-            .await?
-            .is_none_or(|now| now.status != "running")
-    {
-        return Ok(None);
+    if trigger == "schedule" {
+        let Some(now) = Service::find(service.id).await? else {
+            return Ok(None);
+        };
+        if now.status != "running" || !backup_plans::load(&now).await?.enabled {
+            return Ok(None);
+        }
     }
 
     let backup = create(service, trigger).await?;
@@ -461,6 +481,7 @@ async fn archive_and_upload(
             dumps: Some(files).filter(|files| !files.is_empty()),
             size_bytes: size as i64,
             identity: Some(Json(identity)),
+            left: a_line_each(&left),
             log: Some(tail(log)),
         })
         .await
@@ -736,13 +757,17 @@ async fn copies_in_order(backup_id: u64) -> laravel::Result<Vec<(BackupCopy, S3D
     Ok(copies)
 }
 
-/// Keeps the service's newest `backup_keep` good backups and deletes every finished one older
-/// than those, from every destination.
+/// Keeps as many of the service's newest good backups as its plan says and deletes every finished
+/// one older than those, from every destination. Uploaded ones stay and don't count. Reads the
+/// plan again: a backup takes hours, and somebody may have asked for more to be kept meanwhile.
 pub async fn prune(service: &Service) -> laravel::Result<()> {
-    let keep = service.backup_keep.max(1) as usize;
+    let Some(service) = Service::find(service.id).await? else {
+        return Ok(());
+    };
+    let keep = backup_plans::load(&service).await?.settings.keep.max(1) as usize;
     let good = Backup::query()
         .filter(Backup::service_id.eq(service.id))
-        .filter(Backup::status.eq("succeeded"))
+        .filter(Backup::is_good() & Backup::was_made_here())
         .order_by(Backup::id.desc())
         .get()
         .await?;
@@ -754,6 +779,7 @@ pub async fn prune(service: &Service) -> laravel::Result<()> {
         .filter(Backup::service_id.eq(service.id))
         .filter(Backup::id.lt(oldest_kept.id))
         .filter(Backup::status.is_in(["succeeded", "failed"]))
+        .filter(Backup::was_made_here())
         .get()
         .await?;
 

@@ -2,6 +2,7 @@ import { router, usePoll } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import CreateServiceDialog from '@/components/projects/CreateServiceDialog';
+import BackupSettingsDialog from '@/components/projects/BackupSettingsDialog';
 import DatabaseList from '@/components/projects/DatabaseList';
 import ProjectDialog from '@/components/projects/ProjectDialog';
 import type { EditedProject } from '@/components/projects/ProjectDialog';
@@ -16,6 +17,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
 import type { EngineChoice } from '@/lib/engines';
+import type { ProjectBackups } from '@/types/backups';
 import type { DatabaseRow, KnownTag, ServiceRow } from '@/types/inventories';
 
 export default function ProjectShow({
@@ -25,16 +27,20 @@ export default function ProjectShow({
     servers,
     engines,
     known_tags,
+    backup_followers,
 }: {
-    project: EditedProject;
+    project: EditedProject & ProjectBackups;
     services: ServiceRow[];
     databases: DatabaseRow[];
     servers: { uuid: string; name: string }[];
     engines: EngineChoice[];
     known_tags: KnownTag[];
+    /** How many good backups each service has that follows the project's backup settings. */
+    backup_followers: number[];
 }) {
     const [creating, setCreating] = useState(false);
     const [editing, setEditing] = useState(false);
+    const [settingBackups, setSettingBackups] = useState(false);
     const kept = whyKept(services.length, databases.length);
 
     const active = services.some(isBusy) || databases.some(({ status }) => isWorking(status));
@@ -83,6 +89,9 @@ export default function ProjectShow({
                                     <MenuItem icon="rename" onSelect={() => setEditing(true)}>
                                         Edit details
                                     </MenuItem>
+                                    <MenuItem icon="backups" onSelect={() => setSettingBackups(true)}>
+                                        Backup settings
+                                    </MenuItem>
                                     <MenuSeparator />
                                     <MenuItem
                                         icon="delete"
@@ -122,6 +131,12 @@ export default function ProjectShow({
                 onClose={() => setCreating(false)}
             />
             <ProjectDialog project={editing ? project : null} known={known_tags} onClose={() => setEditing(false)} />
+            <BackupSettingsDialog
+                project={project}
+                followers={backup_followers}
+                open={settingBackups}
+                onClose={() => setSettingBackups(false)}
+            />
         </AppLayout>
     );
 }

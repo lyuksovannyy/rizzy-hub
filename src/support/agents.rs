@@ -16,6 +16,7 @@ use laravel::model::{create, update};
 use laravel::task;
 use serde::Deserialize;
 
+use crate::config::backups::DEFAULTS;
 use crate::config::hub::Hub;
 use tokio::sync::Mutex;
 
@@ -102,6 +103,7 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
     let created = db::transaction_with_attempts(catalog::INSTALL_ATTEMPTS, async |_| {
         catalog::take_turn().await?;
         let project = project().await?;
+        let backups = Service::backups_for(&project);
         let service = create!(Service {
             project: &project,
             server_id: server.placement(),
@@ -109,6 +111,8 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
             app_name: Service::app_name_for(&name),
             compose: APP.compose,
             env: Some(env.as_str()),
+            backup_enabled: backups.backup_enabled,
+            backup_enabled_at: backups.backup_enabled_at,
         })
         .await?;
         let main = AgentInstance::main_one().await?.is_none();
@@ -328,7 +332,16 @@ fn is_version(version: &str) -> bool {
 async fn project() -> laravel::Result<Project> {
     match Project::query().filter(Project::name.eq(PROJECT)).first().await? {
         Some(project) => Ok(project),
-        None => create!(Project { name: PROJECT }).await,
+        None => {
+            create!(Project {
+                name: PROJECT,
+                backup_enabled: DEFAULTS.enabled,
+                backup_schedule: DEFAULTS.schedule,
+                backup_hour: DEFAULTS.hour,
+                backup_keep: DEFAULTS.keep,
+            })
+            .await
+        }
     }
 }
 

@@ -13,7 +13,7 @@ pub struct Backup {
     pub id: u64,
     pub uuid: Uuid,
     pub service_id: u64,
-    /// `schedule` or `manual`.
+    /// `schedule`, `manual` or `upload`.
     #[default]
     pub trigger: String,
     #[default]
@@ -82,19 +82,34 @@ impl Backup {
         matches!(self.status.as_str(), "queued" | "running")
     }
 
-    /// Good, but not on every destination it was meant for.
+    /// Worked, and at least one destination still has it: removing a destination takes its copies
+    /// along.
+    pub fn is_good() -> Condition {
+        let held = BackupCopy::query()
+            .filter(BackupCopy::backup_id.eq(Backup::id))
+            .filter(BackupCopy::status.eq("succeeded"));
+
+        Backup::status.eq("succeeded") & db::exists(held)
+    }
+
+    /// Not uploaded by a person: only these follow the schedule and the number to keep.
+    pub fn was_made_here() -> Condition {
+        Backup::trigger.ne("upload")
+    }
+
+    /// Good, but not on every destination it was meant for, or something else was left out.
     pub fn is_partial() -> Condition {
         let missing = BackupCopy::query()
             .filter(BackupCopy::backup_id.eq(Backup::id))
             .filter(BackupCopy::status.ne("succeeded"));
 
-        Backup::status.eq("succeeded") & db::exists(missing)
+        Self::is_good() & (db::exists(missing) | Backup::left.is_not_null())
     }
 
     pub async fn latest_restorable(service_id: u64) -> laravel::Result<Option<Self>> {
         Backup::query()
             .filter(Backup::service_id.eq(service_id))
-            .filter(Backup::status.eq("succeeded"))
+            .filter(Backup::is_good() & Backup::was_made_here())
             .order_by(Backup::id.desc())
             .first()
             .await

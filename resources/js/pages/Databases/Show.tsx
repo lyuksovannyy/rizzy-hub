@@ -49,6 +49,7 @@ export default function DatabaseShow({
     last_operation,
     destinations,
     timezone,
+    service_backs_up,
 }: {
     database: Database & { seen?: Seen | null };
     project: Project;
@@ -65,6 +66,8 @@ export default function DatabaseShow({
     /** The names of the S3 destinations. */
     destinations: string[];
     timezone: string;
+    /** Whether its service is backed up by itself. */
+    service_backs_up: boolean;
 }) {
     const busy = isWorking(database.status);
     const busyReason = busy
@@ -205,7 +208,8 @@ export default function DatabaseShow({
                         >
                             {service.name}
                         </Link>
-                        {dump_tool ? ', next to its volume,' : ''} and restored with that service.
+                        {dump_tool ? ', next to its volume,' : ''} and restored with that service.{' '}
+                        {!service_backs_up && 'That service has its backups off, so only the ones you make cover it.'}
                     </p>
                 ) : (
                     <>

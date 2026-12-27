@@ -1,10 +1,10 @@
-import { Form, Link, router } from '@inertiajs/react';
+import { Form, router } from '@inertiajs/react';
 import { useState } from 'react';
 
-import BackupScheduleForm from '@/components/BackupScheduleForm';
 import { backupColumns, byDay, isRestorable } from '@/components/history/cells';
 import OperationLog from '@/components/history/OperationLog';
 import { notReady } from '@/components/servers/readiness';
+import BackupPlanForm from '@/components/services/BackupPlanForm';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -17,17 +17,22 @@ import Time from '@/components/ui/Time';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { useLast } from '@/lib/last';
 import { formatTime } from '@/lib/time';
-import type { ProjectService, Server } from '@/types';
+import { cn } from '@/lib/utils';
+import type { Project, ProjectService, Server } from '@/types';
+import type { BackupPlan } from '@/types/backups';
 import type { BackupRow, Paged } from '@/types/history';
 
 const groupings = [byDay<BackupRow>()];
 const copies = (backup: BackupRow) => ({
     held: backup.copies.filter((copy) => copy.status === 'succeeded').map((copy) => copy.destination),
     of: backup.copies.length,
+    down: backup.left.length,
 });
 
 export default function BackupsTab({
     service,
+    project,
+    plan,
     backups,
     destinations,
     timezone,
@@ -37,6 +42,8 @@ export default function BackupsTab({
     busy,
 }: {
     service: ProjectService;
+    project: Project;
+    plan: BackupPlan;
     backups: Paged<BackupRow>;
     /** The names of the S3 destinations. */
     destinations: string[];
@@ -53,32 +60,14 @@ export default function BackupsTab({
 
     return (
         <>
-            <section className="card space-y-3">
-                <h2 className="text-base font-medium">Backup schedule</h2>
-                {none && (
-                    <p className="text-sm text-warning">
-                        Backups need an S3 destination.{' '}
-                        <Link href="/s3" className="underline">
-                            Configure one
-                        </Link>{' '}
-                        to turn them on.
-                    </p>
-                )}
+            <section className="space-y-3">
+                <SectionHeader title="Schedule" />
+                <BackupPlanForm service={service} project={project} plan={plan} timezone={timezone} noStorage={none} />
                 {destinations.length === 1 && (
                     <p className="text-xs text-fg-muted">
                         Only one destination: if it is lost, so are the backups. A second one gets a copy automatically.
                     </p>
                 )}
-                <BackupScheduleForm
-                    action={`/services/${service.uuid}/backup-schedule`}
-                    schedule={service.backup_schedule}
-                    keep={service.backup_keep}
-                    hour={service.backup_hour}
-                    timezone={timezone}
-                >
-                    Running containers stop while their volumes are copied, then start again; uploads happen after that.
-                    Older backups beyond the number kept are deleted from every destination.
-                </BackupScheduleForm>
             </section>
 
             <section className="space-y-3">
@@ -97,14 +86,14 @@ export default function BackupsTab({
                         </Button>
                     }
                 />
-                {/* Having no destination has its own warning above. */}
+                {/* Having no destination is said beside the switch above. */}
                 {!none && <Reason>{blocked}</Reason>}
                 <DataList
                     id="service-backups"
                     label="Backups"
                     noun={['backup', 'backups']}
                     rowId={(backup) => backup.uuid}
-                    columns={backupColumns(destinations, copies)}
+                    columns={backupColumns(destinations, copies, ['missing'])}
                     groupings={groupings}
                     initial={{ sort: [{ id: 'created', desc: true }] }}
                     source={{ kind: 'server', only: ['backups'], ...backups }}
@@ -116,7 +105,9 @@ export default function BackupsTab({
                     expand={(backup) => <BackupDetails backup={backup} />}
                     empty={
                         <EmptyState icon="backups" title="No backups yet">
-                            The first one is made on the schedule above, or now.
+                            {plan.enabled
+                                ? 'The first one is made on the schedule above, or now.'
+                                : 'They are off for this service. Turn them on above, or make one now.'}
                         </EmptyState>
                     }
                 />
@@ -191,7 +182,11 @@ function BackupDetails({ backup }: { backup: BackupRow }) {
 
     return (
         <div className="space-y-3 py-1 text-sm">
-            {backup.reason && <p className="wrap-anywhere text-danger">{backup.reason}</p>}
+            {backup.reason && (
+                <p className={cn('wrap-anywhere', backup.status === 'partial' ? 'text-warning' : 'text-danger')}>
+                    {backup.reason}
+                </p>
+            )}
             {backup.copies.length > 0 && (
                 <ul className="space-y-1">
                     {backup.copies.map((copy) => (

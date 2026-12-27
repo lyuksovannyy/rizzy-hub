@@ -41,6 +41,7 @@ async fn service(compose: &str, status: &str) -> laravel::Result<Service> {
         app_name: Service::app_name_for("Wiki"),
         compose,
         status,
+        backup_enabled: true,
     })
     .await
 }
@@ -67,6 +68,7 @@ async fn finished_backup(service: &Service, status: &str) -> laravel::Result<Bac
         dumps: Some("main.sql".to_owned()),
     })
     .await?;
+    update!(BackupCopy::query().filter(BackupCopy::backup_id.eq(backup.id)) { status }).await?;
 
     Ok(backup)
 }
@@ -112,12 +114,14 @@ fn at(time: &str) -> Timestamp {
 }
 
 #[laravel::test]
-async fn only_running_services_with_volumes_and_no_backup_this_night_are_due(app: Application) -> laravel::Result<()> {
+async fn only_running_services_with_volumes_that_opted_in_are_due_once_a_night(
+    app: Application,
+) -> laravel::Result<()> {
     let utc = TimeZone::UTC;
     app.travel_to(at("2026-12-13T03:30:00Z"));
     let due = service(COMPOSE, "running").await?;
     let mut off = service(COMPOSE, "running").await?;
-    update!(off { backup_schedule: "off" }).await?;
+    update!(off { backup_enabled: false }).await?;
     service(NO_VOLUMES, "running").await?;
     service(COMPOSE, "stopped").await?;
 
@@ -196,7 +200,11 @@ async fn the_nightly_window_follows_the_hour_and_the_timezone(_app: Application)
 async fn old_backups_are_deleted_from_every_destination(_app: Application) -> laravel::Result<()> {
     let http = client::fake();
     let mut service = service(COMPOSE, "running").await?;
-    update!(service { backup_keep: 2 }).await?;
+    update!(service {
+        backup_inherits: false,
+        backup_keep: 2
+    })
+    .await?;
     destination("local", "http://10.213.7.2:3900", 0).await?;
     destination("remote", "https://s3.example.com", 1).await?;
 
@@ -227,7 +235,11 @@ async fn old_backups_are_deleted_from_every_destination(_app: Application) -> la
 async fn an_unreachable_destination_keeps_the_backup_for_the_next_prune(_app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("s3.example.com/*", client::failed_connection());
     let mut service = service(COMPOSE, "running").await?;
-    update!(service { backup_keep: 1 }).await?;
+    update!(service {
+        backup_inherits: false,
+        backup_keep: 1
+    })
+    .await?;
     destination("remote", "https://s3.example.com", 0).await?;
 
     let old = finished_backup(&service, "succeeded").await?;
@@ -276,34 +288,6 @@ async fn large_archives_are_uploaded_in_parts(_app: Application) -> laravel::Res
             && request.url().contains("uploadId=up-1")
             && String::from_utf8_lossy(request.body()).contains("<PartNumber>2</PartNumber>")
     });
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn the_schedule_can_be_changed_or_turned_off(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    let service = service(COMPOSE, "running").await?;
-    let path = format!("/services/{}", service.uuid);
-
-    app.put(format!("{path}/backup-schedule"))
-        .with_cookies_from(&session)
-        .from(&path)
-        .form([("schedule", "weekly"), ("keep", "14"), ("hour", "1")])
-        .await
-        .assert_redirect_to(&path);
-
-    let saved = Service::find_or_fail(service.id).await?;
-    assert_eq!(saved.backup_schedule, "weekly");
-    assert_eq!(saved.backup_keep, 14);
-    assert_eq!(saved.backup_hour, 1);
-
-    app.put(format!("{path}/backup-schedule"))
-        .with_cookies_from(&session)
-        .from(&path)
-        .form([("schedule", "hourly"), ("keep", "0"), ("hour", "24")])
-        .await
-        .assert_redirect_back_with_errors(&["schedule", "keep", "hour"]);
 
     Ok(())
 }
@@ -525,13 +509,10 @@ async fn a_backup_missing_a_copy_is_partial(app: Application) -> laravel::Result
     let whole = finished_backup(&service, "succeeded").await?;
     let partial = finished_backup(&service, "succeeded").await?;
     let failed = finished_backup(&service, "failed").await?;
-    let copies = BackupCopy::query().filter(BackupCopy::backup_id.eq(whole.id));
-    update!(copies { status: "succeeded" }).await?;
-    let copies = BackupCopy::query()
-        .filter(BackupCopy::backup_id.eq(partial.id))
-        .filter(BackupCopy::s3_destination_id.eq(near.id));
-    update!(copies { status: "succeeded" }).await?;
-    let copies = BackupCopy::query().filter(BackupCopy::status.eq("queued"));
+    let copies = BackupCopy::query().filter(
+        BackupCopy::backup_id.eq(failed.id)
+            | (BackupCopy::backup_id.eq(partial.id) & BackupCopy::s3_destination_id.ne(near.id)),
+    );
     update!(copies {
         status: "failed",
         detail: Some("no route to host".to_owned()),

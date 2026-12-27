@@ -20,6 +20,17 @@ pub struct Project {
     pub icon: Option<String>,
     /// One of `support::looks::COLORS`.
     pub color: Option<String>,
+    /// Whether new services start with backups on. Those that exist keep their own choice.
+    #[default]
+    pub backup_enabled: bool,
+    /// `daily` or `weekly`. This and the next two are what a service follows unless it has its
+    /// own; copied from `config::backups::DEFAULTS` when the project is made.
+    #[default]
+    pub backup_schedule: String,
+    #[default]
+    pub backup_hour: i64,
+    #[default]
+    pub backup_keep: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::config::hub::Hub;
 use crate::http::handlers::dump_backups;
 use crate::models::{Database, DatabaseBackup, Project, Server, Service};
+use crate::support::backup_plans::plan_of;
 use crate::support::database_backups;
 use crate::support::databases::{self, Action};
 use crate::support::lists::ListQuery;
@@ -57,6 +58,9 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
         None => live.of_database(&database),
     };
     let database = live_status::row(&database, shown);
+    let service_backs_up = service
+        .as_ref()
+        .is_some_and(|service| plan_of(service, &project).enabled);
 
     Ok(inertia::render(
         "Databases/Show",
@@ -72,6 +76,7 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
             last_operation,
             destinations,
             timezone,
+            service_backs_up,
             backups => inertia::lazy(async move || {
                 dump_backups::page(&asked, "database-backups", "database_backups", backups, &tz).await
             }),

@@ -108,6 +108,7 @@ impl Machine {
             app_name,
             compose: COMPOSE,
             status: "running",
+            backup_enabled: true,
         })
         .await?;
 

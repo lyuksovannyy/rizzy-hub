@@ -62,6 +62,7 @@ pub mod outposts;
 pub mod panels;
 pub mod passkey_unlocks;
 pub mod passkeys;
+pub mod project_backup_settings;
 pub mod projects;
 pub mod proxies;
 pub mod proxy_routes;

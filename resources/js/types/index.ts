@@ -111,14 +111,11 @@ export interface ProjectService extends Look {
     summary: string | null;
     compose: string;
     status: string;
-    backup_schedule: 'daily' | 'weekly' | 'off';
-    backup_keep: number;
     git_provider_id: number | null;
     repository: string | null;
     branch: string | null;
     compose_path: string | null;
     commit: string | null;
-    backup_hour: number;
     internal_host: string | null;
     created_at: string;
     updated_at: string;

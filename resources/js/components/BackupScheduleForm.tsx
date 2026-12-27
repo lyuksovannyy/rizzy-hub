@@ -1,65 +1,94 @@
 import { Form } from '@inertiajs/react';
 
+import Field from '@/components/Field';
 import Button from '@/components/ui/Button';
+import SelectField from '@/components/ui/SelectField';
+import { clock } from '@/lib/backups';
+import type { BackupSettings } from '@/types/backups';
 
-const hours = Array.from({ length: 24 }, (_, hour) => hour);
+const hours = Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: clock(hour) }));
+const schedules = [
+    { value: 'daily', label: 'Daily' },
+    { value: 'weekly', label: 'Weekly' },
+];
 
-export default function BackupScheduleForm({
-    action,
-    schedule,
-    keep,
-    hour,
-    timezone,
-    children,
+type Settings = Omit<BackupSettings, 'schedule'> & { schedule: BackupSettings['schedule'] | 'off' };
+
+/** How often, when and how many: the fields of every backup schedule. */
+export function BackupScheduleFields({
+    settings,
+    errors,
+    canBeOff = false,
+    onChange,
 }: {
-    action: string;
-    schedule: string;
-    keep: number;
-    hour: number;
-    timezone: string;
-    children?: React.ReactNode;
+    settings: Settings;
+    errors: Partial<Record<string, string>>;
+    /** Whether "Off" is a schedule. A service has a switch for that. */
+    canBeOff?: boolean;
+    onChange?: (changed: Partial<Settings>) => void;
 }) {
     return (
-        <Form
-            action={action}
-            method="put"
-            className="flex flex-wrap items-end gap-2"
-            options={{ preserveScroll: true }}
-        >
+        <div className="grid gap-3 sm:grid-cols-3">
+            <SelectField
+                label="Schedule"
+                name="schedule"
+                defaultValue={settings.schedule}
+                options={canBeOff ? [...schedules, { value: 'off', label: 'Off' }] : schedules}
+                onChange={(event) => onChange?.({ schedule: event.target.value as Settings['schedule'] })}
+                error={errors.schedule}
+            />
+            <SelectField
+                label="At"
+                name="hour"
+                defaultValue={String(settings.hour)}
+                options={hours}
+                onChange={(event) => onChange?.({ hour: Number(event.target.value) })}
+                error={errors.hour}
+            />
+            <Field
+                label="Backups to keep"
+                name="keep"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={365}
+                defaultValue={settings.keep}
+                placeholder="3"
+                onInput={(event) => onChange?.({ keep: event.currentTarget.valueAsNumber })}
+                error={errors.keep}
+            />
+        </div>
+    );
+}
+
+export function WhenItStarts({ hour, timezone }: { hour: number; timezone: string }) {
+    return (
+        <>
+            Starts within four hours after {clock(hour)} {timezone}. A night the hub was down is skipped rather than run
+            during the day.
+        </>
+    );
+}
+
+/** The schedule of a database the hub runs. */
+export default function BackupScheduleForm({
+    action,
+    timezone,
+    ...settings
+}: Settings & { action: string; timezone: string }) {
+    return (
+        <Form action={action} method="put" className="space-y-3" options={{ preserveScroll: true }}>
             {({ errors, processing }) => (
                 <>
-                    <label className="block">
-                        <span className="label">Schedule</span>
-                        <select name="schedule" className="input" defaultValue={schedule}>
-                            <option value="daily">Daily</option>
-                            <option value="weekly">Weekly</option>
-                            <option value="off">Off</option>
-                        </select>
-                    </label>
-                    <label className="block">
-                        <span className="label">At</span>
-                        <select name="hour" className="input" defaultValue={hour}>
-                            {hours.map((h) => (
-                                <option key={h} value={h}>
-                                    {String(h).padStart(2, '0')}:00
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label className="block w-28">
-                        <span className="label">Keep</span>
-                        <input name="keep" type="number" min={1} max={365} className="input" defaultValue={keep} />
-                    </label>
-                    <Button variant="ghost" disabled={processing}>
-                        Save
-                    </Button>
-                    {(errors.schedule || errors.keep || errors.hour) && (
-                        <p className="error">{errors.schedule ?? errors.keep ?? errors.hour}</p>
-                    )}
-                    <p className="w-full text-xs text-fg-subtle">
-                        Starts within four hours after {String(hour).padStart(2, '0')}:00 {timezone}; a night the hub
-                        was down is skipped rather than run during the day. {children}
+                    <div className="max-w-2xl">
+                        <BackupScheduleFields settings={settings} errors={errors} canBeOff />
+                    </div>
+                    <p className="text-xs text-fg-muted">
+                        <WhenItStarts hour={settings.hour} timezone={timezone} />
                     </p>
+                    <Button variant="ghost" disabled={processing}>
+                        {processing ? 'Saving…' : 'Save'}
+                    </Button>
                 </>
             )}
         </Form>

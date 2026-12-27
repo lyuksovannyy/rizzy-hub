@@ -8,9 +8,11 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
+use crate::config::backups::DEFAULTS;
 use crate::models::{Database, Project, Server, Service, ServiceDomain};
 use crate::rules::{EntityColor, EntityIcon};
 use crate::support;
+use crate::support::backup_plans::{self, Plan};
 use crate::support::live_status::{LiveStatuses, Shown};
 use crate::support::looks::{self, AppIcons};
 use crate::support::{deploys, removals};
@@ -49,7 +51,6 @@ struct ServiceLine {
     branch: Option<String>,
     commit: Option<String>,
     internal_host: Option<String>,
-    backup_schedule: String,
     created_at: Timestamp,
     updated_at: Timestamp,
     /// It has no Compose file yet.
@@ -80,7 +81,6 @@ async fn service_lines(project: Option<&Project>) -> laravel::Result<Vec<Service
             "branch",
             "commit",
             "internal_host",
-            "backup_schedule",
             "created_at",
             "updated_at",
         ])
@@ -178,6 +178,10 @@ pub async fn store(Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect>
         summary: form.summary,
         icon: form.icon,
         color: form.color,
+        backup_enabled: DEFAULTS.enabled,
+        backup_schedule: DEFAULTS.schedule,
+        backup_hour: DEFAULTS.hour,
+        backup_keep: DEFAULTS.keep,
     })
     .await?;
 
@@ -191,6 +195,17 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     let app_icons = AppIcons::load().await?;
     let lines = service_lines(Some(&project)).await?;
     let ids: Vec<u64> = lines.iter().map(|service| service.id).collect();
+    let plans = backup_plans::in_project(&project).await?;
+    let following: Vec<u64> = ids
+        .iter()
+        .filter(|id| plans.get(id).is_some_and(|plan| plan.inherits))
+        .copied()
+        .collect();
+    let kept = backup_plans::kept(&following).await?;
+    let backup_followers: Vec<usize> = following
+        .iter()
+        .map(|id| kept.get(id).copied().unwrap_or_default())
+        .collect();
     let mut last_deploys = last_deploys(&ids).await?;
     let mut domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.is_in(ids))
@@ -240,7 +255,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
                 "branch": service.branch,
                 "commit": service.commit,
                 "internal_host": service.internal_host,
-                "backup_schedule": service.backup_schedule,
+                "backup_schedule": plans.get(&service.id).map(Plan::schedule),
                 "domains": hostnames,
                 "address": address,
                 "engines": engines,
@@ -285,6 +300,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
             databases,
             servers,
             engines,
+            backup_followers,
             known_tags => known_tags().await?,
             this_machine => looks::this_machine().await?,
         },

@@ -5,9 +5,7 @@ use std::ops::Range;
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 
-/// How long after its hour such work may still start. A hub that was down all night skips that
-/// night rather than stopping services in the middle of the day.
-pub const WINDOW_HOURS: i64 = 4;
+use crate::config::backups::WINDOW_HOURS;
 
 /// The window that opened last: today at `hour` (local to `tz`) once that has passed, otherwise
 /// yesterday at `hour`. It may be over already.

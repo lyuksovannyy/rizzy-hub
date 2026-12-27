@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::{failed_with, failure, reason};
-use crate::models::{Backup, BackupCopy, S3Destination, Service};
+use crate::models::{Backup, BackupCopy, Project, S3Destination, Service};
 use crate::support::backup_identity::Running;
+use crate::support::backup_plans::{self, Settings, plan_of};
 use crate::support::lists::{ListQuery, Paged, day_of};
 use crate::support::{backups, deploys};
 
@@ -22,6 +23,7 @@ struct Row {
     status: String,
     volumes: Option<String>,
     dumps: Option<String>,
+    left: Option<String>,
     size_bytes: i64,
     failure: Option<String>,
     created_at: Timestamp,
@@ -51,7 +53,9 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
         .multi("status", |status| {
             Some(match status {
                 "partial" => Backup::is_partial(),
-                "succeeded" => Backup::status.eq("succeeded") & !Backup::is_partial(),
+                "succeeded" => Backup::is_good() & !Backup::is_partial(),
+                // Every destination that had a copy was removed.
+                "missing" => Backup::status.eq("succeeded") & !Backup::is_good(),
                 _ => Backup::status.eq(status),
             })
         })
@@ -78,6 +82,7 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
                 Backup::status.expr(),
                 Backup::volumes.expr(),
                 Backup::dumps.expr(),
+                Backup::left.expr(),
                 Backup::size_bytes.expr(),
                 failure("backups").alias("failure"),
                 Backup::created_at.expr(),
@@ -104,15 +109,27 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
                 }))
             })
             .collect();
-        let partial = row.status == "succeeded" && copies.iter().any(|copy| copy["status"] != "succeeded");
+        let held = copies.iter().filter(|copy| copy["status"] == "succeeded").count();
+        let left = lines(row.left.as_deref());
+        let (status, why) = match row.status.as_str() {
+            "succeeded" if held == 0 => (
+                "missing",
+                Some("Every destination that had a copy was removed from the hub.".to_owned()),
+            ),
+            "succeeded" if held < copies.len() || !left.is_empty() => {
+                ("partial", Some(left.join("; ")).filter(|left| !left.is_empty()))
+            }
+            status => (status, reason(row.failure.as_deref())),
+        };
         json!({
             "uuid": row.uuid,
             "trigger": row.trigger,
-            "status": if partial { "partial" } else { &row.status },
-            "reason": reason(row.failure.as_deref()),
+            "status": status,
+            "reason": why,
             "size_bytes": row.size_bytes,
             "volumes": lines(row.volumes.as_deref()),
             "dumps": lines(row.dumps.as_deref()),
+            "left": left,
             "created_at": row.created_at,
             "finished_at": row.finished_at,
             "day": day_of(row.created_at, tz),
@@ -151,4 +168,20 @@ async fn nothing_to_back_up(service: &Service) -> laravel::Result<Option<String>
         Ok(_) => None,
         Err(error) => Some(format!("Could not read the Compose file: {error}")),
     })
+}
+
+/// What the Backups tab starts from: the plan that counts, what the project would give, and how
+/// many backups count towards the number to keep.
+pub async fn plan(service: &Service, project: &Project) -> laravel::Result<Value> {
+    let mut plan = serde_json::to_value(plan_of(service, project))?;
+    plan["project"] = serde_json::to_value(Settings::of(project))?;
+    plan["kept"] = json!(
+        backup_plans::kept(&[service.id])
+            .await?
+            .get(&service.id)
+            .copied()
+            .unwrap_or_default()
+    );
+
+    Ok(plan)
 }

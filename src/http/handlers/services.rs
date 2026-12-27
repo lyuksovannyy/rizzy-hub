@@ -13,6 +13,7 @@ use crate::http::handlers::{deployments, dump_backups, service_backups};
 use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
+use crate::support::backup_plans;
 use crate::support::deploys::{self, Action};
 use crate::support::git;
 use crate::support::lists::ListQuery;
@@ -104,6 +105,7 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
         }
     };
 
+    let backups = Service::backups_for(&project);
     let service = create!(Service {
         project: &project,
         server_id,
@@ -112,6 +114,8 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
         summary: form.summary,
         compose: compose.unwrap_or_default(),
         env: form.env.as_deref().filter(|e| !e.trim().is_empty()),
+        backup_enabled: backups.backup_enabled,
+        backup_enabled_at: backups.backup_enabled_at,
     })
     .await?;
     databases::adopt_detected(&service).await?;
@@ -120,7 +124,7 @@ pub async fn store(project: Project, Valid(form): Valid<NewService>) -> laravel:
     Ok(Redirect::to(format!("/services/{}?tab=compose", service.uuid)))
 }
 
-fn saved_message(adopted: &[String], kept: &[String]) -> String {
+fn saved_message(adopted: &[String], kept: &[String], backed_up: bool) -> String {
     let mut message = "Saved.".to_owned();
     if !kept.is_empty() {
         message.push_str(&format!(
@@ -130,8 +134,13 @@ fn saved_message(adopted: &[String], kept: &[String]) -> String {
     }
     if !adopted.is_empty() {
         message.push_str(&format!(
-            " {} now managed as a database, so backups dump it.",
-            adopted.join(", ")
+            " {} now managed as a database{}",
+            adopted.join(", "),
+            if backed_up {
+                ", so backups dump it."
+            } else {
+                ". Backups of this service are off."
+            }
         ));
     }
 
@@ -152,6 +161,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         Some(id) => Some(Server::find_or_fail(id).await?),
         None => None,
     };
+    let backup_plan = service_backups::plan(&service, &project).await?;
     let destinations = dump_backups::destination_names().await?;
     let tz = hub.timezone();
     let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
@@ -226,6 +236,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
                 let rows = Deployment::query().filter(Deployment::service_id.eq(deployed.id));
                 deployments::page(&deployments_asked, "service-deployments", rows, Some("action"), &days).await
             }),
+            backup_plan,
             backups => inertia::lazy(async move || service_backups::page(&asked, &backed_up, &tz).await),
             destinations,
             timezone,
@@ -392,7 +403,10 @@ pub async fn update(
     .await?;
     container_icons::refresh_changed(&hub, &before, &service)?;
     let adopted = databases::adopt_detected(&service).await?;
-    inertia::flash("toast", saved_message(&adopted, &kept))?;
+    inertia::flash(
+        "toast",
+        saved_message(&adopted, &kept, backup_plans::load(&service).await?.enabled),
+    )?;
 
     Ok(Redirect::back())
 }

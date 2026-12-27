@@ -76,14 +76,16 @@ export interface LatestDeployment extends Pick<
 
 interface BackupBase extends Operation {
     trigger: 'schedule' | 'manual';
-    /** `partial` is a good backup that didn't reach every destination. */
-    status: JobStatus | 'partial';
+    /** `partial` is a good backup that left something out; `missing` one whose copies are all gone. */
+    status: JobStatus | 'partial' | 'missing';
     size_bytes: number;
 }
 
 export interface BackupRow extends BackupBase {
     volumes: string[];
     dumps: string[];
+    /** What it left out besides copies, such as a container that did not start again. */
+    left: string[];
     copies: { destination: string; status: JobStatus; detail: string | null }[];
 }
 

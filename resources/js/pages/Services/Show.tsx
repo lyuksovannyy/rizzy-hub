@@ -31,6 +31,7 @@ import { useFollow } from '@/lib/useFollow';
 import { isOff } from '@/lib/workload';
 import type { Container, GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
 import type { Seen } from '@/types/health';
+import type { BackupPlan } from '@/types/backups';
 import type { BackupRow, DeploymentRow, LatestDeployment, Paged } from '@/types/history';
 
 export default function ServiceShow({
@@ -49,6 +50,7 @@ export default function ServiceShow({
     activity,
     latest_deployment,
     deployments,
+    backup_plan,
     backups,
     destinations,
     timezone,
@@ -78,6 +80,7 @@ export default function ServiceShow({
     activity: { deploying: boolean; backing_up: boolean; finishing: boolean };
     latest_deployment: LatestDeployment | null;
     deployments: Paged<DeploymentRow>;
+    backup_plan: BackupPlan;
     backups: Paged<BackupRow>;
     destinations: string[];
     timezone: string;
@@ -102,6 +105,7 @@ export default function ServiceShow({
         'activity',
         'latest_deployment',
         'deployments',
+        'backup_plan',
         'backups',
     ]);
 
@@ -312,6 +316,8 @@ export default function ServiceShow({
                     <TabPanel tab="backups">
                         <BackupsTab
                             service={service}
+                            project={project}
+                            plan={backup_plan}
                             backups={backups}
                             destinations={destinations}
                             timezone={timezone}
