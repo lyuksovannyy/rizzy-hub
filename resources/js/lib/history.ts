@@ -34,6 +34,8 @@ export const triggerLabels: Record<string, string> = {
     push: 'Git push',
     hub: 'By the hub',
     rollback: 'Rollback',
+    update: 'Automatic update',
+    restore: 'Restore',
     schedule: 'Schedule',
 };
 

@@ -5,6 +5,7 @@ use laravel::db::{Condition, Json};
 use laravel::model::{BelongsTo, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::models::Service;
 
@@ -17,7 +18,7 @@ pub struct Deployment {
     pub service_id: u64,
     #[default]
     pub action: String,
-    /// Who asked for it: `manual`, `push`, `hub` or `rollback`. None on rows older than the column.
+    /// Who asked for it, by `support::deploys::Trigger`. None on rows older than the column.
     pub trigger: Option<String>,
     #[default]
     pub status: String,
@@ -52,6 +53,16 @@ pub struct Deployment {
     /// The deployment a rollback returns to.
     #[serde(skip)]
     pub restores_id: Option<u64>,
+    /// What it left running, as JSON by Compose service: each container's ID and the settings it
+    /// was made from, secrets among them.
+    #[serde(skip)]
+    pub containers: Option<Encrypted<String>>,
+    /// What another process needs to finish or undo it, as JSON. Set from the first new
+    /// container until the end.
+    #[serde(skip)]
+    pub held: Option<Encrypted<String>>,
+    /// What an automatic update changes, by Compose service.
+    pub updated_images: Option<Json<BTreeMap<String, ImageChange>>>,
     /// Someone wants it stopped; it does so before its next step.
     #[serde(skip)]
     pub cancel_requested_at: Option<Timestamp>,
@@ -60,6 +71,17 @@ pub struct Deployment {
 
     #[belongs_to]
     pub service: BelongsTo<Service>,
+}
+
+/// One image an automatic update replaces: the digest that ran and the one that comes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageChange {
+    pub image: String,
+    pub from: Option<String>,
+    pub to: String,
+    /// The newer version, when the tag changes too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl Deployment {

@@ -53,6 +53,10 @@ pub struct Server {
     pub memory_total_bytes: Option<i64>,
     pub disk_used_bytes: Option<i64>,
     pub disk_total_bytes: Option<i64>,
+    /// Drawn before the name: a hub icon, `brand:…` or a link (`support::icons`).
+    pub icon: Option<String>,
+    /// One of `support::looks::COLORS`.
+    pub color: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

@@ -36,10 +36,17 @@ pub struct Service {
     pub git_provider_id: Option<u64>,
     /// `owner/name`.
     pub repository: Option<String>,
+    /// The address of a public repository, read without an account. Never together with
+    /// `git_provider_id`.
+    pub git_url: Option<String>,
     pub branch: Option<String>,
     pub compose_path: Option<String>,
     /// The commit the stored Compose file was read from.
     pub commit: Option<String>,
+    /// The Compose file as the repository has it. `compose` is the text in force, which may
+    /// override it.
+    #[serde(skip)]
+    pub repository_compose: Option<String>,
     /// Signs push webhooks. Shown on the service page so it can be pasted into the provider.
     #[serde(skip)]
     pub webhook_secret: Option<Encrypted<String>>,
@@ -57,6 +64,12 @@ pub struct Service {
     /// Return to the last good deployment when a deploy fails after it replaced containers.
     #[default]
     pub auto_rollback: bool,
+    /// What it is, in a line.
+    pub summary: Option<String>,
+    /// Drawn before the name: a hub icon, `brand:…` or a link (`support::icons`).
+    pub icon: Option<String>,
+    /// One of `support::looks::COLORS`.
+    pub color: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

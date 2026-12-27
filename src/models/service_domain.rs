@@ -20,6 +20,8 @@ pub struct ServiceDomain {
     #[default]
     pub scope: String,
     pub port: i64,
+    /// The port in the container behind `port`, when it is known.
+    pub container_port: Option<i64>,
     pub public_port: i64,
     pub srv_service: Option<String>,
     #[default]

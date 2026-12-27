@@ -14,6 +14,12 @@ pub struct Project {
     pub name: String,
     #[default]
     pub tags: Json<Vec<String>>,
+    /// What it is, in a line.
+    pub summary: Option<String>,
+    /// Drawn before the name: a hub icon, `brand:…` or a link (`support::icons`).
+    pub icon: Option<String>,
+    /// One of `support::looks::COLORS`.
+    pub color: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

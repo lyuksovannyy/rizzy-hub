@@ -76,6 +76,10 @@ pub enum Trigger {
     Hub,
     /// Someone, or the hub after a deploy that failed, returned to an earlier deployment.
     Rollback,
+    /// The hub found newer images for services that asked for them.
+    Update,
+    /// It follows a restore, and runs what is saved: unlike `Hub` it never fetches from Git.
+    Restore,
 }
 
 impl Trigger {
@@ -85,6 +89,8 @@ impl Trigger {
             Trigger::Push => "push",
             Trigger::Hub => "hub",
             Trigger::Rollback => "rollback",
+            Trigger::Update => "update",
+            Trigger::Restore => "restore",
         }
     }
 }

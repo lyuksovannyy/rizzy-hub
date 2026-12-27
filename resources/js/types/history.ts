@@ -21,7 +21,7 @@ export interface DeploymentRow extends Operation {
     action: DeploymentAction;
     status: JobStatus | 'waiting' | 'cancelled';
     /** Null on deployments from before the hub kept it. */
-    trigger: 'manual' | 'push' | 'hub' | 'rollback' | null;
+    trigger: 'manual' | 'push' | 'hub' | 'rollback' | 'update' | 'restore' | null;
     commit: string | null;
     /** The images its Compose file named, without their registry; only where there is no commit. */
     images: string[];
