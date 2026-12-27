@@ -1,17 +1,21 @@
 import { router } from '@inertiajs/react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import ServiceCard from '@/components/projects/ServiceCard';
 import LiveStatus from '@/components/services/LiveStatus';
-import { stopQuestion } from '@/components/services/shared';
+import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
+import { BLANK, stopQuestion } from '@/components/services/shared';
 import MachineName, { machineName, THIS_MACHINE } from '@/components/servers/MachineName';
 import Breakable from '@/components/ui/Breakable';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { engineLabel, engineOptions } from '@/lib/engines';
 import type { EngineChoice } from '@/lib/engines';
+import { useLast } from '@/lib/last';
 import { usePending } from '@/lib/pending';
 import { byUrgency, isOff, isWorking, workloadStatusOptions } from '@/lib/workload';
 import type { ServiceRow } from '@/types/inventories';
@@ -27,9 +31,17 @@ const columnsFor = (known: EngineChoice[]): Column<ServiceRow>[] => [
         id: 'name',
         label: 'Service',
         value: ({ name }) => name,
+        cell: (service) => <EntityName name={service.name} look={service} fallback="services" />,
         visibility: 'required',
         searchable: true,
         sortable: true,
+    },
+    {
+        id: 'summary',
+        label: 'Summary',
+        value: ({ summary }) => summary,
+        searchable: true,
+        visibility: 'optIn',
     },
     {
         id: 'status',
@@ -206,46 +218,69 @@ export default function ServiceList({
 }) {
     const columns = useMemo(() => columnsFor(engines), [engines]);
     const [asked, during] = usePending();
+    const [editing, setEditing] = useState<ServiceRow | null>(null);
+    const edited = useLast(editing);
     const names = new Map(services.map(({ server }) => [server?.uuid ?? '', machineName(server)]));
     const run = ({ uuid }: ServiceRow, action: 'deployments' | 'stops') =>
         router.post(`/services/${uuid}/${action}`, {}, during(uuid, action === 'stops' ? 'stopping' : 'deploying'));
 
     return (
-        <DataList
-            id="project-services"
-            label="Services"
-            noun={['service', 'services']}
-            rowId={({ uuid }) => uuid}
-            columns={columns}
-            groupings={[{ ...groupings[0], format: (key) => names.get(key) ?? key }, ...groupings.slice(1)]}
-            // One machine is not a category.
-            initial={{ group: names.size > 1 ? 'server' : null, sort: [{ id: 'name', desc: false }] }}
-            source={{ kind: 'client', rows: services }}
-            href={({ uuid }) => `/services/${uuid}`}
-            pending={({ uuid }) => asked[uuid] ?? null}
-            actions={(service) => {
-                const busy = isBusy(service) ? 'Something is already running on it.' : null;
-                return {
-                    primary: {
-                        label: service.last_deploy ? 'Redeploy' : 'Deploy',
-                        reason: busy,
-                        onSelect: () => run(service, 'deployments'),
-                    },
-                    menu: [
-                        {
-                            label: 'Stop',
-                            icon: 'close',
-                            confirm: stopQuestion(service.name),
-                            reason: busy ?? (isOff(service.status) ? 'It is not running.' : null),
-                            onSelect: () => run(service, 'stops'),
+        <>
+            <DataList
+                id="project-services"
+                label="Services"
+                noun={['service', 'services']}
+                rowId={({ uuid }) => uuid}
+                columns={columns}
+                groupings={[{ ...groupings[0], format: (key) => names.get(key) ?? key }, ...groupings.slice(1)]}
+                // One machine is not a category.
+                initial={{ group: names.size > 1 ? 'server' : null, sort: [{ id: 'name', desc: false }] }}
+                views={['cards', 'table']}
+                renderCard={(service, actions, group) => (
+                    <ServiceCard
+                        service={service}
+                        actions={actions}
+                        pending={asked[service.uuid] ?? null}
+                        showMachine={group !== 'server'}
+                    />
+                )}
+                source={{ kind: 'client', rows: services }}
+                href={({ uuid }) => `/services/${uuid}`}
+                pending={({ uuid }) => asked[uuid] ?? null}
+                actions={(service) => {
+                    const busy = isBusy(service) ? 'Something is already running on it.' : null;
+                    return {
+                        primary: {
+                            label: service.last_deploy ? 'Redeploy' : 'Deploy',
+                            icon: 'deploy',
+                            reason: busy ?? (service.blank ? BLANK : null),
+                            onSelect: () => run(service, 'deployments'),
                         },
-                        { label: 'Domains', icon: 'domains', href: `/services/${service.uuid}?tab=domains` },
-                        { label: 'Deployments', icon: 'clock', href: `/services/${service.uuid}?tab=deployments` },
-                        { label: 'Backups', icon: 'backups', href: `/services/${service.uuid}?tab=backups` },
-                    ],
-                };
-            }}
-            empty={empty}
-        />
+                        menu: [
+                            {
+                                label: 'Stop',
+                                icon: 'stop',
+                                confirm: stopQuestion(service.name),
+                                reason: busy ?? (isOff(service.status) ? 'It is not running.' : null),
+                                onSelect: () => run(service, 'stops'),
+                            },
+                            { label: 'Edit details', icon: 'rename', onSelect: () => setEditing(service) },
+                            { label: 'Domains', icon: 'domains', href: `/services/${service.uuid}?tab=domains` },
+                            { label: 'Deployments', icon: 'clock', href: `/services/${service.uuid}?tab=deployments` },
+                            { label: 'Backups', icon: 'backups', href: `/services/${service.uuid}?tab=backups` },
+                        ],
+                    };
+                }}
+                empty={empty}
+            />
+            {edited && (
+                <ServiceDetailsDialog
+                    service={{ ...edited, icon: edited.own_icon }}
+                    fallback={edited.app_icon ?? 'services'}
+                    open={editing !== null}
+                    onClose={() => setEditing(null)}
+                />
+            )}
+        </>
     );
 }

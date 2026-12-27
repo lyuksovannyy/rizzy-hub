@@ -2,6 +2,8 @@ import { useMemo } from 'react';
 
 import LiveStatus from '@/components/services/LiveStatus';
 import MachineName, { machineName } from '@/components/servers/MachineName';
+import type { IconFallback } from '@/components/ui/EntityIcon';
+import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
@@ -10,11 +12,17 @@ import type { EngineChoice } from '@/lib/engines';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
 import type { DatabaseRow } from '@/types/inventories';
 
+const engineIcon = (known: EngineChoice[], key: string): IconFallback => {
+    const brand = known.find((engine) => engine.key === key)?.brand;
+    return brand ? `brand:${brand}` : 'databases';
+};
+
 const columnsFor = (known: EngineChoice[]): Column<DatabaseRow>[] => [
     {
         id: 'name',
         label: 'Database',
         value: ({ name }) => name,
+        cell: ({ name, engine }) => <EntityName name={name} fallback={engineIcon(known, engine)} />,
         visibility: 'required',
         searchable: true,
         sortable: true,
