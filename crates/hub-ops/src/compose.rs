@@ -15,6 +15,7 @@ use serde_norway::{Mapping, Value};
 use crate::health::{Health, Until, WAIT_CAP, Wait};
 use crate::{OpsError, Result, Runtime, is_valid_name, run_env};
 
+use crate::labels::RESERVED;
 pub use crate::labels::{SERVICE_LABEL, STACK_LABEL};
 
 pub(crate) const PULL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -398,10 +399,24 @@ impl Stack {
             restart,
             depends_on: depends_on(name, body.get("depends_on"))?,
             health: self.health(name, body.get("healthcheck"))?,
-            labels: pairs(body.get("labels")),
+            labels: self.labels(name, body.get("labels")),
             working_dir: body.get("working_dir").and_then(scalar),
             user: body.get("user").and_then(scalar),
         })
+    }
+
+    /// The labels a person wrote. The hub finds its containers by its own ones, so those are left out.
+    fn labels(&mut self, service: &str, value: Option<&Value>) -> Vec<(String, String)> {
+        let (reserved, labels): (Vec<_>, Vec<_>) = pairs(value)
+            .into_iter()
+            .partition(|(key, _)| RESERVED.contains(&key.as_str()));
+        self.warnings.extend(
+            reserved
+                .iter()
+                .map(|(key, _)| format!("{service}: the label {key} belongs to the hub and is ignored")),
+        );
+
+        labels
     }
 
     fn health(&mut self, service: &str, value: Option<&Value>) -> Result<Option<Health>> {
@@ -927,7 +942,7 @@ fn invalid(what: &'static str, value: &str) -> OpsError {
     }
 }
 
-fn scalar(value: &Value) -> Option<String> {
+pub(crate) fn scalar(value: &Value) -> Option<String> {
     match value {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -1370,6 +1385,24 @@ volumes:
         assert!(kinds.contains(&("common-files", VolumeKind::External)));
         assert!(kinds.contains(&("/srv/certs", VolumeKind::Bind)));
         assert_eq!(stack.services[1].mounts[0], "blog-x1y2z3_site:/usr/share/nginx/html:ro");
+    }
+
+    #[test]
+    fn labels_that_belong_to_the_hub_are_ignored() {
+        for labels in [
+            "{rizzy.stack: other, rizzy.service: x, rizzy.database: x, rizzy.helper: wiki_data, rizzy.name: Wiki}",
+            "[rizzy.stack=other, rizzy.service=x, rizzy.database=x, rizzy.helper=wiki_data, rizzy.name=Wiki]",
+        ] {
+            let file = format!("services:\n  web:\n    image: x\n    labels: {labels}\n");
+            let stack = Stack::parse("wiki", &file, &BTreeMap::new()).unwrap();
+
+            assert_eq!(stack.services[0].labels, [("rizzy.name".to_owned(), "Wiki".to_owned())]);
+            assert_eq!(stack.warnings.len(), 4);
+            assert_eq!(
+                stack.warnings[0],
+                "web: the label rizzy.stack belongs to the hub and is ignored"
+            );
+        }
     }
 
     #[test]

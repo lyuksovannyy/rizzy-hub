@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_norway::Value;
 
-use crate::compose::pairs;
+use crate::compose::{pairs, scalar};
 
 /// The stack a container, volume or network belongs to.
 pub const STACK_LABEL: &str = "rizzy.stack";
@@ -77,7 +77,7 @@ pub fn displays_in(compose: &str) -> BTreeMap<String, Display> {
             let labels = pairs(service.get("labels"));
             let display = Display::of(labels.iter().map(|(key, value)| (key.as_str(), value.as_str())));
 
-            Some((name.as_str()?.to_owned(), display))
+            Some((scalar(name)?, display))
         })
         .collect()
 }
@@ -167,11 +167,12 @@ services:
     labels: ["rizzy.name=PostgreSQL 2", "rizzy.icon=brand:postgresql"]
   worker:
   7:
-    image: x
+    labels: {rizzy.name: Seven}
 "#,
         );
 
-        assert_eq!(displays.keys().collect::<Vec<_>>(), ["db", "web", "worker"]);
+        assert_eq!(displays.keys().collect::<Vec<_>>(), ["7", "db", "web", "worker"]);
+        assert_eq!(displays["7"].name.as_deref(), Some("Seven"));
         assert_eq!(displays["web"].name.as_deref(), Some("Shop"));
         assert_eq!(displays["web"].icon.as_deref(), Some("https://example.com/a.png"));
         assert_eq!(displays["db"].name.as_deref(), Some("PostgreSQL 2"));
