@@ -140,7 +140,7 @@ export default function ChannelList({
                 actions={(row) => {
                     const lost = row.readable ? null : 'Enter its address again first: open Edit.';
                     return {
-                        primary: { label: 'Send test', icon: 'activity', onSelect: () => test(row), reason: lost },
+                        primary: { label: 'Send test', icon: 'send', onSelect: () => test(row), reason: lost },
                         menu: [
                             { label: 'Edit', icon: 'note', onSelect: () => edit(row) },
                             row.channel.enabled

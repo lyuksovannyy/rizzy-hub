@@ -22,11 +22,12 @@ const statuses: OutpostRow['status'][] = [
     'new',
     'stopped',
     'installing',
+    'updating',
     'deploying',
     'removing',
     'running',
 ];
-const moving = ['installing', 'deploying', 'removing'];
+const moving = ['installing', 'updating', 'deploying', 'removing'];
 
 const columns: Column<OutpostRow>[] = [
     {

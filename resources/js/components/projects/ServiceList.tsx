@@ -10,7 +10,7 @@ import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { usePending } from '@/lib/pending';
-import { byUrgency, isOff, workloadStatusOptions } from '@/lib/workload';
+import { byUrgency, isOff, isWorking, workloadStatusOptions } from '@/lib/workload';
 import type { Database } from '@/types';
 import type { ServiceRow } from '@/types/inventories';
 
@@ -26,8 +26,7 @@ const deployStates = ['failed', 'waiting', 'queued', 'running', 'succeeded'];
 
 /** Something is being done to it, so the page keeps asking how it goes. */
 export const isBusy = ({ status, last_deploy }: ServiceRow) =>
-    ['deploying', 'restoring', 'removing'].includes(status) ||
-    ['waiting', 'queued', 'running'].includes(last_deploy?.status ?? '');
+    isWorking(status) || ['waiting', 'queued', 'running'].includes(last_deploy?.status ?? '');
 
 const columns: Column<ServiceRow>[] = [
     {

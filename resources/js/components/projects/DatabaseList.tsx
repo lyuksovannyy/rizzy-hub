@@ -7,8 +7,6 @@ import SectionHeader from '@/components/ui/SectionHeader';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
 import type { DatabaseRow } from '@/types/inventories';
 
-export const isWorking = ({ status }: DatabaseRow) => ['deploying', 'restoring', 'removing'].includes(status);
-
 const columns: Column<DatabaseRow>[] = [
     {
         id: 'name',

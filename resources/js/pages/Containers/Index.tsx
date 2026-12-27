@@ -24,16 +24,15 @@ import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
+import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
 import type { Container, Machine, Owner } from '@/types/containers';
 
 type Row = Placed<Container>;
 type Action = 'start' | 'stop' | 'restart' | 'remove';
 
-/** Worst first, which is also how a sort by state reads. */
-const statuses = ['failed', 'unhealthy', 'restarting', 'running', 'paused', 'created', 'exited'];
 /** These need a look: they lead the list, and their stack's header says so. */
-const troubled = statuses.slice(0, 3);
-const isUp = (row: Row) => ['running', 'unhealthy', 'restarting', 'paused'].includes(row.status);
+const troubled = ['dead', 'failed', 'unhealthy', 'missing', 'restarting'];
+const isUp = (row: Row) => ['running', 'starting', 'unhealthy', 'restarting', 'paused'].includes(row.status);
 
 const pageOf = (row: Row, page: 'logs' | 'terminal') =>
     `/containers/${row.machine.id}/${encodeURIComponent(row.name)}/${page}`;
@@ -58,13 +57,16 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             id: 'state',
             label: 'State',
             value: (row) => row.status,
-            cell: (row) => <Status value={row.status} detail={row.status_detail ?? undefined} />,
-            filter: {
-                kind: 'multi',
-                options: statuses.map((value) => ({ value, label: statusLabel(value) })),
-            },
+            cell: (row) => (
+                <Status
+                    value={row.status}
+                    detail={row.status_detail ?? undefined}
+                    hint={row.status === 'running' && !row.health ? 'It runs; it has no health check' : undefined}
+                />
+            ),
+            filter: { kind: 'multi', options: containerStatusOptions },
             sortable: true,
-            sortValue: (row) => statuses.indexOf(row.status),
+            sortValue: byContainerUrgency,
             mobile: 'secondary',
             nowrap: true,
         },
@@ -210,7 +212,7 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
             id: 'state',
             label: 'State',
             key: (row) => row.status,
-            groups: statuses.map((key) => ({ key, label: statusLabel(key) })),
+            groups: containerStatusOptions.map(({ value, label }) => ({ key: value, label })),
             format: (key) => statusLabel(key),
         },
         { id: 'image', label: 'Image', key: (row) => shortImage(row.image) },

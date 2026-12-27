@@ -49,7 +49,7 @@ export default function ContainerDetails({ container }: { container: Container }
                     <Time value={container.started} />
                 </Line>
             )}
-            {container.finished && !['running', 'unhealthy'].includes(container.status) && (
+            {container.finished && !['running', 'starting', 'unhealthy'].includes(container.status) && (
                 <Line label="Ended">
                     <Time value={container.finished} />, exit code {container.exit_code}
                 </Line>

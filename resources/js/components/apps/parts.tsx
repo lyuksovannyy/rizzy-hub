@@ -2,6 +2,7 @@ import { usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
 import Status, { statusLabel } from '@/components/ui/Status';
+import { isWorking } from '@/lib/workload';
 import type { AppInstall, CatalogApp, Machine, OpenRegistration, SignInState, SignOn, Topology } from '@/types/apps';
 
 /** How many copies there may be, and where. */
@@ -36,7 +37,7 @@ export function installBlocked(app: CatalogApp): string | null {
 
 /** Why the main T3 Code can't be opened now, or null when a pairing link would work. */
 export function openBlocked({ status, url }: AppInstall): string | null {
-    if (status === 'deploying') return 'Opens once the deployment finishes.';
+    if (status === 'deploying' || status === 'updating') return 'Opens once the deployment finishes.';
     if (status !== 'running') return "It isn't running. Deploy it on its service page.";
 
     return url ? null : 'It has no address yet. Add a domain on its service page.';
@@ -48,7 +49,7 @@ export const refusals = (app: CatalogApp) =>
         .filter((host) => host.reason && !app.installs.some((install) => install.host.key === host.key))
         .map((host) => host.reason!);
 
-const moving = (install: AppInstall) => ['deploying', 'removing'].includes(install.status);
+const moving = (install: AppInstall) => isWorking(install.status);
 
 /** Follows installs that are starting or going away, by asking for the `prop` that holds them. */
 export function useFollowInstalls(installs: AppInstall[], prop: string) {

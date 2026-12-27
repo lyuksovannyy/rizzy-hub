@@ -21,6 +21,7 @@ import AppLayout from '@/layouts/AppLayout';
 import type { Database, Project, ProjectService, Server } from '@/types';
 import { confirm } from '@/lib/confirm';
 import { formatTime } from '@/lib/time';
+import { isWorking } from '@/lib/workload';
 import { useFollow } from '@/lib/useFollow';
 import type { Seen } from '@/types/health';
 import type { DumpBackupRow, Paged } from '@/types/history';
@@ -65,7 +66,7 @@ export default function DatabaseShow({
     destinations: string[];
     timezone: string;
 }) {
-    const busy = ['deploying', 'removing', 'restoring'].includes(database.status);
+    const busy = isWorking(database.status);
     const busyReason = busy
         ? `${statusLabel(database.status)}: the other actions return when it finishes.`
         : backing_up

@@ -7,14 +7,12 @@ import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import LogView from '@/components/ui/LogView';
-import Status, { statusLabel } from '@/components/ui/Status';
+import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { isActive, operationLabel } from '@/lib/history';
+import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
 import type { Container, Volume, VolumeKind } from '@/types';
 import type { LatestDeployment } from '@/types/history';
-
-/** Worst first. */
-const containerStates = ['dead', 'restarting', 'exited', 'paused', 'created', 'running'];
 
 const containerColumns: Column<Container>[] = [
     {
@@ -36,9 +34,9 @@ const containerColumns: Column<Container>[] = [
                 <span className="block text-xs text-fg-muted">{row.status}</span>
             </span>
         ),
-        filter: { kind: 'multi', options: containerStates.map((value) => ({ value, label: statusLabel(value) })) },
+        filter: { kind: 'multi', options: containerStatusOptions },
         sortable: true,
-        sortValue: (row) => containerStates.indexOf(row.state),
+        sortValue: (row) => byContainerUrgency({ status: row.state }),
         mobile: 'secondary',
     },
     {

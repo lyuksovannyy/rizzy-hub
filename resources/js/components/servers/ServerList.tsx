@@ -278,7 +278,7 @@ export default function ServerList({ servers, empty }: { servers: ServerRow[]; e
                 menu: [
                     {
                         label: 'Check server',
-                        icon: 'activity',
+                        icon: 'serverCheck',
                         hint: 'Read-only, over SSH',
                         onSelect: () => router.post(`/servers/${uuid}/checks`, {}, during(uuid, 'checking')),
                     },

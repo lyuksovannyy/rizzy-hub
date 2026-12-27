@@ -156,7 +156,7 @@ export default function ProviderList({
                         const rests = provider.required_since ? RESTS_ON_IT : null;
                         const testing = {
                             label: 'Test connection',
-                            icon: 'activity' as const,
+                            icon: 'sso' as const,
                             onSelect: () => test(row),
                         };
 

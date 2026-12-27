@@ -4,7 +4,16 @@ import type { AppHost, Machine } from '@/types/apps';
 export interface OutpostRow {
     uuid: string;
     /** `new` when it was never deployed, `failed` when its first deploy did, `stopped` when somebody stopped it. */
-    status: 'new' | 'installing' | 'failed' | 'deploying' | 'running' | 'stopped' | 'unreachable' | 'removing';
+    status:
+        | 'new'
+        | 'installing'
+        | 'failed'
+        | 'updating'
+        | 'deploying'
+        | 'running'
+        | 'stopped'
+        | 'unreachable'
+        | 'removing';
     /** Why it isn't running, or why its last operation failed. */
     reason: string | null;
     service: string;

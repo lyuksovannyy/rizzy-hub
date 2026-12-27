@@ -70,7 +70,7 @@ const columns: Column<AppInstall>[] = [
         ),
         filter: {
             kind: 'multi',
-            options: ['running', 'deploying', 'stopped', 'failed'].map((value) => ({
+            options: ['running', 'updating', 'deploying', 'stopped', 'failed'].map((value) => ({
                 value,
                 label: statusLabel(value),
             })),

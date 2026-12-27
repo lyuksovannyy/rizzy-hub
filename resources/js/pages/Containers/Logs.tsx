@@ -9,10 +9,11 @@ import LogView from '@/components/ui/LogView';
 import PageHeader from '@/components/ui/PageHeader';
 import SearchField from '@/components/ui/SearchField';
 import SelectField from '@/components/ui/SelectField';
+import { StatusIcon } from '@/components/ui/Status';
+import type { State } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import { searchLines, showLine } from '@/lib/logs';
 import { requestUnlock } from '@/lib/unlock';
-import { cn } from '@/lib/utils';
 import type { Machine } from '@/types/containers';
 
 interface Props {
@@ -31,13 +32,13 @@ const spans = [
     { value: '604800', label: 'Last week' },
 ];
 
-const states: Record<LogState, { label: string; dot: string }> = {
-    connecting: { label: 'Connecting…', dot: 'bg-info motion-safe:animate-pulse' },
-    following: { label: 'Following', dot: 'bg-success' },
-    ended: { label: 'The container stopped, so its log ended', dot: 'bg-fg-subtle' },
-    failed: { label: 'The log could not be read; its last line says why', dot: 'bg-danger' },
-    locked: { label: 'The hub locked, so the log stopped', dot: 'bg-fg-subtle' },
-    lost: { label: 'The connection to the hub was lost', dot: 'bg-warning' },
+const states: Record<LogState, State> = {
+    connecting: { label: 'Connecting…', tone: 'info', icon: 'progress', live: true },
+    following: { label: 'Following', tone: 'success', icon: 'done' },
+    ended: { label: 'The container stopped, so its log ended', tone: 'neutral', icon: 'stop' },
+    failed: { label: 'The log could not be read; its last line says why', tone: 'danger', icon: 'failed' },
+    locked: { label: 'The hub locked, so the log stopped', tone: 'neutral', icon: 'lock' },
+    lost: { label: 'The connection to the hub was lost', tone: 'warning', icon: 'unreachable' },
 };
 
 const counted = (lines: number) => `${lines} ${lines === 1 ? 'line' : 'lines'}`;
@@ -116,8 +117,8 @@ export default function ContainerLogs({ machine, name, tail, since }: Props) {
 
             <div className="space-y-2">
                 <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
-                    <span role="status" className="inline-flex items-center gap-2 text-sm">
-                        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', states[state].dot)} />
+                    <span role="status" className="inline-flex items-center gap-1.5 text-sm">
+                        <StatusIcon state={states[state]} />
                         {states[state].label}
                     </span>
                     {over && (

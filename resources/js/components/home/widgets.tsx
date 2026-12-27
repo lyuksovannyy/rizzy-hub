@@ -13,7 +13,7 @@ import Icon from '@/components/ui/Icon';
 import type { IconName } from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import SearchField from '@/components/ui/SearchField';
-import Status, { statusLabel } from '@/components/ui/Status';
+import Status, { StatusIcon, stateOf, statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
 import { DISK_FULL } from '@/lib/figures';
@@ -1194,21 +1194,21 @@ export function StatusWidget({ overview }: { overview: Overview }) {
     const { services = 0, running = 0, failed = 0 } = overview;
     const idle = Math.max(0, services - running - failed);
     const rows = [
-        { label: 'running', value: running, dot: 'bg-success' },
-        { label: 'in trouble', value: failed, dot: 'bg-danger' },
-        { label: 'idle', value: idle, dot: 'bg-fg-subtle' },
+        { label: 'healthy', value: running, state: stateOf('running'), bar: 'bg-success' },
+        { label: 'in trouble', value: failed, state: stateOf('failed'), bar: 'bg-danger' },
+        { label: 'idle', value: idle, state: stateOf('idle'), bar: 'bg-fg-subtle' },
     ];
 
     return (
         <StatCard caption="Status">
             <Split
                 label={rows.map((row) => `${row.value} ${row.label}`).join(', ')}
-                parts={rows.map((row) => ({ value: row.value, className: row.dot }))}
+                parts={rows.map((row) => ({ value: row.value, className: row.bar }))}
             />
             <div className="flex flex-col gap-1 text-sm">
                 {rows.map((row) => (
                     <div key={row.label} className="flex items-center gap-2.5">
-                        <span aria-hidden className={cn('size-2 rounded-full', row.dot)} />
+                        <StatusIcon state={row.state} />
                         <span className="min-w-5.5 font-semibold tabular-nums">{row.value}</span>
                         <span className="text-fg-muted">{row.label}</span>
                     </div>
@@ -1225,7 +1225,7 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
     const tiles = [
         { label: 'Projects', value: projects, href: '/projects', tone: '' },
         { label: 'Services', value: services, href: '/projects', tone: '' },
-        { label: 'Running', value: running, href: '/containers', tone: running > 0 ? 'text-success' : '' },
+        { label: 'Healthy', value: running, href: '/containers', tone: running > 0 ? 'text-success' : '' },
         { label: 'In trouble', value: failed, href: '/projects', tone: failed > 0 ? 'text-danger' : '' },
     ];
 
@@ -1419,15 +1419,12 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
                                     title={`${service.name}\n${service.url}`}
                                     className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2 text-sm font-medium hover:bg-hover"
                                 >
-                                    <span
-                                        role="img"
-                                        aria-label={service.running ? 'Running' : 'Stopped'}
-                                        className={cn(
-                                            'size-2 shrink-0 rounded-full',
-                                            service.running ? 'bg-success' : 'bg-fg-subtle',
-                                        )}
-                                    />
-                                    <span className="truncate">{service.name}</span>
+                                    <span className="min-w-0">
+                                        <span className="block truncate">{service.name}</span>
+                                        <span className="block text-xs font-normal text-fg-muted">
+                                            <Status value={service.running ? 'running' : 'exited'} />
+                                        </span>
+                                    </span>
                                 </a>
                             ))}
                         </div>

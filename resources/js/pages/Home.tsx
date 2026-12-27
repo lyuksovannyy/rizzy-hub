@@ -197,7 +197,7 @@ const catalog: Record<Kind, Meta> = {
     },
     deploys: {
         title: 'Deploys / 7d',
-        icon: 'activity',
+        icon: 'deploy',
         about: 'Deploys over the last seven days.',
         size: [11, 8],
         limits: { min: [10, 7], max: [20, 10] },
@@ -205,7 +205,7 @@ const catalog: Record<Kind, Meta> = {
     status: {
         title: 'Status',
         icon: 'activity',
-        about: 'Which services are running, failed or idle.',
+        about: 'Which services are healthy, in trouble or idle.',
         size: [11, 8],
         limits: { min: [9, 8], max: [20, 10] },
     },
@@ -1122,7 +1122,7 @@ export default function Home(props: Props) {
                                 {running !== undefined && total !== undefined && total > 0 && (
                                     <>
                                         {' · '}
-                                        {running} of {total} services running
+                                        {running} of {total} services healthy
                                         {props.overview.asOf && (
                                             <>
                                                 , as of <Time value={props.overview.asOf} />

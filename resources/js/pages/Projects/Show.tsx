@@ -3,11 +3,12 @@ import { useEffect, useState } from 'react';
 
 import CreateServiceDialog from '@/components/projects/CreateServiceDialog';
 import type { ServiceSource } from '@/components/projects/CreateServiceDialog';
-import DatabaseList, { isWorking } from '@/components/projects/DatabaseList';
+import DatabaseList from '@/components/projects/DatabaseList';
 import ProjectDialog from '@/components/projects/ProjectDialog';
 import type { EditedProject } from '@/components/projects/ProjectDialog';
 import { whyKept } from '@/components/projects/ProjectList';
 import ServiceList, { isBusy } from '@/components/projects/ServiceList';
+import { isWorking } from '@/lib/workload';
 import { TagBadge } from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
@@ -37,7 +38,7 @@ export default function ProjectShow({
     const kept = whyKept(services.length, databases.length);
     const hasGit = git_providers.length > 0;
 
-    const active = services.some(isBusy) || databases.some(isWorking);
+    const active = services.some(isBusy) || databases.some(({ status }) => isWorking(status));
     const { start, stop } = usePoll(2000, { only: ['services', 'databases'] }, { autoStart: false });
     useEffect(() => {
         if (active) start();
