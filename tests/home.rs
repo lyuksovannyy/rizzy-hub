@@ -228,6 +228,33 @@ async fn a_locked_startpage_shows_the_hubs_real_numbers(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_service_the_hub_works_on_is_counted_as_that(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    for status in ["updating", "deploying", "stopped"] {
+        create!(Service {
+            project: &project,
+            name: status,
+            app_name: format!("{status}-abc123"),
+            compose: "",
+            status,
+        })
+        .await?;
+    }
+
+    app.get("/")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("overview.services", 3)
+        .equals("overview.working", 2)
+        .equals("overview.running", 0)
+        .equals("overview.failed", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn hidden_widgets_keep_their_data_out_of_a_locked_page(app: Application) -> laravel::Result<()> {
     hub_with_a_failed_deploy().await?;
     let locked = locked_with(
@@ -251,6 +278,7 @@ async fn hidden_widgets_keep_their_data_out_of_a_locked_page(app: Application) -
     page.equals("overview.projects", 1)
         .equals("overview.services", 1)
         .missing("overview.running")
+        .missing("overview.working")
         .missing("overview.failed")
         .equals("deployments", serde_json::Value::Null)
         .equals("note", serde_json::Value::Null)

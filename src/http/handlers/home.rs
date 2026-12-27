@@ -181,6 +181,10 @@ async fn overview(reveals: &impl Fn(&[&str]) -> bool) -> laravel::Result<serde_j
         let count = |statuses: &[&str]| shown.iter().filter(|s| statuses.contains(&s.status.as_str())).count();
         overview.insert("running".into(), json!(count(&["running"])));
         overview.insert(
+            "working".into(),
+            json!(count(&["updating", "deploying", "restoring", "removing"])),
+        );
+        overview.insert(
             "failed".into(),
             json!(count(&[
                 "failed",

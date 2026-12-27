@@ -72,6 +72,8 @@ export interface Overview {
     fromGit?: number;
     databases?: number;
     running?: number;
+    /** The hub is doing something to them. */
+    working?: number;
     /** Deployed and not stopped, but failed, down or not well. */
     failed?: number;
     /** When the oldest look behind these numbers was, once that is too long ago to pass for now. */
@@ -1203,11 +1205,14 @@ export function DeploysWidget({ overview }: { overview: Overview }) {
 }
 
 export function StatusWidget({ overview }: { overview: Overview }) {
-    const { services = 0, running = 0, failed = 0 } = overview;
-    const idle = Math.max(0, services - running - failed);
+    const { services = 0, running = 0, failed = 0, working = 0 } = overview;
+    const idle = Math.max(0, services - running - failed - working);
     const rows = [
         { label: 'healthy', value: running, state: stateOf('running'), bar: 'bg-success' },
         { label: 'in trouble', value: failed, state: stateOf('failed'), bar: 'bg-danger' },
+        ...(working > 0
+            ? [{ label: 'working', value: working, state: stateOf('running', 'job'), bar: 'bg-info' }]
+            : []),
         { label: 'idle', value: idle, state: stateOf('idle'), bar: 'bg-fg-subtle' },
     ];
 
@@ -1217,12 +1222,18 @@ export function StatusWidget({ overview }: { overview: Overview }) {
                 label={rows.map((row) => `${row.value} ${row.label}`).join(', ')}
                 parts={rows.map((row) => ({ value: row.value, className: row.bar }))}
             />
-            <div className="flex flex-col gap-1 text-sm">
+            {/* The card has the height of three lines. */}
+            <div className={cn('grid gap-x-2 gap-y-1 text-sm', rows.length > 3 && 'grid-cols-2')}>
                 {rows.map((row) => (
-                    <div key={row.label} className="flex items-center gap-2.5">
-                        <StatusIcon state={row.state} />
-                        <span className="min-w-5.5 font-semibold tabular-nums">{row.value}</span>
-                        <span className="text-fg-muted">{row.label}</span>
+                    <div
+                        key={row.label}
+                        className={cn('flex min-w-0 items-center', rows.length > 3 ? 'gap-1.5' : 'gap-2.5')}
+                    >
+                        <StatusIcon state={row.state} className="shrink-0" />
+                        <span className={cn('font-semibold tabular-nums', rows.length <= 3 && 'min-w-5.5')}>
+                            {row.value}
+                        </span>
+                        <span className="truncate text-fg-muted">{row.label}</span>
                     </div>
                 ))}
             </div>
@@ -1237,8 +1248,20 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
     const tiles = [
         { label: 'Projects', value: projects, href: '/projects', tone: '' },
         { label: 'Services', value: services, href: '/projects', tone: '' },
-        { label: 'Healthy', value: running, href: '/containers', tone: running > 0 ? 'text-success' : '' },
-        { label: 'In trouble', value: failed, href: '/projects', tone: failed > 0 ? 'text-danger' : '' },
+        {
+            label: 'Healthy',
+            value: running,
+            href: '/containers',
+            tone: running > 0 ? 'text-success' : '',
+            state: stateOf('running'),
+        },
+        {
+            label: 'In trouble',
+            value: failed,
+            href: '/projects',
+            tone: failed > 0 ? 'text-danger' : '',
+            state: stateOf('failed'),
+        },
     ];
 
     return (
@@ -1251,7 +1274,10 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
                     className="rounded-md px-2 py-2 hover:bg-hover"
                 >
                     <span className={`block text-2xl font-semibold tabular-nums ${tile.tone}`}>{tile.value}</span>
-                    <span className="text-xs text-fg-muted">{tile.label}</span>
+                    <span className="flex items-center gap-1.5 text-xs text-fg-muted">
+                        {tile.state && <StatusIcon state={tile.state} />}
+                        {tile.label}
+                    </span>
                 </Link>
             ))}
         </div>
