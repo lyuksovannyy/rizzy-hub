@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::db::{self, Json, col};
 use laravel::inertia::{self, Page, props};
@@ -9,8 +9,10 @@ use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::models::{Database, GitProvider, Project, Server, Service, ServiceDomain};
+use crate::rules::{EntityColor, EntityIcon};
 use crate::support;
 use crate::support::live_status::{LiveStatuses, Shown};
+use crate::support::looks::{self, AppIcons};
 use crate::support::{deploys, removals};
 
 #[laravel::input]
@@ -21,6 +23,12 @@ pub struct ProjectForm {
     /// Comma-separated.
     #[validate(max_length(300))]
     pub tags: Option<String>,
+    #[validate(max_length(200))]
+    pub summary: Option<String>,
+    #[validate(max_length(2000), EntityIcon)]
+    pub icon: Option<String>,
+    #[validate(EntityColor)]
+    pub color: Option<String>,
 }
 
 /// A service without its Compose file, which lists don't show and which can be 200 KB.
@@ -33,6 +41,9 @@ struct ServiceLine {
     name: String,
     app_name: String,
     status: String,
+    summary: Option<String>,
+    icon: Option<String>,
+    color: Option<String>,
     repository: Option<String>,
     branch: Option<String>,
     commit: Option<String>,
@@ -58,6 +69,9 @@ async fn service_lines(project: Option<&Project>) -> laravel::Result<Vec<Service
             "name",
             "app_name",
             "status",
+            "summary",
+            "icon",
+            "color",
             "repository",
             "branch",
             "commit",
@@ -73,25 +87,46 @@ async fn service_lines(project: Option<&Project>) -> laravel::Result<Vec<Service
         .await
 }
 
-/// What a page needs to name and link the machine behind each `server_id`. The hub's own machine
-/// has none and is named by the page.
+/// What a page needs to name, draw and link the machine behind each `server_id`. The hub's own
+/// machine has none: `looks::this_machine` is sent beside it.
 async fn machines() -> laravel::Result<HashMap<u64, Value>> {
-    let servers: Vec<(u64, Uuid, String)> = db::table("servers").select(["id", "uuid", "name"]).get().await?;
+    let servers = Server::query().get().await?;
 
     Ok(servers
-        .into_iter()
-        .map(|(id, uuid, name)| (id, json!({ "uuid": uuid, "name": name })))
+        .iter()
+        .map(|server| (server.id, looks::machine(server)))
+        .collect())
+}
+
+/// Every tag in use, for the project form to pick from, with how many projects carry it. Spelled as
+/// the first project does, which is how a project's own list treats two spellings.
+async fn known_tags() -> laravel::Result<Vec<Value>> {
+    let lists = Project::query()
+        .order_by(Project::id.asc())
+        .pluck(Project::tags)
+        .await?;
+    let mut known: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for tag in lists.into_iter().flat_map(|tags| tags.0) {
+        known.entry(tag.to_lowercase()).or_insert((tag, 0)).1 += 1;
+    }
+
+    Ok(known
+        .into_values()
+        .map(|(tag, count)| json!({ "tag": tag, "count": count }))
         .collect())
 }
 
 pub async fn index() -> laravel::Result<Page> {
     let machines = machines().await?;
     let live = LiveStatuses::load().await?;
+    let app_icons = AppIcons::load().await?;
     let mut services: HashMap<u64, Vec<Value>> = HashMap::new();
     for service in service_lines(None).await? {
         services.entry(service.project_id).or_default().push(json!({
             "uuid": service.uuid,
             "name": service.name,
+            "icon": app_icons.or_own(service.id, service.icon.as_deref()),
+            "color": service.color,
             "status": service.shown(&live).status,
             "server": service.server_id.and_then(|id| machines.get(&id)),
         }));
@@ -111,6 +146,9 @@ pub async fn index() -> laravel::Result<Page> {
                 "uuid": project.uuid,
                 "name": project.name,
                 "tags": project.tags,
+                "summary": project.summary,
+                "icon": project.icon,
+                "color": project.color,
                 "services": services.remove(&project.id).unwrap_or_default(),
                 "databases": standalone.iter().filter(|id| **id == project.id).count(),
                 "created_at": project.created_at,
@@ -119,14 +157,20 @@ pub async fn index() -> laravel::Result<Page> {
         })
         .collect();
 
-    Ok(inertia::render("Projects/Index", props! { projects }))
+    Ok(inertia::render(
+        "Projects/Index",
+        props! { projects, known_tags => known_tags().await?, this_machine => looks::this_machine().await? },
+    ))
 }
 
 pub async fn store(Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect> {
     let tags = Json(Project::parse_tags(form.tags.as_deref().unwrap_or_default()));
     let project = create!(Project {
         name: &form.name,
-        tags: tags
+        tags,
+        summary: form.summary,
+        icon: form.icon,
+        color: form.color,
     })
     .await?;
 
@@ -137,6 +181,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     deploys::recover().await?;
     let machines = machines().await?;
     let live = LiveStatuses::load().await?;
+    let app_icons = AppIcons::load().await?;
     let lines = service_lines(Some(&project)).await?;
     let ids: Vec<u64> = lines.iter().map(|service| service.id).collect();
     let mut last_deploys = last_deploys(&ids).await?;
@@ -171,6 +216,9 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
                 "uuid": service.uuid,
                 "name": service.name,
                 "app_name": service.app_name,
+                "summary": service.summary,
+                "icon": app_icons.or_own(service.id, service.icon.as_deref()),
+                "color": service.color,
                 "status": shown.status,
                 "seen": shown.seen,
                 "server": service.server_id.and_then(|id| machines.get(&id)),
@@ -223,7 +271,16 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Projects/Show",
-        props! { project, services, databases, servers, git_providers, engines },
+        props! {
+            project,
+            services,
+            databases,
+            servers,
+            git_providers,
+            engines,
+            known_tags => known_tags().await?,
+            this_machine => looks::this_machine().await?,
+        },
     ))
 }
 
@@ -251,7 +308,10 @@ pub async fn update(mut project: Project, Valid(form): Valid<ProjectForm>) -> la
     let tags = Json(Project::parse_tags(form.tags.as_deref().unwrap_or_default()));
     update!(project {
         name: form.name,
-        tags: tags
+        tags,
+        summary: form.summary,
+        icon: form.icon,
+        color: form.color,
     })
     .await?;
 

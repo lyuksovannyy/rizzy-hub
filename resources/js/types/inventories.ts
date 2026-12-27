@@ -1,24 +1,37 @@
 import type { Database } from '@/types';
 import type { Figures, Seen } from '@/types/health';
+import type { Look } from '@/types/look';
 
 /** The server something runs on; `null` is the hub's own machine. */
-export type Machine = { uuid: string; name: string } | null;
+export type Machine = ({ uuid: string; name: string } & Look) | null;
 
-export interface ProjectRow {
+/** The hub's own machine once it was added as a server: the prop `this_machine`. */
+export type ThisMachine = ({ name: string } & Look) | null;
+
+/** A tag some project carries, and how many do. */
+export interface KnownTag {
+    tag: string;
+    count: number;
+}
+
+export interface ProjectRow extends Look {
     uuid: string;
     name: string;
     tags: string[];
-    services: { uuid: string; name: string; status: string; server: Machine }[];
+    summary: string | null;
+    /** A service's icon is its app's logo where nobody chose one. */
+    services: ({ uuid: string; name: string; status: string; server: Machine } & Look)[];
     /** Databases the hub runs on their own, not those inside a Compose file. */
     databases: number;
     created_at: string;
     updated_at: string;
 }
 
-export interface ServiceRow {
+export interface ServiceRow extends Look {
     uuid: string;
     name: string;
     app_name: string;
+    summary: string | null;
     status: string;
     /** The look at its containers that confirms or corrects the status. */
     seen?: Seen | null;

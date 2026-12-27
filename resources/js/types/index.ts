@@ -1,3 +1,5 @@
+import type { Look } from '@/types/look';
+
 export interface AuthUser {
     id: number;
     name: string;
@@ -73,7 +75,7 @@ export interface Preflight {
     checks: Check[];
 }
 
-export interface Server {
+export interface Server extends Look {
     uuid: string;
     name: string;
     host: string;
@@ -90,20 +92,22 @@ export interface Server {
     runtime: 'podman' | 'docker';
 }
 
-export interface Project {
+export interface Project extends Look {
     uuid: string;
     name: string;
+    summary: string | null;
     tags: string[];
     created_at: string;
     services?: ProjectService[];
 }
 
-export interface ProjectService {
+export interface ProjectService extends Look {
     uuid: string;
     project_id: number;
     server_id: number | null;
     name: string;
     app_name: string;
+    summary: string | null;
     compose: string;
     status: string;
     backup_schedule: 'daily' | 'weekly' | 'off';

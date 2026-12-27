@@ -6,6 +6,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::models::{S3Destination, Server, endpoint_host};
+use crate::support::looks;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -46,7 +47,10 @@ pub async fn index() -> laravel::Result<Page> {
         .map(|destination| row(destination, &servers))
         .collect();
 
-    Ok(inertia::render("S3/Index", props! { destinations }))
+    Ok(inertia::render(
+        "S3/Index",
+        props! { destinations, this_machine => looks::this_machine().await? },
+    ))
 }
 
 /// A destination as the list shows it, with the machine out of `servers` it runs on.
@@ -76,7 +80,7 @@ fn row(destination: &S3Destination, servers: &[Server]) -> Value {
         "status_detail": destination.status_detail,
         "checked_at": destination.checked_at,
         "created_at": destination.created_at,
-        "server": server.map(|server| json!({ "uuid": server.uuid, "name": server.name })),
+        "server": server.map(looks::machine),
         "warning": warning,
     })
 }

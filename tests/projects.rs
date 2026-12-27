@@ -1,5 +1,6 @@
-use app::models::{Deployment, Project, Server, Service, User};
+use app::models::{AppInstall, Deployment, InstallRole, Project, Server, Service, User};
 use app::support::deploys;
+use laravel::db::Json;
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -342,5 +343,118 @@ async fn the_search_knows_everything_with_a_name_once_unlocked(app: Application)
         { "kind": "service", "title": "Blog", "place": "Website", "href": format!("/services/{}", blog.uuid) },
         { "kind": "project", "title": "Website", "place": "", "href": format!("/projects/{}", project.uuid) },
     ] }));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_project_takes_a_summary_an_icon_and_a_colour(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let project = create!(Project {
+        name: "Lab",
+        tags: Json(vec!["home lab".to_owned(), "infra".to_owned()]),
+    })
+    .await?;
+    let path = format!("/projects/{}", project.uuid);
+    let save = |fields: Vec<(&'static str, &'static str)>| {
+        app.put(&path)
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([vec![("name", "Lab"), ("tags", "home lab,infra")], fields].concat())
+    };
+
+    save(vec![
+        ("summary", "What runs at home"),
+        ("icon", "brand:redis"),
+        ("color", "teal"),
+    ])
+    .await
+    .assert_redirect_to(&path);
+    let saved = Project::find_or_fail(project.id).await?;
+    // Chips come from the list, so a tag with a space stays one.
+    assert_eq!(saved.tags.0, ["home lab", "infra"]);
+    assert_eq!(saved.summary.as_deref(), Some("What runs at home"));
+    assert_eq!(saved.icon.as_deref(), Some("brand:redis"));
+    assert_eq!(saved.color.as_deref(), Some("teal"));
+
+    save(vec![("icon", "container:/data/icon.png"), ("color", "red")])
+        .await
+        .assert_redirect_back_with_errors(&["icon", "color"]);
+
+    save(vec![("summary", ""), ("icon", ""), ("color", "")])
+        .await
+        .assert_redirect_to(&path);
+    let plain = Project::find_or_fail(project.id).await?;
+    assert_eq!((plain.summary, plain.icon, plain.color), (None, None, None));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn projects_come_with_the_looks_of_what_they_name_and_the_tags_in_use(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    for tags in [vec!["infra", "home lab"], vec!["Infra"]] {
+        let tags = tags.into_iter().map(str::to_owned).collect();
+        create!(Project {
+            name: "Tagged",
+            tags: Json(tags)
+        })
+        .await?;
+    }
+    let project = create!(Project { name: "Lab" }).await?;
+    let nas = create!(Server {
+        name: "nas",
+        host: "nas.lan",
+        username: "podman",
+        public_key: "",
+        icon: Some("home".to_owned()),
+        color: Some("violet".to_owned()),
+    })
+    .await?;
+    create!(Server {
+        name: "homelab",
+        host: "host.containers.internal",
+        username: "egor",
+        public_key: "",
+        local: true,
+        color: Some("green".to_owned()),
+    })
+    .await?;
+    let here = service(&project).await?;
+    create!(AppInstall {
+        app_key: "grafana",
+        role: InstallRole::Instance,
+        service_id: here.id,
+    })
+    .await?;
+    create!(Service {
+        project: &project,
+        server_id: Some(nas.id),
+        name: "Wiki",
+        app_name: "wiki-abc123",
+        compose: COMPOSE,
+        icon: Some("star".to_owned()),
+    })
+    .await?;
+
+    app.get(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("services.0.icon", "brand:grafana")
+        .equals("services.0.server", json!(null))
+        .equals("services.1.icon", "star")
+        .equals(
+            "services.1.server",
+            json!({ "uuid": nas.uuid, "name": "nas", "icon": "home", "color": "violet" }),
+        )
+        .equals(
+            "this_machine",
+            json!({ "name": "homelab", "icon": null, "color": "green" }),
+        )
+        .equals(
+            "known_tags",
+            json!([{ "tag": "home lab", "count": 1 }, { "tag": "infra", "count": 2 }]),
+        );
+
     Ok(())
 }
