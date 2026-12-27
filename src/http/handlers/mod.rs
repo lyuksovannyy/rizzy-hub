@@ -97,6 +97,7 @@ pub mod service_git_sources;
 pub mod service_rollbacks;
 pub mod service_sign_ins;
 pub mod service_stops;
+pub mod service_text_drafts;
 pub mod services;
 pub mod sessions;
 pub mod settings;

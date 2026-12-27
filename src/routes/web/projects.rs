@@ -1,12 +1,13 @@
 //! Projects, their services and their databases.
 
+use laravel::http::middleware::LimitBody;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     database_deployments, database_dumps, database_versions, databases, deployment_cancels, deployment_settings,
     deployments, operation_logs, projects, search_index, service_compose_edits, service_database_drafts,
     service_databases, service_deployments, service_details, service_domains, service_files, service_git_sources,
-    service_rollbacks, service_stops, services,
+    service_rollbacks, service_stops, service_text_drafts, services,
 };
 
 pub fn routes(route: &mut Router) {
@@ -42,6 +43,9 @@ pub fn routes(route: &mut Router) {
     route.post("/services/{service}/databases", service_databases::store);
     route.post("/services/{service}/compose-edits", service_compose_edits::store);
     route.post("/services/{service}/database-drafts", service_database_drafts::store);
+    route
+        .post("/services/{service}/text-drafts", service_text_drafts::store)
+        .middleware(LimitBody::megabytes(1));
     route.get("/database-engines/{engine}/versions", database_versions::show);
     route.get("/databases/{database}", databases::show);
     route.delete("/databases/{database}", databases::destroy);

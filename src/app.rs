@@ -58,6 +58,8 @@ pub fn configure() -> ApplicationBuilder {
                 "block",
                 "compose",
                 "content",
+                "content.compose",
+                "content.env",
                 "file_name",
                 "path",
             ]));
