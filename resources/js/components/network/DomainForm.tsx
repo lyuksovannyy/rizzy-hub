@@ -87,7 +87,7 @@ export function DomainForm({
                                             ? `${protocolLabel.udp}, not over WireGuard`
                                             : protocolLabel[value],
                                 }))}
-                                hint={typeHint(raw, reach === 'public')}
+                                hint={reach && typeHint(raw, reach === 'public')}
                                 error={errors.protocol}
                             />
                         )}
