@@ -15,6 +15,7 @@ import LiveStatus from '@/components/services/LiveStatus';
 import { AddDatabaseMenu, BLANK, stopQuestion } from '@/components/services/shared';
 import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared';
 import { Checkbox } from '@/components/ui/base/checkbox';
+import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
@@ -75,7 +76,13 @@ export default function ServiceShow({
     engines: EngineChoice[];
     variables: string[];
     /** `finishing`: deployed, and the hub still sets something up in it. */
-    activity: { deploying: boolean; backing_up: boolean; finishing: boolean };
+    activity: {
+        deploying: boolean;
+        backing_up: boolean;
+        finishing: boolean;
+        /** The machine a deploy can't end without, once that has not answered. */
+        waits_for: string | null;
+    };
     latest_deployment: LatestDeployment | null;
     deployments: Paged<DeploymentRow>;
     backup_plan: BackupPlan;
@@ -90,11 +97,14 @@ export default function ServiceShow({
     /** Deferred: its machine is asked once the page is there. */
     containers?: ContainersAnswer;
 }) {
-    const busyReason = activity.deploying
-        ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
-        : activity.backing_up
-          ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
-          : null;
+    const waitsFor = activity.waits_for;
+    const busyReason = waitsFor
+        ? `A deploy waits for ${waitsFor}. The hub finishes or undoes it as soon as the machine answers. If it is gone for good, restore a backup on another one, or remove the service from the hub.`
+        : activity.deploying
+          ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
+          : activity.backing_up
+            ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
+            : null;
     const undeployable = busyReason ?? (blank ? BLANK : null);
     useFollow(busyReason !== null || activity.finishing, [
         'service',
@@ -328,6 +338,7 @@ export default function ServiceShow({
                             servers={servers}
                             hasVolumes={stack.volumes.some((v) => v.kind === 'named')}
                             busy={busyReason}
+                            waitsFor={waitsFor}
                         />
                     </TabPanel>
                 )}
@@ -337,22 +348,35 @@ export default function ServiceShow({
                 <Form action={`/services/${service.uuid}`} method="delete" className="space-y-3">
                     {({ processing }) => (
                         <>
-                            <p className="text-sm text-fg-muted">
-                                Removes the containers and network. Volumes stay unless you tick the box.
-                            </p>
-                            <label className="flex items-center gap-2 text-sm">
-                                <Checkbox name="volumes" value="1" /> Also delete its named volumes (its data)
-                            </label>
-                            <label className="flex items-center gap-2 text-sm">
-                                <Checkbox name="forget" value="1" /> Only remove it from the hub, touch nothing on the
-                                machine
-                            </label>
-                            <Reason>{busyReason}</Reason>
+                            {waitsFor ? (
+                                <>
+                                    <input type="hidden" name="forget" value="1" />
+                                    <p className="text-sm text-fg-muted">
+                                        The service is only removed from the hub, because{' '}
+                                        <Breakable>{waitsFor}</Breakable> does not answer. Its containers and volumes
+                                        stay on the machine.
+                                    </p>
+                                </>
+                            ) : (
+                                <>
+                                    <p className="text-sm text-fg-muted">
+                                        Removes the containers and network. Volumes stay unless you tick the box.
+                                    </p>
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <Checkbox name="volumes" value="1" /> Also delete its named volumes (its data)
+                                    </label>
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <Checkbox name="forget" value="1" /> Only remove it from the hub, touch nothing
+                                        on the machine
+                                    </label>
+                                </>
+                            )}
+                            <Reason>{waitsFor ? null : busyReason}</Reason>
                             <div className="flex justify-end gap-2 pt-1">
                                 <Button type="button" variant="ghost" onClick={() => setRemoving(false)}>
                                     Cancel
                                 </Button>
-                                <Button variant="danger" disabled={processing} reason={busyReason}>
+                                <Button variant="danger" disabled={processing} reason={waitsFor ? null : busyReason}>
                                     Remove service
                                 </Button>
                             </div>

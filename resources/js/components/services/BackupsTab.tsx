@@ -40,6 +40,7 @@ export default function BackupsTab({
     servers,
     hasVolumes,
     busy,
+    waitsFor,
 }: {
     service: ProjectService;
     project: Project;
@@ -52,10 +53,27 @@ export default function BackupsTab({
     servers: Server[];
     hasVolumes: boolean;
     busy: string | null;
+    /** The service's machine, when a deploy can't end because that is silent. Only another one can have it then. */
+    waitsFor: string | null;
 }) {
     const [restoring, setRestoring] = useState<BackupRow | null>(null);
     const chosen = useLast(restoring);
     const none = destinations.length === 0;
+    const own = server?.uuid ?? 'local';
+    const places = [{ uuid: 'local', name: 'This machine', status: 'ready' }, ...servers].map(
+        ({ uuid, name, status }) => {
+            // The service's own server stays open whatever its last check said, or the dialog would
+            // start on a choice nobody can send.
+            const problem = uuid !== own ? notReady(status) : waitsFor ? 'does not answer' : null;
+            return { value: uuid, label: problem ? `${name}, ${problem}` : name, disabled: problem !== null };
+        },
+    );
+    const start = places.find(({ value, disabled }) => value === own && !disabled) ?? places.find((p) => !p.disabled);
+    const unrestorable = !waitsFor
+        ? busy
+        : start
+          ? null
+          : `There is no other machine to restore on, and ${waitsFor} does not answer.`;
     const blocked = none ? 'Add an S3 destination first.' : !hasVolumes ? 'No named volumes to back up.' : null;
 
     return (
@@ -99,7 +117,7 @@ export default function BackupsTab({
                     source={{ kind: 'server', only: ['backups'], ...backups }}
                     actions={(backup) => ({
                         primary: isRestorable(backup.status)
-                            ? { label: 'Restore', reason: busy, onSelect: () => setRestoring(backup) }
+                            ? { label: 'Restore', reason: unrestorable, onSelect: () => setRestoring(backup) }
                             : null,
                     })}
                     expand={(backup) => <BackupDetails backup={backup} />}
@@ -144,29 +162,17 @@ export default function BackupsTab({
                                 <SelectField
                                     name="server"
                                     label="Restore on"
-                                    defaultValue={server?.uuid ?? 'local'}
-                                    options={[
-                                        { value: 'local', label: 'This machine' },
-                                        ...servers.map(({ uuid, name, status }) => {
-                                            const problem = notReady(status);
-                                            return {
-                                                value: uuid,
-                                                label: problem ? `${name}, ${problem}` : name,
-                                                // The service's own server stays open whatever its last check
-                                                // said, or the dialog would start on a choice nobody can send.
-                                                disabled: problem !== null && uuid !== server?.uuid,
-                                            };
-                                        }),
-                                    ]}
+                                    defaultValue={start?.value}
+                                    options={places}
                                     hint="On another machine, the service moves there. What runs on the old one stays until you remove it."
                                     error={errors.server}
                                 />
-                                <Reason>{busy}</Reason>
+                                <Reason>{unrestorable}</Reason>
                                 <div className="flex justify-end gap-2">
                                     <Button type="button" variant="ghost" onClick={() => setRestoring(null)}>
                                         Cancel
                                     </Button>
-                                    <Button variant="danger" disabled={processing} reason={busy}>
+                                    <Button variant="danger" disabled={processing} reason={unrestorable}>
                                         {processing ? 'Restoring…' : 'Restore'}
                                     </Button>
                                 </div>
