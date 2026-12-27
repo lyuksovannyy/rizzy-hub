@@ -12,6 +12,8 @@ export interface TabItem<K extends string> {
     icon?: IconName;
     /** A small number after the label, such as how many domains there are. */
     count?: number;
+    /** A word after the label, such as that something in there is not saved. */
+    note?: string;
 }
 
 /**
@@ -82,6 +84,11 @@ export default function Tabs<K extends string>({
                         {tab.count !== undefined && tab.count > 0 && (
                             <span className="rounded-full bg-surface-2 px-1.5 text-xs/5 font-medium text-fg-muted in-data-active:text-fg tabular-nums">
                                 {tab.count}
+                            </span>
+                        )}
+                        {tab.note && (
+                            <span className="rounded-full bg-surface-2 px-2 text-xs/5 font-medium text-accent-ink">
+                                {tab.note}
                             </span>
                         )}
                     </TabsTrigger>

@@ -1,48 +1,70 @@
 import { expect, test } from 'vite-plus/test';
 
-import { takeOver } from './savedText';
+import { afterSave, isEdited, takeOver, untouched } from './savedText';
 
-const opened = { text: 'A=1', version: 'one', revision: 0 };
+const saved = { text: 'A=1', version: 'one' };
 const changed = { text: 'A=1\nADMIN_PASSWORD=x', version: 'two' };
+const opened = untouched(saved);
 
-test('an editor nobody touched starts again with what the hub changed', () => {
-    expect(takeOver(opened, 'A=1', opened.text, changed)).toEqual({ ...changed, revision: 1 });
+test('a text nobody touched follows what the hub changed', () => {
+    expect(takeOver(opened, changed)).toEqual(untouched(changed));
+    expect(takeOver(opened, saved)).toBe(opened);
 });
 
 test('unsaved edits stay, with the state they were made on', () => {
-    expect(takeOver(opened, 'A=2', opened.text, changed)).toBe(opened);
+    const edited = { ...opened, text: 'A=2' };
+
+    expect(takeOver(edited, changed)).toBe(edited);
+    expect(isEdited(edited, changed)).toBe(true);
 });
 
-test('after a save the editor shows what the hub made of it, without starting again for the same text', () => {
+test('an edit that turns out to be what the hub has is none any more', () => {
+    const edited = { ...opened, text: changed.text };
+
+    expect(isEdited(edited, saved)).toBe(true);
+    expect(takeOver(edited, changed)).toEqual(untouched(changed));
+});
+
+test('a draft from another time is an edit until it equals the text of the hub', () => {
+    const draft = { text: 'A=1', opened: { text: null, version: 'old' } };
+
+    expect(isEdited(draft, changed)).toBe(true);
+    expect(isEdited(draft, saved)).toBe(false);
+});
+
+test('after a save the editor shows what the hub made of it', () => {
+    const edited = { ...opened, text: 'A=2' };
     const merged = { text: 'A=2\nADMIN_PASSWORD=x', version: 'three' };
 
-    expect(takeOver(opened, 'A=2', 'A=2', merged)).toEqual({ ...merged, revision: 1 });
-    expect(takeOver(opened, 'A=2', 'A=2', { text: 'A=2', version: 'three' })).toEqual({
-        text: 'A=2',
-        version: 'three',
-        revision: 0,
-    });
-    expect(takeOver(opened, 'A=2 typed on', 'A=2', merged)).toBe(opened);
+    expect(afterSave(edited, 'A=2', merged, true)).toEqual(untouched(merged));
+    // The port 8080 is saved as the 8080:8080 the hub had all along.
+    const pair = { text: '- "8080:8080"', version: 'one' };
+    expect(afterSave({ text: '- 8080', opened: pair }, '- 8080', pair, false)).toEqual(untouched(pair));
 });
 
-test('the editor shows the saved text again when the hub makes the one it had of an edit', () => {
-    const saved = { text: '- "8080:8080"', version: 'one' };
+test('what was typed while a save ran is an edit of what was saved', () => {
+    const typedOn = { ...opened, text: 'A=2 typed on' };
+    const asSent = { text: 'A=2', version: 'three' };
+    const merged = { text: 'A=2\nADMIN_PASSWORD=x', version: 'three' };
 
-    expect(takeOver({ ...saved, revision: 0 }, '- 8080', '- 8080', saved)).toEqual({ ...saved, revision: 1 });
+    expect(afterSave(typedOn, 'A=2', asSent, true)).toEqual({ text: 'A=2 typed on', opened: asSent });
+    expect(afterSave(typedOn, 'A=2', merged, false)).toEqual({ text: 'A=2 typed on', opened: merged });
+    // From `merged` the hub would read ADMIN_PASSWORD as taken out on purpose.
+    expect(afterSave(typedOn, 'A=2', merged, true)).toBe(typedOn);
 });
 
 test('the hub trimming a text it saved is no change', () => {
-    const typed = 'A=2\n';
-    const trimmed = takeOver(opened, typed, typed, { text: 'A=2', version: 'three' });
+    const typed = { ...opened, text: 'A=2\n' };
+    const trimmed = afterSave(typed, typed.text, { text: 'A=2', version: 'three' }, true);
 
-    expect(trimmed.revision).toBe(0);
-    expect(takeOver(trimmed, typed, trimmed.text, changed)).toEqual({ ...changed, revision: 1 });
+    expect(trimmed.text).toBe('A=2\n');
+    expect(takeOver(trimmed, changed)).toEqual(untouched(changed));
 });
 
 test('line endings alone are no edit, whichever way the file was saved', () => {
-    const windows = { text: 'a: 1\r\nb: 2\r\n', version: 'one', revision: 0 };
+    const windows = { text: 'a: 1\r\nb: 2\r\n', version: 'one' };
     const newer = { text: 'a: 1\r\nb: 3\r\n', version: 'two' };
 
-    expect(takeOver(windows, 'a: 1\nb: 2\n', windows.text, newer)).toEqual({ ...newer, revision: 1 });
-    expect(takeOver(windows, 'a: 1\nb: 5\n', windows.text, newer)).toBe(windows);
+    expect(takeOver({ text: 'a: 1\nb: 2\n', opened: windows }, newer)).toEqual(untouched(newer));
+    expect(isEdited({ text: 'a: 1\nb: 5\n', opened: windows }, newer)).toBe(true);
 });

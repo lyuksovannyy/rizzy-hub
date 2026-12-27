@@ -135,7 +135,7 @@ function Repository({
     const question = (path: string) =>
         [
             `Use this repository? Its ${path} replaces the file of this service.`,
-            unsaved() && 'What you typed into the Compose editor and did not save is lost.',
+            unsaved() && 'What you typed into the Compose editor stays in this browser as a draft.',
             service.status !== 'new' && 'The saved file stays only in the history of the deploys that ran it.',
         ]
             .filter(Boolean)

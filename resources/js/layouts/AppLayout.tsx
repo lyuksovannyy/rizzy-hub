@@ -27,6 +27,7 @@ import { MenuChoice } from '@/components/ui/Menu';
 import ThemeToggle, { themeModes, useTheme } from '@/components/ui/ThemeToggle';
 import { crampedQuery, desktopQuery, phoneQuery, useMedia } from '@/lib/media';
 import { setHubZone } from '@/lib/time';
+import { forgetDrafts } from '@/lib/textDraft';
 import { unlockFirst, useReloadWhenLocked, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
 import { opensPage, pathOf } from '@/lib/visit';
@@ -452,6 +453,8 @@ function AccountMenu({
     withBell: boolean;
 }) {
     const [theme, chooseTheme] = useTheme();
+    const { auth } = usePage<SharedProps>().props;
+    const logOut = () => router.post('/logout', {}, { onSuccess: () => auth && forgetDrafts(auth.id) });
 
     return (
         <DropdownMenu>
@@ -494,7 +497,7 @@ function AccountMenu({
                         <DropdownMenuSeparator />
                     </>
                 )}
-                <DropdownMenuItem variant="destructive" onClick={() => router.post('/logout')}>
+                <DropdownMenuItem variant="destructive" onClick={logOut}>
                     <Icon name="logout" />
                     Log out
                 </DropdownMenuItem>

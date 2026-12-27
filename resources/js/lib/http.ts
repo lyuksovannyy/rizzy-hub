@@ -4,7 +4,7 @@ function xsrfToken(): string {
 }
 
 /** POSTs JSON with the CSRF token Laravel sets in the XSRF-TOKEN cookie. */
-export async function postJson<T>(url: string, body?: unknown): Promise<T> {
+export async function postJson<T>(url: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
     const response = await fetch(url, {
         method: 'POST',
         credentials: 'same-origin',
@@ -13,6 +13,7 @@ export async function postJson<T>(url: string, body?: unknown): Promise<T> {
             'Content-Type': 'application/json',
             'X-XSRF-TOKEN': xsrfToken(),
             'X-Requested-With': 'XMLHttpRequest',
+            ...headers,
         },
         body: body === undefined ? '{}' : JSON.stringify(body),
     });

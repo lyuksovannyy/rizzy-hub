@@ -1,0 +1,167 @@
+import { useState } from 'react';
+import type { ReactNode } from 'react';
+
+import type { ServiceTexts } from '@/components/services/useServiceTexts';
+import Button from '@/components/ui/Button';
+import CodeEditor from '@/components/ui/CodeEditor';
+import Dialog from '@/components/ui/Dialog';
+import Icon from '@/components/ui/Icon';
+import Time from '@/components/ui/Time';
+import { confirm } from '@/lib/confirm';
+import { timeAgo, useNow } from '@/lib/time';
+import { cn } from '@/lib/utils';
+
+/**
+ * How the two texts below stand, with the tab's one Save. It is always there and stays in view, so
+ * nothing moves with the first letter typed.
+ */
+export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTexts; savedCompose: string }) {
+    const { dirty, draftAt, opening, unanswered, lost, conflict, saving, errors, other } = texts;
+    const [comparing, setComparing] = useState(false);
+    const [asking, setAsking] = useState(false);
+    const [unread, setUnread] = useState(false);
+    const edited = dirty.compose || dirty.env;
+    const refused = (errors.compose && !conflict) || errors.env;
+
+    const discard = async () => {
+        const what = !dirty.env ? 'the Compose file' : !dirty.compose ? 'the environment' : 'both texts';
+        if (await confirm(`Discard the draft? What you changed in ${what} is lost.`, { action: 'Discard draft' })) {
+            texts.discard();
+        }
+    };
+    const saveMine = () => {
+        texts.keepMine();
+        void texts.save();
+    };
+    const takeOther = async (path: string) => {
+        const question = 'Replace the text in the editor? It holds a draft, and there is one for each file.';
+        if (dirty.compose && !(await confirm(question, { action: 'Replace' }))) return;
+        setAsking(true);
+        setUnread(!(await texts.takeOther(path)));
+        setAsking(false);
+    };
+
+    let state: ReactNode = 'No unsaved changes';
+    if (opening) {
+        state = unanswered ? 'The hub did not answer. Your draft opens as soon as it does.' : 'Opening your draft…';
+    } else if (edited) {
+        state = (
+            <>
+                Draft from <Typed at={draftAt} />, not saved
+            </>
+        );
+    } else if (lost) state = "This draft can't be opened any more.";
+
+    return (
+        <section
+            aria-label="Draft"
+            className={cn(
+                'sticky top-16 z-4 space-y-3 rounded-2xl border bg-popover px-4 py-3 text-sm backdrop-blur-lg',
+                // Clear of a message, which sticks to the same place.
+                '[html:has([data-flash])_&]:top-28',
+                edited ? 'border-line-strong shadow-overlay' : 'border-line shadow-raised',
+            )}
+        >
+            <div className={cn('flex items-center gap-x-4 gap-y-3 sm:flex-wrap', conflict && 'flex-wrap')}>
+                <div className={cn('flex min-w-0 flex-1 items-start gap-2 sm:basis-56', conflict && 'basis-56')}>
+                    <Icon
+                        name={edited ? 'rename' : lost ? 'info' : 'done'}
+                        className={cn('mt-0.5 max-sm:hidden', edited ? 'text-accent-ink' : 'text-fg-muted')}
+                    />
+                    <div className="min-w-0">
+                        <p role="status">{state}</p>
+                        {refused && (
+                            <p role="alert" className="text-danger">
+                                Could not save. The reason is under{' '}
+                                {errors.compose ? 'the Compose file' : 'the environment'}.
+                            </p>
+                        )}
+                        {conflict && (
+                            <p role="alert" className="text-warning">
+                                The saved Compose file changed since this draft began.
+                            </p>
+                        )}
+                    </div>
+                </div>
+                <div
+                    className={cn('flex items-center gap-2', conflict && 'flex-wrap max-sm:w-full max-sm:justify-end')}
+                >
+                    {conflict && (
+                        <Button type="button" variant="ghost" onClick={() => setComparing(true)}>
+                            Show the saved file
+                        </Button>
+                    )}
+                    {edited && (
+                        <Button type="button" variant="ghost" disabled={saving} onClick={() => void discard()}>
+                            <span>
+                                Discard<span className="max-sm:sr-only"> draft</span>
+                            </span>
+                        </Button>
+                    )}
+                    <Button
+                        type="button"
+                        disabled={saving || !edited || opening}
+                        onClick={conflict ? saveMine : () => void texts.save()}
+                    >
+                        {saving ? 'Saving…' : conflict ? 'Save mine' : 'Save'}
+                    </Button>
+                </div>
+            </div>
+            {other && !opening && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3">
+                    <p className="min-w-0 flex-1 basis-56 text-fg-muted">
+                        There is also a draft of{' '}
+                        {other.path ? (
+                            <span className="font-mono wrap-anywhere">{other.path}</span>
+                        ) : (
+                            'the hand-written file'
+                        )}
+                        , from <Typed at={other.at} />.{unread && ' The hub did not answer. Try again.'}
+                    </p>
+                    <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:justify-end">
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={asking}
+                            onClick={() => void takeOther(other.path)}
+                        >
+                            Put it into the editor
+                        </Button>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => texts.dropOther(other.path)}>
+                            Discard it
+                        </Button>
+                    </div>
+                </div>
+            )}
+            <Dialog
+                open={comparing}
+                wide
+                onClose={() => setComparing(false)}
+                title="Saved Compose file"
+                description="What the hub has now. Take over what you need from it, then save yours."
+            >
+                <CodeEditor
+                    label="Saved Compose file"
+                    language="yaml"
+                    rows={18}
+                    sizeKey="saved-compose"
+                    readOnly
+                    defaultValue={savedCompose}
+                />
+                <div className="flex justify-end">
+                    <Button type="button" variant="ghost" onClick={() => setComparing(false)}>
+                        Close
+                    </Button>
+                </div>
+            </Dialog>
+        </section>
+    );
+}
+
+/** "Draft from now" would read as its beginning. */
+function Typed({ at }: { at: string | null }) {
+    useNow();
+
+    return at && timeAgo(at) === 'now' ? 'just now' : <Time value={at} />;
+}

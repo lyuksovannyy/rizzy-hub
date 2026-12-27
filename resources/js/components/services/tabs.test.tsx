@@ -26,7 +26,10 @@ function open(search: string, props: Partial<ComponentProps<typeof ServiceShow>>
     vi.stubGlobal('getComputedStyle', () => ({ fontSize: '16px' }));
 
     const page = {
-        service: { uuid: 'shop', name: 'Shop', app_name: 'shop-ab12cd', status: 'running' },
+        service: { uuid: 'shop', name: 'Shop', app_name: 'shop-ab12cd', status: 'running', compose: '' },
+        compose_version: '',
+        env: '',
+        env_opened: '',
         project: { uuid: 'lab', name: 'Lab' },
         server: null,
         this_machine: { name: 'Hub', icon: null, color: null },

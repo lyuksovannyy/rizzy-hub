@@ -1,0 +1,214 @@
+import { useState } from 'react';
+
+import AddDatabase from '@/components/services/compose/AddDatabase';
+import ServiceBlockDialog from '@/components/services/compose/ServiceBlockDialog';
+import type { ComposeBlocks } from '@/components/services/compose/useComposeBlocks';
+import type { ServiceTexts } from '@/components/services/useServiceTexts';
+import Badge from '@/components/ui/Badge';
+import Breakable from '@/components/ui/Breakable';
+import Button from '@/components/ui/Button';
+import EmptyState from '@/components/ui/EmptyState';
+import EntityIcon from '@/components/ui/EntityIcon';
+import DataList from '@/components/ui/list/DataList';
+import type { Column } from '@/components/ui/list/DataList';
+import ListCard from '@/components/ui/list/ListCard';
+import SectionHeader from '@/components/ui/SectionHeader';
+import { shortImage } from '@/lib/containers';
+import type { EngineChoice } from '@/lib/engines';
+import type { ComposeBlock } from '@/types/compose';
+
+const titleOf = ({ service, display }: ComposeBlock) => display.name || service;
+
+const updateLabels = { off: 'Off', same_tag: 'Same tag', patch: 'Patch versions' } as const;
+
+const columns: Column<ComposeBlock>[] = [
+    {
+        id: 'name',
+        label: 'Service',
+        value: titleOf,
+        visibility: 'required',
+        searchable: ({ service, display }) => `${display.name ?? ''} ${service}`,
+        sortable: true,
+    },
+    { id: 'image', label: 'Image', value: ({ image }) => image, mono: true, searchable: true, sortable: true },
+    {
+        id: 'volumes',
+        label: 'Volumes',
+        value: ({ volumes }) => volumes.map(({ name }) => name),
+        searchable: true,
+    },
+    {
+        id: 'update',
+        label: 'Automatic updates',
+        value: ({ update }) => update,
+        filter: {
+            kind: 'multi',
+            options: Object.entries(updateLabels).map(([value, label]) => ({ value, label })),
+        },
+    },
+];
+
+/** The services of the Compose file in the editor. A change of one is written into that text. */
+export default function ServiceBlocks({
+    service,
+    texts,
+    read,
+    engines,
+    note,
+    onNote,
+}: {
+    service: string;
+    texts: ServiceTexts;
+    read: ComposeBlocks;
+    engines: EngineChoice[];
+    /** What the last change did. */
+    note: string | null;
+    onNote: (note: string | null) => void;
+}) {
+    const [adding, setAdding] = useState(false);
+    const [editing, setEditing] = useState<string | null>(null);
+    const block = read.blocks.find(({ service }) => service === editing);
+    const now = { compose: texts.compose, env: texts.env };
+    const stale = read.stale ? 'The file below has a mistake. Fix it first.' : null;
+    const addButton = (
+        <Button
+            type="button"
+            variant="ghost"
+            icon="add"
+            disabled={texts.opening}
+            reason={stale}
+            onClick={() => setAdding(true)}
+        >
+            Add database
+        </Button>
+    );
+
+    return (
+        <section className="space-y-3">
+            <SectionHeader
+                title="Services in the file"
+                description={
+                    read.stale
+                        ? 'Fix the file to refresh the services.'
+                        : 'A change here is written into the Compose file below.'
+                }
+                actions={read.blocks.length > 0 && addButton}
+            />
+            <p role="status" className="text-sm text-fg-muted empty:hidden">
+                {note}
+            </p>
+            <DataList
+                id="compose-services"
+                label="Services in the file"
+                noun={['service', 'services']}
+                rowId={({ service }) => service}
+                columns={columns}
+                source={{ kind: 'client', rows: read.blocks }}
+                views={['cards']}
+                cardPrimary
+                actions={(block) => ({
+                    primary: {
+                        label: 'Edit',
+                        icon: 'rename',
+                        reason: stale ?? (block.reason && 'It can only be edited in the full text.'),
+                        onSelect: () => setEditing(block.service),
+                    },
+                })}
+                renderCard={(block, actions) => <BlockCard block={block} actions={actions} />}
+                empty={
+                    <EmptyState icon="services" title="No services yet">
+                        <p>Write the Compose file below, or start with a database.</p>
+                        <div className="mt-4">{addButton}</div>
+                    </EmptyState>
+                }
+            />
+            {adding && (
+                <AddDatabase
+                    service={service}
+                    texts={now}
+                    engines={engines}
+                    blocks={read.blocks}
+                    onClose={() => setAdding(false)}
+                    onDone={(answer, note) => {
+                        read.apply(answer, true);
+                        onNote(note);
+                        setAdding(false);
+                    }}
+                />
+            )}
+            {block && (
+                <ServiceBlockDialog
+                    service={service}
+                    block={block}
+                    blocks={read.blocks}
+                    texts={now}
+                    onClose={() => setEditing(null)}
+                    onDone={(answer) => {
+                        read.apply(answer);
+                        onNote(answer.note);
+                        setEditing(null);
+                    }}
+                />
+            )}
+        </section>
+    );
+}
+
+/** How many mounts a card names before it only counts them. */
+const MOUNTS = 3;
+
+function BlockCard({ block, actions }: { block: ComposeBlock; actions: React.ReactNode }) {
+    const { service, display, icon, image, built, ports, volumes, update, reason } = block;
+    const title = titleOf(block);
+    const isFile = /^(repo|container):/.test(icon ?? '');
+
+    return (
+        <ListCard
+            icon={<EntityIcon icon={display.icon} fallback={display.logo ?? 'containers'} size={20} />}
+            title={title}
+            subtitle={title !== service && <span className="font-mono">{service}</span>}
+            actions={actions}
+            footer={
+                update !== 'off' && (
+                    <Badge>{update === 'patch' ? 'Installs patch versions' : 'Updates with its tag'}</Badge>
+                )
+            }
+        >
+            <p className="font-mono text-xs text-fg-muted" title={image ?? undefined}>
+                {image ? (
+                    <Breakable>{shortImage(image)}</Breakable>
+                ) : (
+                    <span className="font-sans">{built ? 'Built from the repository' : 'No image'}</span>
+                )}
+            </p>
+            {ports.length > 0 && (
+                <p className="text-xs text-fg-muted">
+                    {ports.length > 1 ? 'Ports ' : 'Port '}
+                    <span className="font-mono">{ports.join(', ')}</span>
+                </p>
+            )}
+            {volumes.length > 0 && (
+                <div className="space-y-1 text-xs">
+                    <p className="text-fg-muted">Volumes</p>
+                    <ul className="space-y-0.5">
+                        {volumes.slice(0, MOUNTS).map(({ name, target }) => (
+                            <li key={target} className="flex flex-wrap items-baseline justify-between gap-x-3">
+                                <span>
+                                    <Breakable>{name}</Breakable>
+                                </span>
+                                <span className="font-mono text-fg-muted">
+                                    <Breakable>{target}</Breakable>
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                    {volumes.length > MOUNTS && <p className="text-fg-muted">and {volumes.length - MOUNTS} more</p>}
+                </div>
+            )}
+            {isFile && !display.icon && (
+                <p className="text-xs text-fg-muted">Its icon is shown after the next deploy.</p>
+            )}
+            {reason && <p className="text-xs text-warning">{reason}</p>}
+        </ListCard>
+    );
+}

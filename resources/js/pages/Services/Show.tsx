@@ -12,8 +12,10 @@ import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
 import type { ContainersAnswer } from '@/components/services/OverviewTab';
 import LiveStatus from '@/components/services/LiveStatus';
-import { AddDatabaseMenu, BLANK, stopQuestion } from '@/components/services/shared';
-import type { Draft, DraftAnswer, StackInfo } from '@/components/services/shared';
+import DeployDraftDialog from '@/components/services/compose/DeployDraftDialog';
+import { BLANK, stopQuestion } from '@/components/services/shared';
+import type { StackInfo } from '@/components/services/shared';
+import { useServiceTexts } from '@/components/services/useServiceTexts';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
@@ -26,11 +28,11 @@ import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
 import type { EngineChoice } from '@/lib/engines';
-import { postJson } from '@/lib/http';
 import { useFollow } from '@/lib/useFollow';
 import { useUnanswered } from '@/lib/useUnanswered';
 import { isOff } from '@/lib/workload';
 import type { GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
+import type { ComposeBlock } from '@/types/compose';
 import type { Seen } from '@/types/health';
 import type { BackupPlan } from '@/types/backups';
 import type { ThisMachine } from '@/types/inventories';
@@ -47,6 +49,8 @@ export default function ServiceShow({
     env,
     env_opened,
     stack,
+    compose_services,
+    compose_version,
     detected,
     engines,
     variables,
@@ -76,6 +80,9 @@ export default function ServiceShow({
     env: string;
     env_opened: string;
     stack: StackInfo;
+    compose_services: ComposeBlock[];
+    /** The hub's mark for `service.compose` as it is now. */
+    compose_version: string;
     detected: DetectedDatabase[];
     engines: EngineChoice[];
     variables: string[];
@@ -109,11 +116,15 @@ export default function ServiceShow({
           : activity.backing_up
             ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
             : null;
-    const undeployable = busyReason ?? (blank ? BLANK : null);
     useFollow(busyReason !== null || activity.finishing, [
         'service',
         'env',
         'env_opened',
+        'blank',
+        'stack',
+        'compose_services',
+        'compose_version',
+        'git',
         'activity',
         'latest_deployment',
         'deployments',
@@ -139,48 +150,19 @@ export default function ServiceShow({
     };
     const [removing, setRemoving] = useState(false);
     const [editing, setEditing] = useState(false);
-    const [draft, setDraft] = useState<Draft | null>(null);
-    const [drafting, setDrafting] = useState<string | null>(null);
-    const [draftError, setDraftError] = useState<string | null>(null);
-    const [wireInto, setWireInto] = useState(stack.apps[0] ?? '');
-    const composeForm = useRef<HTMLDivElement>(null);
-
-    const addDatabase = async (engine: string) => {
-        const field = (name: string) =>
-            composeForm.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)?.value;
-        setDrafting(engine);
-        setDraftError(null);
-        try {
-            const answer = await postJson<DraftAnswer>(`/services/${service.uuid}/database-drafts`, {
-                engine,
-                app: wireInto,
-                compose: field('compose') ?? draft?.compose ?? service.compose,
-                env: field('env') ?? draft?.env ?? env,
-            });
-            if (answer.error) {
-                setDraftError(answer.error);
-            } else {
-                setDraft({ ...answer, revision: (draft?.revision ?? 0) + 1 });
-                setTab('compose');
-            }
-        } catch {
-            setDraftError('The hub did not answer. Try again.');
-        } finally {
-            setDrafting(null);
-        }
-    };
-
-    const addDatabaseMenu = (
-        <AddDatabaseMenu
-            engines={engines}
-            git={!!git}
-            busy={drafting}
-            apps={stack.apps}
-            wireInto={wireInto}
-            onWireInto={setWireInto}
-            onPick={(engine) => void addDatabase(engine)}
-        />
-    );
+    const texts = useServiceTexts({
+        service: service.uuid,
+        path: git?.compose_path ?? '',
+        saved: { compose: service.compose, compose_version, env, env_opened },
+    });
+    const hasDraft = texts.dirty.compose || texts.dirty.env || texts.opening;
+    // A file that was only typed so far can still be saved on the way.
+    const undeployable = busyReason ?? (blank && !texts.dirty.compose ? BLANK : null);
+    const deploy = () => post(`/services/${service.uuid}/deployments`);
+    const [askingDeploy, setAskingDeploy] = useState(false);
+    // Mounted once it was opened: the editors are heavy, and their undo survives a look at another tab.
+    const [composed, setComposed] = useState(false);
+    if (tab === 'compose' && !composed) setComposed(true);
 
     return (
         <AppLayout
@@ -214,7 +196,7 @@ export default function ServiceShow({
                 }
                 actions={
                     <>
-                        <Button reason={undeployable} onClick={() => post(`/services/${service.uuid}/deployments`)}>
+                        <Button reason={undeployable} onClick={() => (hasDraft ? setAskingDeploy(true) : deploy())}>
                             {service.status === 'new' ? 'Deploy' : 'Redeploy'}
                         </Button>
                         <Button
@@ -261,13 +243,22 @@ export default function ServiceShow({
                 onClose={() => setEditing(false)}
             />
 
+            <DeployDraftDialog
+                open={askingDeploy}
+                texts={texts}
+                blank={blank}
+                onClose={() => setAskingDeploy(false)}
+                onDeploy={deploy}
+                onRefused={() => setTab('compose')}
+            />
+
             <Tabs
                 label="Service sections"
                 value={tab}
                 onChange={(key) => setTab(key)}
                 tabs={[
                     { key: 'overview', label: 'Overview' },
-                    { key: 'compose', label: 'Compose' },
+                    { key: 'compose', label: 'Compose', note: hasDraft ? 'Draft' : undefined },
                     { key: 'deployments', label: 'Deployments' },
                     { key: 'domains', label: 'Domains', count: domains.length },
                     { key: 'backups', label: 'Backups' },
@@ -303,24 +294,21 @@ export default function ServiceShow({
                     </TabPanel>
                 )}
 
-                {/* Kept mounted so unsaved edits survive a look at another tab. */}
-                <TabPanel tab="compose" keepMounted>
-                    <ComposeTab
-                        service={service}
-                        env={env}
-                        envOpened={env_opened}
-                        stack={stack}
-                        variables={variables}
-                        git={git}
-                        providers={git_providers}
-                        draft={draft}
-                        draftError={draftError}
-                        wireInto={wireInto}
-                        onDraftDone={() => setDraft(null)}
-                        addDatabaseMenu={addDatabaseMenu}
-                        composeForm={composeForm}
-                    />
-                </TabPanel>
+                {composed && (
+                    <TabPanel tab="compose" keepMounted>
+                        <ComposeTab
+                            service={service}
+                            texts={texts}
+                            blocks={compose_services}
+                            stack={stack}
+                            variables={variables}
+                            engines={engines}
+                            git={git}
+                            providers={git_providers}
+                            active={tab === 'compose'}
+                        />
+                    </TabPanel>
+                )}
 
                 {tab === 'deployments' && (
                     <TabPanel tab="deployments">
