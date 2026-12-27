@@ -124,6 +124,9 @@ fn hint(key: &str, os_id: Option<&str>, user: &str, detail: &str) -> Option<Stri
     };
 
     let hint = match key {
+        "podman" if detail.contains("can't change") => {
+            "Deploys work. To close that gap, update the server to a system release with Podman 5.1 or newer.".into()
+        }
         "podman" => format!("Run once on the server: {install}"),
         "subids" => format!(
             "Run once on the server: sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {user}"
@@ -215,6 +218,45 @@ check\tlinger\twarn\tlinger is off\ncheck\tquadlet\tok\t/home/podman/.config/con
             tmux.hint.as_deref(),
             Some("Run once on the server: sudo apt-get install -y tmux")
         );
+    }
+
+    /// Runs the script with stand-ins for the programs that would tell of this machine.
+    fn podman_check(version: &str) -> Check {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = std::env::temp_dir().join(format!("rizzy-preflight-{}-{version}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        for program in ["podman", "docker", "systemctl", "loginctl", "sudo"] {
+            let answer = match program {
+                "podman" => format!("case $1 in version) echo {version} ;; *) echo podman version {version} ;; esac"),
+                _ => "exit 1".to_owned(),
+            };
+            let path = bin.join(program);
+            std::fs::write(&path, format!("#!/bin/sh\n{answer}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = std::process::Command::new("sh")
+            .args(["-c", PREFLIGHT_SCRIPT])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&bin).unwrap();
+
+        let checks = Preflight::parse(&String::from_utf8_lossy(&output.stdout), Runtime::Podman).checks;
+        checks.into_iter().find(|check| check.key == "podman").unwrap()
+    }
+
+    #[test]
+    fn a_podman_that_cannot_change_policies_is_warned_about() {
+        for version in ["4.9.3", "5.0.3"] {
+            let check = podman_check(version);
+            assert_eq!(check.status, CheckStatus::Warn, "{version}");
+            assert!(check.detail.contains("can't change how a container restarts; 5.1 can."));
+            assert!(check.hint.unwrap().contains("Podman 5.1 or newer"));
+        }
+        for version in ["5.1.0", "5.4.2", "6.2.1"] {
+            assert_eq!(podman_check(version).status, CheckStatus::Ok, "{version}");
+        }
     }
 
     #[test]

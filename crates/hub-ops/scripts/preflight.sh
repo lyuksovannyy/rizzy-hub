@@ -42,7 +42,16 @@ else
 fi
 
 if command -v podman >/dev/null 2>&1; then
-    say podman ok "$(podman --version 2>/dev/null)"
+    version=$(podman version --format '{{.Client.Version}}' 2>/dev/null)
+    major=${version%%.*}
+    minor=${version#*.}
+    minor=${minor%%.*}
+    # `podman update --restart` is what keeps a stopped old container from coming back on its own.
+    if [ "$major" -lt 5 ] 2>/dev/null || { [ "$major" -eq 5 ] && [ "$minor" -lt 1 ]; } 2>/dev/null; then
+        say podman warn "Podman $major.$minor can't change how a container restarts; 5.1 can. A reboot in the middle of a deploy can start the old and the new container together."
+    else
+        say podman ok "$(podman --version 2>/dev/null)"
+    fi
 else
     say podman fail "Podman is not installed"
 fi
