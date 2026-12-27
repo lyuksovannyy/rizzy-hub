@@ -1444,7 +1444,7 @@ export function ServicesWidget({ services, error }: { services: Service[]; error
                                     <span className="min-w-0">
                                         <span className="block truncate">{service.name}</span>
                                         <span className="block text-xs font-normal text-fg-muted">
-                                            <Status value={service.running ? 'running' : 'exited'} />
+                                            <Status value={service.status} />
                                         </span>
                                     </span>
                                 </a>

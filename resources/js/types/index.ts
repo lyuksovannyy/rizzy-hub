@@ -44,6 +44,7 @@ export interface Container {
     id: string;
     name: string;
     image: string;
+    /** For `ui/Status`; the engine's own words are in `status`. */
     state: string;
     status: string;
     ports: string[];
@@ -54,7 +55,8 @@ export interface Service {
     url: string;
     group: string;
     icon: string | null;
-    running: boolean;
+    /** For `ui/Status`. */
+    status: string;
 }
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';

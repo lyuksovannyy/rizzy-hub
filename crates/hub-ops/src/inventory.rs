@@ -2,7 +2,7 @@
 //! the same way from Podman and Docker. Nothing here ever calls an engine's `prune`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -18,7 +18,11 @@ const SIZE_TIMEOUT: Duration = Duration::from_secs(20);
 const UNIT_LABEL: &str = "PODMAN_SYSTEMD_UNIT";
 
 /// Exit codes of a container that was told to stop: the signal it ended by, plus 128.
-const STOPPED_BY_SIGNAL: [i64; 3] = [130, 137, 143];
+pub(crate) const STOPPED_BY_SIGNAL: [i64; 3] = [130, 137, 143];
+
+/// A container its policy started again less than this many seconds ago passes for one that can't
+/// stay up. Podman never says `restarting`: in a loop it is up or ended in turn.
+const RESTARTED_JUST_NOW: i64 = 60;
 
 /// How much of a health check's last answer is worth showing.
 const MAX_HEALTH_OUTPUT: usize = 500;
@@ -122,6 +126,16 @@ impl ContainerDetails {
     /// The state as the panel names it, and what to add to it. A container that ended by
     /// itself with an error is `failed`; one that was stopped is `exited`.
     pub fn condition(&self) -> (&str, Option<String>) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+
+        self.condition_at(now.as_secs() as i64)
+    }
+
+    fn condition_at(&self, now: i64) -> (&str, Option<String>) {
+        if self.restarted_just_now(now) {
+            return ("restarting", None);
+        }
+
         match (self.state.as_str(), self.health.as_deref()) {
             ("running", Some("unhealthy")) => ("unhealthy", None),
             // Its health check has not passed yet.
@@ -138,6 +152,25 @@ impl ContainerDetails {
             ("created" | "configured" | "initialized", _) => ("created", None),
             (state, _) => (state, None),
         }
+    }
+
+    fn restarted_just_now(&self, now: i64) -> bool {
+        let is_recent = |moment: &Option<String>| {
+            let at = moment.as_deref().and_then(unix_seconds);
+            at.is_some_and(|at| now - at < RESTARTED_JUST_NOW)
+        };
+
+        self.restarts > 0
+            && match self.state.as_str() {
+                "running" => is_recent(&self.started),
+                "exited" | "stopped" => {
+                    let starts_again = matches!(self.restart_policy.as_str(), "always" | "unless-stopped");
+                    starts_again && !self.stopped && self.error.is_empty() && is_recent(&self.finished)
+                }
+                // Between the end of one run and the start of the next.
+                "configured" | "initialized" => self.error.is_empty(),
+                _ => false,
+            }
     }
 
     pub fn uses_volume(&self, volume: &str) -> bool {
@@ -442,6 +475,34 @@ fn or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(value: D
     Ok(Option::deserialize(value)?.unwrap_or_default())
 }
 
+/// The seconds of `2026-12-27T19:50:13.67+01:00`, as both engines write a moment.
+fn unix_seconds(moment: &str) -> Option<i64> {
+    let number = |from: usize, to: usize| moment.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let time = number(11, 13)? * 3600 + number(14, 16)? * 60 + number(17, 19)?;
+    let zone = moment
+        .get(19..)?
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let offset = match zone.as_bytes().first()? {
+        b'Z' => 0,
+        sign @ (b'+' | b'-') => {
+            let (hours, minutes) = zone[1..].split_once(':')?;
+            let seconds = hours.parse::<i64>().ok()? * 3600 + minutes.parse::<i64>().ok()? * 60;
+            if *sign == b'-' { -seconds } else { seconds }
+        }
+        _ => return None,
+    };
+    // Counted from March, so that a leap day is the last of its year.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 719_469;
+
+    Some(days * 86_400 + time - offset)
+}
+
 /// Year one is how the engines write "never".
 fn moment(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty() && !value.starts_with("0001-"))
@@ -700,6 +761,52 @@ mod tests {
         assert_eq!(container.condition(), ("starting", None));
         container.health = Some("healthy".into());
         assert_eq!(container.condition(), ("running", None));
+    }
+
+    #[test]
+    fn a_podman_container_in_a_crash_loop_is_restarting() {
+        const NOW: i64 = 1_798_397_420;
+        // As Podman 6.2 tells of `--restart always` with `sleep 0.3; exit 1`.
+        let looped = |state: &str, started: &str, finished: &str| {
+            let mut raw: serde_json::Value = serde_json::from_str(PODMAN_6).unwrap();
+            let all = raw.as_array_mut().unwrap();
+            all.retain(|container| container["State"]["ExitCode"] == 3);
+            all[0]["RestartCount"] = 16.into();
+            all[0]["HostConfig"]["RestartPolicy"]["Name"] = "always".into();
+            all[0]["State"]["Status"] = state.into();
+            all[0]["State"]["StartedAt"] = started.into();
+            all[0]["State"]["FinishedAt"] = finished.into();
+            parse_details(&raw.to_string(), "podman").unwrap().remove(0)
+        };
+        let (start, end) = (
+            "2026-12-27T19:50:13.673021952+01:00",
+            "2026-12-27T19:50:13.510650135+01:00",
+        );
+
+        for state in ["running", "stopped", "exited", "initialized"] {
+            let mut container = looped(state, start, end);
+            assert_eq!(container.condition_at(NOW), ("restarting", None), "{state}");
+            // Its first check has no answer yet, which says less.
+            container.health = Some("starting".into());
+            assert_eq!(container.condition_at(NOW).0, "restarting", "{state}");
+            container.restarts = 0;
+            assert_ne!(container.condition_at(NOW).0, "restarting", "{state}");
+        }
+        assert_eq!(looped("running", start, end).condition_at(NOW + 60), ("running", None));
+        assert_eq!(looped("stopped", start, end).condition_at(NOW + 60).0, "failed");
+        let mut by_hand = looped("stopped", start, end);
+        by_hand.stopped = true;
+        assert_eq!(by_hand.condition_at(NOW), ("exited", None));
+    }
+
+    #[test]
+    fn a_moment_is_read_in_any_zone() {
+        assert_eq!(unix_seconds("2026-12-27T19:50:13.673021952+01:00"), Some(1_798_397_413));
+        assert_eq!(unix_seconds("2026-12-27T18:50:13Z"), Some(1_798_397_413));
+        assert_eq!(unix_seconds("2026-12-27T13:20:13.1-05:30"), Some(1_798_397_413));
+        assert_eq!(unix_seconds("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+        assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_seconds("yesterday"), None);
     }
 
     #[test]

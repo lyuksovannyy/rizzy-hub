@@ -266,7 +266,15 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
                     Err(error) => Err(error.to_string()),
                 };
                 match listed {
-                    Ok(containers) => json!({ "list": containers, "error": null }),
+                    Ok(containers) => {
+                        let list = containers.iter().map(|container| {
+                            let mut row = json!(container);
+                            // The engine calls one that fails its health check "running".
+                            row["state"] = container.condition().into();
+                            row
+                        });
+                        json!({ "list": list.collect::<Vec<_>>(), "error": null })
+                    }
                     Err(error) => json!({ "list": [], "error": error }),
                 }
             }),

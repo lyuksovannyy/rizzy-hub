@@ -11,6 +11,7 @@ use tokio::process::Command;
 use crate::compose::Step;
 use crate::database::Engine;
 use crate::health::{State, Verdict, Wait};
+use crate::inventory::STOPPED_BY_SIGNAL;
 use crate::labels::{GROUP_LABEL, HELPER_LABEL, ICON_LABEL, NAME_LABEL, URL_LABEL};
 use crate::{OpsError, Result, Runtime, Target, is_valid_name, run_env};
 
@@ -67,6 +68,26 @@ impl Container {
         self.state == "running"
     }
 
+    /// How it is, as the panel names it. The list has no health of its own, only the engine's words:
+    /// "Up 2 hours (unhealthy)", and "seconds" for what happened within a minute.
+    pub fn condition(&self) -> &str {
+        let failed = self.exit_code != 0 && !STOPPED_BY_SIGNAL.contains(&self.exit_code);
+        let just_now = self.restarts > 0 && self.status.contains("second");
+
+        match self.state.as_str() {
+            "running" if just_now => "restarting",
+            "running" if self.status.ends_with("(unhealthy)") => "unhealthy",
+            // Podman's "(starting)", Docker's "(health: starting)".
+            "running" if self.status.ends_with("starting)") => "starting",
+            "exited" | "stopped" if failed && just_now => "restarting",
+            "exited" | "stopped" if failed => "failed",
+            "stopped" => "exited",
+            "configured" | "initialized" if self.restarts > 0 => "restarting",
+            "configured" | "initialized" => "created",
+            state => state,
+        }
+    }
+
     /// A container that advertises a web address, through Rizzy's own labels or Homepage's...
     pub fn service(&self) -> Option<Service> {
         let url = self.label(&[URL_LABEL, "homepage.href"])?;
@@ -82,7 +103,7 @@ impl Container {
                 .unwrap_or("Services")
                 .to_owned(),
             icon: self.label(&[ICON_LABEL, "homepage.icon"]).map(str::to_owned),
-            running: self.is_running(),
+            status: self.condition().to_owned(),
         })
     }
 
@@ -100,7 +121,8 @@ pub struct Service {
     pub url: String,
     pub group: String,
     pub icon: Option<String>,
-    pub running: bool,
+    /// Its container's `condition`.
+    pub status: String,
 }
 
 /// What a plain `rmi` did to an image.
@@ -1200,7 +1222,36 @@ mod tests {
 
         assert_eq!(service.name, "Grafana");
         assert_eq!(service.url, "http://grafana.lan");
+        assert_eq!(service.status, "running");
         assert!(containers[1].service().is_none());
+    }
+
+    #[test]
+    fn a_listed_container_is_named_by_how_it_is() {
+        let mut container = parse_containers(PS).unwrap().remove(0);
+        let mut condition = |state: &str, status: &str, exit_code, restarts| {
+            container.state = state.into();
+            container.status = status.into();
+            (container.exit_code, container.restarts) = (exit_code, restarts);
+            container.condition().to_owned()
+        };
+
+        assert_eq!(condition("running", "Up 2 hours", 0, 0), "running");
+        assert_eq!(condition("running", "Up 2 hours (healthy)", 0, 3), "running");
+        assert_eq!(condition("running", "Up 8 seconds (unhealthy)", 0, 0), "unhealthy");
+        assert_eq!(condition("running", "Up 8 seconds (starting)", 0, 0), "starting");
+        assert_eq!(
+            condition("running", "Up 8 seconds (health: starting)", 0, 0),
+            "starting"
+        );
+        // A crash loop, as Podman tells it at different moments.
+        assert_eq!(condition("running", "Up Less than a second", 0, 16), "restarting");
+        assert_eq!(condition("initialized", "Initialized", 0, 18), "restarting");
+        assert_eq!(condition("exited", "Exited (1) 1 second ago", 1, 18), "restarting");
+        assert_eq!(condition("exited", "Exited (1) 2 hours ago", 1, 18), "failed");
+        assert_eq!(condition("exited", "Exited (143) 2 seconds ago", 143, 1), "exited");
+        assert_eq!(condition("stopped", "Stopped", 0, 0), "exited");
+        assert_eq!(condition("created", "Created", 0, 0), "created");
     }
 
     #[test]
