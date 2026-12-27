@@ -1,6 +1,7 @@
 //! Which host names a service may get, who holds one, and which proxy serves it.
 
 use app::models::{DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, User};
+use app::support::proxies::NameFor;
 use app::support::{proxies, routing};
 use hub_ops::proxy::Scope;
 use laravel::http::client::{self, Request};
@@ -477,6 +478,13 @@ async fn a_name_must_be_under_an_added_domain_or_end_locally(app: Application) -
             )
             .await;
         }
+        // An app that is installed gets its .internal name by itself.
+        let refused = proxies::check_new_name("something.com", NameFor::NewService).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("Use linky.you, or a name ending in .lan or .home."),
+            "{refused}"
+        );
         for hostname in ["linky", "a..linky.you", "*.linky.you"] {
             lab.refuses(&app, hostname, "Use a full hostname").await;
         }

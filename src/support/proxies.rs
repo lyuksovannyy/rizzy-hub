@@ -1041,7 +1041,7 @@ pub async fn check_new_name(hostname: &str, wanted_by: NameFor<'_>) -> laravel::
     if public && certificates::is_local_name(&hostname) {
         invalid!(hostname => HOME_ARPA);
     }
-    if public && let Some(refusal) = not_added(&hostname).await? {
+    if public && let Some(refusal) = not_added(&hostname, wanted_by).await? {
         invalid!(hostname => refusal);
     }
 
@@ -1064,8 +1064,12 @@ fn other_holder(claims: &[Claim], wanted_by: NameFor<'_>) -> Option<String> {
 }
 
 /// Why a name for the internet can't be used: it is under none of the added domains.
-async fn not_added(hostname: &str) -> laravel::Result<Option<String>> {
-    const LOCAL: &str = "a name ending in .lan, .home or .internal";
+async fn not_added(hostname: &str, wanted_by: NameFor<'_>) -> laravel::Result<Option<String>> {
+    let local = match wanted_by {
+        // The hub gives a new service its .internal name itself.
+        NameFor::NewService => "a name ending in .lan or .home",
+        _ => "a name ending in .lan, .home or .internal",
+    };
     let added = dns::added_domains().await?;
     if added.domains.iter().any(|domain| dns::holds(&domain.name, hostname)) {
         return Ok(None);
@@ -1080,13 +1084,13 @@ async fn not_added(hostname: &str) -> laravel::Result<Option<String>> {
 
     let names: Vec<&str> = added.domains.iter().map(|domain| domain.name.as_str()).collect();
     Ok(Some(match names[..] {
-        [] => format!("No domain is added yet. Connect its DNS account under Public DNS in Network, or use {LOCAL}."),
+        [] => format!("No domain is added yet. Connect its DNS account under Public DNS in Network, or use {local}."),
         [_, _, _, _, ..] => format!(
-            "{hostname} is not under a domain you added. Use {} or another of them, or {LOCAL}.",
+            "{hostname} is not under a domain you added. Use {} or another of them, or {local}.",
             names[..3].join(", ")
         ),
         _ => format!(
-            "{hostname} is not under a domain you added. Use {}, or {LOCAL}.",
+            "{hostname} is not under a domain you added. Use {}, or {local}.",
             names.join(", ")
         ),
     }))
