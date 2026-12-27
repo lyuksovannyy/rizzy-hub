@@ -1,3 +1,4 @@
+import { isIconName } from '@/components/ui/Icon';
 import type { EntityColor } from '@/types/look';
 
 /** An icon a person chose. Whether one of that name exists is for whoever draws it to find out. */
@@ -39,15 +40,16 @@ export function parseIcon(value: string): ParsedIcon | null {
 
 /**
  * What to try to draw for a value the hub sent. Besides `parseIcon`'s forms that is an icon file the
- * hub keeps, and what Homepage's labels hold (`grafana.png`, `si-grafana`, `mdi-home`), tried as a
- * brand. A file the hub couldn't read yet draws nothing. Null means the fallback.
+ * hub keeps, and what Homepage's labels hold (`grafana.png`, `si-grafana`, `mdi-home`) or a bare name
+ * that is none of the hub's icons (`grafana`), tried as a brand. A file the hub couldn't read yet draws nothing. Null means the fallback.
  */
 export function drawableIcon(value: string | null | undefined): Exclude<ParsedIcon, { path: string }> | null {
     if (!value) return null;
     if (value.startsWith('/container-icons/')) return { kind: 'image', src: value };
 
     const icon = parseIcon(value);
-    if (icon) return 'path' in icon ? null : icon;
+    if (icon && 'path' in icon) return null;
+    if (icon && (icon.kind !== 'hub' || isIconName(icon.name))) return icon;
 
     const brand = value
         .toLowerCase()
