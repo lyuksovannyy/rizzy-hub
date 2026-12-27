@@ -1008,6 +1008,9 @@ async fn call_off(
 
 /// What the rest of the hub does once a deploy worked, each with a line in the log.
 pub(crate) async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Deployment) -> laravel::Result<()> {
+    if let Err(error) = databases::follow_running(service).await {
+        append_log(deployment, &format!("! Databases: {error}")).await?;
+    }
     match proxies::ensure_internal(hub, service).await {
         Ok(Some(report)) => append_log(deployment, &report).await?,
         Ok(None) => {}

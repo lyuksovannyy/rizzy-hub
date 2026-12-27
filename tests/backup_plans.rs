@@ -772,6 +772,81 @@ async fn an_engine_without_a_dump_does_not_fail_the_backup(app: Application) -> 
     Ok(())
 }
 
+#[laravel::test(app = crate::hub)]
+async fn a_saved_engine_counts_for_dumps_only_once_it_is_deployed(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let project = project().await?;
+    destination("garage").await?;
+    let mut wiki = service(&project, "Wiki").await?;
+    databases::adopt_detected(&wiki).await?;
+    let found = async || Database::query().first_or_fail().await;
+    let deployed = async |compose: String| {
+        create!(Deployment {
+            service: &wiki,
+            action: "deploy",
+            status: "succeeded",
+            compose: Some(compose),
+        })
+        .await
+    };
+    deployed(COMPOSE.to_owned()).await?;
+
+    // Neither the one without a dump nor the one with another tool is there yet.
+    let edited = |image: &str| COMPOSE.replace("docker.io/library/mariadb:11", image);
+    for image in ["redis:8.4.0", "postgres:18.1"] {
+        update!(Service::query().filter(Service::id.eq(wiki.id)) { compose: edited(image) }).await?;
+        databases::adopt_detected(&Service::find_or_fail(wiki.id).await?).await?;
+        let database = found().await?;
+        assert_eq!(
+            (database.engine.as_str(), database.version.as_deref()),
+            ("mariadb", Some("11"))
+        );
+
+        let backup = back_up(&app, &Service::find_or_fail(wiki.id).await?).await?;
+        assert_eq!(backup.dump_names(), ["db.sql"]);
+        let kept = &backup.identity.as_ref().expect("identity").0.databases[0];
+        assert_eq!((kept.engine.as_str(), kept.version.as_deref()), ("mariadb", Some("11")));
+    }
+
+    deployed(edited("postgres:18.1")).await?;
+    wiki.refresh().await?;
+    databases::follow_running(&wiki).await?;
+    let database = found().await?;
+    assert_eq!(
+        (database.engine.as_str(), database.version.as_deref()),
+        ("postgres", Some("18.1"))
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_dumps_the_database_beside_a_redis(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let project = project().await?;
+    destination("garage").await?;
+    let mut wiki = service(&project, "Wiki").await?;
+    let compose = COMPOSE.replace(
+        "volumes:\n  data:",
+        "  redis:\n    image: redis:8.4.0\n    volumes: ['cache:/data']\nvolumes:\n  cache:\n  data:",
+    );
+    update!(wiki { compose }).await?;
+    databases::adopt_detected(&wiki).await?;
+
+    let backup = back_up(&app, &wiki).await?;
+
+    assert_eq!(backup.dump_names(), ["db.sql"]);
+    assert_eq!(backup.volume_names().len(), 2);
+    assert!(
+        backup
+            .log
+            .unwrap_or_default()
+            .contains("▸ redis is copied with its volume")
+    );
+
+    Ok(())
+}
+
 /// With a database of its own: what the hub does after a removal outlives the test, and would lock
 /// the next one out of a shared one.
 #[laravel::test(app = crate::hub_with_a_file)]

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hub_ops::{Engine, Stack, StackService, Step};
+use hub_ops::{Engine, Stack, Step};
 use laravel::db::{self, Builder};
 use laravel::model::update;
 use laravel::task;
@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::models::{Database, DatabaseBackup, Server, Service};
+use crate::support::backup_identity::Running;
 use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::registry::Reference;
 use crate::support::{backups, database_backups, deploys};
@@ -407,7 +408,7 @@ async fn run_steps(
 }
 
 /// Takes every database the service's Compose file runs under management (so backups dump it),
-/// except those the user stopped managing, and notes the version of those it has already.
+/// except those the user stopped managing.
 /// Returns the Compose names newly adopted that have a dump.
 pub async fn adopt_detected(service: &Service) -> laravel::Result<Vec<String>> {
     let Ok(stack) = service.stack() else {
@@ -418,35 +419,53 @@ pub async fn adopt_detected(service: &Service) -> laravel::Result<Vec<String>> {
         if service.unmanaged_databases.contains(&compose.name) {
             continue;
         }
-        match adopt(service, &stack, &compose.name).await? {
-            Some(database) if database.dump_extension().is_some() => adopted.push(compose.name.clone()),
-            Some(_) => {}
-            None => follow_image(service, &stack, compose).await?,
+        if let Some(database) = adopt(service, &stack, &compose.name).await?
+            && database.dump_extension().is_some()
+        {
+            adopted.push(compose.name.clone());
         }
     }
+    follow_running(service).await?;
 
     Ok(adopted)
 }
 
-/// A saved file may run another version, or another engine, under the same name.
-async fn follow_image(service: &Service, stack: &Stack, compose: &StackService) -> laravel::Result<()> {
-    let Some(engine) = Engine::detect(&compose.image) else {
+/// Notes the engine and version each of the service's databases runs: that engine's tools dump it.
+/// A saved file may name another under the same name, which counts once it is deployed. Only what
+/// was never deployed goes by the saved file.
+pub async fn follow_running(service: &Service) -> laravel::Result<()> {
+    let databases = Database::query()
+        .filter(Database::service_id.eq(service.id))
+        .get()
+        .await?;
+    if databases.is_empty() {
+        return Ok(());
+    }
+    let Ok(running) = Running::of(service).await? else {
         return Ok(());
     };
-    let known = Database::query()
-        .filter(Database::service_id.eq(service.id))
-        .filter(Database::container.eq(stack.container_name(&compose.name)))
-        .first()
-        .await?;
-    let version = version_of(&compose.image);
-    if let Some(mut database) = known
-        && (database.engine != engine.key() || database.version != version)
-    {
-        update!(database {
-            engine: engine.key(),
-            version,
-        })
-        .await?;
+    let saved = service.stack().ok();
+
+    for mut database in databases {
+        let image = [Some(&running.stack), saved.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|stack| {
+                let is_its = |name: &str| stack.container_name(name) == database.container;
+                stack.services.iter().find(|compose| is_its(&compose.name))
+            })
+            .map(|compose| compose.image.as_str());
+        let Some((image, engine)) = image.and_then(|image| Some((image, Engine::detect(image)?))) else {
+            continue;
+        };
+        let version = version_of(image);
+        if database.engine != engine.key() || database.version != version {
+            update!(database {
+                engine: engine.key(),
+                version,
+            })
+            .await?;
+        }
     }
 
     Ok(())

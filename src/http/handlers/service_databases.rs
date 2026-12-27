@@ -40,6 +40,7 @@ pub async fn store(mut service: Service, Valid(form): Valid<Adoption>) -> larave
     })
     .await?;
     if databases::adopt(&service, &stack, &form.name).await?.is_some() {
+        databases::follow_running(&service).await?;
         inertia::flash(
             "toast",
             format!("{} is now a managed {} database.", form.name, engine.label()),

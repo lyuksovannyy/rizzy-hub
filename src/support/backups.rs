@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hub_ops::{Action as ContainerAction, Containers};
+use hub_ops::{Action as ContainerAction, Containers, Engine};
 use laravel::db::{Builder, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -523,12 +523,14 @@ async fn dump_databases(
         .map_err(|e| e.to_string())?;
     let mut dumps = Vec::new();
 
-    for database in databases {
+    for mut database in databases {
         let stack = &running.stack;
-        let Some(service) = stack
+        // What the container runs, not what the saved file made of it since...
+        let Some((service, engine)) = stack
             .services
             .iter()
             .find(|service| stack.container_name(&service.name) == database.container)
+            .and_then(|service| Some((service, Engine::detect(&service.image)?)))
         else {
             log.push_str(&format!(
                 "▸ {} is not deployed, so there is nothing to dump\n",
@@ -536,7 +538,8 @@ async fn dump_databases(
             ));
             continue;
         };
-        let Some(extension) = database.dump_extension() else {
+        engine.key().clone_into(&mut database.engine);
+        let Some(extension) = engine.dump_extension() else {
             log.push_str(&format!("▸ {} is copied with its volume\n", database.name));
             continue;
         };
