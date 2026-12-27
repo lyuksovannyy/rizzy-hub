@@ -4,12 +4,15 @@ import type { FormEvent, ReactNode } from 'react';
 
 import Field from '@/components/Field';
 import { MachineName, ruleLabel } from '@/components/apps/parts';
+import type { HostnameOptions } from '@/components/network/hostnames';
+import HostnameField from '@/components/network/HostnameField';
+import { useHostnames } from '@/components/network/useHostnames';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import { BrandIcon } from '@/components/ui/Icon';
-import SelectField from '@/components/ui/SelectField';
 import Status from '@/components/ui/Status';
+import { reachFor } from '@/lib/reach';
 import { cn } from '@/lib/utils';
 import type { AppHost, AppInstall, CatalogApp, ProxyOption } from '@/types/apps';
 
@@ -21,7 +24,6 @@ type Attempt = { state: 'waiting' | 'sending' | 'sent' } | { state: 'refused'; r
 interface Choice {
     hosts: string[];
     hostname: string;
-    proxy: string;
     /** What Garage is asked for. */
     storage: Storage;
 }
@@ -55,7 +57,6 @@ export default function InstallDialog({
     const fresh = (): Choice => ({
         hosts: !several || free.length === 1 ? free.slice(0, 1).map((host) => host.key) : [],
         hostname: '',
-        proxy: proxies[0]?.uuid ?? '',
         storage: { name: 's3', bucket: 'backups', port: '3900' },
     });
     const [step, setStep] = useState<Step>('where');
@@ -100,9 +101,7 @@ export default function InstallDialog({
                     `/apps/${app.key}/installs`,
                     {
                         server: key,
-                        ...(choice.hostname.trim() && !several
-                            ? { hostname: choice.hostname.trim(), proxy: choice.proxy }
-                            : {}),
+                        ...(choice.hostname.trim() && !several ? { hostname: choice.hostname.trim() } : {}),
                         ...(isStorage(app) ? choice.storage : {}),
                     },
                     {
@@ -115,7 +114,7 @@ export default function InstallDialog({
                         },
                         onError: (refused) => {
                             answered = true;
-                            if (['hostname', 'proxy', 'name', 'bucket', 'port'].some((field) => refused[field])) {
+                            if (['hostname', 'name', 'bucket', 'port'].some((field) => refused[field])) {
                                 setErrors(refused);
                                 setAttempts({});
                                 setStep('where');
@@ -138,12 +137,14 @@ export default function InstallDialog({
         }
     };
 
+    const { options, failed } = useHostnames(choice.hosts[0] ?? null, null, open && !several && proxies.length > 0);
+    const reach = reachFor(choice.hostname);
     const chosen = app.hosts.filter((host) => choice.hosts.includes(host.key));
     const steps: Record<Step, ReactNode> = {
         where: (
             <Where
                 app={app}
-                proxies={proxies}
+                names={proxies.length > 0 && !several ? { options, failed } : null}
                 several={several}
                 choice={choice}
                 errors={errors}
@@ -163,7 +164,7 @@ export default function InstallDialog({
                 app={app}
                 hosts={chosen}
                 domain={several || !choice.hostname.trim() ? null : choice.hostname.trim()}
-                proxy={proxies.find((proxy) => proxy.uuid === choice.proxy)?.server}
+                proxy={reach && options?.serving?.[reach].server}
                 storage={isStorage(app) ? choice.storage : null}
                 username={username}
                 onBack={() => setStep('where')}
@@ -210,7 +211,7 @@ const storageFields: { key: keyof Storage; label: string; maxLength?: number; in
 
 function Where({
     app,
-    proxies,
+    names,
     several,
     choice,
     errors,
@@ -219,7 +220,8 @@ function Where({
     onNext,
 }: {
     app: CatalogApp;
-    proxies: ProxyOption[];
+    /** What its domain may be; null when it can't get one here. */
+    names: { options: HostnameOptions | null; failed: boolean } | null;
     several: boolean;
     choice: Choice;
     errors: Record<string, string>;
@@ -266,25 +268,18 @@ function Where({
                 )}
             </fieldset>
 
-            {!several && proxies.length > 0 && (
-                <div className="grid gap-3 sm:grid-cols-[3fr_2fr]">
-                    <Field
-                        label="Domain (optional)"
-                        name="hostname"
-                        placeholder={`${app.key}.example.com`}
-                        autoComplete="off"
-                        value={choice.hostname}
-                        onChange={(event) => onChange({ hostname: event.target.value })}
-                        error={errors.hostname}
-                    />
-                    <SelectField
-                        label="Proxy"
-                        value={choice.proxy}
-                        onChange={(event) => onChange({ proxy: event.target.value })}
-                        options={proxies.map((proxy) => ({ value: proxy.uuid, label: proxy.server }))}
-                        error={errors.proxy}
-                    />
-                </div>
+            {names && (
+                <HostnameField
+                    label="Domain (optional)"
+                    placeholder={`${app.key}.example.com`}
+                    service={{ uuid: null, name: app.name, internal_host: null }}
+                    options={names.options}
+                    failed={names.failed}
+                    value={choice.hostname}
+                    onChange={(hostname) => onChange({ hostname })}
+                    internal={false}
+                    error={errors.hostname}
+                />
             )}
 
             {isStorage(app) && (
@@ -384,7 +379,7 @@ function Review({
     app: CatalogApp;
     hosts: AppHost[];
     domain: string | null;
-    proxy?: string;
+    proxy?: string | null;
     storage: Storage | null;
     username: string;
     onBack: () => void;
@@ -407,7 +402,8 @@ function Review({
                 `Port ${storage.port} on the server's WireGuard address, so the hub's own machine must be on WireGuard too`
             ) : domain ? (
                 <>
-                    <span className="font-mono wrap-anywhere">https://{domain}</span>, served by the proxy on {proxy}
+                    <span className="font-mono wrap-anywhere">https://{domain}</span>
+                    {proxy && `, served by the proxy on ${proxy}`}
                 </>
             ) : app.topology === 'per_server' ? (
                 'A .internal name, reachable over WireGuard'
