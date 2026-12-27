@@ -1,4 +1,5 @@
 use hub_ops::Stack;
+use hub_ops::compose_ports::fill_ports;
 use hub_ops::proxy::Scope;
 use laravel::config::Section;
 use laravel::crypt;
@@ -9,7 +10,7 @@ use laravel::validation::{Sometimes, invalid};
 use serde_json::json;
 
 use crate::config::hub::Hub;
-use crate::http::handlers::{deployments, dump_backups, service_backups};
+use crate::http::handlers::{deployments, dump_backups, service_backups, service_compose_edits};
 use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
@@ -78,13 +79,14 @@ fn check_repository_compose(compose: &str, env: Option<&str>) -> laravel::Result
     Ok(())
 }
 
+pub(super) const NOTHING_TO_BUILD_FROM: &str =
+    "`build:` needs a repository to build from. Deploy from Git, or point the service at an image.";
+
 /// A pasted file has no repository around it, so it can't build images.
 fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
     match Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
         Err(error) => invalid!(compose => error.to_string()),
-        Ok(stack) if stack.builds() => {
-            invalid!(compose => "`build:` needs a repository to build from. Deploy from Git, or point the service at an image.")
-        }
+        Ok(stack) if stack.builds() => invalid!(compose => NOTHING_TO_BUILD_FROM),
         Ok(_) => Ok(()),
     }
 }
@@ -176,11 +178,13 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         .order_by(Database::name.asc())
         .get()
         .await?;
+    let compose_services = service_compose_edits::cards(&service, &links).await;
+    let compose_version = service.compose_version();
     let (stack, detected) = match links.stack(&service) {
         Ok(stack) => (
             json!({
                 "volumes": stack.volumes,
-                "warnings": stack.warnings,
+                "warnings": service_compose_edits::warnings(&service, &stack).await?,
                 "error": null,
                 "apps": stack
                     .services
@@ -227,6 +231,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             env,
             env_opened,
             stack,
+            compose_services,
+            compose_version,
             detected,
             engines,
             variables,
@@ -378,7 +384,8 @@ pub async fn update(
     };
     let from_git = service.source().is_some();
     let compose = match (from_git, form.compose) {
-        (_, Some(compose)) => compose,
+        (true, Some(compose)) => compose,
+        (false, Some(compose)) => fill_ports(&compose),
         (true, None) => service.compose.clone(),
         (false, None) => invalid!(compose => "The Compose file can't be empty."),
     };

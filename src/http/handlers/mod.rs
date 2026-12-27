@@ -85,6 +85,7 @@ pub mod server_wireguards;
 pub mod servers;
 pub mod service_backup_schedules;
 pub mod service_backups;
+pub mod service_compose_edits;
 pub mod service_database_drafts;
 pub mod service_databases;
 pub mod service_deployments;

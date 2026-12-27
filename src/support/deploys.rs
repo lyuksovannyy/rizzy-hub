@@ -29,7 +29,7 @@ use crate::support::rollbacks::{self, Rollback};
 use crate::support::rollouts::{self, Phase, Way};
 use crate::support::{
     agents, authentik, backups, catalog, container_icons, databases, forgejo, guards, outposts, proxies, proxy_logs,
-    sso_wiring,
+    proxy_ports, sso_wiring,
 };
 
 const MAX_LOG: usize = 256 * 1024;
@@ -1330,6 +1330,12 @@ fn short(commit: &str) -> &str {
 async fn stack_to_deploy(service: &Service) -> Result<Stack, String> {
     let links = databases::links(service).await.map_err(|e| e.to_string())?;
     let mut stack = links.stack(service).map_err(|e| e.to_string())?;
+    let refusals = proxy_ports::refusals(&stack, service.server_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !refusals.is_empty() {
+        return Err(refusals.join(" "));
+    }
     stack.check_environments().map_err(|e| e.to_string())?;
     if let Some(address) = proxies::upstream(service).await.map_err(|e| e.to_string())? {
         stack.bind_ports_to(address);

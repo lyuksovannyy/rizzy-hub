@@ -1,0 +1,74 @@
+import type { Display } from '@/types/look';
+
+/** One Compose service of a file, from the hub's parser: `hub_ops::compose_edit::ComposeBlock`. */
+export interface ComposeBlock {
+    service: string;
+    image: string | null;
+    /** The tag of `image`. */
+    version: string | null;
+    built: boolean;
+    /** Ready to draw. */
+    display: Display;
+    /** The label as it is written, for editing. */
+    icon: string | null;
+    /** The key of the database engine it runs. */
+    engine: string | null;
+    update: ComposeUpdate;
+    /** As pairs, `8080:80`. A port alone is one the machine picks. */
+    ports: string[];
+    volumes: ComposeBlockVolume[];
+    /** Its piece of the file, from its name on. Empty when `reason` is set. */
+    text: string;
+    /** Why its version can't be changed. */
+    version_reason: string | null;
+    /** Why the hub can't update it by itself. */
+    update_reason: string | null;
+    /** Why it can only be edited in the full text. */
+    reason: string | null;
+}
+
+export type ComposeUpdate = 'off' | 'same_tag' | 'patch';
+
+export interface ComposeBlockVolume {
+    kind: 'named' | 'external' | 'bind';
+    name: string;
+    target: string;
+    read_only: boolean;
+}
+
+/** What `POST /services/{service}/compose-edits` changes. Texts left out are the saved ones. */
+export type ComposeChange = { compose?: string; env?: string } & (
+    | { change: 'none' }
+    | {
+          change: 'details';
+          service: string;
+          /** What is left out stays, and what is empty goes. */
+          display_name?: string;
+          icon?: string;
+          version?: string;
+          update?: ComposeUpdate;
+      }
+    | { change: 'block'; service: string; block: string }
+    | { change: 'attach_volume'; service: string; volume: string; target: string; read_only: boolean }
+    | { change: 'detach_volume'; service: string; target: string }
+    | {
+          change: 'database';
+          engine: string;
+          /** Empty means the newest. */
+          version?: string;
+          /** The Compose service that gets its address. */
+          app?: string;
+          update?: ComposeUpdate;
+      }
+);
+
+export interface ComposeAnswer {
+    compose: string;
+    /** Only a `database` changes it. The hub trims what it is sent, so don't take it otherwise. */
+    env: string;
+    blocks: ComposeBlock[];
+    warnings: string[];
+    /** Why nothing was changed, or why the text can't be deployed. */
+    error: string | null;
+    note: string | null;
+}

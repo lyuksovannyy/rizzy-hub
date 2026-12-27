@@ -83,14 +83,29 @@ impl Links {
     /// The service's stack with the database variables available to `${...}` (the service's
     /// own env wins) and its containers on the project network when a database shares it.
     pub fn stack(&self, service: &Service) -> hub_ops::Result<Stack> {
-        let mut variables = self.variables.clone();
-        variables.extend(service.variables());
+        self.stack_from(service, &service.compose, service.variables())
+    }
 
-        let mut stack = Stack::parse(&service.app_name, &service.compose, &variables)?;
+    /// The same with texts that aren't saved.
+    pub fn stack_from(
+        &self,
+        service: &Service,
+        compose: &str,
+        env: BTreeMap<String, String>,
+    ) -> hub_ops::Result<Stack> {
+        let mut stack = Stack::parse(&service.app_name, compose, &self.with(env))?;
         stack.shared_networks = self.networks.clone();
         stack.warnings.extend(self.warnings.iter().cloned());
 
         Ok(stack)
+    }
+
+    /// Every variable a Compose file can read.
+    pub fn with(&self, env: BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut variables = self.variables.clone();
+        variables.extend(env);
+
+        variables
     }
 }
 

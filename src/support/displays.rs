@@ -12,6 +12,7 @@ use laravel::str::Uuid;
 use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
+use crate::models::Service;
 use crate::support::{catalog, container_icons, icons};
 
 /// The displays of every service's containers, read once for a whole page.
@@ -106,6 +107,31 @@ impl Displays {
                 .or_else(|| pictures.get(compose_service).cloned())
                 .or_else(|| file.brands.get(compose_service).cloned()),
         })
+    }
+
+    /// How the containers of a service would look once `text` were its saved Compose file.
+    pub async fn drafted(service: &Service, text: &str) -> Self {
+        let file = ComposeFile::parse(text);
+        let saved = labels::displays_in(&service.compose);
+        let config = laravel::config();
+        let hub = config.section::<Hub>();
+        let mut pictures = HashMap::new();
+        for (name, display) in &file.displays {
+            let icon = display.icon.as_deref().filter(|icon| container_icons::is_file(icon));
+            // The hub has the picture of the file that is saved, not of another one...
+            let is_read = icon.is_some() && saved.get(name).and_then(|display| display.icon.as_deref()) == icon;
+            if is_read && let Some(address) = container_icons::address(hub, service.uuid, name).await {
+                pictures.insert(name.clone(), address);
+            }
+        }
+        let saved = Saved {
+            file: Arc::new(file),
+            pictures,
+        };
+
+        Self {
+            services: HashMap::from([(service.app_name.clone(), saved)]),
+        }
     }
 
     /// What to call one container of a service where a sentence names it.
