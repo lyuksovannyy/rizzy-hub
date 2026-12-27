@@ -689,6 +689,55 @@ async fn a_volume_without_labels_waits_for_the_services_that_use_it(app: Applica
 }
 
 #[laravel::test(app = app)]
+async fn a_link_out_of_the_volume_is_not_taken_for_a_file(app: Application) -> laravel::Result<()> {
+    let engine = Engine::of(&app);
+    let session = unlocked(&app).await?;
+    let data = engine.volume("wiki-data", json!(null));
+    std::fs::write(data.join("app.ini"), "")?;
+    for (link, target) in [
+        ("a\nway out", "/etc/passwd"),
+        ("etc", "/etc"),
+        ("here", "app.ini"),
+        ("gone", "nothing"),
+    ] {
+        std::os::unix::fs::symlink(target, data.join(link))?;
+    }
+
+    let page = app
+        .get(FILES)
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await;
+    let mut links: Vec<(String, bool, serde_json::Value)> = page.page().props["listing"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "link")
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap().to_owned(),
+                row["outside"] == json!(true),
+                row["leads_to"].clone(),
+            )
+        })
+        .collect();
+    links.sort_by(|one, other| one.0.cmp(&other.0));
+    assert_eq!(
+        links,
+        [
+            ("a\nway out".to_owned(), true, json!(null)),
+            ("etc".to_owned(), true, json!(null)),
+            ("gone".to_owned(), false, json!(null)),
+            ("here".to_owned(), false, json!("file")),
+        ]
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn a_machine_without_the_helper_image_fetches_it(app: Application) -> laravel::Result<()> {
     let engine = Engine::of(&app);
     let session = unlocked(&app).await?;

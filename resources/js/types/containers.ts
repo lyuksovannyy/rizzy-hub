@@ -94,6 +94,8 @@ export interface VolumeFile {
     /** What a link says it leads to, and what is there, if anything is. */
     target: string | null;
     leads_to: FileKind | null;
+    /** A link that leads out of the volume, where nobody can say from here what is there. */
+    outside: boolean;
     /** False when its name isn't valid text, so nothing can be done with it here. */
     reachable: boolean;
 }

@@ -38,7 +38,7 @@ const columns: Column<VolumeFile>[] = [
                     {row.target !== null && (
                         <span className="block text-xs font-normal text-fg-muted">
                             leads to <Breakable>{inOneLine(row.target)}</Breakable>
-                            {row.leads_to === null && ', which is not there'}
+                            {row.outside ? ', out of the volume' : row.leads_to === null && ', which is not there'}
                         </span>
                     )}
                 </span>
@@ -218,7 +218,13 @@ export default function VolumeFiles({
                 label: 'Download',
                 icon: 'download',
                 hint: kind === 'folder' ? 'As a .tar file' : undefined,
-                reason: !row.reachable ? reason : kind === 'other' ? 'Only files and folders can be downloaded.' : null,
+                reason: !row.reachable
+                    ? reason
+                    : row.outside
+                      ? 'It leads out of the volume.'
+                      : kind === 'other'
+                        ? 'Only files and folders can be downloaded.'
+                        : null,
                 onSelect: () => window.location.assign(downloadUrl(base, joined(path, row.name))),
             },
             menu: [

@@ -241,8 +241,20 @@ async fn nothing_leads_out_of_the_volume() {
     let (engine, name) = (&volume.engine, volume.name.as_str());
     volume
         .sh("ln -s /etc etc && ln -s ../etc/passwd passwd && ln -s /volume-other other && mkdir in && ln -s /etc/hostname in/file \
-             && ln -s loop loop")
+             && ln -s loop loop && ln -s /volume/in inside && ln -s /etc/passwd \"$(printf 'line\nbreak')\"")
         .await;
+
+    let listing = engine.list_files(name, "").await.unwrap();
+    let mut outside: Vec<&str> = listing
+        .entries
+        .iter()
+        .filter(|entry| entry.outside)
+        .map(|entry| entry.name.as_str())
+        .collect();
+    outside.sort_unstable();
+    assert_eq!(outside, ["etc", "line\nbreak", "other", "passwd"]);
+    let inside = listing.entries.iter().find(|entry| entry.name == "inside").unwrap();
+    assert_eq!(inside.leads_to, Some(Kind::Folder));
 
     for path in ["etc", "passwd", "in/file", "etc/passwd"] {
         assert!(

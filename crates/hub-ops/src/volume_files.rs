@@ -4,6 +4,7 @@
 //! A path a person typed reaches a script as an argument, never as part of its text. The scripts
 //! follow links only as far as they stay inside the volume.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::path::Path;
 use std::process::Stdio;
@@ -67,12 +68,20 @@ real() {
 }
 "#;
 
-/// `$1` the folder, `$2` how many entries.
+/// `$1` the folder, `$2` how many entries. After them, an empty field, the names of the links among
+/// them, another one, and for each link `i` or `o`: whether it stays in the volume. What `%Y` finds
+/// for one that leads out is a file of the helper's own image.
 const LIST: &str = r#"real "/volume/$1"
 [ -d "$r" ] || exit 42
 cd -P -- "$r" || exit 1
 TZ=UTC0 find . -mindepth 1 -maxdepth 1 \
     -printf '%y\0%s\0%TY-%Tm-%TdT%TH:%TM:%TS\0%m\0%U\0%G\0%Y\0%f\0%l\0' | head -z -n "$(($2 * 9))"
+find . -mindepth 1 -maxdepth 1 -type l -printf '%f\0' | head -z -n "$2" >/tmp/copy || exit 1
+printf '\0'
+cat /tmp/copy
+printf '\0'
+sed -z 's|^|./|' /tmp/copy | xargs -0 -r realpath -mz -- |
+    LC_ALL=C sed -z 's|^/volume\(/.*\)\{0,1\}$|i|; t; s|.*|o|'
 "#;
 
 /// `$1` the file, `$2` the most bytes. Prints its checksum on a line, then the file. Both are of
@@ -244,6 +253,8 @@ pub struct Entry {
     pub target: Option<String>,
     /// What is there, if anything is.
     pub leads_to: Option<Kind>,
+    /// A link that leads out of the volume, where only the app's own container sees what is there.
+    pub outside: bool,
     /// False when its name isn't UTF-8: `name` is then only like it, and nothing can be done with it.
     pub reachable: bool,
 }
@@ -707,7 +718,17 @@ pub fn check_file_name(name: &str) -> Result<()> {
 
 fn listing(printed: &[u8]) -> Listing {
     let fields: Vec<&[u8]> = printed.split(|byte| *byte == 0).collect();
-    let mut entries: Vec<Entry> = fields
+    // Only the first of an entry's fields is never empty, so the entries end at one that is.
+    let entries = fields.chunks(9).take_while(|entry| !entry[0].is_empty()).count() * 9;
+    let (entries, links) = fields.split_at(entries.min(fields.len()));
+    let mut links = links.iter().skip(1).copied();
+    let names: Vec<&[u8]> = links.by_ref().take_while(|name| !name.is_empty()).collect();
+    let outside: HashSet<&[u8]> = names
+        .into_iter()
+        .zip(links)
+        .filter_map(|(name, stays)| (stays == b"o").then_some(name))
+        .collect();
+    let mut entries: Vec<Entry> = entries
         .as_chunks::<9>()
         .0
         .iter()
@@ -715,6 +736,7 @@ fn listing(printed: &[u8]) -> Listing {
             let text = |n: usize| String::from_utf8_lossy(fields[n]).into_owned();
             let kind = kind(fields[0]).unwrap_or(Kind::Other);
             let is_link = kind == Kind::Link;
+            let outside = is_link && outside.contains(fields[7]);
 
             Entry {
                 kind,
@@ -723,7 +745,12 @@ fn listing(printed: &[u8]) -> Listing {
                 mode: text(3),
                 uid: text(4),
                 gid: text(5),
-                leads_to: if is_link { self::kind(fields[6]) } else { None },
+                leads_to: if is_link && !outside {
+                    self::kind(fields[6])
+                } else {
+                    None
+                },
+                outside,
                 reachable: std::str::from_utf8(fields[7]).is_ok(),
                 name: text(7),
                 target: is_link.then(|| text(8)),
@@ -784,11 +811,13 @@ mod tests {
         let printed = b"d\x004096\x002026-12-27T18:28:23.1234567890\x00755\x000\x000\x00d\x00line\nbreak\x00\x00\
             l\x007\x002026-12-27T18:28:23.0\x00777\x00999\x00999\x00N\x00gone\x00/nowhere\x00\
             f\x0012\x002026-12-27T18:28:23.0\x00600\x00999\x00999\x00f\x00\xff.db\x00\x00\
-            f\x0012\x002026-12-27T18:28:23.0\x00600\x000\x000\x00f\x00.rizzy-part-abc\x00\x00";
+            f\x0012\x002026-12-27T18:28:23.0\x00600\x000\x000\x00f\x00.rizzy-part-abc\x00\x00\
+            l\x007\x002026-12-27T18:28:23.0\x00777\x000\x000\x00f\x00out\x00/etc/passwd\x00\
+            \x00gone\x00out\x00\x00i\x00o\x00";
         let Listing { entries, truncated } = listing(printed);
 
         assert!(!truncated);
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         assert_eq!(
             (entries[0].name.as_str(), entries[0].kind),
             ("line\nbreak", Kind::Folder)
@@ -797,6 +826,8 @@ mod tests {
         assert_eq!(entries[0].target, None);
         assert_eq!(entries[1].target.as_deref(), Some("/nowhere"));
         assert_eq!((entries[1].kind, entries[1].leads_to), (Kind::Link, None));
+        assert!(!entries[1].outside);
+        assert!(entries[3].outside && entries[3].leads_to.is_none());
         assert!(entries[1].reachable && !entries[2].reachable);
         assert_eq!(listing(b"").entries, []);
     }
