@@ -254,6 +254,7 @@ async fn row(outpost: Outpost) -> laravel::Result<Row> {
             _ => "installing",
         },
         (OutpostState::Installing, _) => "installing",
+        (_, Some("deploy")) if service.status == "updating" => "updating",
         (_, Some("deploy")) => "deploying",
         (OutpostState::Running, _) => "running",
         (OutpostState::Unreachable, _) if service.status == "stopped" => "stopped",

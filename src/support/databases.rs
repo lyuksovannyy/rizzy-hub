@@ -44,7 +44,7 @@ impl Action {
     }
 }
 
-const BUSY: [&str; 3] = ["deploying", "removing", "restoring"];
+const BUSY: [&str; 4] = ["deploying", "updating", "removing", "restoring"];
 
 /// What a service gets from its project's databases at deploy time.
 #[derive(Debug, Default)]

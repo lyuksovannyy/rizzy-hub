@@ -225,7 +225,7 @@ pub(crate) async fn look(hub: &Hub, service: &Service, no_answer: NoAnswer) -> l
     };
     let deploying = Service::find(service.id)
         .await?
-        .is_some_and(|service| service.status == "deploying");
+        .is_some_and(|service| ["deploying", "updating"].contains(&service.status.as_str()));
     if deploying || keeper.is_leaving() {
         return outpost_address(service).await;
     }

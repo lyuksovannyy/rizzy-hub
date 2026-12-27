@@ -124,7 +124,8 @@ impl ContainerDetails {
     pub fn condition(&self) -> (&str, Option<String>) {
         match (self.state.as_str(), self.health.as_deref()) {
             ("running", Some("unhealthy")) => ("unhealthy", None),
-            ("running", Some("starting")) => ("running", Some("starting up".into())),
+            // Its health check has not passed yet.
+            ("running", Some("starting")) => ("starting", None),
             ("exited" | "stopped", _) if self.stopped => ("exited", None),
             ("exited" | "stopped", _) if self.out_of_memory => ("failed", Some("out of memory".into())),
             ("exited" | "stopped", _) if self.exit_code != 0 && !STOPPED_BY_SIGNAL.contains(&self.exit_code) => {
@@ -695,6 +696,10 @@ mod tests {
         container.state = "running".into();
         container.health = Some("unhealthy".into());
         assert_eq!(container.condition().0, "unhealthy");
+        container.health = Some("starting".into());
+        assert_eq!(container.condition(), ("starting", None));
+        container.health = Some("healthy".into());
+        assert_eq!(container.condition(), ("running", None));
     }
 
     #[test]

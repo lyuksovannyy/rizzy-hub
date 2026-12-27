@@ -31,7 +31,7 @@ struct Machine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     /// The stored one, unless the containers of a service that should run say otherwise: `down`,
-    /// `missing`, `partial` or `unhealthy`.
+    /// `missing`, `partial`, `unhealthy` or `restarting`.
     pub status: String,
     /// The look that confirms or corrects it; none when there was none since the last change.
     pub seen: Option<Seen>,
@@ -156,6 +156,8 @@ impl LiveStatuses {
             .all(|container| container.is_running() && container.unhealthy)
         {
             ("unhealthy", names)
+        } else if bad.iter().all(|container| container.state == "restarting") {
+            ("restarting", names)
         } else if bad.len() == own.len() {
             ("down", names)
         } else {

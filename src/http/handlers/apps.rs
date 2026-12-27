@@ -222,6 +222,7 @@ async fn install_row(
     };
     let status = match &latest {
         Some(latest) if latest.is_active() && latest.action == "remove" => "removing",
+        Some(latest) if latest.is_active() && service.status == "updating" => "updating",
         Some(latest) if latest.is_active() => "deploying",
         // Its container may run and still not answer the proxy...
         _ if silent => "unreachable",

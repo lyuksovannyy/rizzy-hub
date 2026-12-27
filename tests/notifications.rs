@@ -1215,6 +1215,9 @@ async fn a_dead_container_corrects_its_services_status_on_every_page(app: Applic
             Some("1 of 2 containers in trouble (web)"),
         ),
         (vec![of_wiki("exited"), db("exited")], "down", Some("web, db")),
+        // The engine starts it over and over, whatever the others do.
+        (vec![of_wiki("restarting"), db("running")], "restarting", Some("web")),
+        (vec![of_wiki("restarting"), db("exited")], "down", Some("web, db")),
         (vec![], "missing", Some("none of its containers exist any more")),
     ] {
         look(&nas, sample(40, &containers)).await?;
@@ -1225,15 +1228,14 @@ async fn a_dead_container_corrects_its_services_status_on_every_page(app: Applic
             .assert_inertia()
             .equals("service.status", status)
             .equals("service.seen.detail", json!(detail));
+        app.get("/")
+            .with_cookies_from(&session)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("overview.running", i64::from(status == "running"))
+            .equals("overview.failed", i64::from(status != "running"));
     }
-
-    app.get("/")
-        .with_cookies_from(&session)
-        .await
-        .assert_ok()
-        .assert_inertia()
-        .equals("overview.running", 0)
-        .equals("overview.failed", 1);
     shows("/projects".into(), "projects.0.services.0", "missing").await;
     let project = Project::query().first().await?.unwrap();
     shows(format!("/projects/{}", project.uuid), "services.0", "missing").await;
