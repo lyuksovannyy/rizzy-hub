@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::models::{Project, Proxy, Server, Service, ServiceDomain};
-use crate::support::proxies::public_address;
+use crate::support::proxies::{lan_side, public_address};
 
 /// A host name somebody has already.
 #[derive(Clone, Debug, Serialize)]
@@ -126,25 +126,8 @@ fn best(proxies: &[Proxy], own: Option<u64>, scope: Scope) -> Option<&Proxy> {
     match scope {
         Scope::Public => nearest(&|proxy| public_address(&proxy.server).is_some(), &on_gateway),
         // Without one on a home network the name still leads somewhere inside WireGuard...
-        Scope::Lan => nearest(&|proxy| proxy.lan_ip().is_some(), &|proxy| proxy.dns)
+        Scope::Lan => nearest(&|proxy| lan_side(proxy).is_some(), &|proxy| proxy.dns)
             .or_else(|| best(proxies, own, Scope::Internal)),
         Scope::Internal => nearest(&|_| true, &on_gateway),
     }
-}
-
-/// Whether a device on the home network can open a .lan or .home name that `serving` serves: a DNS
-/// server there answers it with an address such a device reaches.
-pub async fn is_on_lan(serving: &Proxy) -> laravel::Result<bool> {
-    let Some(address) = serving.lan_ip() else {
-        return Ok(false);
-    };
-    let network = |address: std::net::Ipv4Addr| address.octets()[..3].to_vec();
-
-    Ok(Proxy::query()
-        .filter(Proxy::dns.eq(true))
-        .get()
-        .await?
-        .iter()
-        .filter_map(Proxy::lan_ip)
-        .any(|asked| network(asked) == network(address)))
 }

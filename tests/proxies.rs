@@ -300,21 +300,16 @@ async fn services_on_the_hub_machine_route_to_its_wireguard_address(_app: Applic
     Ok(())
 }
 
-fn domain_form(proxy: &Proxy, hostname: &str) -> Vec<(&'static str, String)> {
-    let mut form = vec![
+fn domain_form(hostname: &str) -> [(&'static str, String); 3] {
+    [
         ("hostname", hostname.to_owned()),
         ("protocol", "http".to_owned()),
         ("port", "8080".to_owned()),
-        ("proxy", proxy.uuid.to_string()),
-    ];
-    if hostname.is_empty() {
-        form.push(("wireguard_only", "1".to_owned()));
-    }
-    form
+    ]
 }
 
 #[laravel::test]
-async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Application) -> laravel::Result<()> {
+async fn a_lan_name_needs_somebody_to_answer_it_and_makes_no_dns_records(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2", None).await?;
     let Setup { mut proxy, service } = setup(Some(&home)).await?;
@@ -325,27 +320,26 @@ async fn a_lan_name_needs_the_proxy_lan_address_and_makes_no_dns_records(app: Ap
     app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
         .from(&back)
-        .form(domain_form(&proxy, "mail.lan"))
+        .form(domain_form("mail.lan"))
         .await
-        .assert_redirect_back_with_errors(&["proxy"]);
+        .assert_redirect_back_with_errors(&["hostname"]);
 
     update!(proxy {
         lan_address: Some("192.168.1.5")
     })
     .await?;
-    for hostname in ["nas.home.arpa", "mine.internal", ""] {
-        let form = domain_form(&proxy, hostname);
+    for hostname in ["nas.home.arpa", ""] {
         app.post(format!("/services/{}/domains", service.uuid))
             .with_cookies_from(&session)
             .from(&back)
-            .form(&form[..4])
+            .form(domain_form(hostname))
             .await
             .assert_redirect_back_with_errors(&["hostname"]);
     }
 
     app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
-        .form(domain_form(&proxy, "Mail.lan"))
+        .form(domain_form("Mail.lan"))
         .await
         .assert_redirect();
 
@@ -370,16 +364,13 @@ async fn the_wireguard_name_is_chosen_once_and_survives_a_rename(app: Applicatio
     let home = server("home", "10.213.7.2", None).await?;
     let Setup { proxy, mut service } = setup(Some(&home)).await?;
 
+    let host = proxies::internal_host(&service).await?;
     app.post(format!("/services/{}/domains", service.uuid))
         .with_cookies_from(&session)
-        .form(domain_form(&proxy, ""))
+        .form(domain_form(&host))
         .await
         .assert_redirect();
 
-    let host = Service::find_or_fail(service.id)
-        .await?
-        .internal_host
-        .expect("assigned");
     assert!(
         host.starts_with("home-lab-blog-") && host.ends_with(".internal"),
         "{host}"
@@ -798,11 +789,11 @@ async fn a_service_says_its_guard_is_closed_like_the_hosts_tab(app: Application)
 }
 
 #[laravel::test]
-async fn a_wireguard_only_name_refuses_udp(app: Application) -> laravel::Result<()> {
+async fn an_internal_name_refuses_udp(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let home = server("home", "10.213.7.2", None).await?;
-    let Setup { proxy, service } = setup(Some(&home)).await?;
-    let mut form = domain_form(&proxy, "");
+    let Setup { service, .. } = setup(Some(&home)).await?;
+    let mut form = domain_form("blog.internal");
     for (key, value) in &mut form {
         if *key == "protocol" {
             *value = "udp".to_owned();

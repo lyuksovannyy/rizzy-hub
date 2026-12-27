@@ -306,6 +306,13 @@ pub fn owner_comment(owner: &str) -> String {
     format!("Managed by Rizzy Hub ({owner})").chars().take(100).collect()
 }
 
+/// Whether `hostname` is `domain` or a name under it.
+pub fn holds(domain: &str, hostname: &str) -> bool {
+    hostname
+        .strip_suffix(domain)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
 /// `@` and empty mean the apex; anything not already ending in the zone gets it appended.
 pub fn qualify(name: &str, zone: &str) -> String {
     let name = name.trim().trim_end_matches('.').to_lowercase();

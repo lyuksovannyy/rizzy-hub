@@ -70,6 +70,16 @@ impl ServiceDomain {
         self.guarded || self.authentik_id.is_some()
     }
 
+    /// The names to open a service by, the one that opens in most places first.
+    pub fn by_reach(domains: &mut [Self]) {
+        domains.sort_by_key(|domain| {
+            let place = ["public", "lan", "internal"]
+                .iter()
+                .position(|scope| *scope == domain.scope);
+            (place.unwrap_or(usize::MAX), domain.managed, domain.hostname.clone())
+        });
+    }
+
     pub fn scope_kind(&self) -> hub_ops::proxy::Scope {
         hub_ops::proxy::Scope::parse(&self.scope).unwrap_or(hub_ops::proxy::Scope::Public)
     }

@@ -8,18 +8,18 @@ use crate::config::hub::Hub;
 use crate::http::handlers::proxy_routes::parse_target;
 use crate::models::{Proxy, Service, ServiceDomain};
 use crate::support::authentik;
-use crate::support::dns;
-use crate::support::proxies::{self, Attachment, Change, Target};
+use crate::support::proxies::{self, Attachment, Change, NameFor, Target};
+use crate::support::{dns, routing};
 
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewDomain {
-    /// Not needed for WireGuard-only domains, which use the service's internal name. Its
-    /// suffix decides the reach otherwise: .lan and .home stay on the LAN.
+    /// Its ending decides the reach: .lan and .home stay on the LAN, .internal in WireGuard.
     #[validate(max_length(253))]
     pub hostname: Option<String>,
     #[validate(required, one_of("http", "tcp", "udp"))]
     pub protocol: String,
+    /// Only the old form sends this, for the .internal name the hub keeps for the service.
     #[serde(default)]
     pub wireguard_only: bool,
     /// The port the service publishes on its server.
@@ -28,35 +28,37 @@ pub struct NewDomain {
     /// Raw services only; defaults to `port`.
     #[validate(min_value(1), max_value(65535))]
     pub public_port: Option<i64>,
-    #[validate(required, max_length(36))]
-    pub proxy: String,
+    /// Only the old form names one: the hub finds the proxy itself.
+    #[validate(max_length(36))]
+    pub proxy: Option<String>,
     #[validate(max_length(32), regex("^[a-z0-9][a-z0-9-]*$"))]
     pub srv_service: Option<String>,
     #[serde(default)]
     pub proxied: bool,
 }
 
-/// Attaches a domain: the proxy routes it to the service over WireGuard. Public names get DNS
-/// records when a connected zone holds them; LAN and WireGuard-only names are answered by the
-/// proxies' own DNS servers.
+/// Attaches a domain: a proxy routes it to the service over WireGuard. Public names get DNS
+/// records; .lan, .home and .internal ones are answered by the proxies' own DNS servers.
 pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDomain>) -> laravel::Result<Redirect> {
-    let Some(proxy) = Proxy::by_uuid(&form.proxy).await? else {
-        invalid!(proxy => "Pick a proxy.");
-    };
-    let hostname = if form.wireguard_only {
-        ""
+    if proxies::upstream(&service).await?.is_none() {
+        invalid!(hostname => proxies::OFF_THE_NETWORK);
+    }
+    let typed = if form.wireguard_only {
+        proxies::internal_host(&service).await?
     } else {
-        form.hostname.as_deref().unwrap_or_default()
+        form.hostname.unwrap_or_default()
     };
-    let scope = if form.wireguard_only {
-        Scope::Internal
-    } else if hostname.trim().is_empty() {
-        invalid!(hostname => "Enter a hostname.");
-    } else {
-        proxies::scope_for(hostname.trim())
+    let hostname = proxies::check_new_name(&typed, NameFor::Service(&service)).await?;
+    let scope = proxies::scope_for(&hostname);
+    let proxy = match picked(form.proxy.as_deref()).await? {
+        Some(proxy) => proxy,
+        None => match routing::proxy_for(service.server_id, Some(&service), &hostname, scope).await? {
+            Ok(proxy) => proxy,
+            Err(problem) => invalid!(hostname => problem),
+        },
     };
     let route = Attachment {
-        hostname,
+        hostname: &hostname,
         protocol: Protocol::parse(&form.protocol).unwrap_or(Protocol::Http),
         scope,
         port: form.port,
@@ -71,11 +73,23 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     Ok(Redirect::back())
 }
 
+/// The proxy a form names, if it names one.
+async fn picked(uuid: Option<&str>) -> laravel::Result<Option<Proxy>> {
+    let Some(uuid) = uuid else {
+        return Ok(None);
+    };
+    match Proxy::by_uuid(uuid).await? {
+        Some(proxy) => Ok(Some(proxy)),
+        None => invalid!(proxy => "Pick a proxy."),
+    }
+}
+
 #[laravel::input]
 #[validate(authenticated)]
 pub struct DomainEdit {
-    #[validate(required, max_length(36))]
-    pub proxy: String,
+    /// Where an outside route is reached from. Without one the domain stays on its proxy.
+    #[validate(max_length(36))]
+    pub proxy: Option<String>,
     /// The port the service publishes on its server. An outside route has a `target` instead.
     #[validate(min_value(1), max_value(65535))]
     pub port: Option<i64>,
@@ -98,8 +112,9 @@ pub async fn update(
     service_domain: ServiceDomain,
     Valid(form): Valid<DomainEdit>,
 ) -> laravel::Result<Redirect> {
-    let Some(proxy) = Proxy::by_uuid(&form.proxy).await? else {
-        invalid!(proxy => "Pick a proxy.");
+    let proxy = match picked(form.proxy.as_deref()).await? {
+        Some(proxy) => proxy,
+        None => Proxy::find_or_fail(service_domain.proxy_id).await?,
     };
     let hostname = service_domain.hostname.clone();
     let (address, port) = if service_domain.service_id.is_some() {

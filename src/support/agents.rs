@@ -342,8 +342,8 @@ pub async fn browser_address(service: &Service) -> laravel::Result<Option<String
     address(service, &["public", "lan", "internal"]).await
 }
 
-/// Where the main instance reaches this one: over WireGuard when it can.
-async fn link_address(service: &Service) -> laravel::Result<Option<String>> {
+/// Where the main instance reaches this one: over WireGuard when it can, by the name that stays.
+pub async fn link_address(service: &Service) -> laravel::Result<Option<String>> {
     address(service, &["internal", "public"]).await
 }
 
@@ -351,6 +351,8 @@ async fn address(service: &Service, scopes: &[&str]) -> laravel::Result<Option<S
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
         .filter(ServiceDomain::protocol.eq("http"))
+        .order_by(ServiceDomain::managed.desc())
+        .order_by(ServiceDomain::id.asc())
         .get()
         .await?;
 

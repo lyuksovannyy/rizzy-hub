@@ -199,12 +199,13 @@ async fn service_row(service: &Service) -> laravel::Result<Value> {
         Some(id) => Server::find(id).await?.as_ref().map(looks::machine),
         None => None,
     };
-    let domain = ServiceDomain::query()
+    let mut domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
-        .order_by(ServiceDomain::hostname.asc())
-        .first()
+        .filter(ServiceDomain::protocol.eq("http"))
+        .get()
         .await?;
-    let url = match domain {
+    ServiceDomain::by_reach(&mut domains);
+    let url = match domains.first() {
         Some(domain) => Some(format!("https://{}/", domain.hostname)),
         None => service.variables().get("ROOT_URL").cloned(),
     };

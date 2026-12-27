@@ -23,7 +23,8 @@ use crate::models::{
 use crate::support::dns::{self, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
 use crate::support::operations::{self, BEAT};
-use crate::support::{authentik, certificates, databases, guards, proxy_logs};
+use crate::support::routing::{self, Claim};
+use crate::support::{authentik, catalog, certificates, databases, guards, proxy_logs};
 
 /// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
 /// take turns, and each reads the routes once it has its turn: an older push that took long can
@@ -748,7 +749,7 @@ pub enum Target<'a> {
 
 /// A domain to attach, as the person asked for it.
 pub struct Attachment<'a> {
-    /// Ignored for WireGuard-only domains: those use the service's own internal name.
+    /// Empty for the .internal name the hub gives a service.
     pub hostname: &'a str,
     pub protocol: Protocol,
     pub scope: Scope,
@@ -782,6 +783,96 @@ pub fn scope_for(hostname: &str) -> Scope {
     }
 }
 
+const HOME_ARPA: &str = "Use .lan or .home for names on the home network, or a real domain for the internet.";
+
+/// Who a new name is for.
+#[derive(Clone, Copy)]
+pub enum NameFor<'a> {
+    Service(&'a Service),
+    /// A service that is made only once its name is free.
+    NewService,
+    /// Something outside the hub, reached from this proxy.
+    OutsideRoute(&'a Proxy),
+}
+
+/// The name as it is kept, once it may be given away: well-formed, free, and for a service under
+/// an added domain or a local ending. Only for new names. One that exists keeps working whatever
+/// became of its DNS account.
+pub async fn check_new_name(hostname: &str, wanted_by: NameFor<'_>) -> laravel::Result<String> {
+    let hostname = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+    if hostname.is_empty() {
+        invalid!(hostname => "Enter a hostname.");
+    }
+    if !proxy::is_valid_hostname(&hostname) {
+        invalid!(hostname => "Use a full hostname such as web.example.com.");
+    }
+    if let Some(holder) = holder_of(&hostname, wanted_by).await? {
+        invalid!(hostname => format!("{holder} already uses {hostname}."));
+    }
+    if matches!(wanted_by, NameFor::OutsideRoute(_)) {
+        return Ok(hostname);
+    }
+    if hostname == catalog::hub_host() {
+        invalid!(hostname => "That is the hub's own address.");
+    }
+    let public = scope_for(&hostname) == Scope::Public;
+    if public && certificates::is_local_name(&hostname) {
+        invalid!(hostname => HOME_ARPA);
+    }
+    if public && let Some(refusal) = not_added(&hostname).await? {
+        invalid!(hostname => refusal);
+    }
+
+    Ok(hostname)
+}
+
+/// Who else has the name, on any proxy and for any protocol: DNS answers it with one address.
+async fn holder_of(hostname: &str, wanted_by: NameFor<'_>) -> laravel::Result<Option<String>> {
+    let other = |claim: &Claim| match wanted_by {
+        NameFor::Service(service) => claim.service != Some(service.uuid),
+        NameFor::NewService => true,
+        // One place outside may answer on several ports.
+        NameFor::OutsideRoute(proxy) => claim.service.is_some() || claim.proxy_id != Some(proxy.id),
+    };
+    let held = routing::claims()
+        .await?
+        .into_iter()
+        .find(|claim| claim.hostname == hostname && other(claim));
+
+    Ok(held.map(|claim| match claim.service {
+        Some(_) => claim.holder,
+        None => "An outside route".to_owned(),
+    }))
+}
+
+/// Why a name for the internet can't be used: it is under none of the added domains.
+async fn not_added(hostname: &str) -> laravel::Result<Option<String>> {
+    const LOCAL: &str = "a name ending in .lan, .home or .internal";
+    let added = dns::added_domains().await?;
+    if added.domains.iter().any(|domain| dns::holds(&domain.name, hostname)) {
+        return Ok(None);
+    }
+    if let Some(silent) = added.unread.iter().find(|account| !account.remembered) {
+        return Ok(Some(format!(
+            "Could not check {hostname}: {} did not answer. Try again.",
+            silent.account
+        )));
+    }
+
+    let names: Vec<&str> = added.domains.iter().map(|domain| domain.name.as_str()).collect();
+    Ok(Some(match names[..] {
+        [] => format!("No domain is added yet. Connect its DNS account under Public DNS in Network, or use {LOCAL}."),
+        [_, _, _, _, ..] => format!(
+            "{hostname} is not under a domain you added. Use {} or another of them, or {LOCAL}.",
+            names[..3].join(", ")
+        ),
+        _ => format!(
+            "{hostname} is not under a domain you added. Use {}, or {LOCAL}.",
+            names.join(", ")
+        ),
+    }))
+}
+
 /// Refuses a name `proxy` can't serve. `attach` asks it, and so does whoever has to know before
 /// making what the name will point at.
 pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope: Scope) -> laravel::Result<()> {
@@ -793,7 +884,7 @@ pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope
     }
     match scope {
         Scope::Public if certificates::is_local_name(hostname) => {
-            invalid!(hostname => "Use .lan or .home for names on the home network, or a real domain for the internet.");
+            invalid!(hostname => HOME_ARPA);
         }
         Scope::Lan
             if !LAN_SUFFIXES
@@ -802,8 +893,8 @@ pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope
         {
             invalid!(hostname => "LAN names end in .lan or .home, such as mail.lan.");
         }
-        Scope::Lan if proxy.lan_ip().is_none() => {
-            invalid!(proxy => "Give this proxy its LAN address on the Proxies page first.");
+        Scope::Lan if lan_side(proxy).is_none() && !Proxy::query().filter(Proxy::dns.eq(true)).exists().await? => {
+            invalid!(hostname => "Nothing would answer this name: no DNS server of the hub is on. Turn one on under Local DNS in Network.");
         }
         _ => {}
     }
@@ -838,12 +929,15 @@ pub async fn attach(
             if upstream(service).await?.is_none() {
                 invalid!(hostname => OFF_THE_NETWORK);
             }
-            match scope {
-                Scope::Internal if !route.hostname.trim().is_empty() => {
-                    invalid!(hostname => "The hub picks .internal names for its services. Tick WireGuard only, or use .lan or .home.");
+            let hostname = route.hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+            if scope == Scope::Internal && hostname.is_empty() {
+                internal_host(service).await?
+            } else {
+                let own = Service::find_or_fail(service.id).await?.internal_host.as_deref() == Some(&*hostname);
+                if scope == Scope::Internal && !own && internal_name_taken(&hostname, Some(proxy.id)).await? {
+                    invalid!(hostname => "Another service or proxy already uses that .internal name.");
                 }
-                Scope::Internal => internal_host(service).await?,
-                _ => route.hostname.trim().trim_end_matches('.').to_ascii_lowercase(),
+                hostname
             }
         }
         Target::Outside { .. } => {
@@ -1324,18 +1418,22 @@ pub fn internal_name(project: &str, service: &str, hash: &str) -> String {
 
 /// Gives a freshly deployed service its WireGuard-only HTTPS name on the first port it
 /// publishes, served by the proxy on its own machine or else the gateway's. Does nothing when
-/// it already has one, publishes nothing, or no proxy is in reach.
+/// it already has one, publishes nothing, or no proxy is in reach. Another .internal name somebody
+/// chose for it doesn't count: links between the hub's own parts need this one.
 pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Option<String>> {
     // Only the proxy beside an outpost talks to it, without any name.
     if Outpost::find_for(service).await?.is_some() {
         return Ok(None);
     }
+    if upstream(service).await?.is_none() {
+        return Ok(None);
+    }
+    let hostname = internal_host(service).await?;
     if ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
-        .filter(ServiceDomain::scope.eq("internal"))
+        .filter(ServiceDomain::hostname.eq(hostname.as_str()))
         .exists()
         .await?
-        || upstream(service).await?.is_none()
     {
         return Ok(None);
     }
@@ -1343,7 +1441,7 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     let Some(port) = stack.ok().and_then(|stack| first_published_port(&stack)) else {
         return Ok(None);
     };
-    let Some(proxy) = nearest_proxy(service).await? else {
+    let Ok(proxy) = routing::proxy_for(service.server_id, Some(service), &hostname, Scope::Internal).await? else {
         return Ok(None);
     };
 
@@ -1360,21 +1458,6 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
     let (report, _) = attach(hub, Target::Service(service), proxy, route).await?;
 
     Ok(Some(report))
-}
-
-async fn nearest_proxy(service: &Service) -> laravel::Result<Option<Proxy>> {
-    if let Some(machine) = Server::machine(service.server_id).await?
-        && let Some(proxy) = Proxy::query().filter(Proxy::server_id.eq(machine.id)).first().await?
-    {
-        return Ok(Some(proxy));
-    }
-    if let Some(gateway) = Server::query().filter(Server::wg_gateway.eq(true)).first().await?
-        && let Some(proxy) = Proxy::query().filter(Proxy::server_id.eq(gateway.id)).first().await?
-    {
-        return Ok(Some(proxy));
-    }
-
-    Proxy::query().order_by(Proxy::id.asc()).first().await
 }
 
 /// The host side of the first port mapping that isn't bound to loopback.
@@ -1572,7 +1655,7 @@ async fn find_zone(hostname: &str) -> laravel::Result<Option<(DnsProvider, Zone)
             continue;
         };
         for zone in zones {
-            let holds = hostname == zone.name || hostname.ends_with(&format!(".{}", zone.name));
+            let holds = dns::holds(&zone.name, hostname);
             let longer = best.as_ref().is_none_or(|(_, b)| zone.name.len() > b.name.len());
             if holds && longer {
                 best = Some((provider.clone(), zone));

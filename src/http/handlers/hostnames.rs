@@ -61,7 +61,7 @@ async fn serving(server: &str) -> laravel::Result<Value> {
             Ok(proxy) => {
                 let mut answer = json!({ "server": Server::find_or_fail(proxy.server_id).await?.name });
                 if scope == Scope::Lan {
-                    answer["on_lan"] = json!(routing::is_on_lan(&proxy).await?);
+                    answer["on_lan"] = json!(proxies::is_on_lan(&proxy).await?);
                 }
                 answer
             }

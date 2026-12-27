@@ -1,7 +1,7 @@
 //! Which host names a service may get, who holds one, and which proxy serves it.
 
 use app::models::{DnsProvider, Project, Proxy, Server, Service, ServiceDomain, User};
-use app::support::routing;
+use app::support::{proxies, routing};
 use hub_ops::proxy::Scope;
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
@@ -57,7 +57,7 @@ async fn outside_route(proxy: &Proxy, hostname: &str) -> laravel::Result<Service
         proxy: proxy,
         hostname,
         protocol: "http",
-        scope: app::support::proxies::scope_for(hostname).slug(),
+        scope: proxies::scope_for(hostname).slug(),
         port: 8080,
         public_port: 443,
         target_host: Some("127.0.0.1"),
@@ -311,6 +311,351 @@ async fn a_second_port_goes_where_the_name_is_served(_app: Application) -> larav
 
     assert_eq!(proxy("play.linky.you").await?.unwrap().id, on_old.id);
     assert_eq!(proxy("shop.linky.you").await?.unwrap().id, on_near.id);
+
+    Ok(())
+}
+
+struct Lab {
+    session: TestResponse,
+    project: Project,
+    vps: Server,
+    home: Server,
+    on_vps: Proxy,
+    blog: Service,
+}
+
+/// A VPS on the internet and a home server without a proxy, which runs Blog.
+async fn lab(app: &Application) -> laravel::Result<Lab> {
+    let vps = server("vps", "10.213.7.1", Some("203.0.113.10")).await?;
+    let home = server("homelab", "10.213.7.2", None).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+
+    Ok(Lab {
+        session: unlocked(app).await?,
+        on_vps: create!(Proxy { server: &vps }).await?,
+        blog: service(&project, &home, "Blog").await?,
+        project,
+        vps,
+        home,
+    })
+}
+
+impl Lab {
+    async fn add(&self, app: &Application, service: &Service, hostname: &str, more: &[(&str, &str)]) -> TestResponse {
+        let mut form = vec![("hostname", hostname), ("protocol", "http"), ("port", "8080")];
+        form.retain(|(name, _)| !more.iter().any(|(other, _)| other == name));
+        form.extend(more);
+
+        app.post(format!("/services/{}/domains", service.uuid))
+            .with_cookies_from(&self.session)
+            .from("/projects")
+            .form(form)
+            .await
+    }
+
+    async fn refuses(&self, app: &Application, hostname: &str, reason: &str) {
+        self.add(app, &self.blog, hostname, &[])
+            .await
+            .assert_invalid_messages(&[("hostname", reason)]);
+    }
+}
+
+async fn named(hostname: &str) -> laravel::Result<ServiceDomain> {
+    Ok(ServiceDomain::query()
+        .filter(ServiceDomain::hostname.eq(hostname))
+        .first()
+        .await?
+        .unwrap_or_else(|| panic!("{hostname} wasn't saved")))
+}
+
+#[laravel::test]
+async fn a_name_must_be_under_an_added_domain_or_end_locally(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    lab.refuses(
+        &app,
+        "something.com",
+        "No domain is added yet. Connect its DNS account under Public DNS in Network, or use a name ending in .lan, .home or .internal.",
+    )
+    .await;
+
+    cloudflare("Main").await?;
+    {
+        let _http = is_away();
+        lab.refuses(
+            &app,
+            "something.com",
+            "Could not check something.com: Main did not answer. Try again.",
+        )
+        .await;
+    }
+    {
+        let _http = holds(&[("linky.you", "active")]);
+        for hostname in ["something.com", "notlinky.you"] {
+            lab.refuses(
+                &app,
+                hostname,
+                &format!(
+                    "{hostname} is not under a domain you added. Use linky.you, or a name ending in .lan, .home or .internal."
+                ),
+            )
+            .await;
+        }
+        for hostname in ["linky", "a..linky.you", "*.linky.you"] {
+            lab.refuses(&app, hostname, "Use a full hostname").await;
+        }
+        lab.refuses(&app, "nas.home.arpa", "Use .lan or .home").await;
+        assert!(!ServiceDomain::query().exists().await?);
+
+        for hostname in ["linky.you", "Sub.Examplepage.linky.you."] {
+            lab.add(&app, &lab.blog, hostname, &[]).await.assert_valid(&[]);
+        }
+        assert_eq!(named("sub.examplepage.linky.you").await?.proxy_id, lab.on_vps.id);
+    }
+
+    // What Main said last still counts while it is away.
+    let _http = is_away();
+    lab.add(&app, &lab.blog, "shop.linky.you", &[]).await.assert_valid(&[]);
+    lab.refuses(&app, "something.com", "is not under a domain you added")
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_local_name_asks_no_dns_account(app: Application) -> laravel::Result<()> {
+    let mut lab = lab(&app).await?;
+    cloudflare("Main").await?;
+    let http = is_away();
+    lab.refuses(&app, "blog.lan", "no DNS server of the hub is on").await;
+
+    // A DNS server without a home network answers machines in WireGuard.
+    let on_vps = &mut lab.on_vps;
+    update!(on_vps { dns: true }).await?;
+    for hostname in ["blog.lan", "blog.home", "journal.internal"] {
+        lab.add(&app, &lab.blog, hostname, &[]).await.assert_valid(&[]);
+        assert_eq!(named(hostname).await?.proxy_id, lab.on_vps.id);
+    }
+    http.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_somebody_holds_names_its_holder(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    let on_home = create!(Proxy { server: &lab.home }).await?;
+    let mut wiki = service(&lab.project, &lab.vps, "Wiki").await?;
+    update!(wiki {
+        internal_host: Some("lab-wiki-a1b2c3.internal".to_owned())
+    })
+    .await?;
+    cloudflare("Main").await?;
+    let _http = holds(&[("linky.you", "active")]);
+    // On another proxy, and for another protocol.
+    create!(ServiceDomain {
+        service: &wiki,
+        proxy: &on_home,
+        hostname: "docs.linky.you",
+        protocol: "tcp",
+        scope: "public",
+        port: 25,
+        public_port: 25,
+    })
+    .await?;
+    outside_route(&on_home, "nas.linky.you").await?;
+
+    lab.refuses(&app, "docs.linky.you", "Wiki already uses docs.linky.you.")
+        .await;
+    lab.refuses(
+        &app,
+        "lab-wiki-a1b2c3.internal",
+        "Wiki already uses lab-wiki-a1b2c3.internal.",
+    )
+    .await;
+    lab.refuses(&app, "nas.linky.you", "An outside route already uses nas.linky.you.")
+        .await;
+
+    // Its own name may lead to a second port, but not twice to HTTPS.
+    lab.add(&app, &lab.blog, "blog.linky.you", &[]).await.assert_valid(&[]);
+    let raw = [("protocol", "tcp"), ("port", "2525")];
+    lab.add(&app, &lab.blog, "blog.linky.you", &raw).await.assert_valid(&[]);
+    lab.refuses(&app, "blog.linky.you", "This proxy already serves that hostname.")
+        .await;
+
+    let route = async |proxy: &Proxy, hostname: &str, protocol: &str| {
+        app.post(format!("/proxies/{}/routes", proxy.uuid))
+            .with_cookies_from(&lab.session)
+            .from("/hosts")
+            .form([
+                ("hostname", hostname),
+                ("protocol", protocol),
+                ("target", "127.0.0.1:9000"),
+            ])
+            .await
+    };
+    route(&lab.on_vps, "blog.linky.you", "http")
+        .await
+        .assert_invalid_messages(&[("hostname", "Blog already uses blog.linky.you.")]);
+    route(&lab.on_vps, "nas.linky.you", "http")
+        .await
+        .assert_invalid_messages(&[("hostname", "An outside route already uses nas.linky.you.")]);
+    route(&on_home, "nas.linky.you", "tcp").await.assert_valid(&[]);
+    route(&lab.on_vps, "mail.something.com", "http").await.assert_valid(&[]);
+
+    Ok(())
+}
+
+fn hub_at_its_own_name() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "https://hub.rizzy.test")
+        .create()
+}
+
+#[laravel::test(app = hub_at_its_own_name)]
+async fn the_hubs_own_address_is_for_an_outside_route_only(_app: Application) -> laravel::Result<()> {
+    let vps = server("vps", "10.213.7.1", Some("203.0.113.10")).await?;
+    let proxy = create!(Proxy { server: &vps }).await?;
+    let own = "hub.rizzy.test";
+    let name = async |wanted_by| proxies::check_new_name(own, wanted_by).await;
+
+    let refused = name(proxies::NameFor::NewService).await.unwrap_err().to_string();
+    assert!(refused.contains("the hub's own address"), "{refused}");
+    assert_eq!(name(proxies::NameFor::OutsideRoute(&proxy)).await?, own);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_chosen_internal_name_stands_beside_the_hubs_own(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+
+    lab.add(&app, &lab.blog, "journal.internal", &[])
+        .await
+        .assert_valid(&[]);
+    let chosen = named("journal.internal").await?;
+    assert_eq!((chosen.scope.as_str(), chosen.managed), ("internal", false));
+
+    assert!(proxies::ensure_internal(&hub, &lab.blog).await?.is_some());
+    assert!(proxies::ensure_internal(&hub, &lab.blog).await?.is_none());
+    let own = proxies::internal_host(&lab.blog).await?;
+    assert!(named(&own).await?.managed);
+
+    app.delete(format!("/service-domains/{}", chosen.uuid))
+        .with_cookies_from(&lab.session)
+        .await
+        .assert_redirect();
+    assert_eq!(ServiceDomain::query().count().await?, 1);
+
+    // Somebody who picks the hub's name before the first deploy gets that one.
+    let wiki = service(&lab.project, &lab.home, "Wiki").await?;
+    let own = proxies::internal_host(&wiki).await?;
+    lab.add(&app, &wiki, &own, &[]).await.assert_valid(&[]);
+    assert!(proxies::ensure_internal(&hub, &wiki).await?.is_none());
+    assert!(!named(&own).await?.managed);
+
+    Ok(())
+}
+
+/// The form from before the host name said everything. It goes with `wireguard_only` and `proxy`.
+#[laravel::test]
+async fn the_old_form_still_picks_a_proxy_and_the_hubs_name(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    let near = create!(Proxy { server: &lab.home }).await?;
+    let far = lab.on_vps.uuid.to_string();
+
+    lab.add(&app, &lab.blog, "", &[("wireguard_only", "1"), ("proxy", &far)])
+        .await
+        .assert_valid(&[]);
+    let own = proxies::internal_host(&lab.blog).await?;
+    assert_eq!(named(&own).await?.proxy_id, lab.on_vps.id);
+
+    lab.add(&app, &lab.blog, "journal.internal", &[])
+        .await
+        .assert_valid(&[]);
+    assert_eq!(named("journal.internal").await?.proxy_id, near.id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_edit_keeps_the_proxy_of_a_domain(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    lab.add(&app, &lab.blog, "journal.internal", &[])
+        .await
+        .assert_valid(&[]);
+    let domain = named("journal.internal").await?;
+    create!(Proxy { server: &lab.home }).await?;
+
+    app.put(format!("/service-domains/{}", domain.uuid))
+        .with_cookies_from(&lab.session)
+        .from("/hosts")
+        .form([("port", "9090")])
+        .await
+        .assert_valid(&[]);
+
+    let now = named("journal.internal").await?;
+    assert_eq!((now.port, now.proxy_id), (9090, lab.on_vps.id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn links_go_by_the_name_that_stays_and_people_by_the_one_that_opens(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    let hub = app.config().section::<app::config::hub::Hub>().clone();
+
+    for (key, image, page, url) in [
+        (
+            "authentik",
+            "ghcr.io/goauthentik/server:2026.11.0",
+            "/sso",
+            "providers.0.url",
+        ),
+        (
+            "grafana",
+            "docker.io/grafana/grafana:12.0.0",
+            "/apps/grafana",
+            "app.installs.0.url",
+        ),
+    ] {
+        let service = create!(Service {
+            project: &lab.project,
+            server_id: Some(lab.home.id),
+            name: key,
+            app_name: Service::app_name_for(key),
+            compose: format!("services:\n  server:\n    image: {image}\n    ports: ['9000:9000']\n"),
+        })
+        .await?;
+        for (hostname, scope) in [
+            (format!("a-{key}.internal"), "internal"),
+            (format!("b-{key}.lan"), "lan"),
+            (format!("z-{key}.linky.you"), "public"),
+        ] {
+            create!(ServiceDomain {
+                service: &service,
+                proxy: &lab.on_vps,
+                hostname,
+                protocol: "http",
+                scope,
+                port: 9000,
+                public_port: 443,
+            })
+            .await?;
+        }
+        proxies::ensure_internal(&hub, &service).await?;
+
+        let own = proxies::internal_host(&service).await?;
+        assert_eq!(
+            app::support::agents::link_address(&service).await?,
+            Some(format!("https://{own}"))
+        );
+        app.get(page)
+            .with_cookies_from(&lab.session)
+            .await
+            .assert_inertia()
+            .equals(url, format!("https://z-{key}.linky.you/"));
+    }
 
     Ok(())
 }

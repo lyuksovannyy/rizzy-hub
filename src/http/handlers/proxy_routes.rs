@@ -6,7 +6,7 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::Proxy;
-use crate::support::proxies::{self, Attachment, Target};
+use crate::support::proxies::{self, Attachment, NameFor, Target};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -33,10 +33,11 @@ pub struct NewRoute {
 pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>) -> laravel::Result<Redirect> {
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
     let (address, port) = parse_target(&form.target, protocol, form.target_https)?;
+    let hostname = proxies::check_new_name(&form.hostname, NameFor::OutsideRoute(&proxy)).await?;
     let route = Attachment {
-        hostname: &form.hostname,
+        hostname: &hostname,
         protocol,
-        scope: proxies::scope_for(&form.hostname),
+        scope: proxies::scope_for(&hostname),
         port,
         public_port: form.public_port,
         srv_service: None,

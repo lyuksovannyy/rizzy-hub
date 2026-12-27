@@ -1,7 +1,8 @@
 use app::models::{
-    AgentInstance, AppInstall, Database, Deployment, InstallRole, Project, Proxy, S3Destination, Server, Service,
-    ServiceDomain, User,
+    AgentInstance, AppInstall, Database, Deployment, DnsProvider, InstallRole, Project, Proxy, S3Destination, Server,
+    Service, ServiceDomain, User,
 };
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -41,6 +42,36 @@ async fn server(name: &str, wg_address: Option<&str>) -> laravel::Result<Server>
         wg_address: wg_address,
     })
     .await
+}
+
+/// A server the internet reaches at `public`.
+async fn server_at(name: &str, wg_address: &str, public: &str) -> laravel::Result<Server> {
+    let mut server = server(name, Some(wg_address)).await?;
+    update!(server {
+        wg_endpoint: Some(public)
+    })
+    .await?;
+
+    Ok(server)
+}
+
+/// A connected account that holds example.com.
+async fn cloudflare_with_example_com() -> laravel::Result<client::HttpFake> {
+    create!(DnsProvider {
+        name: "Main",
+        kind: "cloudflare",
+        token: "cf-token"
+    })
+    .await?;
+
+    Ok(client::fake().with(
+        "api.cloudflare.com/*",
+        json!({
+            "success": true, "errors": [],
+            "result": [{ "id": "zone", "name": "example.com", "status": "active" }],
+            "result_info": { "page": 1, "total_pages": 1 },
+        }),
+    ))
 }
 
 #[laravel::test]
@@ -88,16 +119,16 @@ async fn an_app_installs_on_a_server_bound_to_its_wireguard_address(app: Applica
 #[laravel::test]
 async fn a_domain_given_at_install_is_routed_and_becomes_the_root_url(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let vps = server("vps", Some("10.213.7.1")).await?;
+    let vps = server_at("vps", "10.213.7.1", "203.0.113.10").await?;
     let home = server("home", Some("10.213.7.2")).await?;
-    let proxy = create!(Proxy { server: &vps }).await?;
+    create!(Proxy { server: &vps }).await?;
+    let _http = cloudflare_with_example_com().await?;
 
     app.post("/apps/grafana/installs")
         .with_cookies_from(&session)
         .form([
             ("server", home.uuid.to_string()),
             ("hostname", "grafana.example.com".to_owned()),
-            ("proxy", proxy.uuid.to_string()),
         ])
         .await
         .assert_redirect();
@@ -694,7 +725,8 @@ async fn forgejo_may_send_webhooks_to_the_hub_and_older_installs_catch_up(app: A
 #[laravel::test]
 async fn an_install_whose_domain_is_refused_leaves_nothing_behind(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let vps = server("vps", Some("10.213.7.1")).await?;
+    let _http = cloudflare_with_example_com().await?;
+    let vps = server_at("vps", "10.213.7.1", "203.0.113.10").await?;
     let home = server("home", Some("10.213.7.2")).await?;
     let proxy = create!(Proxy { server: &vps }).await?;
     create!(ServiceDomain {
@@ -714,7 +746,6 @@ async fn an_install_whose_domain_is_refused_leaves_nothing_behind(app: Applicati
             .form([
                 ("server", home.uuid.to_string()),
                 ("hostname", hostname.to_owned()),
-                ("proxy", proxy.uuid.to_string()),
                 ("name", "Egor".to_owned()),
                 ("username", "egor".to_owned()),
                 ("email", "egor@example.test".to_owned()),
@@ -729,12 +760,10 @@ async fn an_install_whose_domain_is_refused_leaves_nothing_behind(app: Applicati
         ("/sso", "auth.example.com"),
     ] {
         let before = Service::query().count().await?;
-        for (hostname, field) in [
-            ("Status.example.com.", "hostname"),
-            ("app.lan", "proxy"),
-            ("app.internal", "hostname"),
-        ] {
-            post(path, hostname).await.assert_redirect_back_with_errors(&[field]);
+        for hostname in ["Status.example.com.", "app.lan", "app.internal", "app.something.com"] {
+            post(path, hostname)
+                .await
+                .assert_redirect_back_with_errors(&["hostname"]);
             assert_eq!(Service::query().count().await?, before, "{path} {hostname}");
             assert_eq!(AppInstall::query().count().await?, before, "{path} {hostname}");
         }

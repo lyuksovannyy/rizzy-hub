@@ -261,7 +261,7 @@ async fn a_host_cannot_take_what_another_one_has(app: Application) -> laravel::R
         .assert_redirect_back_with_errors(&["hostname"]);
     edit(&app, &session, &nas, &two, &[("target", "127.0.0.1:8080")])
         .await
-        .assert_redirect_back_with_errors(&["proxy"]);
+        .assert_redirect_back_with_errors(&["hostname"]);
     // One .internal name can't lead to two proxies.
     edit(&app, &session, &game, &two, &[("target", "127.0.0.1:8080")])
         .await

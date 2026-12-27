@@ -715,7 +715,7 @@ pub fn with_variables(env: &str, variables: &BTreeMap<&str, String>) -> String {
 
 /// The hub machine's address as browsers know it, from APP_URL, so a local app's link works
 /// wherever the hub itself does.
-fn hub_host() -> String {
+pub(crate) fn hub_host() -> String {
     url::Url::parse(&laravel::config().app.url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))

@@ -238,13 +238,12 @@ async fn install_row(
         .filter(AgentInstance::service_id.eq(service.id))
         .first()
         .await?;
-    let domains = ServiceDomain::query()
+    let mut domains = ServiceDomain::query()
         .filter(ServiceDomain::service_id.eq(service.id))
         .filter(ServiceDomain::protocol.eq("http"))
-        .order_by(ServiceDomain::managed.asc())
-        .order_by(ServiceDomain::hostname.asc())
         .get()
         .await?;
+    ServiceDomain::by_reach(&mut domains);
     let url = match domains.iter().find(|domain| !domain.managed) {
         _ if agent.is_some() => agents::browser_address(service).await?,
         Some(domain) => Some(format!("https://{}/", domain.hostname)),

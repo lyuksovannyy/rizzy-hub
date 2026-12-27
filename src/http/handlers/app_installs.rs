@@ -10,8 +10,8 @@ use crate::config::hub::Hub;
 use crate::models::{AppInstall, InstallRole, PendingAdmin, Project, Proxy, Server, Service, User};
 use crate::support::catalog::Topology;
 use crate::support::deploys::{self, Action};
-use crate::support::proxies::{self, Attachment};
-use crate::support::{agents, authentik, authentik_setup, catalog, databases, forgejo};
+use crate::support::proxies::{self, Attachment, NameFor};
+use crate::support::{agents, authentik, authentik_setup, catalog, databases, forgejo, routing};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -21,6 +21,7 @@ pub struct NewInstall {
     pub server: String,
     #[validate(max_length(253))]
     pub hostname: Option<String>,
+    /// Only the old form names one: the hub finds the proxy itself.
     pub proxy: Option<String>,
 }
 
@@ -126,25 +127,11 @@ pub async fn create_service(
     if hostname.is_some() && machine.as_ref().and_then(Server::wireguard_ip).is_none() {
         invalid!(hostname => "Domains need the app on a machine in the WireGuard network.");
     }
-    if hostname.is_some_and(|h| !hub_ops::proxy::is_valid_hostname(h)) {
-        invalid!(hostname => "Use a full hostname such as grafana.example.com.");
-    }
-    let proxy = match (hostname, form.proxy.as_deref()) {
-        (None, _) => None,
-        (Some(_), None) => invalid!(proxy => "Pick the proxy that serves the domain."),
-        (Some(_), Some(uuid)) => match Proxy::by_uuid(uuid).await? {
-            Some(proxy) => Some(proxy),
-            None => invalid!(proxy => "Pick a proxy."),
-        },
-    };
-    if let (Some(hostname), Some(proxy)) = (hostname, &proxy) {
-        let scope = proxies::scope_for(hostname);
-        if scope == Scope::Internal {
-            invalid!(hostname => "The hub picks .internal names for its services. Leave the domain empty, or use .lan or .home.");
-        }
+    let proxy = match hostname {
         // Before the install takes the app's only place, or a corrected name would be refused...
-        proxies::check_name(proxy, hostname, Protocol::Http, scope).await?;
-    }
+        Some(hostname) => Some(proxy_for_install(hostname, server_id, form.proxy.as_deref()).await?),
+        None => None,
+    };
     let Some(placement) = catalog::place(app, server_id, machine.as_ref(), hostname).await? else {
         invalid!(server => "That server has no WireGuard address yet. Join it to the network first.");
     };
@@ -208,6 +195,28 @@ pub async fn create_service(
             Err(error)
         }
     }
+}
+
+/// The proxy for a new app's domain, once the app may have that name.
+async fn proxy_for_install(hostname: &str, server_id: Option<u64>, picked: Option<&str>) -> laravel::Result<Proxy> {
+    let scope = proxies::scope_for(hostname);
+    if scope == Scope::Internal {
+        invalid!(hostname => "The app gets an .internal name by itself. Leave the domain empty, or use .lan or .home.");
+    }
+    proxies::check_new_name(hostname, NameFor::NewService).await?;
+    let proxy = match picked {
+        Some(uuid) => match Proxy::by_uuid(uuid).await? {
+            Some(proxy) => proxy,
+            None => invalid!(proxy => "Pick a proxy."),
+        },
+        None => match routing::proxy_for(server_id, None, hostname, scope).await? {
+            Ok(proxy) => proxy,
+            Err(problem) => invalid!(hostname => problem),
+        },
+    };
+    proxies::check_name(&proxy, hostname, Protocol::Http, scope).await?;
+
+    Ok(proxy)
 }
 
 /// What a new app's service gets before its first deploy: its database adopted, its sign-in and
