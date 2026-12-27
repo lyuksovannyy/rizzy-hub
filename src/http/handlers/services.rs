@@ -18,8 +18,8 @@ use crate::support::lists::ListQuery;
 use crate::support::live_status::{self, LiveStatuses};
 use crate::support::proxies;
 use crate::support::{
-    agents, authentik, authentik_setup, backups, databases, env_edits, guards, machines, outposts, proxy_logs,
-    sso_wiring,
+    agents, authentik, authentik_setup, backups, container_icons, databases, env_edits, guards, machines, outposts,
+    proxy_logs, sso_wiring,
 };
 
 #[laravel::input]
@@ -336,7 +336,11 @@ fn detected(stack: &Stack, adopted: &[Database]) -> serde_json::Value {
         .collect()
 }
 
-pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) -> laravel::Result<Redirect> {
+pub async fn update(
+    hub: Section<Hub>,
+    mut service: Service,
+    Valid(form): Valid<ServiceChanges>,
+) -> laravel::Result<Redirect> {
     let differs = form.compose.as_deref().is_some_and(|text| text != service.compose);
     let stale = form
         .compose_opened
@@ -372,11 +376,13 @@ pub async fn update(mut service: Service, Valid(form): Valid<ServiceChanges>) ->
         None => check_compose(&compose, Some(&env))?,
     }
 
+    let before = service.compose.clone();
     update!(service {
         compose: compose,
         env: Some(env).filter(|e| !e.trim().is_empty()),
     })
     .await?;
+    container_icons::refresh_changed(&hub, &before, &service)?;
     let adopted = databases::adopt_detected(&service).await?;
     inertia::flash("toast", saved_message(&adopted, &kept))?;
 

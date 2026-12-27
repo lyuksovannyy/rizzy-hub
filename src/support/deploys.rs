@@ -23,7 +23,8 @@ pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::rollbacks::{self, Rollback};
 use crate::support::{
-    agents, authentik, backups, catalog, databases, forgejo, guards, outposts, proxies, proxy_logs, sso_wiring,
+    agents, authentik, backups, catalog, container_icons, databases, forgejo, guards, outposts, proxies, proxy_logs,
+    sso_wiring,
 };
 
 const MAX_LOG: usize = 256 * 1024;
@@ -841,6 +842,11 @@ async fn follow_up(hub: &Hub, service: &Service, deployment: &mut Deployment) ->
         Ok(Some(report)) => append_log(deployment, &report).await?,
         Ok(None) => {}
         Err(error) => append_log(deployment, &format!("! Proxy logs: {error}")).await?,
+    }
+    match container_icons::refresh(hub, service).await {
+        Ok(Some(report)) => append_log(deployment, &report).await?,
+        Ok(None) => {}
+        Err(error) => append_log(deployment, &format!("! Container icons: {error}")).await?,
     }
 
     Ok(())

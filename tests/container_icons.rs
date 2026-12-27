@@ -1,0 +1,298 @@
+//! Containers' icons that are files: read out of a container by a stand-in for Podman, kept by the
+//! hub, and shown on Home while it is locked.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use app::config::hub::Hub;
+use app::models::{Deployment, Project, Service, User};
+use app::support::container_icons;
+use app::support::displays::Displays;
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe first picture";
+const OTHER_PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe second picture";
+const FILE: &str = "container:/data/icon.png";
+
+/// Hands out `icon.tar` beside it for `cp`, and lists what `ps.json` says.
+const PODMAN: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/calls"
+case "$*" in
+    "cp shop-ab12cd-web:/data/icon.png -") cat "$here/icon.tar" ;;
+    cp\ *) echo "Error: could not be found" >&2; exit 125 ;;
+    ps\ *) cat "$here/ps.json" ;;
+esac
+"#;
+
+fn app() -> Application {
+    use std::os::unix::fs::PermissionsExt;
+    static APPS: AtomicU32 = AtomicU32::new(0);
+
+    let app = APPS.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rizzy-container-icons-{}-{app}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let podman = dir.join("podman");
+    std::fs::write(&podman, PODMAN).unwrap();
+    std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("ps.json"), "[]").unwrap();
+
+    app::testing::configure()
+        .with_env("HUB_PODMAN", podman.to_string_lossy())
+        .with_env("HUB_DATA_DIR", dir.join("data").to_string_lossy())
+        .create()
+}
+
+fn hub(app: &Application) -> Hub {
+    Hub::clone(app.config().section::<Hub>())
+}
+
+fn beside_podman(app: &Application, file: &str) -> PathBuf {
+    PathBuf::from(hub(app).podman).with_file_name(file)
+}
+
+/// What the container has at `/data/icon.png` from now on.
+fn put(app: &Application, bytes: &[u8]) {
+    let mut header = [0; 512];
+    let mut write = |at: usize, text: &str| header[at..at + text.len()].copy_from_slice(text.as_bytes());
+    write(0, "icon.png");
+    write(100, "0000644");
+    write(124, &format!("{:011o}", bytes.len()));
+    write(136, "00000000000");
+    write(148, "        ");
+    write(156, "0");
+    write(257, "ustar\x0000");
+    let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+
+    let mut tar = [&header, bytes].concat();
+    tar.resize(tar.len().next_multiple_of(512) + 1024, 0);
+    std::fs::write(beside_podman(app, "icon.tar"), tar).unwrap();
+}
+
+fn compose(icon: &str) -> String {
+    format!("services:\n  web:\n    image: nginx\n    labels:\n      rizzy.icon: '{icon}'\n")
+}
+
+async fn shop(icon: &str) -> laravel::Result<Service> {
+    let project = create!(Project { name: "Lab" }).await?;
+
+    create!(Service {
+        project: &project,
+        name: "Shop",
+        app_name: "shop-ab12cd",
+        compose: compose(icon),
+        status: "running",
+    })
+    .await
+}
+
+async fn icon() -> laravel::Result<Option<String>> {
+    Ok(Displays::load().await?.named("shop-ab12cd-web").unwrap().icon)
+}
+
+async fn signed_in(app: &Application) -> laravel::Result<TestResponse> {
+    create!(User {
+        name: "Egor",
+        email: "egor@example.test",
+        password: "correct-horse"
+    })
+    .await?;
+
+    Ok(app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await)
+}
+
+async fn unlocked(app: &Application, login: &TestResponse) -> TestResponse {
+    app.post("/unlock")
+        .with_cookies_from(login)
+        .form([("password", "correct-horse")])
+        .await
+}
+
+#[laravel::test(app = app)]
+async fn the_last_icon_that_could_be_read_stays(app: Application) -> laravel::Result<()> {
+    let hub = hub(&app);
+    let mut shop = shop(FILE).await?;
+    assert_eq!(icon().await?, None);
+    let report = container_icons::refresh(&hub, &shop).await?.unwrap();
+    assert!(
+        report.starts_with("! The icon container:/data/icon.png of web could not be read: "),
+        "{report}"
+    );
+
+    put(&app, PNG);
+    assert_eq!(container_icons::refresh(&hub, &shop).await?, None);
+    let first = icon().await?.unwrap();
+    assert!(first.starts_with(&format!("/container-icons/{}/web?v=", shop.uuid)));
+
+    put(&app, OTHER_PNG);
+    assert_eq!(container_icons::refresh(&hub, &shop).await?, None);
+    let second = icon().await?.unwrap();
+    assert_ne!(first, second);
+
+    let too_large = [PNG, &vec![0; 256 * 1024]].concat();
+    for (refused, reason) in [
+        (b"<svg onload=\"alert(1)\"></svg>".as_slice(), "it is no PNG"),
+        (&too_large, "is larger than 256 KB"),
+    ] {
+        put(&app, refused);
+        let report = container_icons::refresh(&hub, &shop).await?.unwrap();
+        assert!(report.contains(reason), "{report}");
+        assert_eq!(icon().await?.as_ref(), Some(&second));
+    }
+
+    // Another file that isn't there keeps it too, an icon that is no file takes its place.
+    update!(shop {
+        compose: compose("container:/gone.png")
+    })
+    .await?;
+    assert!(container_icons::refresh(&hub, &shop).await?.is_some());
+    assert_eq!(icon().await?, Some(second));
+    update!(shop {
+        compose: compose("star")
+    })
+    .await?;
+    container_icons::refresh(&hub, &shop).await?;
+    assert_eq!(icon().await?.as_deref(), Some("star"));
+    assert_eq!(container_icons::stored(&hub, shop.uuid, "web").await, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_save_that_changes_the_label_reads_the_icon(app: Application) -> laravel::Result<()> {
+    let login = signed_in(&app).await?;
+    let session = unlocked(&app, &login).await;
+    let shop = shop("star").await?;
+    put(&app, PNG);
+    let save = async |compose: String| {
+        app.put(format!("/services/{}", shop.uuid))
+            .with_cookies_from(&session)
+            .form([("compose", compose)])
+            .await
+            .assert_redirect();
+    };
+
+    save(compose(FILE)).await;
+    for _ in 0..100 {
+        if icon().await?.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(icon().await?.unwrap().starts_with("/container-icons/"));
+
+    // Nothing about the icon changed, so nobody is asked for it.
+    let copies = || {
+        std::fs::read_to_string(beside_podman(&app, "calls"))
+            .unwrap()
+            .lines()
+            .filter(|call| call.starts_with("cp "))
+            .count()
+    };
+    save(compose(FILE) + "    restart: always\n").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(copies(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_deploy_reads_the_icon_and_says_when_it_could_not(app: Application) -> laravel::Result<()> {
+    let login = signed_in(&app).await?;
+    let session = unlocked(&app, &login).await;
+    let shop = shop(FILE).await?;
+    let deploy = async || -> laravel::Result<String> {
+        app.post(format!("/services/{}/deployments", shop.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_redirect();
+        for _ in 0..100 {
+            let last = Deployment::query()
+                .order_by(Deployment::id.desc())
+                .first()
+                .await?
+                .unwrap();
+            // The follow-up comes after the end, and this is its last step.
+            let log = last.log.as_deref().unwrap_or_default().to_owned();
+            if last.finished_at.is_some() && (log.contains("The icon") || icon().await?.is_some()) {
+                assert_eq!(last.status, "succeeded", "{log}");
+                return Ok(log);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the deploy never read the icon");
+    };
+
+    assert!(
+        deploy()
+            .await?
+            .contains("! The icon container:/data/icon.png of web could not be read")
+    );
+    put(&app, PNG);
+    assert!(!deploy().await?.contains("The icon"));
+    assert!(icon().await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_locked_session_gets_the_stored_icon_and_nothing_else(app: Application) -> laravel::Result<()> {
+    let shop = shop(FILE).await?;
+    put(&app, PNG);
+    container_icons::refresh(&hub(&app), &shop).await?;
+    let address = icon().await?.unwrap();
+    std::fs::write(
+        beside_podman(&app, "ps.json"),
+        r#"[{"Id":"1","Names":["shop-ab12cd-web"],"Image":"nginx","State":"running","Labels":{
+            "rizzy.stack":"shop-ab12cd","rizzy.service":"web","rizzy.url":"http://shop.lan","rizzy.icon":"container:/data/icon.png"}},
+           {"Id":"2","Names":["plex"],"Image":"plex","State":"running","Labels":{
+            "rizzy.url":"http://plex.lan","rizzy.icon":"container:/data/icon.png"}}]"#,
+    )
+    .unwrap();
+
+    app.get(&address).await.assert_redirect_to("/login");
+    let session = signed_in(&app).await?;
+    let home = app.get("/").with_cookies_from(&session).await.assert_inertia();
+    home.equals("services.0.name", "shop-ab12cd-web")
+        .equals("services.0.icon", &address)
+        // The hub has no business in a container it did not deploy.
+        .equals("services.1.name", "plex")
+        .equals("services.1.icon", Option::<String>::None);
+
+    let asked = std::fs::read_to_string(beside_podman(&app, "calls"))?;
+    let shown = app.get(&address).with_cookies_from(&session).await;
+    shown
+        .assert_ok()
+        .assert_header("content-type", "image/png")
+        .assert_header("x-content-type-options", "nosniff")
+        .assert_header("content-security-policy", "default-src 'none'");
+    assert!(shown.text().ends_with("the first picture"));
+    for nothing in [
+        format!("/container-icons/{}/db", shop.uuid),
+        format!("/container-icons/{}/..%2F..%2Fssh", shop.uuid),
+        "/container-icons/0190b0a0-0000-7000-8000-000000000000/web".to_owned(),
+        "/container-icons/shop/web".to_owned(),
+    ] {
+        app.get(&nothing).with_cookies_from(&session).await.assert_not_found();
+    }
+    assert_eq!(std::fs::read_to_string(beside_podman(&app, "calls"))?, asked);
+
+    // It goes with the service.
+    let session = unlocked(&app, &session).await;
+    app.delete(format!("/services/{}", shop.uuid))
+        .with_cookies_from(&session)
+        .form([("forget", "1")])
+        .await
+        .assert_redirect();
+    app.get(&address).with_cookies_from(&session).await.assert_not_found();
+
+    Ok(())
+}

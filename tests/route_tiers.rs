@@ -32,6 +32,7 @@ const GUEST: &[&str] = &[
 const SIGNED_IN: &[&str] = &[
     "GET /",
     "GET /certificate-authority",
+    "GET /container-icons/{service}/{name}",
     "GET /search-engines/{engine}/icon",
     "PUT /appearance/theme",
     "PUT /home/note",

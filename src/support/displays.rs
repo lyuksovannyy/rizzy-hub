@@ -11,7 +11,8 @@ use laravel::db;
 use laravel::str::Uuid;
 use sha2::{Digest, Sha256};
 
-use crate::support::{catalog, icons};
+use crate::config::hub::Hub;
+use crate::support::{catalog, container_icons, icons};
 
 /// The displays of every service's containers, read once for a whole page.
 #[derive(Default)]
@@ -22,6 +23,8 @@ pub struct Displays {
 
 struct Saved {
     file: Arc<ComposeFile>,
+    /// Where a page draws the icons that are files from, for those the hub could read.
+    pictures: HashMap<String, String>,
 }
 
 /// What a Compose file says about how its containers look.
@@ -41,11 +44,20 @@ impl Displays {
             .get()
             .await?;
         let files = ComposeFile::parsed(rows.iter().map(|(_, _, compose)| compose.as_str()));
-        let services = rows
-            .into_iter()
-            .zip(files)
-            .map(|((_, app_name, _), file)| (app_name, Saved { file }))
-            .collect();
+        let config = laravel::config();
+        let hub = config.section::<Hub>();
+        let mut services = HashMap::new();
+        for ((uuid, app_name, _), file) in rows.into_iter().zip(files) {
+            let mut pictures = HashMap::new();
+            for (name, display) in &file.displays {
+                if display.icon.as_deref().is_some_and(container_icons::is_file)
+                    && let Some(address) = container_icons::address(hub, uuid, name).await
+                {
+                    pictures.insert(name.clone(), address);
+                }
+            }
+            services.insert(app_name, Saved { file, pictures });
+        }
 
         Ok(Self { services })
     }
@@ -84,23 +96,21 @@ impl Displays {
 
     /// The display of a Compose service. `None` when its saved file has no such service.
     pub fn in_service(&self, app_name: &str, compose_service: &str) -> Option<Display> {
-        let Saved { file } = self.services.get(app_name)?;
+        let Saved { file, pictures } = self.services.get(app_name)?;
         let Display { name, icon } = file.displays.get(compose_service)?.clone();
 
         Some(Display {
             name,
             icon: icon
                 .filter(|icon| is_drawable(icon))
+                .or_else(|| pictures.get(compose_service).cloned())
                 .or_else(|| file.brands.get(compose_service).cloned()),
         })
     }
 
     /// What to call one container of a service where a sentence names it.
     pub fn part<'a>(&self, app_name: &str, container: &'a str) -> std::borrow::Cow<'a, str> {
-        let Some(part) = container
-            .strip_prefix(app_name)
-            .and_then(|rest| rest.strip_prefix('-'))
-        else {
+        let Some(part) = container.strip_prefix(app_name).and_then(|rest| rest.strip_prefix('-')) else {
             return container.into();
         };
 
@@ -177,12 +187,7 @@ pub fn brand(engine: Engine) -> String {
 /// Whether a browser may try to draw it: one of `support::icons`' forms, or a bare name as
 /// Homepage's labels hold it. Never a file, and never an address of the hub itself.
 fn is_drawable(icon: &str) -> bool {
-    !is_file(icon) && (icons::check(icon, false).is_ok() || !icon.contains(['/', ':']))
-}
-
-/// `repo:…` or `container:…`.
-fn is_file(icon: &str) -> bool {
-    icon.starts_with("repo:") || icon.starts_with("container:")
+    !container_icons::is_file(icon) && (icons::check(icon, false).is_ok() || !icon.contains(['/', ':']))
 }
 
 #[cfg(test)]
@@ -193,7 +198,13 @@ mod tests {
         let file = Arc::new(ComposeFile::parse(compose));
 
         Displays {
-            services: HashMap::from([("wiki-ab12cd".to_owned(), Saved { file })]),
+            services: HashMap::from([(
+                "wiki-ab12cd".to_owned(),
+                Saved {
+                    file,
+                    pictures: HashMap::new(),
+                },
+            )]),
         }
     }
 
@@ -229,10 +240,7 @@ mod tests {
             of("wiki-ab12cd-gone", &[("rizzy.name", "Left over")]),
             shown(Some("Left over"), None)
         );
-        assert_eq!(
-            of("next.wiki-ab12cd-web", &[("rizzy.name", "Shop")]),
-            shown(None, None)
-        );
+        assert_eq!(of("next.wiki-ab12cd-web", &[("rizzy.name", "Shop")]), shown(None, None));
         assert_eq!(displays.named("wiki-ab12cd-web").unwrap().name.as_deref(), Some("Shop"));
         assert_eq!(displays.named("wiki-ab12cd"), None);
         assert_eq!(displays.part("wiki-ab12cd", "wiki-ab12cd-web"), "Shop");
@@ -247,7 +255,13 @@ mod tests {
                 .icon
         };
 
-        for drawn in ["tv", "brand:plex", "https://example.com/a.png", "grafana.png", "si-plex"] {
+        for drawn in [
+            "tv",
+            "brand:plex",
+            "https://example.com/a.png",
+            "grafana.png",
+            "si-plex",
+        ] {
             assert_eq!(icon(drawn).as_deref(), Some(drawn));
         }
         // It has no service whose files the hub could read, and no icon leads into the hub.

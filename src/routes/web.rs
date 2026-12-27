@@ -3,8 +3,8 @@ use laravel::http::MiddlewareGroup;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    appearance_files, appearance_themes, bookmark_groups, bookmarks, certificate_authorities, first_run, home,
-    home_notes, panels, passkey_unlocks, search_engine_icons, sessions, sso_logins, unlocks,
+    appearance_files, appearance_themes, bookmark_groups, bookmarks, certificate_authorities, container_icons,
+    first_run, home, home_notes, panels, passkey_unlocks, search_engine_icons, sessions, sso_logins, unlocks,
 };
 use crate::http::middleware::{require_unlock, require_visible};
 
@@ -53,6 +53,7 @@ fn guest(route: &mut Router) {
 fn signed_in(route: &mut Router) {
     route.get("/", home::show);
     route.get("/search-engines/{engine}/icon", search_engine_icons::show);
+    route.get("/container-icons/{service}/{name}", container_icons::show);
 
     // Personal data on the startpage: hidden while locked, it can't be changed while locked either.
     route

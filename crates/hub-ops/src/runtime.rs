@@ -215,6 +215,15 @@ impl Runtime {
         }
     }
 
+    /// The start of a `cp` out of a container. Podman copies what a link leads to anyway; Docker
+    /// copies the link itself unless it is told.
+    pub(crate) fn copy_out(self) -> &'static [&'static str] {
+        match self {
+            Self::Podman => &["cp"],
+            Self::Docker => &["cp", "--follow-link"],
+        }
+    }
+
     /// How `run` is told to use the image with this ID. A bare one could also be a name on Docker.
     pub(crate) fn image_reference(self, id: &str) -> String {
         match self {

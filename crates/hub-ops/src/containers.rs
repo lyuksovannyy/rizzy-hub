@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::compose::Step;
@@ -24,6 +24,9 @@ const HELPER_ATTEMPTS: u32 = 4;
 const HELPER_PAUSE: Duration = Duration::from_millis(500);
 /// Inspects of a waited-on container that may fail in a row before the wait gives up.
 const INSPECT_ATTEMPTS: u32 = 5;
+
+/// What a tar of one file has besides the file: headers, and blocks of nothing at its end.
+const TAR_OVERHEAD: usize = 64 * 1024;
 
 /// The container engine of one machine. Locally it runs the `podman` binary; remotely it runs
 /// the server's `podman` or `docker` over SSH.
@@ -440,6 +443,49 @@ impl Containers {
         }
     }
 
+    /// One file of a container, whether it runs or not. Fails for anything but a plain file of at
+    /// most `limit` bytes, and never reads much more than that.
+    pub async fn copy_out(&self, container: &str, path: &str, limit: usize) -> Result<Vec<u8>> {
+        check_name(container)?;
+        if !path.starts_with('/') || path.contains(|c: char| c.is_control()) {
+            return Err(OpsError::Invalid {
+                what: "path in a container",
+                value: path.to_owned(),
+            });
+        }
+        let source = format!("{container}:{path}");
+        let mut command = self.command(&[self.runtime.copy_out(), &[&source, "-"]].concat())?;
+        command.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+
+        let mut child = command.spawn().map_err(|source| self.spawn_error(source))?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let most = limit + TAR_OVERHEAD;
+        let copied = async {
+            let mut archive = Vec::new();
+            stdout.take(most as u64).read_to_end(&mut archive).await?;
+            if archive.len() < most {
+                let output = child.wait_with_output().await?;
+                if !output.status.success() {
+                    return Err(OpsError::Failed {
+                        program: self.runtime.program().into(),
+                        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                    });
+                }
+            }
+            Ok(archive)
+        };
+        let archive = tokio::time::timeout(TIMEOUT, copied)
+            .await
+            .map_err(|_| OpsError::TimedOut {
+                program: self.program().into(),
+            })??;
+
+        only_file(&archive, limit).map_err(|reason| OpsError::Failed {
+            program: format!("{} cp", self.runtime.program()),
+            stderr: format!("{path} {reason}"),
+        })
+    }
+
     /// Writes a consistent dump of a database container to `path` and returns its size. The
     /// file is removed again when the dump fails, so a half-written dump is never mistaken
     /// for a backup.
@@ -754,6 +800,34 @@ fn no_dump(engine: Engine) -> OpsError {
         what: "dump",
         value: format!("{} has none, its data is copied with its volume", engine.label()),
     }
+}
+
+/// The file in a tar of one, which may have been cut off after `limit` bytes and some.
+fn only_file(archive: &[u8], limit: usize) -> std::result::Result<Vec<u8>, String> {
+    let unreadable = |error: std::io::Error| format!("could not be read: {error}");
+    let mut archive = tar::Archive::new(archive);
+    let mut entry = archive
+        .entries()
+        .and_then(|mut entries| entries.next().transpose())
+        .map_err(unreadable)?
+        .ok_or("is not there")?;
+
+    if !matches!(
+        entry.header().entry_type(),
+        tar::EntryType::Regular | tar::EntryType::Continuous
+    ) {
+        return Err("is not a file".into());
+    }
+    if entry.size() > limit as u64 {
+        return Err(format!("is larger than {} KB", limit / 1024));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(unreadable)?;
+    if bytes.len() as u64 != entry.size() {
+        return Err("was cut off on its way".into());
+    }
+
+    Ok(bytes)
 }
 
 pub(crate) fn check_name(name: &str) -> Result<()> {
@@ -1182,6 +1256,28 @@ mod tests {
         assert_eq!(replaced_images(&before, &after), ["old"]);
         assert!(replaced_images(&after, &after).is_empty());
         assert!(replaced_images(&[], &after).is_empty());
+    }
+
+    #[test]
+    fn only_a_small_file_comes_out_of_an_archive() {
+        let archive = |kind: tar::EntryType, bytes: &[u8]| {
+            let mut builder = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(bytes.len() as u64);
+            builder.append_data(&mut header, "icon.png", bytes).unwrap();
+            builder.into_inner().unwrap()
+        };
+
+        let small = archive(tar::EntryType::Regular, b"icon");
+        assert_eq!(only_file(&small, 1024), Ok(b"icon".to_vec()));
+        // As much of a large one as is ever read.
+        let large = archive(tar::EntryType::Regular, &[7; 9000]);
+        assert_eq!(only_file(&large[..2048], 1024), Err("is larger than 1 KB".to_owned()));
+        let folder = archive(tar::EntryType::Directory, b"");
+        assert_eq!(only_file(&folder, 1024), Err("is not a file".to_owned()));
+        assert!(only_file(&small[..514], 1024).is_err());
+        assert!(only_file(&[0; 1024], 1024).is_err());
     }
 
     #[test]

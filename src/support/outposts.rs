@@ -22,7 +22,7 @@ use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{script, shell};
 use crate::support::catalog::{self, App, Port, SignOn, Topology};
 use crate::support::notifications::{self, Kind, Message};
-use crate::support::{authentik, deploys, guards};
+use crate::support::{authentik, container_icons, deploys, guards};
 
 /// Not in the catalog's list: it is installed as a part of Authentik.
 pub const OUTPOST: App = App {
@@ -523,6 +523,7 @@ pub async fn hand_back(hub: &Hub, service: &Service) -> Result<(), String> {
 /// that: right away in the background, or once that Authentik answers.
 pub async fn delete_service(hub: &Hub, service: Service) -> laravel::Result<()> {
     let outpost = Outpost::find_for(&service).await?;
+    let uuid = service.uuid;
     db::transaction(async |_| {
         if let Some(outpost) = &outpost {
             create!(OutpostRemoval {
@@ -534,6 +535,7 @@ pub async fn delete_service(hub: &Hub, service: Service) -> laravel::Result<()> 
         service.delete().await
     })
     .await?;
+    container_icons::forget(hub, uuid).await;
 
     match outpost {
         Some(_) => forget_later(hub),

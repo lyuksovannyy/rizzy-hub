@@ -17,6 +17,7 @@ pub mod bookmark_groups;
 pub mod bookmarks;
 pub mod certificate_authorities;
 pub mod container_actions;
+pub mod container_icons;
 pub mod container_log_streams;
 pub mod container_logs;
 pub mod container_terminals;
