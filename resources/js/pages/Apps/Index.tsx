@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 
 import InstallDialog from '@/components/apps/InstallDialog';
 import {
@@ -14,11 +15,11 @@ import {
     signOnLabel,
     useFollowInstalls,
 } from '@/components/apps/parts';
-import Button from '@/components/ui/Button';
 import EmptyState from '@/components/ui/EmptyState';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowAction } from '@/components/ui/list/DataList';
+import ListCard from '@/components/ui/list/ListCard';
 import PageHeader from '@/components/ui/PageHeader';
 import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
@@ -86,6 +87,7 @@ export default function AppsIndex({
               { label: 'Set up', href: homeOf(app) }
             : {
                   label: 'Install',
+                  icon: 'add',
                   reason: installBlocked(app),
                   onSelect: () => {
                       setChosen(app.key);
@@ -118,7 +120,8 @@ export default function AppsIndex({
                 views={['cards']}
                 href={detailOf}
                 actions={actionsOf}
-                renderCard={(app) => <AppCard app={app} actions={actionsOf(app)} />}
+                renderCard={(app, actions) => <AppCard app={app} actions={actions} />}
+                cardPrimary
                 empty={<EmptyState icon="apps" title="No apps" />}
             />
 
@@ -136,47 +139,26 @@ export default function AppsIndex({
     );
 }
 
-function AppCard({ app, actions }: { app: CatalogApp; actions: { primary: RowAction; menu?: (RowAction | false)[] } }) {
-    const buttons = [actions.primary, ...(actions.menu ?? [])].filter((action) => !!action);
-
+function AppCard({ app, actions }: { app: CatalogApp; actions: ReactNode }) {
     return (
-        <article className="card flex h-full flex-col gap-4 text-sm">
-            <div className="flex items-start gap-3">
-                <BrandIcon name={app.key} size={28} className="mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                    <h2 className="text-base font-medium">
-                        <Link href={detailOf(app)} className="hover:underline">
-                            {app.name}
-                        </Link>
-                    </h2>
-                    <p className="text-xs text-fg-muted">{ruleLabel[app.topology]}</p>
+        <ListCard
+            icon={<BrandIcon name={app.key} size={28} />}
+            title={app.name}
+            subtitle={ruleLabel[app.topology]}
+            href={detailOf(app)}
+            actions={actions}
+            footer={
+                <div className="space-y-3 border-t border-line pt-3">
+                    <Installs app={app} />
+                    <div className="flex items-center gap-2 text-xs text-fg-muted">
+                        {appSignIn(app) && <span>Sign-in</span>}
+                        <SignOnState app={app} />
+                    </div>
                 </div>
-            </div>
+            }
+        >
             <p className="text-fg-muted">{app.summary}</p>
-            <div className="mt-auto space-y-3 border-t border-line pt-3">
-                <Installs app={app} />
-                <div className="flex items-center gap-2 text-xs text-fg-muted">
-                    {appSignIn(app) && <span>Sign-in</span>}
-                    <SignOnState app={app} />
-                </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-                {buttons.map((action, index) => (
-                    <Button
-                        key={action.label}
-                        type="button"
-                        variant="ghost"
-                        icon={index === 0 && action.onSelect ? 'add' : undefined}
-                        reason={action.reason}
-                        href={action.reason ? undefined : action.href}
-                        onClick={action.onSelect}
-                        aria-label={`${action.label}: ${app.name}`}
-                    >
-                        {action.label}
-                    </Button>
-                ))}
-            </div>
-        </article>
+        </ListCard>
     );
 }
 
@@ -194,7 +176,7 @@ function Installs({ app }: { app: CatalogApp }) {
             ))}
             {hidden > 0 && (
                 <li>
-                    <Link href={detailOf(app)} className="text-accent-ink hover:underline">
+                    <Link href={detailOf(app)} className="relative text-accent-ink hover:underline">
                         {hidden} more
                     </Link>
                 </li>

@@ -3,7 +3,7 @@ import Menu, { MenuCheck, MenuChoice, MenuHeading, MenuItem, MenuSeparator } fro
 import type { Column, View } from '@/components/ui/list/types';
 import { cn } from '@/lib/utils';
 
-const viewLabels: Record<View, string> = { table: 'Table', rows: 'Rows', cards: 'Cards' };
+const viewLabels: Record<View, string> = { table: 'Table', rows: 'Rows', cards: 'Grid' };
 
 /** What the menu needs, wherever its button stands. */
 export interface ColumnChoice<T> {

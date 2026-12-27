@@ -28,7 +28,7 @@ export function TagBadge({ name, onClick, active }: { name: string; onClick?: ()
         '--tag-ink': `hsl(${hue(name)} 70% var(--tag-ink-l))`,
     } as CSSProperties;
     const classes = cn(
-        'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs/5 font-medium whitespace-nowrap ring-1 ring-inset',
+        'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs/5 font-medium whitespace-nowrap ring-1 ring-inset',
         'bg-[color-mix(in_oklab,var(--tag)_14%,transparent)] text-[var(--tag-ink)] ring-[color-mix(in_oklab,var(--tag)_30%,transparent)]',
         active && 'ring-[var(--tag)]',
     );
