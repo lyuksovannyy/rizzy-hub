@@ -280,6 +280,7 @@ export default function ServiceShow({
                                 latest={latest_deployment}
                                 stack={stack}
                                 detected={detected}
+                                backedUp={backup_plan.enabled}
                                 onDeployments={openDeployments}
                             />
                         )}

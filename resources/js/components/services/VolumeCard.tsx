@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import type { ServiceVolume } from '@/lib/serviceVolumes';
 
 /** What kind it is, what becomes of its data, and whether that needs a look. */
-function fate({ kind, declared }: ServiceVolume): { text: string; warns: boolean } {
+function fate({ kind, declared }: ServiceVolume, backedUp: boolean): { text: string; warns: boolean } {
     if (kind === 'unnamed') {
         return {
             text: 'Deleted with its container. Name it under volumes in the Compose file to keep it.',
@@ -16,23 +16,31 @@ function fate({ kind, declared }: ServiceVolume): { text: string; warns: boolean
         };
     }
     if (!declared) return { text: 'Not in the saved Compose file any more', warns: true };
-    if (kind === 'named') return { text: 'Backed up', warns: false };
+    if (kind === 'named') {
+        return { text: backedUp ? 'Backed up with the service' : 'Backups of this service are off', warns: false };
+    }
     return { text: kind === 'bind' ? 'Host path, not backed up' : 'Shared, not backed up', warns: true };
 }
 
 /** One volume with every container that mounts it, and where. */
 export default function VolumeCard({
     volume,
+    backedUp,
+    href,
     logs,
     actions,
 }: {
     volume: ServiceVolume;
+    /** Whether the service is backed up at all. */
+    backedUp: boolean;
+    /** Its files; null for a path on the machine, and before the first deploy. */
+    href: string | null;
     /** Where a container's log is. */
     logs: (container: string) => string;
     actions: ReactNode;
 }) {
     const { source, name, kind, users } = volume;
-    const { text, warns } = fate(volume);
+    const { text, warns } = fate(volume, backedUp);
 
     return (
         <ListCard
@@ -53,6 +61,7 @@ export default function VolumeCard({
                     </span>
                 ) : null
             }
+            href={href}
             actions={actions}
             footer={<p className={cn('text-xs', warns ? 'text-warning' : 'text-fg-muted')}>{text}</p>}
         >

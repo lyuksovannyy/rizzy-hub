@@ -16,6 +16,7 @@ import SectionHeader from '@/components/ui/SectionHeader';
 import { calledName, portNumbers, shortImage } from '@/lib/containers';
 import { volumesOf } from '@/lib/serviceVolumes';
 import type { ServiceVolume } from '@/lib/serviceVolumes';
+import { volumePath } from '@/lib/volumeFiles';
 import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
 import type { ProjectService, ServiceContainer } from '@/types';
 import type { LatestDeployment } from '@/types/history';
@@ -139,6 +140,7 @@ export default function OverviewTab({
     latest,
     stack,
     detected,
+    backedUp,
     onDeployments,
 }: {
     service: ProjectService;
@@ -150,10 +152,15 @@ export default function OverviewTab({
     latest: LatestDeployment | null;
     stack: StackInfo;
     detected: DetectedDatabase[];
+    /** Whether the service is backed up at all. */
+    backedUp: boolean;
     onDeployments: () => void;
 }) {
     const pageOf = (container: string, page: 'logs' | 'terminal') =>
         `/containers/${target}/${encodeURIComponent(container)}/${page}`;
+    // Before the first deploy there is no volume, and a path on the machine isn't one.
+    const filesOf = ({ kind, source }: ServiceVolume) =>
+        kind === 'bind' || service.status === 'new' ? null : `${volumePath({ id: target }, source)}/files`;
     const volumes = volumesOf(service.app_name, stack.volumes, stack.displays, containers?.list ?? []);
 
     return (
@@ -202,7 +209,7 @@ export default function OverviewTab({
                 />
             </section>
 
-            <DatabasesBlock service={service} detected={detected} />
+            <DatabasesBlock service={service} detected={detected} backedUp={backedUp} />
 
             <section className="space-y-3">
                 <SectionHeader title="Volumes" />
@@ -222,8 +229,24 @@ export default function OverviewTab({
                     }}
                     source={{ kind: 'client', rows: volumes }}
                     views={['cards']}
+                    href={filesOf}
+                    actions={(volume) => ({
+                        menu: [
+                            filesOf(volume) !== null && {
+                                label: 'Open a terminal',
+                                icon: 'terminal',
+                                href: `${volumePath({ id: target }, volume.source)}/terminal`,
+                            },
+                        ],
+                    })}
                     renderCard={(volume, actions) => (
-                        <VolumeCard volume={volume} logs={(container) => pageOf(container, 'logs')} actions={actions} />
+                        <VolumeCard
+                            volume={volume}
+                            backedUp={backedUp}
+                            href={filesOf(volume)}
+                            logs={(container) => pageOf(container, 'logs')}
+                            actions={actions}
+                        />
                     )}
                     empty={<p className="text-sm text-fg-muted">This service keeps no data.</p>}
                 />

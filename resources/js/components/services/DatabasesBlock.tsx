@@ -33,6 +33,7 @@ const backups = {
     volume: 'Copied with its volume',
     raw: 'Raw files only, not managed',
 };
+/** How a backup of the service takes it along. */
 const backupOf = ({ dump, database }: DetectedDatabase) => (!dump ? 'volume' : database ? 'dumped' : 'raw');
 
 const columns: Column<DetectedDatabase>[] = [
@@ -68,9 +69,12 @@ const groupings: ListGrouping<DetectedDatabase>[] = [{ id: 'engine', label: 'Eng
 export default function DatabasesBlock({
     service,
     detected,
+    backedUp,
 }: {
     service: ProjectService;
     detected: DetectedDatabase[];
+    /** Whether the service is backed up at all. */
+    backedUp: boolean;
 }) {
     const [pending, during] = usePending();
     if (detected.length === 0) return null;
@@ -119,14 +123,14 @@ export default function DatabasesBlock({
                 pending={(row) => pending[row.service] ?? null}
                 actions={actions}
                 cardPrimary
-                renderCard={(row, buttons) => <DatabaseCard row={row} actions={buttons} />}
+                renderCard={(row, buttons) => <DatabaseCard row={row} backedUp={backedUp} actions={buttons} />}
                 empty={null}
             />
         </section>
     );
 }
 
-function DatabaseCard({ row, actions }: { row: DetectedDatabase; actions: ReactNode }) {
+function DatabaseCard({ row, backedUp, actions }: { row: DetectedDatabase; backedUp: boolean; actions: ReactNode }) {
     const backup = backupOf(row);
 
     return (
@@ -137,7 +141,9 @@ function DatabaseCard({ row, actions }: { row: DetectedDatabase; actions: ReactN
             href={row.database && `/databases/${row.database}`}
             actions={actions}
             footer={
-                <p className={cn('text-xs', backup === 'raw' ? 'text-warning' : 'text-fg-muted')}>{backups[backup]}</p>
+                <p className={cn('text-xs', backedUp && backup === 'raw' ? 'text-warning' : 'text-fg-muted')}>
+                    {backedUp || backup === 'raw' ? backups[backup] : 'Backups of this service are off'}
+                </p>
             }
         />
     );
