@@ -114,6 +114,7 @@ export default function ComposeTab({
                                 label="Compose file"
                                 language="yaml"
                                 rows={18}
+                                sizeKey="compose"
                                 defaultValue={draft?.compose ?? compose.opened.text}
                                 readOnly={!!git}
                             />
@@ -138,6 +139,7 @@ export default function ComposeTab({
                                     label="Environment"
                                     language="ini"
                                     rows={6}
+                                    sizeKey="environment"
                                     defaultValue={draft?.env ?? environment.opened.text}
                                 />
                                 {errors.env && <p className="error">{errors.env}</p>}
