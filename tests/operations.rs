@@ -68,6 +68,7 @@ for dir in "$here"/*/; do
             done
             echo ']' ;;
         version\ *) echo 5.4.2 ;;
+        volume\ inspect\ *) echo "[{\"Name\":\"$3\",\"Driver\":\"local\",\"Labels\":{}}]" ;;
         volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
         exec\ *) while [ -e "$dir/hold-exec" ]; do sleep 0.02; done ;;
         *\ --extract\ *) cat > /dev/null ;;
@@ -914,6 +915,7 @@ async fn a_container_that_will_not_stop_leaves_the_others_running(app: Applicati
     assert_eq!(
         calls,
         [
+            format!("volume inspect {}_data", machine.service.app_name),
             format!("stop {db}"),
             format!("stop {web}"),
             format!("start {web}"),

@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
 
 use hub_ops::Stack;
 use hub_ops::compose::VolumeKind;
+use laravel::db::Json;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{GitProvider, Project, Service};
-use crate::support::{databases, rollbacks};
+use crate::models::{Deployment, GitProvider, Project, Service};
+use crate::support::databases;
 
 /// The version of the manifest's form.
 pub const FORMAT: u32 = 1;
@@ -80,33 +81,80 @@ pub struct DumpedDatabase {
     pub size: u64,
 }
 
-/// What a service runs: the Compose file and variables its containers were made from, which an
-/// edit or a failed deploy may have left behind.
+/// What a service runs, or ran until it was stopped: the Compose file and variables its containers
+/// and volumes were made from, which an edit or a failed deploy may have left behind.
 pub struct Running {
     /// The service with the Compose file, variables and commit of that deploy, in memory only.
     pub service: Service,
     pub stack: Stack,
+    /// Where that Compose file came from. None for one written by hand, and when nobody knows.
+    pub repository: Option<Repository>,
 }
 
 impl Running {
-    /// Reads the current deployment, else the saved file, with the variables of the project's
+    /// Reads the last good deploy, else the saved file, with the variables of the project's
     /// databases. The inner error says why the file can't be read.
     pub async fn of(service: &Service) -> laravel::Result<Result<Self, String>> {
         let mut service = service.clone();
-        if let Some(current) = rollbacks::current(&service).await?
-            && let Some(compose) = current.compose
-        {
-            service.compose = compose;
-            service.env = current.env;
-            service.commit = current.commit;
-        }
+        let repository = match last_good(&service).await? {
+            Some((deployment, compose)) => {
+                let repository = deployed_from(&service, &deployment).await?;
+                service.compose = compose;
+                service.env = deployment.env;
+                service.commit = deployment.commit;
+                repository
+            }
+            None => Repository::of(&service).await?,
+        };
         let stack = databases::links(&service).await?.stack(&service);
 
         Ok(match stack {
-            Ok(stack) => Ok(Self { service, stack }),
+            Ok(stack) => Ok(Self {
+                service,
+                stack,
+                repository,
+            }),
             Err(error) => Err(error.to_string()),
         })
     }
+}
+
+/// The deploy the service's volumes belong to, with its Compose file. A Stop takes nothing away
+/// from it. A restore does: its volumes go with the saved file, maybe on another machine.
+async fn last_good(service: &Service) -> laravel::Result<Option<(Deployment, String)>> {
+    let good = |action: &str| {
+        Deployment::query()
+            .filter(Deployment::service_id.eq(service.id))
+            .filter(Deployment::action.eq(action))
+            .filter(Deployment::status.eq("succeeded"))
+    };
+    let Some(mut deployment) = good("deploy").order_by(Deployment::id.desc()).first().await? else {
+        return Ok(None);
+    };
+    if deployment.server_id != service.server_id
+        || good("restore")
+            .filter(Deployment::id.gt(deployment.id))
+            .exists()
+            .await?
+    {
+        return Ok(None);
+    }
+
+    Ok(deployment.compose.take().map(|compose| (deployment, compose)))
+}
+
+/// The repository `deployment` took its Compose file from. A row from before the hub noted that
+/// goes by the saved one, as long as that is still at the same commit.
+async fn deployed_from(saved: &Service, deployment: &Deployment) -> laravel::Result<Option<Repository>> {
+    if let Some(Json(repository)) = &deployment.git_source {
+        return Ok(Some(repository.clone()));
+    }
+    // What a rollback saves has the old commit beside whatever repository the service has now.
+    if deployment.commit.is_none() || deployment.commit != saved.commit || deployment.restores_id.is_some() {
+        return Ok(None);
+    }
+
+    Repository::of(saved).await
 }
 
 impl Identity {
@@ -117,7 +165,11 @@ impl Identity {
         databases: Vec<DumpedDatabase>,
         created_at: Timestamp,
     ) -> laravel::Result<Self> {
-        let Running { service, stack } = running;
+        let Running {
+            service,
+            stack,
+            repository,
+        } = running;
         let project = Project::find_or_fail(service.project_id).await?;
 
         Ok(Self {
@@ -131,7 +183,7 @@ impl Identity {
             compose: ComposeFile {
                 sha256: service.compose_version(),
             },
-            git: repository(service).await?,
+            git: repository.clone(),
             volumes: volumes
                 .iter()
                 .map(|(volume, size)| archived(stack, volume, *size))
@@ -167,31 +219,33 @@ fn archived(stack: &Stack, volume: &str, size: u64) -> ArchivedVolume {
     }
 }
 
-/// The repository a service deploys from. An account that was disconnected since leaves only the
-/// repository's name.
-async fn repository(service: &Service) -> laravel::Result<Option<Repository>> {
-    let (Some(branch), Some(path)) = (&service.branch, &service.compose_path) else {
-        return Ok(None);
-    };
-    let url = match (&service.git_url, &service.repository) {
-        (Some(url), _) => url.clone(),
-        (None, Some(repository)) => {
-            let account = match service.git_provider_id {
-                Some(id) => GitProvider::find(id).await?,
-                None => None,
-            };
-            match account {
-                Some(account) => format!("{}/{repository}", account.base_url.trim_end_matches('/')),
-                None => repository.clone(),
+impl Repository {
+    /// The repository a service deploys from. An account that was disconnected since leaves only the
+    /// repository's name.
+    pub async fn of(service: &Service) -> laravel::Result<Option<Self>> {
+        let (Some(branch), Some(path)) = (&service.branch, &service.compose_path) else {
+            return Ok(None);
+        };
+        let url = match (&service.git_url, &service.repository) {
+            (Some(url), _) => url.clone(),
+            (None, Some(repository)) => {
+                let account = match service.git_provider_id {
+                    Some(id) => GitProvider::find(id).await?,
+                    None => None,
+                };
+                match account {
+                    Some(account) => format!("{}/{repository}", account.base_url.trim_end_matches('/')),
+                    None => repository.clone(),
+                }
             }
-        }
-        (None, None) => return Ok(None),
-    };
+            (None, None) => return Ok(None),
+        };
 
-    Ok(Some(Repository {
-        url,
-        branch: branch.clone(),
-        path: path.clone(),
-        commit: service.commit.clone(),
-    }))
+        Ok(Some(Self {
+            url,
+            branch: branch.clone(),
+            path: path.clone(),
+            commit: service.commit.clone(),
+        }))
+    }
 }

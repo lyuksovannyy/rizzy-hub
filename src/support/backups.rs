@@ -456,11 +456,13 @@ async fn archive_and_upload(
         return Err("The Compose file declares no named volumes, so there is nothing to back up.".into());
     }
 
+    let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
+    all_there(&containers, &volumes).await?;
+
     tokio::fs::create_dir_all(workdir.join("dumps"))
         .await
         .map_err(|e| e.to_string())?;
     let dumps = dump_databases(&running, hub, workdir, log).await?;
-    let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
     let (archived, mut left) = archive(&containers, service, backup, &volumes, workdir, log).await?;
 
     let uploaded = async {
@@ -496,6 +498,20 @@ async fn archive_and_upload(
     left.extend(uploaded.map_err(|error| and_down(error, &left))?);
 
     Ok(left)
+}
+
+/// Refuses a volume the machine doesn't have. Some engines would make it on the way to its export,
+/// and an empty archive would pass for a good backup and push out a real one.
+async fn all_there(containers: &Containers, volumes: &[String]) -> Result<(), String> {
+    for volume in volumes {
+        if containers.volume(volume).await.map_err(|e| e.to_string())?.is_none() {
+            return Err(format!(
+                "The machine has no volume {volume}, so its data can't be backed up. Deploy the service first."
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 /// A backup's error, with the containers that did not start again: those matter more.

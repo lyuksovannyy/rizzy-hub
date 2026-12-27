@@ -8,6 +8,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::models::Service;
+use crate::support::backup_identity::Repository;
 
 /// One deploy, stop or removal of a service, with its log.
 #[model(route_key = "uuid", hooks)]
@@ -38,6 +39,10 @@ pub struct Deployment {
     #[serde(skip)]
     pub env: Option<Encrypted<String>>,
     pub commit: Option<String>,
+    /// The repository `compose` came from. None for a file written by hand, and on a deploy with a
+    /// `commit` from before the hub noted it.
+    #[serde(skip)]
+    pub git_source: Option<Json<Repository>>,
     #[serde(skip)]
     pub server_id: Option<u64>,
     /// The ID of the image each Compose service ran on once all were up.

@@ -2,6 +2,7 @@
 
 use app::config::hub::Hub;
 use app::models::{Backup, Deployment, Notification, Project, Server, Service};
+use app::support::backup_identity::Repository;
 use app::support::deploys::{self, Action};
 use app::support::{git, operations, rollbacks};
 use laravel::db;
@@ -84,7 +85,17 @@ async fn a_deploy_that_failed_keeps_what_ran_before_current(app: Application) ->
 async fn a_rollback_runs_the_old_images_and_brings_their_settings_back(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let wiki = Wiki::new(&app).await?;
-    let (good, good_web) = wiki.release("one").await?;
+    let (mut good, good_web) = wiki.release("one").await?;
+    let source = Repository {
+        url: "https://git.home.test/one.git".into(),
+        branch: "main".into(),
+        path: "compose.yaml".into(),
+        commit: Some("1111".into()),
+    };
+    update!(good {
+        git_source: Some(db::Json(source.clone()))
+    })
+    .await?;
     let (_, bad_web) = wiki.release("two").await?;
     assert_eq!(wiki.runs("web"), Some(bad_web));
     git::save_file(
@@ -116,6 +127,7 @@ async fn a_rollback_runs_the_old_images_and_brings_their_settings_back(app: Appl
     assert_eq!(rollback.status, "succeeded", "{log}");
     assert_eq!(rollback.trigger.as_deref(), Some("rollback"));
     assert_eq!(rollback.restores_id, Some(good.id));
+    assert_eq!(rollback.git_source.map(|source| source.0), Some(source));
     assert_eq!(wiki.runs("web"), Some(good_web.clone()));
     let calls = wiki.calls().split_off(before);
     assert!(!calls.iter().any(|call| call.starts_with("pull")), "{calls:?}");

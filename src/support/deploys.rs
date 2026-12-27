@@ -21,7 +21,7 @@ use laravel::time::Timestamp;
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
 use crate::models::{Deployment, ImageChange, Server, Service};
-use crate::support::backup_identity::Running;
+use crate::support::backup_identity::{Repository, Running};
 use crate::support::git::{self, Reader};
 pub use crate::support::operations::runner;
 use crate::support::operations::{self, BEAT, CUT_OFF};
@@ -1124,10 +1124,11 @@ async fn attempt(
 
     let mut rollback = None;
     let trigger = deployment.trigger.as_deref();
-    if let Some(to) = restores {
+    let source = if let Some(to) = restores {
         rollback = Some(Box::pin(Rollback::begin(service, to, deployment)).await?);
+        to.git_source.clone()
     } else if trigger == Some(Trigger::Update.name()) {
-        start_from_what_runs(service, deployment).await?;
+        start_from_what_runs(service, deployment).await?
     } else {
         Box::pin(bring_up_to_date(service, hub, &mut progress.log))
             .await
@@ -1137,9 +1138,10 @@ async fn attempt(
             stop_if_asked(deployment, progress, "the fetch from Git").await?;
             Box::pin(pull(service, hub, deployment, &mut progress.log)).await?;
         }
-    }
+        Repository::of(service).await.map_err(|e| e.to_string())?.map(Json)
+    };
     keep(deployment).await?;
-    remember(service, deployment).await?;
+    remember(service, source, deployment).await?;
     stop_if_asked(deployment, progress, "the first step").await?;
     let stack = stack_to_deploy(service).await?;
     guards::close_before(hub, service, action, Some(&stack)).await?;
@@ -1156,8 +1158,12 @@ async fn attempt(
 }
 
 /// Gives `service` the Compose file, variables and commit that run, here and not in the database.
-/// What is saved may hold an edit nobody deployed, or a fetch whose deploy failed.
-async fn start_from_what_runs(service: &mut Service, deployment: &Deployment) -> Result<(), String> {
+/// What is saved may hold an edit nobody deployed, or a fetch whose deploy failed. Returns the
+/// repository that Compose file came from.
+async fn start_from_what_runs(
+    service: &mut Service,
+    deployment: &Deployment,
+) -> Result<Option<Json<Repository>>, String> {
     const DEPLOY_ONCE: &str = "The hub doesn't know what runs. Deploy it once more, then the hub can update it.";
     let current = rollbacks::current(service).await.map_err(|e| e.to_string())?;
     let Some(current) = current.filter(|current| current.server_id == service.server_id) else {
@@ -1177,7 +1183,7 @@ async fn start_from_what_runs(service: &mut Service, deployment: &Deployment) ->
     service.env = current.env;
     service.commit = current.commit;
 
-    Ok(())
+    Ok(current.git_source)
 }
 
 /// Whether someone wants a running deploy stopped. A question that didn't get through says no, as
@@ -1205,11 +1211,12 @@ pub(crate) async fn stop_if_asked(deployment: &Deployment, progress: &mut Progre
 }
 
 /// Keeps what is about to be deployed on the deployment's row, for a rollback.
-async fn remember(service: &Service, deployment: &Deployment) -> Result<(), String> {
+async fn remember(service: &Service, source: Option<Json<Repository>>, deployment: &Deployment) -> Result<(), String> {
     update!(owned(deployment) {
         compose: Some(service.compose.clone()),
         env: service.env.clone(),
         commit: service.commit.clone(),
+        git_source: source,
         server_id: service.server_id,
     })
     .await

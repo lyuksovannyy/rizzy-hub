@@ -497,6 +497,9 @@ async fn a_signed_push_to_the_branch_redeploys_from_the_new_commit(app: Applicat
         .assert_status(202);
 
     let deployment = finished(service.id).await?;
+    let source = deployment.git_source.expect("where the file came from").0;
+    assert_eq!(source.url, format!("{}/egor/blog", provider.base_url));
+    assert_eq!(source.commit.as_deref(), Some(SECOND));
     let log = deployment.log.unwrap_or_default();
     assert!(log.contains("Fetch compose.yaml from egor/blog (main)"), "{log}");
     assert!(log.contains("commit 222222222222"), "{log}");

@@ -10,6 +10,7 @@ use std::time::Duration;
 use app::config::backups::DEFAULTS;
 use app::config::hub::Hub;
 use app::models::{Backup, BackupCopy, Database, Deployment, Project, S3Destination, Server, Service, User};
+use app::support::backup_identity::Repository;
 use app::support::deploys::Action;
 use app::support::{backups, databases, deploys, health_watch};
 use hub_ops::host::{ContainerSample, Sample};
@@ -24,8 +25,8 @@ use laravel::time::tz::TimeZone;
 
 const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql']\nvolumes:\n  data:\n";
 
-/// `ps`, `volume-names` and `volumes` beside it are its answers, a line in `fail` makes that
-/// command fail, and `calls` collects them all.
+/// `ps`, `volume-names` and `volumes` beside it are its answers, a volume named in `gone` isn't
+/// there, a line in `fail` makes that command fail, and `calls` collects them all.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >> "$here/calls"
@@ -37,7 +38,12 @@ case "$*" in
     ps\ *rizzy.helper*) ;;
     ps\ *) cat "$here/ps" 2>/dev/null || echo '[]' ;;
     volume\ ls\ *) cat "$here/volume-names" 2>/dev/null ;;
-    volume\ inspect\ *) cat "$here/volumes" ;;
+    volume\ inspect\ *)
+        if grep -qxF -- "$3" "$here/gone" 2>/dev/null; then
+            echo "Error: no such volume $3" >&2
+            exit 125
+        fi
+        cat "$here/volumes" 2>/dev/null || echo "[{\"Name\":\"$3\",\"Driver\":\"local\",\"Labels\":{}}]" ;;
     exec\ *) echo dump ;;
     *\ --create\ *) echo archive ;;
 esac
@@ -224,7 +230,7 @@ async fn migrate_again(app: &Application) -> laravel::Result<()> {
         .filter(col("migration").like("2026_12_28_5000%"))
         .delete()
         .await?;
-    assert_eq!(forgotten, 3);
+    assert_eq!(forgotten, 4);
     app.command("migrate --force").await.assert_successful();
 
     Ok(())
@@ -501,12 +507,6 @@ async fn a_service_starts_as_its_project_says_whoever_makes_it(app: Application)
         let service = service.expect("made");
         assert!(service.backup_enabled && service.backup_inherits, "{}", service.name);
         assert!(service.backup_enabled_at.is_some(), "{}", service.name);
-    }
-    app.delete(format!("/ai/servers/{}/instance", vps.uuid))
-        .with_cookies_from(&session)
-        .await;
-
-    Ok(())
         assert_eq!(
             (
                 service.backup_schedule.as_str(),
@@ -517,6 +517,12 @@ async fn a_service_starts_as_its_project_says_whoever_makes_it(app: Application)
             "its own settings start as a copy: {}",
             service.name
         );
+    }
+    app.delete(format!("/ai/servers/{}/instance", vps.uuid))
+        .with_cookies_from(&session)
+        .await;
+
+    Ok(())
 }
 
 #[laravel::test(app = crate::hub)]
@@ -576,14 +582,14 @@ async fn a_service_follows_its_project_until_it_has_settings_of_its_own(app: App
                 "keep": 3,
                 "kept": 3,
                 "project": { "schedule": "daily", "hour": 14, "keep": 2 },
+                "own": { "schedule": "weekly", "hour": 1, "keep": 3 },
+                "nothing": null,
             }),
         )
         .missing("service.backup_keep");
     app.get(format!("/projects/{}", project.uuid))
         .with_cookies_from(&session)
         .await
-                "own": { "schedule": "weekly", "hour": 1, "keep": 3 },
-                "nothing": null,
         .assert_inertia()
         .equals("services.0.backup_schedule", "weekly")
         .equals("backup_followers", json!([]));
@@ -598,18 +604,18 @@ async fn a_service_follows_its_project_until_it_has_settings_of_its_own(app: App
         (saved.backup_schedule.as_str(), saved.backup_hour, saved.backup_keep),
         ("weekly", 1, 3)
     );
-    app.get(format!("/projects/{}", project.uuid))
-        .with_cookies_from(&session)
-        .await
-        .assert_inertia()
-        .equals("services.0.backup_schedule", "off")
-        .equals("backup_followers", json!([3]));
     app.get(&page)
         .with_cookies_from(&session)
         .await
         .assert_inertia()
         .equals("backup_plan.keep", 2)
         .equals("backup_plan.own", json!({ "schedule": "weekly", "hour": 1, "keep": 3 }));
+    app.get(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("services.0.backup_schedule", "off")
+        .equals("backup_followers", json!([3]));
 
     Ok(())
 }
@@ -764,6 +770,125 @@ async fn a_service_whose_redeploy_failed_is_still_due_and_backed_up_as_it_runs(
     assert_eq!(due.len(), 1);
     let backup = back_up(&app, &due[0]).await?;
     assert_eq!(backup.volume_names(), [format!("{}_data", wiki.app_name)]);
+
+    Ok(())
+}
+
+async fn finished(service: &Service, action: &str, compose: Option<String>) -> laravel::Result<Deployment> {
+    create!(Deployment {
+        service,
+        action,
+        status: "succeeded",
+        compose,
+    })
+    .await
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_stopped_service_is_backed_up_as_it_last_ran(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let session = unlocked(&app).await?;
+    let project = project().await?;
+    destination("garage").await?;
+    let mut wiki = service(&project, "Wiki").await?;
+    let data = format!("{}_data", wiki.app_name);
+    finished(&wiki, "deploy", Some(COMPOSE.into())).await?;
+    update!(wiki {
+        compose: "services: {web: {image: nginx}}",
+        status: "stopped",
+    })
+    .await?;
+    finished(&wiki, "stop", None).await?;
+
+    app.get(format!("/services/{}", wiki.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("backup_plan.nothing", json!(null));
+    assert_eq!(back_up(&app, &wiki).await?.volume_names(), [data.as_str()]);
+
+    // What a restore brought back goes with the saved file, which the deploy after it runs.
+    finished(&wiki, "restore", None).await?;
+    app.get(format!("/services/{}", wiki.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals(
+            "backup_plan.nothing",
+            "This service declares no named volumes, so there is nothing to back up.",
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_volume_that_is_not_there_fails_the_backup_and_pushes_nothing_out(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let project = project().await?;
+    destination("garage").await?;
+    let mut wiki = service(&project, "Wiki").await?;
+    update!(wiki {
+        backup_inherits: false,
+        backup_keep: 1
+    })
+    .await?;
+    let good = backup(&wiki, "manual", "succeeded").await?;
+    let data = format!("{}_data", wiki.app_name);
+    std::fs::write(machine(&app).join("gone"), format!("{data}\n"))?;
+
+    let backup = backups::create(&wiki, "manual").await?;
+    backups::run(backup.id, section(&app)).await?;
+
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(backup.status, "failed");
+    let log = backup.log.unwrap_or_default();
+    assert!(log.contains(&format!("The machine has no volume {data}")), "{log}");
+    assert!(Backup::find(good.id).await?.is_some());
+    // An engine that is asked to copy it would make it.
+    assert!(!calls(&app).iter().any(|call| call.contains(" --create ")));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_names_the_repository_that_was_deployed(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    let project = project().await?;
+    destination("garage").await?;
+    let mut wiki = service(&project, "Wiki").await?;
+    let named = async |wiki: &Service| -> laravel::Result<Option<(String, Option<String>)>> {
+        let backup = back_up(&app, wiki).await?;
+        let git = backup.identity.expect("identity").0.git;
+        Ok(git.map(|git| (git.url, git.commit)))
+    };
+    let of = |name: &str| format!("https://git.home.test/{name}.git");
+    let one = Some((of("one"), Some("1111".to_owned())));
+
+    // A file written by hand, with a repository chosen since.
+    finished(&wiki, "deploy", Some(COMPOSE.into())).await?;
+    update!(wiki {
+        git_url: Some(of("one")),
+        branch: Some("main"),
+        compose_path: Some("compose.yaml"),
+        commit: Some("1111"),
+    })
+    .await?;
+    assert_eq!(named(&wiki).await?, None);
+
+    // Deployed from it before the hub noted where a deploy came from.
+    let mut deployed = finished(&wiki, "deploy", Some(COMPOSE.into())).await?;
+    update!(deployed { commit: Some("1111") }).await?;
+    assert_eq!(named(&wiki).await?, one);
+    let source = Repository::of(&wiki).await?.map(db::Json);
+    update!(wiki {
+        git_url: Some(of("two")),
+        commit: Some("2222")
+    })
+    .await?;
+    assert_eq!(named(&wiki).await?, None, "better none than the wrong one");
+
+    update!(deployed { git_source: source }).await?;
+    assert_eq!(named(&wiki).await?, one);
 
     Ok(())
 }
