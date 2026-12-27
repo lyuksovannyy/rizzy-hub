@@ -530,7 +530,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<Value>> {
     let published = port_pairs::published_by(service).await?.unwrap_or_default();
     let mut rows = Vec::new();
     for mut domain in domains {
-        domain.fill_container_port(&published);
+        domain.follow_compose(&published);
         let proxy = Proxy::find_or_fail(domain.proxy_id).await?;
         let on_lan = match domain.scope_kind() {
             Scope::Lan => Some(proxies::is_on_lan(&proxy).await?),

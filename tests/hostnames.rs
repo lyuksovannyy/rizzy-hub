@@ -377,6 +377,26 @@ impl Lab {
             .await
     }
 
+    /// What the last change said, as the next page shows it.
+    async fn told(&self, app: &Application) -> String {
+        let page = app
+            .get("/projects")
+            .with_cookies_from(&self.session)
+            .await
+            .assert_inertia();
+
+        json!(page.page())["flash"].to_string().replace('\\', "")
+    }
+
+    async fn edit(&self, app: &Application, hostname: &str, form: &[(&str, &str)]) -> laravel::Result<TestResponse> {
+        Ok(app
+            .put(format!("/service-domains/{}", named(hostname).await?.uuid))
+            .with_cookies_from(&self.session)
+            .from("/hosts")
+            .form(form.to_vec())
+            .await)
+    }
+
     async fn refuses(&self, app: &Application, hostname: &str, reason: &str) {
         self.add(app, &self.blog, hostname, &[])
             .await
@@ -728,15 +748,6 @@ async fn links_go_by_the_name_that_stays_and_people_by_the_one_that_opens(app: A
 #[laravel::test]
 async fn a_port_is_kept_as_the_pair_the_compose_file_publishes(app: Application) -> laravel::Result<()> {
     let lab = lab(&app).await?;
-    let told = async || {
-        let page = app
-            .get("/projects")
-            .with_cookies_from(&lab.session)
-            .await
-            .assert_inertia();
-        json!(page.page())["flash"].to_string().replace('\\', "")
-    };
-
     for (hostname, protocol, typed, pair, missing) in [
         ("one.internal", "http", "8080:80", (8080, 80), None),
         ("two.internal", "http", "8080", (8080, 80), None),
@@ -748,7 +759,7 @@ async fn a_port_is_kept_as_the_pair_the_compose_file_publishes(app: Application)
             .assert_valid(&[]);
         let saved = named(hostname).await?;
         assert_eq!((saved.port, saved.container_port), (pair.0, Some(pair.1)), "{hostname}");
-        let told = told().await;
+        let told = lab.told(&app).await;
         assert_eq!(
             told.contains("The Compose file doesn't publish"),
             missing.is_some(),
@@ -768,18 +779,12 @@ async fn a_port_is_kept_as_the_pair_the_compose_file_publishes(app: Application)
             .assert_invalid_messages(&[("port", problem)]);
     }
 
-    let edit = async |hostname: &str, port: &str| -> laravel::Result<TestResponse> {
-        Ok(app
-            .put(format!("/service-domains/{}", named(hostname).await?.uuid))
-            .with_cookies_from(&lab.session)
-            .from("/hosts")
-            .form([("port", port)])
-            .await)
-    };
-    edit("one.internal", "8080:81")
+    lab.edit(&app, "one.internal", &[("port", "8080:81")])
         .await?
         .assert_invalid_messages(&[("port", "The Compose file publishes 8080:80.")]);
-    edit("three.internal", "3000:30").await?.assert_valid(&[]);
+    lab.edit(&app, "three.internal", &[("port", "3000:30")])
+        .await?
+        .assert_valid(&[]);
     let three = named("three.internal").await?;
     assert_eq!((three.port, three.container_port), (3000, Some(30)));
 
@@ -798,6 +803,83 @@ async fn a_port_is_kept_as_the_pair_the_compose_file_publishes(app: Application)
         .await
         .assert_inertia()
         .equals("hosts.3.container_port", 80);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_pair_follows_the_compose_file(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app).await?;
+    lab.add(&app, &lab.blog, "blog.internal", &[("port", "8080:80")])
+        .await
+        .assert_valid(&[]);
+    let shows = async |container: u16| {
+        app.get(format!("/services/{}?tab=domains", lab.blog.uuid))
+            .with_cookies_from(&lab.session)
+            .await
+            .assert_inertia()
+            .equals("domains.0.domain.container_port", container);
+        app.get("/hosts")
+            .with_cookies_from(&lab.session)
+            .await
+            .assert_inertia()
+            .equals("hosts.0.container_port", container);
+    };
+    let publish = async |ports: &str| -> laravel::Result<()> {
+        let mut blog = Service::find_or_fail(lab.blog.id).await?;
+        update!(blog {
+            compose: format!("services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: [{ports}]\n")
+        })
+        .await
+        .map(drop)
+    };
+    shows(80).await;
+
+    publish("'8080:3000'").await?;
+    shows(3000).await;
+    lab.edit(&app, "blog.internal", &[("port", "8080:3000")])
+        .await?
+        .assert_valid(&[]);
+    assert_eq!(named("blog.internal").await?.container_port, Some(3000));
+
+    // What the file doesn't say stays as it was typed.
+    publish("'9090:90'").await?;
+    shows(3000).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_port_on_an_address_the_proxy_does_not_reach_is_told(app: Application) -> laravel::Result<()> {
+    let mut lab = lab(&app).await?;
+    let blog = &mut lab.blog;
+    update!(blog {
+        compose: "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['192.168.1.5:8080:80', '10.213.7.2:8081:81', '0.0.0.0:8082:82', '[::]:8083:83']\n"
+            .to_owned()
+    })
+    .await?;
+
+    lab.add(&app, &lab.blog, "blog.internal", &[]).await.assert_valid(&[]);
+    let told = lab.told(&app).await;
+    assert!(
+        told.contains("The Compose file publishes 8080 on 192.168.1.5 only, where the proxy can't reach it. Add \"8080:80\" under ports and deploy."),
+        "{told}"
+    );
+    assert_eq!(named("blog.internal").await?.container_port, Some(80));
+    for (hostname, port) in [("b.internal", "8081"), ("c.internal", "8082"), ("d.internal", "8083")] {
+        lab.add(&app, &lab.blog, hostname, &[("port", port)])
+            .await
+            .assert_valid(&[]);
+        let told = lab.told(&app).await;
+        assert!(!told.contains("The Compose file"), "{told}");
+    }
+
+    let answer: serde_json::Value = app
+        .get(format!("/hostnames?service={}", lab.blog.uuid))
+        .with_cookies_from(&lab.session)
+        .await
+        .json();
+    assert_eq!(answer["ports"], json!(["8081:81", "8082:82", "8083:83"]));
 
     Ok(())
 }

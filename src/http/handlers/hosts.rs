@@ -35,17 +35,21 @@ pub async fn index() -> laravel::Result<Page> {
     }
 
     let app_icons = AppIcons::load().await?;
+    let mut published = HashMap::new();
     let mut hosts = Vec::new();
     for mut domain in domains {
         let Some(proxy) = all.iter().find(|proxy| proxy.id == domain.proxy_id) else {
             continue;
         };
         let service = domain.service_id.and_then(|id| services.get(&id));
-        if let Some(service) = service
-            && domain.container_port.is_none()
-            && let Ok(stack) = service.stack()
-        {
-            domain.fill_container_port(&port_pairs::published_in(&stack));
+        if let Some(service) = service {
+            let machine = servers.values().find(|server| server.placement() == service.server_id);
+            domain.follow_compose(published.entry(service.id).or_insert_with(|| {
+                let stack = service.stack().ok();
+                stack.map_or_else(Vec::new, |stack| {
+                    port_pairs::published_in(&stack, machine.and_then(Server::wireguard_ip))
+                })
+            }));
         }
         let project = service.and_then(|service| projects.get(&service.project_id));
         let Some(server) = servers.get(&proxy.server_id) else {

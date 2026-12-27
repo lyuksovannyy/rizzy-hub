@@ -1,11 +1,13 @@
 //! The port of a service's domain as a pair, like in a Compose file: the port on its machine, then
 //! the one in the container behind it.
 
+use std::net::Ipv4Addr;
+
 use hub_ops::Stack;
 use hub_ops::proxy::Protocol;
 
 use crate::models::Service;
-use crate::support::databases;
+use crate::support::{databases, proxies};
 
 /// Reads `8080:80`, or `8080` with nothing said about the container.
 pub fn parse_pair(typed: &str) -> Option<(u16, Option<u16>)> {
@@ -18,23 +20,29 @@ pub fn parse_pair(typed: &str) -> Option<(u16, Option<u16>)> {
 }
 
 /// Neighbouring ports a Compose file publishes on its machine, mostly just one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Published {
     host: u16,
     container: u16,
     /// How many follow the first one.
     more: u16,
     udp: bool,
+    /// The only address it is published on, when the proxy doesn't reach the service there.
+    elsewhere: Option<String>,
 }
 
 impl Published {
-    /// What `ports:` entries say, but for those only the machine itself reaches.
-    fn parse(mapping: &str) -> Option<Self> {
+    /// What a `ports:` entry says. The proxy comes to `reached`, the machine's WireGuard address,
+    /// where an entry without an address is published too.
+    fn parse(mapping: &str, reached: Option<Ipv4Addr>) -> Option<Self> {
         let (ports, protocol) = mapping.split_once('/').unwrap_or((mapping, "tcp"));
-        let (container, host) = match ports.rsplitn(3, ':').collect::<Vec<_>>()[..] {
-            [container, host] => (container, host),
-            [container, host, ip] if !ip.starts_with("127.") && ip != "localhost" && ip != "[::1]" => (container, host),
+        let (container, host, address) = match ports.rsplitn(3, ':').collect::<Vec<_>>()[..] {
+            [container, host] => (container, host, None),
+            [container, host, address] => (container, host, Some(address)),
             _ => return None,
+        };
+        let reaches = |address: &&str| {
+            matches!(*address, "0.0.0.0" | "[::]") || reached.is_some_and(|ip| ip.to_string() == *address)
         };
         let range = |text: &str| -> Option<(u16, u16)> {
             let (first, last) = text.split_once('-').unwrap_or((text, text));
@@ -48,7 +56,12 @@ impl Published {
             container,
             more,
             udp: protocol == "udp",
+            elsewhere: address.filter(|address| !reaches(address)).map(str::to_owned),
         })
+    }
+
+    pub fn is_reached(&self) -> bool {
+        self.elsewhere.is_none()
     }
 
     fn container_behind(&self, port: u16) -> Option<u16> {
@@ -70,13 +83,17 @@ impl std::fmt::Display for Published {
     }
 }
 
-pub fn published_in(stack: &Stack) -> Vec<Published> {
-    stack
+/// What a Compose file publishes, what the proxy reaches first.
+pub fn published_in(stack: &Stack, reached: Option<Ipv4Addr>) -> Vec<Published> {
+    let mut published: Vec<_> = stack
         .services
         .iter()
         .flat_map(|service| &service.ports)
-        .filter_map(|mapping| Published::parse(mapping))
-        .collect()
+        .filter_map(|mapping| Published::parse(mapping, reached))
+        .collect();
+    published.sort_by_key(|entry| !entry.is_reached());
+
+    published
 }
 
 /// What the saved Compose file of a service publishes. `None` when it can't be read.
@@ -85,28 +102,32 @@ pub async fn published_by(service: &Service) -> laravel::Result<Option<Vec<Publi
         return Ok(Some(Vec::new()));
     }
 
+    let reached = proxies::upstream(service).await?;
+
     Ok(databases::links(service)
         .await?
         .stack(service)
         .ok()
-        .map(|stack| published_in(&stack)))
+        .map(|stack| published_in(&stack, reached)))
 }
 
 /// The container's port behind `port` on the machine.
 pub fn container_behind(published: &[Published], port: i64, protocol: Protocol) -> Option<u16> {
-    let port = u16::try_from(port).ok()?;
+    entry_for(published, u16::try_from(port).ok()?, protocol).map(|(_, container)| container)
+}
 
+fn entry_for(published: &[Published], port: u16, protocol: Protocol) -> Option<(&Published, u16)> {
     published
         .iter()
         .filter(|entry| entry.udp == (protocol == Protocol::Udp))
-        .find_map(|entry| entry.container_behind(port))
+        .find_map(|entry| Some((entry, entry.container_behind(port)?)))
 }
 
 /// The first single TCP port, where a service most likely answers a browser.
 pub fn first_web_port(published: &[Published]) -> Option<(u16, u16)> {
     published
         .iter()
-        .find(|entry| !entry.udp && entry.more == 0)
+        .find(|entry| entry.is_reached() && !entry.udp && entry.more == 0)
         .map(|entry| (entry.host, entry.container))
 }
 
@@ -135,25 +156,28 @@ pub fn settle(
         });
     };
 
-    match (container_behind(published, i64::from(host), protocol), container) {
-        (Some(real), Some(typed)) if real != typed => Err(format!("The Compose file publishes {host}:{real}.")),
-        (Some(real), _) => Ok(ServicePort {
-            host,
-            container: Some(real),
-            missing: None,
-        }),
-        (None, _) => {
-            let container = container.unwrap_or(host);
-            let suffix = if protocol == Protocol::Udp { "/udp" } else { "" };
-            Ok(ServicePort {
-                host,
-                container: Some(container),
-                missing: Some(format!(
-                    "The Compose file doesn't publish {host} yet. Add \"{host}:{container}{suffix}\" under ports and deploy."
-                )),
-            })
+    let (container, problem) = match (entry_for(published, host, protocol), container) {
+        (Some((_, real)), Some(typed)) if real != typed => {
+            return Err(format!("The Compose file publishes {host}:{real}."));
         }
-    }
+        (Some((entry, real)), _) => {
+            let elsewhere = entry.elsewhere.as_ref();
+            (
+                real,
+                elsewhere.map(|address| format!("publishes {host} on {address} only, where the proxy can't reach it")),
+            )
+        }
+        (None, typed) => (typed.unwrap_or(host), Some(format!("doesn't publish {host} yet"))),
+    };
+    let suffix = if protocol == Protocol::Udp { "/udp" } else { "" };
+
+    Ok(ServicePort {
+        host,
+        container: Some(container),
+        missing: problem.map(|problem| {
+            format!("The Compose file {problem}. Add \"{host}:{container}{suffix}\" under ports and deploy.")
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -191,9 +215,10 @@ mod tests {
             "443",
         ]
         .iter()
-        .filter_map(|mapping| Published::parse(mapping))
+        .filter_map(|mapping| Published::parse(mapping, Some(Ipv4Addr::new(10, 213, 7, 2))))
         .collect();
-        let shown: Vec<String> = published.iter().map(ToString::to_string).collect();
+        let reached = published.iter().filter(|entry| entry.is_reached());
+        let shown: Vec<String> = reached.map(ToString::to_string).collect();
         assert_eq!(shown, ["8080:80", "3000:3000", "5353:53/udp", "9000-9002:7000-7002"]);
 
         assert_eq!(first_web_port(&published[1..]), Some((3000, 3000)));

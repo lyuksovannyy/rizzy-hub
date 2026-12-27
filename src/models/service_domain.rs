@@ -82,11 +82,14 @@ impl ServiceDomain {
         });
     }
 
-    /// Shows what the Compose file says for a domain from before the hub kept both ports.
-    pub fn fill_container_port(&mut self, published: &[Published]) {
-        if self.service_id.is_some() && self.container_port.is_none() {
-            let protocol = Protocol::parse(&self.protocol).unwrap_or(Protocol::Http);
-            self.container_port = container_behind(published, self.port, protocol).map(i64::from);
+    /// Shows the container's port as the Compose file has it now. The stored one counts only while
+    /// the file doesn't publish `port`.
+    pub fn follow_compose(&mut self, published: &[Published]) {
+        let protocol = Protocol::parse(&self.protocol).unwrap_or(Protocol::Http);
+        if self.service_id.is_some()
+            && let Some(port) = container_behind(published, self.port, protocol)
+        {
+            self.container_port = Some(i64::from(port));
         }
     }
 

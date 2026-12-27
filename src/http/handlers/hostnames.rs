@@ -37,7 +37,7 @@ pub async fn index(Query(asked): Query<Asked>) -> laravel::Result<Json<Value>> {
         "claims": routing::claims().await?,
         "local_dns": Proxy::query().filter(Proxy::dns.eq(true)).exists().await?,
         "serving": serving,
-        "ports": ports.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "ports": ports.iter().filter(|port| port.is_reached()).map(ToString::to_string).collect::<Vec<_>>(),
     })))
 }
 
