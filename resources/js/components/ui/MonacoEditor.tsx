@@ -1,5 +1,6 @@
 import * as monaco from 'monaco-editor/editor/editor.api';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
+import 'monaco-editor/features/placeholderText/register';
 import 'monaco-editor/languages/definitions/ini/register';
 import 'monaco-editor/languages/definitions/shell/register';
 import 'monaco-editor/languages/definitions/yaml/register';
@@ -118,15 +119,20 @@ function settleOnLines(editor: monaco.editor.IStandaloneCodeEditor, host: HTMLEl
     };
 }
 
-/** Tab indents, so Escape lets the next Tab leave the editor. */
+/** Tab indents, so Escape lets the next Tab leave the editor. A dialog around it hears only a second Escape. */
 function letTabLeaveAfterEscape(editor: monaco.editor.IStandaloneCodeEditor) {
     let leaving = false;
     const set = (next: boolean) => {
         if (leaving !== next) editor.updateOptions({ tabFocusMode: (leaving = next) });
     };
-    editor.onKeyDown(({ keyCode }) => {
-        if (keyCode === monaco.KeyCode.Escape) set(true);
-        else if (keyCode !== monaco.KeyCode.Tab && keyCode !== monaco.KeyCode.Shift) set(false);
+    editor.onKeyDown((event) => {
+        const { keyCode } = event;
+        if (keyCode === monaco.KeyCode.Escape) {
+            if (!leaving) event.stopPropagation();
+            set(true);
+        } else if (keyCode !== monaco.KeyCode.Tab && keyCode !== monaco.KeyCode.Shift) {
+            set(false);
+        }
     });
     editor.onDidBlurEditorWidget(() => set(false));
 }
@@ -245,7 +251,7 @@ export default function MonacoEditor({
                 <div
                     ref={host}
                     style={{ height: lines * lineHeight + scrollbar.height }}
-                    className="[&_.scrollbar.horizontal]:bg-bg! [&_.scrollbar.horizontal]:shadow-[1rem_0_var(--bg)]"
+                    className="[&_.editorPlaceholder]:whitespace-pre! [&_.scrollbar.horizontal]:bg-bg! [&_.scrollbar.horizontal]:shadow-[1rem_0_var(--bg)]"
                 />
                 <div
                     aria-hidden="true"
