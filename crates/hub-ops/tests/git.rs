@@ -84,7 +84,14 @@ async fn a_repository_is_read_at_the_newest_commit_of_a_branch() {
         .await
         .unwrap();
     assert_eq!(fetched.commit, first);
-    assert_eq!(fetched.files().await.unwrap(), ["compose.yaml", "web/Dockerfile"]);
+    let paths: Vec<String> = fetched
+        .entries()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(paths, ["compose.yaml", "web/Dockerfile"]);
     let compose = fetched.file("compose.yaml", 100).await.unwrap();
     assert_eq!(compose.as_deref(), Some(b"services: {}\n".as_slice()));
     assert_eq!(fetched.file("nope.yaml", 100).await.unwrap(), None);

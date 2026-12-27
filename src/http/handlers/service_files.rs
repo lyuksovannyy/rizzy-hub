@@ -129,7 +129,9 @@ pub async fn update(
     if content.len() > MAX_TEXT {
         invalid!(content => "The file is larger than 200 KB.");
     }
-    if own(&service, &path).await?.is_none() && git::overrides(&service).await?.len() >= MAX_FILES {
+    let earlier = git::overrides(&service).await?;
+    let is_new = !earlier.iter().any(|file| file.path == path);
+    if is_new && earlier.len() >= MAX_FILES {
         invalid!(content => "This service overrides 50 files already. Go back to the repository's version of one first.");
     }
 
@@ -146,11 +148,15 @@ pub async fn update(
         let read = async {
             let reader = Reader::of(&hub, &service).await?;
             let checkout = checkout(&reader, &service, &source).await?;
-            checkout.file(&path).await
+            if is_new && let Some(obstacle) = git::obstacle(&path, &checkout.entries().await?, &earlier) {
+                return Ok(Err(obstacle));
+            }
+            checkout.file(&path).await.map(Ok)
         }
         .await;
         match read {
-            Ok(original) => git::save_file(&service, &path, &content, original.as_deref()).await?,
+            Ok(Ok(original)) => git::save_file(&service, &path, &content, original.as_deref()).await?,
+            Ok(Err(obstacle)) => invalid!(path => obstacle),
             Err(error) => invalid!(content => format!("Not saved. {error}")),
         }
     };

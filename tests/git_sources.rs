@@ -472,6 +472,36 @@ async fn files_are_overridden_added_and_given_back(app: Application) -> laravel:
 }
 
 #[laravel::test(app = with_fake_podman)]
+async fn a_path_no_build_could_use_is_refused_at_once(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let blog = Blog::new(
+        &app,
+        &[("compose.yaml", BUILT), ("web/Dockerfile", "FROM alpine:3.21\n")],
+    );
+    std::os::unix::fs::symlink("web", blog.0.join("link"))?;
+    blog.commit(&[]);
+    let service = connected(&app, &session).await?;
+
+    for path in ["web", "web/Dockerfile/x", "link", "link/x"] {
+        put_file(&app, &session, &service, path, "x")
+            .await
+            .assert_redirect_back_with_errors(&["path"]);
+    }
+    assert!(overrides(&service).await?.is_empty());
+
+    put_file(&app, &session, &service, "conf/a", "x").await;
+    for path in ["conf", "conf/a/b"] {
+        put_file(&app, &session, &service, path, "x")
+            .await
+            .assert_redirect_back_with_errors(&["path"]);
+    }
+    put_file(&app, &session, &service, "conf/b", "x").await;
+    assert_eq!(overrides(&service).await?.len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
 async fn another_service_never_sees_the_files_of_one(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     Blog::new(&app, &[("compose.yaml", COMPOSE)]);

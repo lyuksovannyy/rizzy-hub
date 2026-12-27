@@ -1,6 +1,7 @@
 //! Files a service uses in place of its repository's. Each is a whole file, so it applies whatever
 //! happens in the repository; `base_hash` tells when the file it was made from is another by now.
 
+use hub_ops::git::{Entry, EntryKind};
 use laravel::model::{create, update};
 use sha2::{Digest, Sha256};
 
@@ -34,6 +35,38 @@ pub async fn in_force(service: &Service, path: &str, fetched: &str) -> laravel::
             overridden: false,
             changed: false,
         },
+    })
+}
+
+/// Why no build could use a file of the service's own at `path`, if so. `archive::overlay` refuses
+/// what this does, but only in the next deploy.
+pub fn obstacle(path: &str, repository: &[Entry], own: &[ServiceFile]) -> Option<String> {
+    let is_below = |path: &str, folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+
+    for Entry { path: there, kind } in repository {
+        if is_below(there, path) || (there == path && *kind == EntryKind::Folder) {
+            return Some(format!("{path} is a folder in the repository. Add the name of a file."));
+        }
+        if there == path && *kind == EntryKind::Symlink {
+            return Some(format!(
+                "{path} is a link in the repository. Override the file it leads to."
+            ));
+        }
+        if is_below(path, there) && *kind != EntryKind::Folder {
+            return Some(format!(
+                "{there} is a file or a link in the repository, so nothing can be below it."
+            ));
+        }
+    }
+
+    own.iter().find_map(|ServiceFile { path: there, .. }| {
+        if is_below(there, path) {
+            Some(format!("{path} is the folder of your {there}. Add the name of a file."))
+        } else if is_below(path, there) {
+            Some(format!("{there} is a file of yours, so nothing can be below it."))
+        } else {
+            None
+        }
     })
 }
 
@@ -130,4 +163,31 @@ fn same_lines(a: &[u8], b: &[u8]) -> bool {
     };
 
     a == b || lines(a) == lines(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GitHub and Forgejo name the folders too, `git` does not.
+    #[test]
+    fn a_folder_is_in_the_way_of_a_file_and_not_of_what_is_below_it() {
+        let entry = |path: &str, mode: &str| Entry {
+            path: path.to_owned(),
+            kind: EntryKind::of(mode),
+        };
+        let there = [
+            entry("web", "040000"),
+            entry("web/Dockerfile", "100644"),
+            entry("link", "120000"),
+            entry("module", "160000"),
+        ];
+
+        for free in ["web/nginx.conf", "webs", "web/Dockerfile", "web/Dockerfile.dev"] {
+            assert_eq!(obstacle(free, &there, &[]), None, "{free}");
+        }
+        for taken in ["web", "web/Dockerfile/x", "link", "link/x", "module"] {
+            assert!(obstacle(taken, &there, &[]).is_some(), "{taken}");
+        }
+    }
 }

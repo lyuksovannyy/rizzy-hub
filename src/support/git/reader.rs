@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hub_ops::git::{Address, Branches, Contents, Fetched, Git};
+use hub_ops::git::{Address, Branches, Contents, Entry, EntryKind, Fetched, Git};
 
 use super::{GitError, MAX_FILE, MAX_TEXT, Origin, Snapshot, Source};
 use crate::config::hub::Hub;
@@ -176,12 +176,23 @@ impl Checkout<'_> {
         }
     }
 
-    /// The path of every file, sorted.
+    /// Everything in it, folders only where a provider names them.
+    pub async fn entries(&self) -> Result<Vec<Entry>, GitError> {
+        Ok(match &self.files {
+            Files::Account { provider, repository } => provider.api().entries(repository, &self.commit).await?,
+            Files::Fetched { fetched, .. } => fetched.entries().await?,
+        })
+    }
+
+    /// The path of every file, sorted, without symlinks and submodules.
     pub async fn files(&self) -> Result<Vec<String>, GitError> {
-        let mut files = match &self.files {
-            Files::Account { provider, repository } => provider.api().files(repository, &self.commit).await?,
-            Files::Fetched { fetched, .. } => fetched.files().await?,
-        };
+        let mut files: Vec<String> = self
+            .entries()
+            .await?
+            .into_iter()
+            .filter(|entry| entry.kind == EntryKind::File)
+            .map(|entry| entry.path)
+            .collect();
         files.sort();
 
         Ok(files)

@@ -95,6 +95,32 @@ pub struct Branches {
     pub all: Vec<String>,
 }
 
+/// What a repository has at a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub path: String,
+    pub kind: EntryKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Symlink,
+    /// Also a submodule, which is an empty folder in an archive.
+    Folder,
+}
+
+impl EntryKind {
+    /// By the mode git keeps: `100644`, `120000`, `040000`, `160000`.
+    pub fn of(mode: &str) -> Self {
+        match mode {
+            "120000" => Self::Symlink,
+            mode if mode.starts_with("100") => Self::File,
+            _ => Self::Folder,
+        }
+    }
+}
+
 /// The `git` program of the hub's own machine.
 #[derive(Debug, Clone)]
 pub struct Git {
@@ -328,18 +354,14 @@ impl Git {
 }
 
 impl Fetched {
-    /// Every file, without symlinks and submodules.
-    pub async fn files(&self) -> Result<Vec<String>> {
+    /// Every file, symlink and submodule. Folders show only in the paths.
+    pub async fn entries(&self) -> Result<Vec<Entry>> {
         let listing = self
             .git
             .ask_in(&self.folder, &self.address, &["ls-tree", "-r", "-z", &self.commit])
             .await?;
 
-        Ok(listing
-            .split('\0')
-            .filter_map(regular_file)
-            .map(str::to_owned)
-            .collect())
+        Ok(listing.split('\0').filter_map(listed).collect())
     }
 
     /// The file at `path`, or `None` where there is none. More than `limit` bytes are refused.
@@ -392,11 +414,14 @@ fn is_commit(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// The path in a line of `ls-tree`: `100644 blob <id>\t<path>`.
-fn regular_file(line: &str) -> Option<&str> {
+/// A line of `ls-tree`: `100644 blob <id>\t<path>`.
+fn listed(line: &str) -> Option<Entry> {
     let (about, path) = line.split_once('\t')?;
 
-    about.starts_with("100").then_some(path)
+    Some(Entry {
+        path: path.to_owned(),
+        kind: EntryKind::of(about.split(' ').next()?),
+    })
 }
 
 /// Ends once `folder` holds more than a repository may.
@@ -509,11 +534,16 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_leaves_out_symlinks_and_submodules() {
-        assert_eq!(regular_file("100644 blob 1f\tdeploy/a b.yaml"), Some("deploy/a b.yaml"));
-        assert_eq!(regular_file("100755 blob 1f\trun.sh"), Some("run.sh"));
-        assert_eq!(regular_file("120000 blob 1f\tlink"), None);
-        assert_eq!(regular_file("160000 commit 1f\tmodule"), None);
-        assert_eq!(regular_file(""), None);
+    fn a_listing_tells_files_from_symlinks_and_submodules() {
+        for (line, path, kind) in [
+            ("100644 blob 1f\tdeploy/a b.yaml", "deploy/a b.yaml", EntryKind::File),
+            ("100755 blob 1f\trun.sh", "run.sh", EntryKind::File),
+            ("120000 blob 1f\tlink", "link", EntryKind::Symlink),
+            ("160000 commit 1f\tmodule", "module", EntryKind::Folder),
+        ] {
+            let path = path.to_owned();
+            assert_eq!(listed(line), Some(Entry { path, kind }));
+        }
+        assert_eq!(listed(""), None);
     }
 }

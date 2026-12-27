@@ -5,6 +5,7 @@ mod overrides;
 mod reader;
 
 use hmac::{Hmac, KeyInit, Mac};
+use hub_ops::git::{Entry, EntryKind};
 use laravel::http::client::{self, PendingRequest, Response};
 use laravel::stream::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,9 @@ use sha2::Sha256;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-pub use overrides::{InForce, in_force, overrides, restore_compose, restore_file, save_compose, save_file, version};
+pub use overrides::{
+    InForce, in_force, obstacle, overrides, restore_compose, restore_file, save_compose, save_file, version,
+};
 pub use reader::{Checkout, Reader};
 
 /// A Compose file, or a file put in place of one of the repository's.
@@ -285,8 +288,8 @@ impl<'a> Api<'a> {
             .ok_or_else(|| GitError::Branch(format!("Branch {branch} has no commits.")))
     }
 
-    /// The path of every file at `commit`, without symlinks and submodules.
-    pub async fn files(&self, repository: &str, commit: &str) -> Result<Vec<String>, GitError> {
+    /// Everything in the repository at `commit`.
+    pub async fn entries(&self, repository: &str, commit: &str) -> Result<Vec<Entry>, GitError> {
         let mut found = Vec::new();
         for page in 1..=MAX_PAGES {
             let page = page.to_string();
@@ -299,12 +302,10 @@ impl<'a> Api<'a> {
                 .await?;
             let part = json::<Tree>(response, self.kind)?;
             let more = part.truncated && !part.tree.is_empty();
-            found.extend(
-                part.tree
-                    .into_iter()
-                    .filter(|entry| entry.mode.starts_with("100"))
-                    .map(|entry| entry.path),
-            );
+            found.extend(part.tree.into_iter().map(|TreeEntry { path, mode }| Entry {
+                path,
+                kind: EntryKind::of(&mode),
+            }));
             // GitHub leaves the rest of a huge tree out; Forgejo has it on the next page.
             if !more || self.kind == ProviderKind::GitHub {
                 break;
