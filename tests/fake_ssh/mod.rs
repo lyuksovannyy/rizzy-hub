@@ -9,7 +9,8 @@ use std::time::Duration;
 
 /// `<host>.routes` is the last proxy configuration a server took, `<host>.commands` every other
 /// command it ran, `<host>.inspect` what its engine knows about any container but a deploy's new ones, and `<host>.ps` the
-/// containers it lists besides the new ones of a deploy, whose names are in `<host>.made`. A server with
+/// containers it lists besides the new ones of a deploy, whose names are in `<host>.made`.
+/// `<host>.listens` has the sockets of its programs. A server with
 /// `<host>.down` can't be reached, and one with `<host>.refuses` takes no proxy configuration. While `<host>.stall` exists, the first proxy push waits right
 /// before writing its routes, and says so with `<host>.stalled`. `<host>.hasty` lists the containers
 /// that went less than two seconds after new routes, which Traefik may not serve by then.
@@ -17,7 +18,8 @@ const SSH: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 for command; do case "$command" in podman@*) host=${command#podman@} ;; esac; done
 [ -e "$dir/$host.down" ] && { echo "ssh: connect to host $host port 22: No route to host" >&2; exit 255; }
-cat > /dev/null
+input=$(cat)
+case "$input" in *"ss -Hlntup"*) cat "$dir/$host.listens" 2> /dev/null; exit 0 ;; esac
 case "$command" in
     *traefik:v*) ;;
     *) printf '%s\n' "$command" >> "$dir/$host.commands"
@@ -109,6 +111,11 @@ impl FakeServer {
     pub fn runs(&self, name: &str, image: &str) {
         let listed = format!(r#"[{{ "Id": "1", "Names": ["{name}"], "Image": "{image}", "State": "running" }}]"#);
         std::fs::write(self.file("ps"), listed).unwrap();
+    }
+
+    /// The sockets programs of others have open, as `ss -Hlntup` prints them.
+    pub fn listens(&self, sockets: &str) {
+        std::fs::write(self.file("listens"), sockets).unwrap();
     }
 
     pub fn commands(&self) -> String {

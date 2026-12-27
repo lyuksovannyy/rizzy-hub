@@ -328,7 +328,10 @@ async fn a_second_home_network_is_passed_on_to_the_first(app: Application) -> la
     // Something else answers on that port over WireGuard, and nobody is let through to it.
     let mut home = home.clone();
     update!(home {
-        off_wireguard: Some(HeldPorts { domains: vec![play.id] })
+        off_wireguard: Some(HeldPorts {
+            domains: vec![play.id],
+            ..HeldPorts::default()
+        })
     })
     .await?;
     proxies::sync(&hub(&app), &mut cabin).await?.unwrap();
@@ -712,6 +715,104 @@ async fn a_port_has_one_holder_on_a_machine(app: Application) -> laravel::Result
     assert!(at_home.routes().contains("address: 192.168.1.5:5432/tcp"));
     assert!(!at_home.routes().contains("10.213.7.2:5432"));
     assert!(refusals().await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_relay_another_program_took_the_port_of_is_not_promised(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (mut home, _) = proxy_on("home", "dropped", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut cabin, in_the_cabin) = proxy_on("cabin", "dropped", "10.213.7.4", Some("192.168.50.5")).await?;
+    update!(cabin { dns: true }).await?;
+    let play = route(&home, "play.lan", "tcp", 25565).await?;
+    in_the_cabin.listens("tcp LISTEN 0 4096 0.0.0.0:25565 0.0.0.0:*");
+
+    proxies::sync(&hub(&app), &mut cabin).await?.unwrap();
+    assert_eq!(cabin.off_wireguard.clone().unwrap_or_default().relays, [play.id]);
+    let page = async || app.get("/local-dns").with_cookies_from(&session).await.assert_inertia();
+    page()
+        .await
+        .equals("names.0.address", "10.213.7.2")
+        .equals("names.0.lan.0.address", serde_json::Value::Null)
+        .equals("names.0.lan.0.reason", "another program there holds port 25565");
+
+    // The same on the WireGuard side of the proxy that serves it.
+    update!(home {
+        off_wireguard: Some(HeldPorts {
+            domains: vec![play.id],
+            ..HeldPorts::default()
+        })
+    })
+    .await?;
+    page()
+        .await
+        .equals("names.0.address", serde_json::Value::Null)
+        .equals("names.0.taken", "port 25565 there belongs to something else");
+
+    // Once the program is gone the next push passes it on again.
+    update!(home {
+        off_wireguard: None::<HeldPorts>
+    })
+    .await?;
+    in_the_cabin.listens("");
+    proxies::sync(&hub(&app), &mut cabin).await?.unwrap();
+    page().await.equals("names.0.lan.0.address", "192.168.50.5");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_homes_with_the_same_addresses_are_told_apart_by_name(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (home, _) = proxy_on("home", "twins", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut cabin, in_the_cabin) = proxy_on("cabin", "twins", "10.213.7.4", Some("192.168.1.7")).await?;
+    update!(cabin { dns: true }).await?;
+    route(&home, "blog.lan", "http", 443).await?;
+    assert_eq!(answered(&cabin).await?.1, ["192.168.1.5 blog.lan"]);
+
+    app.put(format!("/proxies/{}", cabin.uuid))
+        .with_cookies_from(&session)
+        .from("/proxies")
+        .form([("lan_address", "192.168.1.7"), ("home_network", " Cabin ")])
+        .await
+        .assert_redirect_to("/proxies");
+
+    assert_eq!(answered(&cabin).await?.1, ["192.168.1.7 blog.lan"]);
+    assert!(in_the_cabin.routes().contains("address: 10.213.7.2:443"));
+    app.get("/local-dns")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("servers.1.home.name", "Cabin")
+        .equals("servers.1.home.addresses", "192.168.1.x");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lan_address_can_go_while_a_dns_server_answers(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (mut home, _) = proxy_on("home", "cleared", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut vps, _) = proxy_on("vps", "cleared", "10.213.7.1", None).await?;
+    route(&home, "blog.lan", "http", 443).await?;
+    route(&vps, "wiki.lan", "http", 443).await?;
+    let clear = async |proxy: &Proxy| {
+        app.put(format!("/proxies/{}", proxy.uuid))
+            .with_cookies_from(&session)
+            .from("/proxies")
+            .form([("lan_address", "")])
+            .await
+    };
+
+    // One that never had an address stays as it is.
+    clear(&vps).await.assert_redirect_to("/proxies");
+    clear(&home).await.assert_redirect_back_with_errors(&["lan_address"]);
+    update!(vps { dns: true }).await?;
+    clear(&home).await.assert_redirect_to("/proxies");
+    home.refresh().await?;
+    assert_eq!(home.lan_address, None);
+    assert_eq!(answered(&vps).await?.0, ["10.213.7.1 wiki.lan", "10.213.7.2 blog.lan"]);
 
     Ok(())
 }

@@ -19,6 +19,8 @@ pub struct Proxy {
     pub acme_email: Option<String>,
     /// Its address on the home network: LAN names and its DNS server answer there.
     pub lan_address: Option<String>,
+    /// The name of that network, when another home uses the same addresses.
+    pub home_network: Option<String>,
     /// Whether CoreDNS runs next to Traefik and answers for every local name.
     #[default]
     pub dns: bool,
@@ -43,8 +45,7 @@ pub struct Proxy {
     /// only `support::guards` decides by it.
     #[serde(skip)]
     pub guards: Option<ToldGuards>,
-    /// What of it something else holds on its WireGuard address. Only `support::proxies` writes
-    /// this, after a push.
+    /// What of it something else holds. Only `support::proxies` writes this, after a push.
     #[serde(skip)]
     pub off_wireguard: Option<HeldPorts>,
     pub created_at: Timestamp,
@@ -54,11 +55,15 @@ pub struct Proxy {
     pub server: BelongsTo<Server>,
 }
 
-/// The raw LAN domains, by id, whose port on a proxy's WireGuard address leads to something else,
-/// so other proxies must not pass anybody on to it.
+/// Raw domains, by id, that a proxy had to leave to something else.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, db::Json)]
 pub struct HeldPorts {
+    /// Its own, whose port on its WireGuard address leads elsewhere, so other proxies must not
+    /// pass anybody on to it.
     pub domains: Vec<u64>,
+    /// Those of other proxies that it can't pass on, because their port is taken on its LAN side.
+    #[serde(default)]
+    pub relays: Vec<u64>,
 }
 
 /// One guarded domain as a proxy is told about it.

@@ -213,6 +213,7 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
                 held.domains.extend(&applied.off_wireguard);
                 held.domains.sort_unstable();
                 held.domains.dedup();
+                held.relays = applied.dropped_relays.iter().copied().collect();
                 let turn = Proxy::query().filter(Proxy::id.eq(id)).filter(Proxy::pusher.eq(pusher));
                 update!(turn {
                     off_wireguard: Some(held)
@@ -635,7 +636,10 @@ pub async fn raw_ports(proxy: &Proxy, server: &Server) -> laravel::Result<Vec<Ra
         }
     }
     if let Some(address) = lan_side(proxy).filter(|_| proxy.dns) {
-        let relays = PassedOn::by(proxy, &local_names().await?).await?.relays;
+        let relays = PassedOn::by(proxy, &local_names().await?)
+            .await?
+            .as_served(proxy)
+            .relays;
         ports.extend(
             relays
                 .into_iter()
@@ -704,9 +708,7 @@ impl LocalName {
     }
 
     fn in_the_home_of(&self, asked: &Proxy) -> Option<Ipv4Addr> {
-        let (here, serving) = (lan_side(asked)?, lan_side(&self.proxy)?);
-
-        (asked.id == self.proxy.id || proxy::on_same_network(here, serving)).then_some(serving)
+        lan_side(&self.proxy).filter(|_| share_a_home(asked, &self.proxy))
     }
 }
 
@@ -777,6 +779,21 @@ impl PassedOn {
 
         Ok(passed_on)
     }
+
+    /// Without what the last push of `proxy` had to give up. Only for telling: the next push tries
+    /// all of it again.
+    pub fn as_served(mut self, proxy: &Proxy) -> Self {
+        let held = proxy.off_wireguard.as_ref().map(|held| held.relays.as_slice());
+        let is_held = |relay: &Relay| held.is_some_and(|held| held.contains(&relay.id));
+        let (dropped, kept): (Vec<Relay>, Vec<Relay>) = self.relays.into_iter().partition(is_held);
+        self.relays = kept;
+        self.left_out.extend(dropped.into_iter().map(|relay| {
+            let reason = format!("another program there holds port {}", relay.public_port);
+            (relay.id, reason)
+        }));
+
+        self
+    }
 }
 
 /// The proxies that pass web names of the one on `server` on to it, by their WireGuard address.
@@ -831,6 +848,18 @@ pub fn lan_side(proxy: &Proxy) -> Option<Ipv4Addr> {
     proxy.lan_ip().filter(|address| !proxy::is_wireguard(*address))
 }
 
+/// Whether devices of one home network reach both proxies. Their addresses say so, unless the owner
+/// said that these are two homes with the same ones.
+pub fn share_a_home(one: &Proxy, other: &Proxy) -> bool {
+    let (Some(here), Some(there)) = (lan_side(one), lan_side(other)) else {
+        return false;
+    };
+
+    let name = |proxy: &Proxy| proxy.home_network.as_deref().map(str::to_lowercase);
+
+    one.id == other.id || (name(one) == name(other) && proxy::on_same_network(here, there))
+}
+
 /// Every local name on every proxy.
 pub async fn local_names() -> laravel::Result<Vec<LocalName>> {
     let mut names = Vec::new();
@@ -874,15 +903,14 @@ fn answers_with(proxy: &Proxy, names: &[LocalName], passed_on: &PassedOn) -> Dns
 /// is taken over there is the exception, which `/local-dns` names.
 pub async fn is_on_lan(serving: &Proxy) -> laravel::Result<bool> {
     let reached_from_afar = Server::find_or_fail(serving.server_id).await?.wireguard_ip().is_some();
-    let own = lan_side(serving);
 
     Ok(Proxy::query()
         .filter(Proxy::dns.eq(true))
         .get()
         .await?
         .iter()
-        .filter_map(lan_side)
-        .any(|asked| reached_from_afar || own.is_some_and(|own| proxy::on_same_network(asked, own))))
+        .filter(|asked| lan_side(asked).is_some())
+        .any(|asked| reached_from_afar || share_a_home(asked, serving)))
 }
 
 fn answers(names: &[LocalName], address: impl Fn(&LocalName) -> Option<Ipv4Addr>) -> Vec<(Ipv4Addr, String)> {

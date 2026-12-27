@@ -29,6 +29,8 @@ interface DnsServer {
     dns_upstream: string;
     lan_address: string | null;
     wg_address: string | null;
+    /** The home network it is on, as `192.168.1.x`, and its name when the owner gave one. */
+    home: { addresses: string; name: string | null } | null;
     server: Named & Look;
 }
 
@@ -42,8 +44,9 @@ interface LanAnswer {
 
 interface LocalName {
     hostname: string;
-    /** Where machines inside WireGuard are sent. */
+    /** Where machines inside WireGuard are sent; nothing when something else answers there. */
     address: string | null;
+    taken: string | null;
     /** One for each DNS server on a home network; none for .internal names. */
     lan: LanAnswer[];
     scope: Reach;
@@ -117,11 +120,19 @@ function LanAnswers({ scope, lan }: LocalName) {
     const [first] = lan;
     if (first?.address && lan.every(({ address }) => address === first.address)) return first.address;
 
-    return lan.map(({ server, address, reason }) => (
-        <span key={server} className="block">
+    // Servers of one home give the same answer, which stands there once.
+    const answers = new Map<string, LanAnswer & { servers: string[] }>();
+    for (const answer of lan) {
+        const key = answer.address ?? `${answer.server}: ${answer.reason}`;
+        const servers = [...(answers.get(key)?.servers ?? []), answer.server];
+        answers.set(key, { ...answer, servers });
+    }
+
+    return [...answers].map(([key, { server, servers, address, reason }]) => (
+        <span key={key} className="block">
             {address ? (
                 <>
-                    {address} <span className="font-sans text-xs text-fg-muted">at {server}</span>
+                    {address} <span className="font-sans text-xs text-fg-muted">at {servers.join(', ')}</span>
                 </>
             ) : (
                 <span className="font-sans text-fg-muted">
@@ -156,11 +167,12 @@ const nameColumns: Column<LocalName>[] = [
         id: 'address',
         label: 'Inside WireGuard',
         value: ({ address }) => address,
+        cell: ({ address, taken }) =>
+            address ?? <span className="font-sans text-fg-muted">Not reachable{taken && `: ${taken}`}</span>,
         searchable: true,
         searchLabel: 'WireGuard address',
         sortable: true,
         mono: true,
-        nowrap: true,
     },
     {
         id: 'reach',
@@ -199,10 +211,67 @@ const nameColumns: Column<LocalName>[] = [
     },
 ];
 
+interface Home {
+    addresses: string;
+    name: string | null;
+    servers: DnsServer[];
+}
+
+/** The proxies with a LAN address by the home network they are in, as the hub tells homes apart. */
+function homesOf(servers: DnsServer[]): Home[] {
+    const homes = new Map<string, Home>();
+    for (const server of servers) {
+        if (!server.home) continue;
+        const { addresses, name } = server.home;
+        const key = `${addresses} ${name?.toLowerCase() ?? ''}`;
+        const home = homes.get(key) ?? { addresses, name, servers: [] };
+        homes.set(key, { ...home, servers: [...home.servers, server] });
+    }
+
+    return [...homes.values()];
+}
+
+const HomeName = ({ addresses, name }: Pick<Home, 'addresses' | 'name'>) =>
+    name ?? <span className="font-mono">{addresses}</span>;
+
+/** Which address goes into which router: one from another home is out of its reach. */
+function RouterAdvice({ homes }: { homes: Home[] }) {
+    const answering = homes
+        .map(({ servers, ...home }) => ({
+            home,
+            answersOn: servers.flatMap(({ dns, lan_address }) => (dns && lan_address ? lan_address : [])),
+        }))
+        .filter(({ answersOn }) => answersOn.length > 0);
+    const [only] = answering;
+    if (!only) return null;
+    if (answering.length === 1) {
+        return (
+            <>
+                Point your router&apos;s DNS, or a single device&apos;s, at{' '}
+                <span className="font-mono">{only.answersOn.join(' or ')}</span>.
+            </>
+        );
+    }
+
+    return (
+        <>
+            Point each router&apos;s DNS at a server in its own home network:{' '}
+            {answering.map(({ home, answersOn }, index) => (
+                <span key={`${home.addresses} ${home.name}`}>
+                    {index > 0 && '; '}
+                    <span className="font-mono">{answersOn.join(' or ')}</span> in <HomeName {...home} />
+                </span>
+            ))}
+            .
+        </>
+    );
+}
+
 export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]; names: LocalName[] }) {
     const [editing, setEditing] = useState<DnsServer | null>(null);
     const running = servers.filter(({ dns }) => dns);
-    const atHome = running.flatMap(({ lan_address }) => lan_address ?? []);
+    const homes = homesOf(servers);
+    const takenForOne = homes.filter(({ name, servers }) => name === null && servers.length > 1);
     const onWireGuard = running.flatMap(({ wg_address }) => wg_address ?? []);
     const machines = new Map(servers.map(({ server }) => [server.uuid, server.name]));
     const groupings: ListGrouping<LocalName>[] = [
@@ -244,12 +313,7 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                     </h2>
                     <p className="max-w-prose text-sm text-fg-muted">
                         {running.length === 0 && 'Turn one on, then point your router or a device at it.'}
-                        {atHome.length > 0 && (
-                            <>
-                                Point your router&apos;s DNS, or a single device&apos;s, at{' '}
-                                <span className="font-mono">{atHome.join(' or ')}</span>.
-                            </>
-                        )}{' '}
+                        <RouterAdvice homes={homes} />{' '}
                         {onWireGuard.length > 0 && (
                             <>
                                 Machines inside WireGuard ask{' '}
@@ -257,9 +321,20 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                             </>
                         )}{' '}
                         Every server answers every local name, with the address that whoever asks can reach. If the only
-                        one goes down, so does name lookup for whoever uses it, so run a second one and give the router
-                        both.
+                        one goes down, so does name lookup for whoever uses it, so run a second one in the same home and
+                        give the router both.
                     </p>
+                    {takenForOne.map(({ addresses, servers }) => (
+                        <p key={addresses} className="max-w-prose text-xs text-fg-muted">
+                            {servers.map(({ server }) => server.name).join(' and ')} count as one home network, because
+                            their addresses are all in <span className="font-mono">{addresses}</span>. If they are in
+                            different homes, say so with the LAN address under{' '}
+                            <Link href="/proxies" className="underline">
+                                Proxies
+                            </Link>
+                            .
+                        </p>
+                    ))}
                 </div>
                 <DataList
                     id="dns-servers"

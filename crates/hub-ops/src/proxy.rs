@@ -309,10 +309,12 @@ pub struct Applied {
     pub output: String,
     /// `Proxy::off_wireguard` as the server has it now.
     pub off_wireguard: BTreeSet<u64>,
+    /// The relays, by id, whose port another program holds there, so they were left out.
+    pub dropped_relays: BTreeSet<u64>,
 }
 
-/// Whether devices of one home network reach both addresses. Only the addresses are known, so it
-/// goes by the size home networks have.
+/// Whether one home network can have both addresses, going by the size home networks have. Two homes
+/// may use the same ones, which only their owner knows.
 pub fn on_same_network(one: Ipv4Addr, other: Ipv4Addr) -> bool {
     one.octets()[..3] == other.octets()[..3]
 }
@@ -358,10 +360,17 @@ impl Proxy {
         let mut config = self.clone();
         let notes = config.yield_to(&listeners);
         let output = config.apply_past(&listeners, ssh).await?;
+        let kept: BTreeSet<u64> = config.relays.iter().map(|relay| relay.id).collect();
 
         Ok(Applied {
             output: format!("{notes}{output}"),
             off_wireguard: config.off_wireguard,
+            dropped_relays: self
+                .relays
+                .iter()
+                .map(|relay| relay.id)
+                .filter(|id| !kept.contains(id))
+                .collect(),
         })
     }
 

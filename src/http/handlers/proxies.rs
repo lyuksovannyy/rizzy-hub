@@ -44,6 +44,7 @@ pub async fn index() -> laravel::Result<Page> {
             "acme_email": proxy.acme_email,
             "public_address": proxies::public_address(server),
             "lan_address": proxy.lan_address,
+            "home_network": proxy.home_network,
             "wg_address": server.wg_address,
             "dns": proxy.dns,
             "server": looks::machine(server),
@@ -113,9 +114,12 @@ pub struct ProxySettings {
     /// Its private address on the home network, such as 192.168.1.5.
     #[validate(max_length(45))]
     pub lan_address: Option<String>,
+    /// Only for homes that use the same addresses.
+    #[validate(max_length(40))]
+    pub home_network: Option<String>,
 }
 
-/// Sets the address LAN names are served on.
+/// Sets the address LAN names are served on, and which home that is.
 pub async fn update(
     hub: Section<Hub>,
     mut proxy: Proxy,
@@ -130,18 +134,28 @@ pub async fn update(
     if lan_address.is_some_and(|address| address.parse().is_ok_and(hub_ops::proxy::is_wireguard)) {
         invalid!(lan_address => "That is an address in the hub's WireGuard network, where devices at home can't reach it. Use the one your router gave the server.");
     }
+    // Without one its names go on over WireGuard and through the other proxies, if anything answers
+    // them at all.
     if lan_address.is_none()
+        && proxy.lan_address.is_some()
+        && !Proxy::query().filter(Proxy::dns.eq(true)).exists().await?
         && ServiceDomain::query()
             .filter(ServiceDomain::proxy_id.eq(proxy.id))
             .filter(ServiceDomain::scope.eq("lan"))
             .exists()
             .await?
     {
-        invalid!(lan_address => "LAN domains use this address. Remove them first.");
+        invalid!(lan_address => "Nothing would answer its .lan and .home names without it: no DNS server of the hub is on. Turn one on under Local DNS in Network first.");
     }
 
+    let home_network = form
+        .home_network
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
     update!(proxy {
-        lan_address: lan_address
+        lan_address: lan_address,
+        home_network: home_network.filter(|_| lan_address.is_some()),
     })
     .await?;
 

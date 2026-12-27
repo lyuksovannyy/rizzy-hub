@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::config::hub::Hub;
 use crate::models::{Proxy, Server};
 use crate::support::looks::{self, AppIcons};
-use crate::support::proxies::{self, PassedOn};
+use crate::support::proxies::{self, LocalName, PassedOn};
 
 /// The DNS servers that answer the hub's .internal and LAN names, one per proxy that runs one,
 /// and the names themselves: where a WireGuard machine is sent, and where a device on the home
@@ -27,33 +27,48 @@ pub async fn index() -> laravel::Result<Page> {
     let mut homes = Vec::new();
     for proxy in &proxies {
         if proxy.dns && proxies::lan_side(proxy).is_some() {
-            homes.push((proxy, PassedOn::by(proxy, &local_names).await?));
+            homes.push((proxy, PassedOn::by(proxy, &local_names).await?.as_served(proxy)));
         }
     }
     for name in &local_names {
         let (domain, server) = (&name.domain, &name.server);
-        // The same name on another port is one answer.
+        // The same name on another port is one answer...
         let seen = |name: &serde_json::Value| {
             name["hostname"] == domain.hostname.as_str() && name["server"]["uuid"] == server.uuid.to_string()
         };
         if names.iter().any(seen) {
             continue;
         }
+        // ...and it is reached as long as one of its ports is.
+        let routes: Vec<&LocalName> = local_names
+            .iter()
+            .filter(|other| other.domain.hostname == domain.hostname && other.proxy.id == name.proxy.id)
+            .collect();
+        let held = |route: &&LocalName| {
+            let held = route.proxy.off_wireguard.as_ref();
+            held.is_some_and(|held| held.domains.contains(&route.domain.id))
+        };
+        let taken = routes.iter().all(held);
         let lan: Vec<_> = homes
             .iter()
             .filter(|_| domain.scope_kind() == Scope::Lan)
             .map(|(asked, passed_on)| {
-                let reason = passed_on.left_out.iter().find(|(id, _)| *id == domain.id);
+                let address = name.on_lan_of(asked, passed_on);
+                let reason = passed_on
+                    .left_out
+                    .iter()
+                    .find(|(id, _)| routes.iter().any(|route| route.domain.id == *id));
                 json!({
                     "server": asked.server.name,
-                    "address": name.on_lan_of(asked, passed_on),
-                    "reason": reason.map(|(_, reason)| reason),
+                    "address": address,
+                    "reason": reason.filter(|_| address.is_none()).map(|(_, reason)| reason),
                 })
             })
             .collect();
         names.push(json!({
             "hostname": domain.hostname,
-            "address": name.on_wireguard(),
+            "address": name.on_wireguard().filter(|_| !taken),
+            "taken": taken.then(|| format!("port {} there belongs to something else", domain.public_port)),
             "lan": lan,
             "scope": domain.scope,
             "server": looks::machine(server),
@@ -74,6 +89,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "dns": proxy.dns,
                 "dns_upstream": proxy.dns_upstream,
                 "lan_address": proxies::lan_side(proxy),
+                "home": home_of(proxy),
                 "wg_address": server.wg_address,
                 "server": looks::machine(server),
             })
@@ -81,6 +97,17 @@ pub async fn index() -> laravel::Result<Page> {
         .collect();
 
     Ok(inertia::render("LocalDns/Index", props! { servers, names }))
+}
+
+/// The home network a proxy is in: its addresses, and its name when the owner gave one.
+fn home_of(proxy: &Proxy) -> Option<serde_json::Value> {
+    let [a, b, c, _] = proxies::lan_side(proxy)?.octets();
+    let addresses = format!("{a}.{b}.{c}.x");
+
+    Some(json!({
+        "addresses": addresses,
+        "name": proxy.home_network,
+    }))
 }
 
 #[laravel::input]

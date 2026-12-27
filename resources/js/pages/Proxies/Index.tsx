@@ -31,6 +31,8 @@ interface Proxy {
     acme_email: string | null;
     public_address: string | null;
     lan_address: string | null;
+    /** Which home that is, when the owner named it. */
+    home_network: string | null;
     wg_address: string | null;
     dns: boolean;
     server: { uuid: string; name: string } & Look;
@@ -126,7 +128,15 @@ const columns: Column<Proxy>[] = [
         id: 'lan',
         label: 'LAN address',
         value: (proxy) => proxy.lan_address,
-        cell: ({ lan_address }) => lan_address ?? <span className="font-sans text-fg-muted">Not set</span>,
+        cell: ({ lan_address, home_network }) =>
+            lan_address ? (
+                <>
+                    {lan_address}
+                    {home_network && <span className="block font-sans text-xs text-fg-muted">in {home_network}</span>}
+                </>
+            ) : (
+                <span className="font-sans text-fg-muted">Not set</span>
+            ),
         searchable: true,
         mono: true,
         nowrap: true,
@@ -403,6 +413,22 @@ function LanAddressDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: ()
                                 defaultValue={proxy.lan_address ?? ''}
                                 error={errors.lan_address}
                             />
+                            <div className="space-y-1.5">
+                                <Field
+                                    label="Name of this home network (optional)"
+                                    name="home_network"
+                                    placeholder="Cabin"
+                                    maxLength={40}
+                                    defaultValue={proxy.home_network ?? ''}
+                                    autoComplete="off"
+                                    aria-describedby="home-network-help"
+                                    error={errors.home_network}
+                                />
+                                <p id="home-network-help" className="text-xs text-fg-muted">
+                                    Only when two of your homes use the same addresses, such as 192.168.1.x. Proxies in
+                                    the same home need the same name.
+                                </p>
+                            </div>
                             <DialogActions
                                 onClose={onClose}
                                 processing={processing}
