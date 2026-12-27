@@ -31,9 +31,14 @@ export type ComposeUpdate = 'off' | 'same_tag' | 'patch';
 
 export interface ComposeBlockVolume {
     kind: 'named' | 'external' | 'bind';
+    /** What the file calls it, which is what `attach_volume` takes, or the path on the machine. */
     name: string;
+    /** What the engine calls a volume from outside the file. */
+    external: string | null;
     target: string;
     read_only: boolean;
+    /** Why `detach_volume` would refuse it. */
+    reason: string | null;
 }
 
 /** What `POST /services/{service}/compose-edits` changes. Texts left out are the saved ones. */

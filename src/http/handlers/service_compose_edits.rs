@@ -212,6 +212,16 @@ async fn edit(form: &ComposeEdit, texts: &Texts, blocks: &[ComposeBlock]) -> Res
             )
         }
         "detach_volume" => {
+            // The card shows a path with its variables filled in, which the file doesn't have.
+            let shown = target.trim().trim_end_matches('/');
+            let volume = blocks
+                .iter()
+                .filter(|block| block.service == of)
+                .flat_map(|block| &block.volumes)
+                .find(|volume| volume.target == shown);
+            if let Some(reason) = volume.and_then(|volume| volume.reason.clone()) {
+                return Err(reason);
+            }
             let compose = compose_edit::detach_volume(compose, of, target)?;
             let note = left_behind(blocks, &compose);
             (compose, note)

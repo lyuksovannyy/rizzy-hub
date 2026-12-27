@@ -172,6 +172,49 @@ async fn a_block_and_volumes_are_changed_with_a_word_about_the_data(app: Applica
 }
 
 #[laravel::test]
+async fn a_volume_goes_by_the_name_the_file_gives_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let service = service(COMPOSE).await?;
+    let compose = "services:\n  web:\n    image: x\n    volumes:\n      - data:/data\n      - cache:${DIR}\n      - ${V}:/v\n      - /srv:/srv\n  w:\n    image: y\nvolumes:\n  data:\n    external: true\n    name: shop_data\n  cache:\n";
+    let change = async |body: Value| {
+        let mut whole = json!({ "compose": compose, "env": "DIR=/d\nV=cache\n" });
+        whole.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        edit(&app, &session, &service, whole).await
+    };
+
+    let answer = change(json!({ "change": "none" })).await;
+    let outside = "`data` belongs to something outside this file. Change it in the full text.";
+    let path = "The path of this volume comes from the variable DIR. Change it in the full text.";
+    let name = "The source of this volume comes from the variable V. Change it in the full text.";
+    let bind = "What web has at /srv is not a named volume. Change it in the full text.";
+    assert_eq!(
+        answer["blocks"][0]["volumes"],
+        json!([
+            { "kind": "external", "name": "data", "external": "shop_data", "target": "/data", "read_only": false, "reason": outside },
+            { "kind": "named", "name": "cache", "external": null, "target": "/d", "read_only": false, "reason": path },
+            { "kind": "named", "name": "cache", "external": null, "target": "/v", "read_only": false, "reason": name },
+            { "kind": "bind", "name": "/srv", "external": null, "target": "/srv", "read_only": false, "reason": bind },
+        ])
+    );
+    for (target, reason) in [("/data", outside), ("/d/", path), ("/v", name), ("/srv", bind)] {
+        let answer = change(json!({ "change": "detach_volume", "service": "web", "target": target })).await;
+        assert_eq!(
+            (&answer["error"], &answer["compose"]),
+            (&json!(reason), &json!(compose))
+        );
+    }
+
+    let answer = change(json!({ "change": "attach_volume", "service": "w", "volume": "data", "target": "/in" })).await;
+    assert_eq!(answer["note"], "web and w both write to `data` now.");
+    assert_eq!(
+        answer["compose"],
+        compose.replace("image: y\n", "image: y\n    volumes:\n      - data:/in\n")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn parsing_answers_with_cards_and_leaves_what_is_typed(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let service = service(COMPOSE).await?;

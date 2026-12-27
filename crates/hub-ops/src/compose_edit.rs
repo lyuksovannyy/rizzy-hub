@@ -48,8 +48,12 @@ pub struct BlockVolume {
     pub kind: VolumeKind,
     /// What the Compose file calls it, or the path on the machine.
     pub name: String,
+    /// What the engine calls one from outside the file.
+    pub external: Option<String>,
     pub target: String,
     pub read_only: bool,
+    /// Why it can only be taken away in the full text.
+    pub reason: Option<String>,
 }
 
 /// The piece of the file that describes `service`, from its name on, without its outer indent.
@@ -322,26 +326,11 @@ pub fn detach_volume(text: &str, service: &str, target: &str) -> Result<String, 
         return Err(format!("The file has no volume of {service} written at {target}."));
     };
     let volume = mounts[index].source.clone();
-    if !is_valid_name(&volume) {
-        return Err(format!(
-            "What {service} has at {target} is not a named volume. Change it in the full text."
-        ));
-    }
     let declared = declared_volumes(before.get("volumes"));
-    if matches!(declared.get(&volume), Some(Some(_))) {
-        return Err(format!(
-            "`{volume}` belongs to something outside this file. Change it in the full text."
-        ));
+    if let Some(reason) = fixed(&mounts[index], service, &declared) {
+        return Err(reason);
     }
-
-    let by_hand = |how: &str| format!("The volumes of {service} are {how}. Change them in the full text.");
-    let list = file
-        .held(&place, "volumes", &by_hand)?
-        .ok_or_else(|| by_hand("shared through an anchor"))?;
-    let items = file.items(&list);
-    if items.len() != mounts.len() {
-        return Err(by_hand("written in a way the hub can't change"));
-    }
+    let (list, items) = file.mounts(&place, service, mounts.len())?;
     file.replace(items[index].at..items[index].end, Vec::new());
     file.drop_if_empty(list.at);
 
@@ -399,7 +388,17 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
                     .map(|(_, value)| value.replace("$$", "$"))
                     .filter(|value| !value.trim().is_empty())
             };
-            let mounts: Vec<Mount> = mounts_of(&root, &service)
+            let place = file.service(&service);
+            let written_mounts = mounts_of(&root, &service);
+            let by_hand = match &place {
+                Ok(place) => file.mounts(place, &service, written_mounts.len()).err(),
+                Err(reason) => Some(reason.clone()),
+            };
+            let reasons: Vec<Option<String>> = written_mounts
+                .iter()
+                .map(|mount| fixed(mount, &service, &declared).or_else(|| by_hand.clone()))
+                .collect();
+            let mounts: Vec<Mount> = written_mounts
                 .into_iter()
                 .map(|mount| Mount {
                     source: filled(mount.source),
@@ -407,7 +406,7 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
                     read_only: mount.read_only,
                 })
                 .collect();
-            let (text, reason) = match file.service(&service) {
+            let (text, reason) = match place {
                 Ok(place) => (file.block(&place), None),
                 Err(reason) => (String::new(), Some(reason)),
             };
@@ -436,8 +435,9 @@ pub fn blocks(text: &str, env: &BTreeMap<String, String>) -> Vec<ComposeBlock> {
                     .collect(),
                 volumes: mounts
                     .into_iter()
-                    .filter(|mount| !mount.source.is_empty())
-                    .map(|mount| shown_volume(mount, &declared))
+                    .zip(reasons)
+                    .filter(|(mount, _)| !mount.source.is_empty())
+                    .map(|(mount, reason)| shown_volume(mount, reason, &declared, &filled))
                     .collect(),
                 service,
                 image,
@@ -468,19 +468,46 @@ fn shown_port(entry: &Value, filled: &impl Fn(String) -> String) -> Option<Strin
     port(&entry).ok().or_else(|| scalar(&entry))
 }
 
-fn shown_volume(mount: Mount, declared: &BTreeMap<String, Option<String>>) -> BlockVolume {
-    let (kind, name) = match declared.get(&mount.source) {
-        _ if !is_valid_name(&mount.source) => (VolumeKind::Bind, mount.source),
-        Some(Some(external)) => (VolumeKind::External, external.clone()),
-        _ => (VolumeKind::Named, mount.source),
+fn shown_volume(
+    mount: Mount,
+    reason: Option<String>,
+    declared: &BTreeMap<String, Option<String>>,
+    filled: &impl Fn(String) -> String,
+) -> BlockVolume {
+    let (kind, external) = match declared.get(&mount.source) {
+        _ if !is_valid_name(&mount.source) => (VolumeKind::Bind, None),
+        Some(Some(external)) => (VolumeKind::External, Some(filled(external.clone()))),
+        _ => (VolumeKind::Named, None),
     };
 
     BlockVolume {
         kind,
-        name,
+        name: mount.source,
+        external,
         target: mount.target,
         read_only: mount.read_only,
+        reason,
     }
+}
+
+/// Why the hub can't take a mount away, from how it is written.
+fn fixed(mount: &Mount, service: &str, declared: &BTreeMap<String, Option<String>>) -> Option<String> {
+    let Mount { source, target, .. } = mount;
+    for (part, text) in [("path", target), ("source", source)] {
+        if let Some(variable) = variable_in(text) {
+            return Some(format!(
+                "The {part} of this volume comes from the variable {variable}. Change it in the full text."
+            ));
+        }
+    }
+    if !is_valid_name(source) {
+        return Some(format!(
+            "What {service} has at {target} is not a named volume. Change it in the full text."
+        ));
+    }
+
+    matches!(declared.get(source), Some(Some(_)))
+        .then(|| format!("`{source}` belongs to something outside this file. Change it in the full text."))
 }
 
 fn update_reason(service: &str, image: Option<&str>, built: bool, mounts: &[Mount]) -> Option<String> {
@@ -532,16 +559,29 @@ fn tag_of(image: &str) -> Tag {
 
     match (variable, colon) {
         (Some(at), _) => {
-            let name: String = image[at + 1..]
-                .trim_start_matches('{')
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
+            let name = variable_at(&image[at + 1..]);
             Tag::Fixed(format!("The version comes from the variable {name}."))
         }
         (None, Some(start)) => Tag::Written(start..image.len()),
         (None, None) => Tag::Missing,
     }
+}
+
+/// The name of the variable whose dollar stands right before `text`.
+fn variable_at(text: &str) -> &str {
+    let name = text.trim_start_matches('{');
+
+    name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default()
+}
+
+/// The first variable in a text. Two dollars are one that means itself.
+fn variable_in(text: &str) -> Option<&str> {
+    text.split("$$")
+        .filter_map(|part| part.split_once('$'))
+        .map(|(_, rest)| variable_at(rest))
+        .find(|name| !name.is_empty())
 }
 
 fn version_of(image: &str) -> Option<String> {
@@ -887,6 +927,20 @@ impl Lines {
             Shape::Inline => Err(by_hand("written on one line")),
             Shape::Shared => Err(by_hand("shared through an anchor")),
         }
+    }
+
+    /// The list of a service's volumes with its `count` entries, when they can be taken out singly.
+    fn mounts(&self, service: &Place, name: &str, count: usize) -> Result<(Place, Vec<Item>), Refusal> {
+        let by_hand = |how: &str| format!("The volumes of {name} are {how}. Change them in the full text.");
+        let list = self
+            .held(service, "volumes", &by_hand)?
+            .ok_or_else(|| by_hand("shared through an anchor"))?;
+        let items = self.items(&list);
+        if items.len() != count {
+            return Err(by_hand("written in a way the hub can't change"));
+        }
+
+        Ok((list, items))
     }
 
     fn top_level(&self, name: &str) -> Option<Place> {
@@ -1553,8 +1607,8 @@ volumes:
         assert_eq!(
             serde_json::to_value(&web.volumes).unwrap(),
             serde_json::json!([
-                { "kind": "named", "name": "uploads", "target": "/srv/uploads", "read_only": false },
-                { "kind": "named", "name": "cache", "target": "/var/cache", "read_only": true },
+                { "kind": "named", "name": "uploads", "external": null, "target": "/srv/uploads", "read_only": false, "reason": null },
+                { "kind": "named", "name": "cache", "external": null, "target": "/var/cache", "read_only": true, "reason": null },
             ])
         );
         assert_eq!(web.text, block(FILE, "web").unwrap());
@@ -1586,7 +1640,8 @@ volumes:
         );
         assert!(app.update_reason.unwrap().contains("unnamed volume at /data"));
         let volumes: Vec<_> = app.volumes.iter().map(|v| (v.kind, v.name.as_str())).collect();
-        assert_eq!(volumes, [(VolumeKind::External, "shared"), (VolumeKind::Bind, "/srv")]);
+        assert_eq!(volumes, [(VolumeKind::External, "ext"), (VolumeKind::Bind, "/srv")]);
+        assert_eq!(app.volumes[0].external.as_deref(), Some("shared"));
         assert!(built.built && built.update == labels::Update::Patch);
         assert_eq!(built.icon.as_deref(), Some("cart"));
         assert_eq!(built.version_reason.as_deref(), Some(BUILT));
