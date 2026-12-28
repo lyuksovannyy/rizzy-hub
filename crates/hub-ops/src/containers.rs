@@ -228,7 +228,7 @@ impl Containers {
 
     async fn list(&self, filter: Option<&str>) -> Result<Vec<Container>> {
         let filter: Vec<&str> = filter.map(|filter| vec!["--filter", filter]).unwrap_or_default();
-        if self.runtime == Runtime::Podman {
+        if self.runtime.lists_in_full() {
             let out = self
                 .run(&[&["ps", "--all"], filter.as_slice(), &["--format", "json"]].concat())
                 .await?;
@@ -277,7 +277,7 @@ impl Containers {
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
         check_name(&spec.name)?;
 
-        if self.runtime == Runtime::Docker {
+        if !self.runtime.replaces_by_itself() {
             let _ = self.exec(&["rm", "--force", &spec.name]).await;
         }
         // `always`, not `unless-stopped`: after a reboot podman-restart.service starts only `always`.

@@ -782,10 +782,11 @@ impl Containers {
 
     /// Whether the machine's engine can change a container's restart policy.
     pub async fn can_change_restart(&self) -> Result<bool> {
-        Ok(match self.runtime() {
-            Runtime::Docker => true,
-            Runtime::Podman => self.runtime().can_change_restart(&self.version().await?),
-        })
+        if !self.runtime().may_lack_restart_changes() {
+            return Ok(true);
+        }
+
+        Ok(self.runtime().can_change_restart(&self.version().await?))
     }
 
     /// Removes a container and its unnamed volumes. One that is gone already is fine.

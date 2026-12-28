@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 use crate::containers::{bare_id, check_name};
 use crate::labels::{HELPER_LABEL, SOURCE_LABEL, STACK_LABEL};
 use crate::volume_files::{FileError, Input, helper_name};
-use crate::{Action, Containers, OpsError, Result, Runtime};
+use crate::{Action, Containers, OpsError, Result};
 
 const CHUNK: usize = 1024 * 1024;
 
@@ -226,7 +226,7 @@ impl Containers {
     /// Whether the engine has a `volume export` and `volume import` of its own, which is so on a Podman
     /// server. With Docker and on the hub's own machine a helper container runs `tar`.
     pub fn exports_volumes(&self) -> bool {
-        !self.is_local() && self.runtime() == Runtime::Podman
+        !self.is_local() && self.runtime().exports_volumes()
     }
 
     /// Writes the volume's contents to `path` as a gzipped tar and returns the archive's size. Where
@@ -511,7 +511,7 @@ impl Containers {
     /// deploy, from a copy of the repository in a volume; Docker builds here, each context
     /// streamed to its daemon.
     pub async fn prepare_builds(&self, stack: &mut crate::Stack, compose_dir: &str, archive: &Path) -> Result<String> {
-        if self.runtime() == Runtime::Podman {
+        if self.runtime().builds_on_its_machine() {
             let source = stack.source_volume();
             if stack.volumes.iter().any(|volume| volume.source == source) {
                 return Err(not_a_copy(&source));

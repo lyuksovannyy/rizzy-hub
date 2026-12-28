@@ -75,12 +75,39 @@ impl Runtime {
     /// The start of a `run` for a long-lived container. Docker has no `--replace`, so a
     /// container of the same name has to be removed first.
     pub(crate) fn run_detached(self) -> Vec<String> {
-        let flags: &[&str] = match self {
-            Self::Podman => &["run", "--detach", "--replace"],
-            Self::Docker => &["run", "--detach"],
+        let flags: &[&str] = match self.replaces_by_itself() {
+            true => &["run", "--detach", "--replace"],
+            false => &["run", "--detach"],
         };
 
         flags.iter().map(|flag| (*flag).to_owned()).collect()
+    }
+
+    /// Whether `run_detached` takes a container of the same name away.
+    pub(crate) fn replaces_by_itself(self) -> bool {
+        self == Self::Podman
+    }
+
+    /// Whether `ps` has all there is to know about a container, as JSON. Docker prints its labels as
+    /// one comma-joined string.
+    pub(crate) fn lists_in_full(self) -> bool {
+        self == Self::Podman
+    }
+
+    /// Whether images are built as steps of the deploy, from a copy of the repository on the machine.
+    /// A Docker daemon is streamed each context before.
+    pub(crate) fn builds_on_its_machine(self) -> bool {
+        self == Self::Podman
+    }
+
+    /// Whether `volume export` and `volume import` are there.
+    pub(crate) fn exports_volumes(self) -> bool {
+        self == Self::Podman
+    }
+
+    /// Whether `can_change_restart` depends on the version, which takes a question to find out.
+    pub(crate) fn may_lack_restart_changes(self) -> bool {
+        self == Self::Podman
     }
 
     /// Whether `update --restart` is there: Podman has it since 5.1. An unreadable version says no.

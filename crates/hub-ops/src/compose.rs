@@ -765,7 +765,7 @@ impl Stack {
         }
 
         // A Docker server has built its images already, from contexts streamed to it.
-        let builds_here = self.builds() && self.runtime == Runtime::Podman;
+        let builds_here = self.builds() && self.runtime.builds_on_its_machine();
         for service in &self.services {
             if let Some(build) = &service.build
                 && builds_here
