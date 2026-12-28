@@ -23,9 +23,9 @@ pub struct ImageUpdate {
     /// their container.
     pub loses: Option<String>,
     pub checked_at: Option<Timestamp>,
-    /// Written before the image runs for the first time and cleared once it is good, so one that
-    /// took the hub down with it is known as well.
-    pub failed_digest: Option<String>,
+    /// All the digests of the image. Written before it runs for the first time and cleared once it is
+    /// good, so one that took the hub down with it is known as well.
+    pub failed_digests: Option<Json<Vec<String>>>,
     pub failed_version: Option<String>,
     pub rolled_back: Option<Json<RolledBack>>,
     /// The last time the hub tried by itself.
@@ -72,13 +72,17 @@ impl ImageUpdate {
         self.state == "available"
     }
 
+    fn has_failed(&self, digest: &String) -> bool {
+        self.failed_digests
+            .as_ref()
+            .is_some_and(|failed| failed.0.contains(digest))
+    }
+
     /// Whether one of these digests is of an image that did not work, or that somebody went back from.
     pub fn holds_back(&self, digests: &[String]) -> bool {
         let is_rejected = |back: &RolledBack| digests.iter().any(|digest| back.digests.contains(digest));
 
-        self.failed_digest
-            .as_ref()
-            .is_some_and(|failed| digests.contains(failed))
+        digests.iter().any(|digest| self.has_failed(digest))
             || self.rolled_back.as_ref().is_some_and(|back| is_rejected(&back.0))
     }
 
@@ -87,7 +91,7 @@ impl ImageUpdate {
         let (version, digest) = (self.found_version.as_ref(), self.found_digest.as_ref());
         let has_failed = match version {
             Some(_) => self.failed_version.as_ref() == version,
-            None => digest.is_some() && self.failed_digest.as_ref() == digest,
+            None => digest.is_some_and(|digest| self.has_failed(digest)),
         };
         let is_rejected = |back: &RolledBack| {
             version.is_some_and(|version| back.versions.contains(version))

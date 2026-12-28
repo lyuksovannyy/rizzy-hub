@@ -304,7 +304,9 @@ pub(crate) async fn roll_out(
             rolling.warn_of_a_reboot(&plan).await;
         }
         hold(deployment, &held).await?;
-        image_updates::suspect(&pulled).await.map_err(|e| e.to_string())?;
+        image_updates::suspect(&pulled, &digests)
+            .await
+            .map_err(|e| e.to_string())?;
         made = Box::pin(rolling.create(&plan, can_change_restart)).await?;
         held.new = made
             .iter()

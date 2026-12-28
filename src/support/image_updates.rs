@@ -257,17 +257,17 @@ async fn keep_answer(row: &mut ImageUpdate, seen: &Seen) -> laravel::Result<()> 
         loses,
         answer,
     } = seen;
-    let (mut failed_digest, mut failed_version) = (row.failed_digest.clone(), row.failed_version.clone());
+    let (mut failed_digests, mut failed_version) = (row.failed_digests.clone(), row.failed_version.clone());
     if answer.state == "current" {
-        (failed_digest, failed_version) = (None, None);
+        (failed_digests, failed_version) = (None, None);
     }
     // Both may have been noted by what the engine calls the image, and are compared by what the tag
     // leads to.
-    if failed_digest
-        .as_ref()
-        .is_some_and(|failed| answer.platforms.contains(failed))
+    if let (Some(Json(failed)), Some(digest)) = (&mut failed_digests, &answer.digest)
+        && !failed.contains(digest)
+        && answer.platforms.iter().any(|platform| failed.contains(platform))
     {
-        failed_digest.clone_from(&answer.digest);
+        failed.push(digest.clone());
     }
     let mut rolled_back = row.rolled_back.clone().map(|back| back.0).unwrap_or_default();
     rolled_back.forgive(digests, version_in(image).as_deref());
@@ -286,7 +286,7 @@ async fn keep_answer(row: &mut ImageUpdate, seen: &Seen) -> laravel::Result<()> 
         found_version: answer.version.clone(),
         detail: answer.detail.as_deref().map(operations::one_line),
         loses: loses.as_deref().map(operations::one_line),
-        failed_digest,
+        failed_digests,
         failed_version,
         rolled_back: Some(Json(rolled_back)).filter(|back| !back.0.is_empty()),
     })
@@ -996,8 +996,9 @@ pub(crate) async fn as_pulled(
 }
 
 /// Notes the images an update is about to run as bad, until they have shown that they aren't: a
-/// hub that dies on one doesn't try it again the next night.
-pub(crate) async fn suspect(deployment: &Deployment) -> laravel::Result<()> {
+/// hub that dies on one doesn't try it again the next night. Each is noted by all its `digests` on the
+/// machine, because nobody can tell there which of them its tag leads to.
+pub(crate) async fn suspect(deployment: &Deployment, digests: &BTreeMap<String, Vec<String>>) -> laravel::Result<()> {
     for (name, change) in updated(deployment) {
         let row = row_of(deployment, name);
         match &change.version {
@@ -1008,8 +1009,12 @@ pub(crate) async fn suspect(deployment: &Deployment) -> laravel::Result<()> {
                 .await?
             }
             None => {
+                let mut failed = digests.get(name).cloned().unwrap_or_default();
+                if !failed.contains(&change.to) {
+                    failed.push(change.to.clone());
+                }
                 update!(row {
-                    failed_digest: Some(change.to.clone())
+                    failed_digests: Some(Json(failed))
                 })
                 .await?
             }
@@ -1035,7 +1040,7 @@ pub(crate) async fn proven(deployment: &Deployment) -> laravel::Result<()> {
             found_digest: None::<String>,
             found_version: None::<String>,
             detail: None::<String>,
-            failed_digest: None::<String>,
+            failed_digests: None::<Json<Vec<String>>>,
             failed_version: None::<String>,
             checked_at: Some(laravel::now().timestamp()),
         })
@@ -1059,7 +1064,7 @@ pub(crate) async fn blame(deployment: &Deployment, failed: Option<&str>) -> lara
             }
             None => {
                 update!(row {
-                    failed_digest: None::<String>
+                    failed_digests: None::<Json<Vec<String>>>
                 })
                 .await?
             }

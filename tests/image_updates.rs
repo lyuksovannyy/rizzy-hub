@@ -12,7 +12,7 @@ use app::support::image_updates;
 use app::support::notifications::Kind;
 use app::support::{operations, rollbacks};
 use app::testing::{podman_calls, repositories, with_fake_podman};
-use laravel::db::{self, col};
+use laravel::db::{self, Json, col, values};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -121,6 +121,13 @@ impl Night {
             .await?;
 
         Ok(row.expect("it was asked about"))
+    }
+
+    /// The digests of the image that did not work.
+    async fn failed(&self, service: &str) -> laravel::Result<Vec<String>> {
+        let failed = self.row(service).await?.failed_digests;
+
+        Ok(failed.map(|Json(digests)| digests).unwrap_or_default())
     }
 
     async fn state(&self, service: &str) -> laravel::Result<(String, String)> {
@@ -520,10 +527,33 @@ async fn an_image_the_tag_moved_to_meanwhile_is_the_one_to_blame(app: Applicatio
 
     assert_eq!(update.status, "failed", "{}", log(&update));
     assert_eq!(update.updated_images.unwrap().0["web"].to, digest(&bad));
-    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    assert_eq!(night.failed("web").await?, [digest(&bad)]);
     assert_eq!(night.wiki.runs("web"), old);
     night.next();
     assert!(night.works().await?.is_none(), "it isn't tried a second time");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_bad_image_is_known_by_each_of_its_digests(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.publish("web");
+    let bad = hub_ops::hex(32);
+    night.wiki.put("crashes", &bad);
+    // The machine pulled the same image before, under another index.
+    let other = digest(&"0".repeat(64));
+    let image = Path::new(&night.hub().podman).with_file_name("images").join(&bad);
+    std::fs::create_dir_all(&image)?;
+    let digests = [&other, &digest(&bad)].map(|digest| format!("registry.test/app@{digest}"));
+    std::fs::write(image.join("digests"), serde_json::to_string(&digests)?)?;
+
+    let update = updates_while_the_tag_moves(&night, &bad).await?;
+
+    assert_eq!(update.status, "failed", "{}", log(&update));
+    night.next();
+    assert!(night.works().await?.is_none(), "it isn't tried a second time");
+    assert!(night.row("web").await?.is_held_back());
 
     Ok(())
 }
@@ -547,7 +577,7 @@ async fn a_tag_that_moves_back_to_what_somebody_left_is_not_installed(app: Appli
     assert!(log(&update).contains("somebody went back from"), "{}", log(&update));
     assert_eq!(night.wiki.runs("web"), runs);
     assert_eq!(night.wiki.service().await?.status, "running");
-    assert_eq!(night.row("web").await?.failed_digest, None);
+    assert!(night.failed("web").await?.is_empty());
 
     Ok(())
 }
@@ -631,7 +661,7 @@ async fn an_image_that_did_not_work_is_not_tried_again_and_a_new_one_is(app: App
     let update = night.updates().await?;
     assert_eq!(update.status, "failed");
     assert_eq!(night.wiki.runs("web"), old, "the old one runs");
-    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    assert_eq!(night.failed("web").await?, [digest(&bad)]);
     assert_eq!(night.state("web").await?.0, "available", "never up to date");
     let one = Notification::query().count().await?;
     assert_eq!(one, 1, "the failed deploy is told of once");
@@ -647,7 +677,7 @@ async fn an_image_that_did_not_work_is_not_tried_again_and_a_new_one_is(app: App
     let update = night.updates().await?;
     assert_eq!(update.status, "succeeded", "{}", log(&update));
     assert_eq!(night.wiki.runs("web"), Some(good));
-    assert_eq!(night.row("web").await?.failed_digest, None);
+    assert!(night.failed("web").await?.is_empty());
 
     Ok(())
 }
@@ -684,7 +714,7 @@ async fn an_image_that_took_the_hub_down_with_it_is_not_tried_again(app: Applica
 
     assert_eq!(ended.status, "failed", "{}", log(&ended));
     assert_eq!(night.wiki.runs("web"), old);
-    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    assert_eq!(night.failed("web").await?, [digest(&bad)]);
     night.next();
     assert!(night.works().await?.is_none());
 
@@ -700,7 +730,7 @@ async fn a_pull_that_failed_marks_nothing_and_comes_again(app: Application) -> l
     let update = night.updates().await?;
     assert_eq!(update.status, "failed");
     let row = night.row("web").await?;
-    assert_eq!((row.failed_digest, row.failed_version), (None, None));
+    assert!(row.failed_digests.is_none() && row.failed_version.is_none());
     assert_eq!(night.state("web").await?.0, "available");
 
     // Not again in the same night.
@@ -725,13 +755,13 @@ async fn what_the_machine_refuses_blames_no_image(app: Application) -> laravel::
         night.wiki.put("fail", refused);
         night.wiki.put("says", answer);
         assert_eq!(night.updates().await?.status, "failed", "{refused}");
-        assert_eq!(night.row("web").await?.failed_digest, None, "{refused}");
+        assert!(night.failed("web").await?.is_empty(), "{refused}");
         night.next();
     }
     // An image without its program is no trouble of the machine.
     night.wiki.put("says", "executable file `serve` not found in $PATH");
     night.updates().await?;
-    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&new)));
+    assert_eq!(night.failed("web").await?, [digest(&new)]);
 
     Ok(())
 }
@@ -755,7 +785,7 @@ async fn a_machine_that_went_silent_blames_no_image(app: Application) -> laravel
     night.wiki.put("fail", "^ps");
     night.wiki.take("hold");
     job.await??;
-    assert_eq!(night.row("web").await?.failed_digest, None);
+    assert!(night.failed("web").await?.is_empty());
     night.wiki.take("fail");
     let cut = night.wiki.latest().await?.id;
     app.tick("cut-off-rollouts").await?;
@@ -787,15 +817,15 @@ async fn of_two_images_only_the_broken_one_is_marked(app: Application) -> larave
     let update = night.updates().await?;
     assert_eq!(update.status, "failed");
     assert_eq!(update.updated_images.as_ref().unwrap().0.len(), 2);
-    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
-    assert_eq!(night.row("api").await?.failed_digest, None);
+    assert_eq!(night.failed("web").await?, [digest(&bad)]);
+    assert!(night.failed("api").await?.is_empty());
 
     // The good one isn't held back by its neighbour.
     night.next();
     let update = night.updates().await?;
     assert_eq!(update.status, "succeeded", "{}", log(&update));
     assert_eq!(night.wiki.runs("api"), Some(good));
-    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    assert_eq!(night.failed("web").await?, [digest(&bad)]);
 
     Ok(())
 }
@@ -820,7 +850,7 @@ async fn an_update_somebody_stopped_blames_no_image(app: Application) -> laravel
     job.await??;
 
     assert_eq!(night.wiki.ended(update.id).await?.status, "cancelled");
-    assert_eq!(night.row("web").await?.failed_digest, None);
+    assert!(night.failed("web").await?.is_empty());
 
     Ok(())
 }
@@ -1290,7 +1320,7 @@ async fn somebody_may_try_a_bad_image_again(app: Application) -> laravel::Result
     let update = night.wiki.ended(started.expect("it may be tried").id).await?;
     assert_eq!(update.status, "succeeded", "{}", log(&update));
     assert_eq!(night.wiki.runs("web"), Some(bad));
-    assert_eq!(night.row("web").await?.failed_digest, None);
+    assert!(night.failed("web").await?.is_empty());
 
     let again = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()], false).await?;
     assert_eq!(again.unwrap_err(), "web is up to date.");
@@ -1435,15 +1465,23 @@ async fn asking_about_everything_installs_nothing(app: Application) -> laravel::
 async fn the_migration_can_be_run_again(app: Application) -> laravel::Result<()> {
     let night = Night::over_the_wiki(&app).await?;
     night.job().await?;
-    let forgotten = db::table("migrations")
-        .filter(col("migration").like("2026_12_28_8000%"))
-        .delete()
+    // As a hub had it that knew one digest of a bad image.
+    let bad = digest(&hub_ops::hex(32));
+    db::table("image_updates")
+        .update(values! { failed_digest: bad.as_str() })
         .await?;
-    assert_eq!(forgotten, 5);
 
-    app.command("migrate --force").await.assert_successful();
+    for _ in 0..2 {
+        let forgotten = db::table("migrations")
+            .filter(col("migration").like("2026_12_28_8000%"))
+            .delete()
+            .await?;
+        assert_eq!(forgotten, 6);
+        app.command("migrate --force").await.assert_successful();
 
-    assert_eq!(night.row("web").await?.state, "current");
+        assert_eq!(night.row("web").await?.state, "current");
+        assert_eq!(night.failed("web").await?, [bad.as_str()]);
+    }
 
     Ok(())
 }
