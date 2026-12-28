@@ -15,6 +15,9 @@ pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redir
         .is_none()
     {
         inertia::flash("error", deploys::busy_message(&service).await?)?;
+    } else {
+        // Takes the place of "Deploy to apply it.", and is still true once the deploy has ended.
+        inertia::flash("toast", "Deploy started.")?;
     }
 
     Ok(Redirect::back())
