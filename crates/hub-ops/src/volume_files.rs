@@ -281,7 +281,7 @@ pub enum Existing {
 }
 
 /// What a helper reads on its stdin.
-enum Input<'a> {
+pub(crate) enum Input<'a> {
     Nothing,
     Bytes(&'a [u8]),
     File(File),
@@ -473,8 +473,9 @@ impl Containers {
         self.volume(volume).await?.map(drop).ok_or(FileError::NoVolume)
     }
 
-    /// Runs one of the scripts above in a helper on the volume and returns what it printed.
-    async fn help(
+    /// Runs one of the scripts above, or of `archive`, in a helper on the volume and returns what it
+    /// printed.
+    pub(crate) async fn help(
         &self,
         volume: &str,
         writes: bool,

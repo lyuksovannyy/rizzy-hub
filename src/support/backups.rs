@@ -1,4 +1,4 @@
-//! Backups and restores of a service's volumes.
+//! Backups of a service's volumes. `restores` puts them back.
 //!
 //! A backup stops the service's running containers, exports each volume it owns into a gzipped
 //! archive on the hub's disk, starts the containers again, and only then uploads the archives
@@ -21,17 +21,14 @@ use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
-use crate::models::{
-    Backup, BackupCopy, Database, DatabaseBackup, Deployment, Project, S3Destination, Server, Service,
-};
+use crate::models::{Backup, BackupCopy, Database, Project, S3Destination, Service};
 use crate::support::backup_identity::{DumpedDatabase, Identity, Running};
 use crate::support::backup_plans::{self, plan_of};
-use crate::support::database_backups;
-use crate::support::deploys::{self, Trigger, tail};
+use crate::support::deploys::{self, tail};
 use crate::support::nightly;
 use crate::support::operations::{self, BEAT};
 use crate::support::registry::Reference;
-use crate::support::rollout_recovery;
+use crate::support::restores;
 
 /// Not finished: about to start, or under way.
 const ACTIVE: [&str; 2] = ["queued", "running"];
@@ -664,6 +661,18 @@ async fn stop_and_export(
     // Files and terminals somebody has open there would write into what is copied.
     keep(backup).await?;
     containers.remove_helpers(volumes).await.map_err(|e| e.to_string())?;
+    if restores::left_something(backup.service_id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        for volume in volumes {
+            if let Err(error) = containers.unstage(volume).await {
+                log.push_str(&format!(
+                    "! What an earlier restore left in {volume} was not removed: {error}\n"
+                ));
+            }
+        }
+    }
     for name in running {
         keep(backup).await?;
         log.push_str(&format!("▸ Stop {name}\n"));
@@ -760,7 +769,7 @@ async fn upload_to(destination: &S3Destination, backup: &Backup, workdir: &Path)
     Ok(())
 }
 
-async fn copies_in_order(backup_id: u64) -> laravel::Result<Vec<(BackupCopy, S3Destination)>> {
+pub(crate) async fn copies_in_order(backup_id: u64) -> laravel::Result<Vec<(BackupCopy, S3Destination)>> {
     let mut copies = Vec::new();
 
     for destination in S3Destination::by_priority().await? {
@@ -841,204 +850,7 @@ async fn delete_objects(backup: &Backup) -> bool {
     all_gone
 }
 
-/// Restores a backup onto `server` (None = the hub's own machine) and deploys the service there.
-/// Restoring onto another server moves the service; whatever still runs on the old one stays.
-pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> laravel::Result<Deployment> {
-    let service = Service::find_or_fail(backup.service_id).await?;
-    let deployment = deploys::claim(&service, "restore", Trigger::Manual)
-        .await?
-        .ok_or_else(|| laravel::Error::msg(format!("{} is busy with another operation", service.name)))?;
-
-    let (started, backup_id, server_id) = (deployment.clone(), backup.id, server.map(|s| s.id));
-    task::background(Box::pin(async move {
-        operations::alive(
-            started.runner.clone(),
-            BEAT,
-            || deploys::beat(&started),
-            run_restore(started.clone(), backup_id, server_id, hub),
-        )
-        .await
-    }))?;
-
-    Ok(deployment)
-}
-
-async fn run_restore(
-    mut deployment: Deployment,
-    backup_id: u64,
-    server_id: Option<u64>,
-    hub: Hub,
-) -> laravel::Result<()> {
-    let backup = Backup::find_or_fail(backup_id).await?;
-    let mut service = Service::find_or_fail(backup.service_id).await?;
-    if !deploys::begin(&deployment).await? {
-        return Ok(());
-    }
-
-    if service.server_id != server_id {
-        update!(service { server_id }).await?;
-    }
-
-    let workdir = hub.data_dir().join("restores").join(deployment.id.to_string());
-    let mut log = String::new();
-    let outcome = download_and_import(&service, &deployment, &backup, &hub, &workdir, &mut log).await;
-    let _ = tokio::fs::remove_dir_all(&workdir).await;
-
-    let restored = outcome.is_ok();
-    let (ended, follow_up) = match outcome {
-        Ok(()) => {
-            // Recorded before the restore ends, so nobody finds the service free in between...
-            let follow_up = deploys::record_queued(&service, deploys::Action::Deploy.name(), Trigger::Hub).await?;
-            let ended = deploys::end(&mut deployment, Ok(()), log).await?;
-            (ended, Some(follow_up))
-        }
-        Err(error) => {
-            let ended = deploys::end(&mut deployment, Err(error), log).await?;
-            (ended, None)
-        }
-    };
-    if !ended {
-        tracing::warn!(
-            deployment = deployment.id,
-            restored,
-            "A restore ended after it had been given up as cut off"
-        );
-        if let Some(follow_up) = follow_up {
-            follow_up.delete().await?;
-        }
-        return Ok(());
-    }
-
-    match follow_up {
-        Some(follow_up) => task::background(deploys::running(follow_up.id, deploys::Action::Deploy, hub)),
-        None => deploys::run_waiting(service.id, hub).await,
-    }
-}
-
-async fn download_and_import(
-    service: &Service,
-    deployment: &Deployment,
-    backup: &Backup,
-    hub: &Hub,
-    workdir: &Path,
-    log: &mut String,
-) -> Result<(), String> {
-    let volumes: Vec<String> = backup.volume_names().into_iter().map(str::to_owned).collect();
-    tokio::fs::create_dir_all(workdir).await.map_err(|e| e.to_string())?;
-
-    // Everything is downloaded before anything is touched, so a dead destination leaves the
-    // service as it was...
-    download(backup, &volumes, workdir, log).await?;
-
-    let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
-    let existing = containers
-        .stack_containers(&service.app_name)
-        .await
-        .map_err(|e| e.to_string())?;
-    deploys::keep(deployment).await?;
-    // Docker refuses to replace a volume whose files somebody has open.
-    containers.remove_helpers(&volumes).await.map_err(|e| e.to_string())?;
-    for container in existing {
-        deploys::keep(deployment).await?;
-        log.push_str(&format!("▸ Remove {}\n", container.name));
-        containers
-            .act(&container.name, ContainerAction::Remove)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    for volume in &volumes {
-        deploys::keep(deployment).await?;
-        log.push_str(&format!("▸ Restore {volume}\n"));
-        containers
-            .import_volume(volume, &service.app_name, &archive_path(workdir, volume))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    log.push_str("▸ Deploying with the restored volumes\n");
-    Ok(())
-}
-
-/// Takes the archives from the first destination, by priority, that holds them all.
-async fn download(backup: &Backup, volumes: &[String], workdir: &Path, log: &mut String) -> Result<(), String> {
-    for (copy, destination) in copies_in_order(backup.id).await.map_err(|e| e.to_string())? {
-        if copy.status != "succeeded" {
-            continue;
-        }
-        log.push_str(&format!("▸ Download from {}\n", destination.name));
-
-        match download_from(&destination, backup, volumes, workdir).await {
-            Ok(size) => {
-                log.push_str(&format!("  {}\n", human_size(size)));
-                return Ok(());
-            }
-            Err(error) => log.push_str(&format!("  ! {error}\n")),
-        }
-    }
-
-    Err("No destination could provide this backup.".into())
-}
-
-async fn download_from(
-    destination: &S3Destination,
-    backup: &Backup,
-    volumes: &[String],
-    workdir: &Path,
-) -> Result<u64, String> {
-    let bucket = destination.client().map_err(|e| e.to_string())?;
-    let mut total = 0;
-
-    for volume in volumes {
-        total += bucket
-            .download(&backup.key(volume), &archive_path(workdir, volume))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    Ok(total)
-}
-
-/// Restores the newest good backup of every service on `server`, for a machine that was
-/// replaced: the server row keeps its WireGuard address and only its real address changed.
-pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize> {
-    let services = Service::query().filter(Service::server_id.eq(server.id)).get().await?;
-    let mut started = 0;
-
-    for service in services {
-        let Some(backup) = Backup::latest_restorable(service.id).await? else {
-            continue;
-        };
-        rollout_recovery::abandon(
-            &service,
-            "Given up: its machine was replaced and restored from backups.",
-        )
-        .await?;
-        if !busy(&service).await? {
-            restore(&backup, Some(server), hub.clone()).await?;
-            started += 1;
-        }
-    }
-
-    for mut database in Database::query()
-        .filter(Database::server_id.eq(server.id))
-        .get()
-        .await?
-    {
-        if !database.is_managed() || database_backups::busy(&database).await? {
-            continue;
-        }
-        if let Some(backup) = DatabaseBackup::latest_restorable(database.id).await?
-            && database_backups::restore(&mut database, &backup, hub.clone()).await?
-        {
-            started += 1;
-        }
-    }
-
-    Ok(started)
-}
-
-fn archive_path(workdir: &Path, volume: &str) -> PathBuf {
+pub(crate) fn archive_path(workdir: &Path, volume: &str) -> PathBuf {
     workdir.join(format!("{volume}.tar.gz"))
 }
 

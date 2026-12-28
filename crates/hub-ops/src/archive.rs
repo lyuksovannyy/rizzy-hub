@@ -3,10 +3,13 @@
 //!
 //! Archives land on the hub's disk first so a service is stopped only for as long as its
 //! volumes take to copy, never for as long as a slow S3 upload takes.
+//!
+//! A restore unpacks an archive into a folder of the volume, beside the present files, and puts
+//! it in their place by renames once all of it is there.
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -18,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::containers::{bare_id, check_name};
+use crate::volume_files::{FileError, Input};
 use crate::{Containers, OpsError, Result, Runtime};
 
 const CHUNK: usize = 1024 * 1024;
@@ -34,6 +38,54 @@ const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 /// machine, where `podman` is the remote client. It is the hub image's own base, so it is quick to
 /// pull.
 pub const HELPER_IMAGE: &str = "docker.io/library/debian:trixie-slim";
+
+// A restore unpacks into `.rizzy-restore` inside the volume, and the present files wait in
+// `.rizzy-old` for the end of the swap. Neither is part of a backup.
+
+/// Prints how many bytes the volume's disk has left, once what a cut-off restore left is gone.
+const ROOM: &str = r#"cd /volume || exit 1
+rm -rf --one-file-system -- .rizzy-restore || exit 1
+df --output=avail --block-size=1 . | tail -n 1
+"#;
+
+/// The archive comes on stdin. `tar` unlinks before it writes, and makes a link that leads out only
+/// after everything else, so it never writes through one. The folder starts with the volume's own
+/// owner and mode, for an archive that doesn't say them.
+const STAGE: &str = r#"cd /volume || exit 1
+rm -rf --one-file-system -- .rizzy-restore && mkdir -- .rizzy-restore || exit 1
+chown --reference=. -- .rizzy-restore && chmod --reference=. -- .rizzy-restore || exit 1
+exec tar --extract --gzip --numeric-owner --same-owner --same-permissions --anchored \
+    --exclude=./.rizzy-restore --exclude=./.rizzy-old --exclude=.rizzy-restore --exclude=.rizzy-old \
+    --file=- --directory=.rizzy-restore
+"#;
+
+/// Renames within one disk. When one of them fails, everything goes back to where it was.
+const SWAP: &str = r#"cd /volume || exit 1
+[ -d .rizzy-restore ] && [ ! -L .rizzy-restore ] || exit 40
+rm -rf --one-file-system -- .rizzy-old && mkdir -- .rizzy-old || exit 1
+present() {
+    find . -mindepth 1 -maxdepth 1 ! -name .rizzy-restore ! -name .rizzy-old -exec mv -t "$1" -- {} +
+}
+into_place() {
+    find "$1" -mindepth 1 -maxdepth 1 -exec mv -t . -- {} +
+}
+if ! present .rizzy-old; then
+    into_place .rizzy-old && rmdir -- .rizzy-old
+    exit 1
+fi
+if ! into_place .rizzy-restore; then
+    present .rizzy-restore && into_place .rizzy-old && rmdir -- .rizzy-old
+    exit 1
+fi
+chown --reference=.rizzy-restore -- . && chmod --reference=.rizzy-restore -- . || exit 1
+rm -rf --one-file-system -- .rizzy-restore .rizzy-old
+exit 0
+"#;
+
+const UNSTAGE: &str = "rm -rf --one-file-system -- /volume/.rizzy-restore";
+
+/// Removing or renaming what a volume holds: nothing is copied, but there can be a lot of it.
+const STEP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 const PULL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const HAND_OVER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -195,7 +247,16 @@ impl Containers {
             "/volume",
         ];
         args.extend(if export {
-            ["--create", "--file", "-", "."].as_slice()
+            [
+                "--create",
+                "--anchored",
+                "--exclude=./.rizzy-restore",
+                "--exclude=./.rizzy-old",
+                "--file",
+                "-",
+                ".",
+            ]
+            .as_slice()
         } else {
             ["--extract", "--file", "-"].as_slice()
         });
@@ -269,6 +330,73 @@ impl Containers {
         }
 
         copied.map(drop).map_err(OpsError::from)
+    }
+}
+
+/// A restore, in the order its parts are called. `stage_volume` touches no file that is in use, and
+/// the engine's helper image has to be there (`ensure_helper`).
+impl Containers {
+    /// Makes the volume with the stack's label if there is none, and answers whether it did.
+    pub async fn make_volume(&self, volume: &str, stack: &str) -> Result<bool> {
+        check_name(stack)?;
+        if self.volume(volume).await?.is_some() {
+            return Ok(false);
+        }
+        let label = format!("{}={stack}", crate::compose::STACK_LABEL);
+        self.run(&["volume", "create", "--label", &label, volume]).await?;
+
+        Ok(true)
+    }
+
+    /// How many bytes fit beside what the volume holds now.
+    pub async fn room_beside(&self, volume: &str) -> std::result::Result<u64, FileError> {
+        let printed = self.help(volume, true, ROOM, &[], Input::Nothing, STEP_TIMEOUT).await?;
+        let printed = String::from_utf8_lossy(&printed).trim().to_owned();
+
+        printed.parse().map_err(|_| {
+            FileError::Engine(OpsError::Parse {
+                program: "df".into(),
+                message: printed,
+            })
+        })
+    }
+
+    /// Unpacks the archive at `path` inside the volume, beside what is there.
+    pub async fn stage_volume(&self, volume: &str, path: &Path) -> std::result::Result<(), FileError> {
+        let archive = File::open(path)?;
+
+        self.help(volume, true, STAGE, &[], Input::File(archive), TIMEOUT)
+            .await
+            .map(drop)
+            .map_err(first_complaints)
+    }
+
+    /// Puts what was staged in the place of what is there. No container may be using the volume.
+    pub async fn swap_staged(&self, volume: &str) -> std::result::Result<(), FileError> {
+        self.help(volume, true, SWAP, &[], Input::Nothing, STEP_TIMEOUT)
+            .await
+            .map(drop)
+            .map_err(first_complaints)
+    }
+
+    /// Takes what was staged away again. Nothing happens where nothing was.
+    pub async fn unstage(&self, volume: &str) -> std::result::Result<(), FileError> {
+        self.help(volume, true, UNSTAGE, &[], Input::Nothing, STEP_TIMEOUT)
+            .await
+            .map(drop)
+    }
+}
+
+/// `tar` complains about every file that didn't fit; the first ones say why.
+fn first_complaints(error: FileError) -> FileError {
+    const MOST: usize = 3;
+
+    match error {
+        FileError::Engine(OpsError::Failed { program, stderr }) => FileError::Engine(OpsError::Failed {
+            program,
+            stderr: stderr.lines().take(MOST).collect::<Vec<_>>().join("\n"),
+        }),
+        error => error,
     }
 }
 
@@ -418,6 +546,211 @@ fn loaded_id(printed: &str) -> Option<String> {
     let (_, id) = line.rsplit_once("sha256:")?;
 
     (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| id.to_owned())
+}
+
+/// What a volume's archive holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contents {
+    pub files: u64,
+    /// The room it takes once it is unpacked, on a disk with blocks of 4 KiB.
+    pub bytes: u64,
+    /// The first device or pipe in it, if there is one. An app can have made a pipe in its volume,
+    /// but nobody has to take one from outside.
+    pub special: Option<String>,
+}
+
+/// Reads the gzipped tar at `path` to its end marker, so a damaged one or one cut short is never
+/// taken for a whole one, and refuses names that lead out of it. It is slow: call it where blocking
+/// is allowed.
+pub fn check(path: &Path) -> io::Result<Contents> {
+    check_reader(File::open(path)?)
+}
+
+/// `check` for an archive that is `size` bytes of a larger file, from `offset`.
+pub fn check_part(path: &Path, offset: u64, size: u64) -> io::Result<Contents> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+
+    check_reader(file.take(size))
+}
+
+fn check_reader(reader: impl Read) -> io::Result<Contents> {
+    read_through(reader).map_err(|error| io::Error::other(format!("The archive can't be used: {error}.")))
+}
+
+fn read_through(reader: impl Read) -> io::Result<Contents> {
+    let gzip = flate2::bufread::GzDecoder::new(BufReader::with_capacity(CHUNK, reader));
+    let mut archive = tar::Archive::new(Watched {
+        inner: gzip,
+        ended: false,
+    });
+    let mut contents = Contents::default();
+
+    for entry in archive.entries()? {
+        let entry = entry?;
+        let path = entry.path()?.into_owned();
+        if leads_out(&path) {
+            return Err(io::Error::other(format!("{} leads out of the archive", path.display())));
+        }
+        match entry.header().entry_type() {
+            tar::EntryType::Regular | tar::EntryType::Continuous | tar::EntryType::GNUSparse => {
+                contents.files += 1;
+                contents.bytes += on_disk(entry.size());
+            }
+            tar::EntryType::Directory | tar::EntryType::Symlink => contents.bytes += on_disk(1),
+            tar::EntryType::Link => {
+                let target = entry.link_name()?.unwrap_or_default().into_owned();
+                if leads_out(&target) {
+                    return Err(io::Error::other(format!(
+                        "{} is a hard link to {}, outside the archive",
+                        path.display(),
+                        target.display()
+                    )));
+                }
+            }
+            tar::EntryType::XGlobalHeader => {}
+            _ => contents.special = contents.special.or_else(|| Some(path.display().to_string())),
+        }
+    }
+
+    // Two blocks of zeros end a tar. The first one ended the loop, unless the data did.
+    let mut rest = archive.into_inner();
+    let mut second = [0; 512];
+    if rest.ended || rest.read_exact(&mut second).is_err() || second != [0; 512] {
+        return Err(io::Error::other("it is cut short"));
+    }
+    io::copy(&mut rest, &mut io::sink())?;
+    if !rest.inner.into_inner().fill_buf()?.is_empty() {
+        return Err(io::Error::other("something follows its end"));
+    }
+
+    Ok(contents)
+}
+
+/// Remembers whether the reader has nothing more, which `tar` takes for a good end.
+struct Watched<R> {
+    inner: R,
+    ended: bool,
+}
+
+impl<R: Read> Read for Watched<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        self.ended |= read == 0 && !buffer.is_empty();
+
+        Ok(read)
+    }
+}
+
+fn leads_out(path: &Path) -> bool {
+    path.components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
+fn on_disk(size: u64) -> u64 {
+    size.div_ceil(4096).saturating_mul(4096)
+}
+
+/// What stands in front of a file of `size` bytes in a tar.
+pub fn tar_header(name: &str, size: u64, modified: u64) -> Vec<u8> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(size);
+    header.set_mode(0o600);
+    header.set_mtime(modified);
+    let mut builder = tar::Builder::new(Vec::new());
+    builder
+        .append_data(&mut header, name, io::empty())
+        .expect("a relative name fits, and writing to memory works");
+
+    builder.get_ref().clone()
+}
+
+/// How many zeros follow a file of `size` bytes in a tar.
+pub fn tar_padding(size: u64) -> usize {
+    (size.next_multiple_of(BLOCK) - size) as usize
+}
+
+const BLOCK: u64 = 512;
+
+/// The end of a tar.
+pub const TAR_END: [u8; 1024] = [0; 1024];
+
+/// A file in a tar that isn't compressed, and where its bytes are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub name: String,
+    pub offset: u64,
+    pub size: u64,
+}
+
+/// More files than this don't belong to one backup.
+const MOST_MEMBERS: usize = 2000;
+
+/// The files of the tar at `path`, which holds nothing but files and ends where it should.
+pub fn members(path: &Path) -> io::Result<Vec<Member>> {
+    let file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut archive = tar::Archive::new(file);
+    let mut members = Vec::new();
+    for entry in archive.entries_with_seek()? {
+        members.push(member(&entry?)?);
+        if members.len() > MOST_MEMBERS {
+            return Err(io::Error::other("it holds too many files"));
+        }
+    }
+
+    let end = members
+        .last()
+        .map_or(0, |last| last.offset + last.size.next_multiple_of(BLOCK));
+    let mut file = archive.into_inner();
+    let mut rest = Vec::new();
+    file.seek(SeekFrom::Start(end))?;
+    // GNU tar fills its last 10 KiB up.
+    file.take(10 * 1024 + 1).read_to_end(&mut rest)?;
+    if rest.len() < TAR_END.len() || end + rest.len() as u64 != length || rest.iter().any(|byte| *byte != 0) {
+        return Err(io::Error::other("it is cut short, or something follows its end"));
+    }
+
+    Ok(members)
+}
+
+/// The first file of the tar at `path`, which may still be growing. `None` while its header isn't
+/// there.
+pub fn first_member(path: &Path) -> io::Result<Option<Member>> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() < BLOCK {
+        return Ok(None);
+    }
+    let first = tar::Archive::new(file)
+        .entries()?
+        .next()
+        .transpose()?
+        .map(|entry| member(&entry));
+
+    first.transpose()
+}
+
+fn member<R: Read>(entry: &tar::Entry<R>) -> io::Result<Member> {
+    let name = entry.path()?;
+    let name = name
+        .to_str()
+        .ok_or_else(|| io::Error::other("a name in it isn't text"))?;
+    if entry.header().entry_type() != tar::EntryType::Regular {
+        return Err(io::Error::other(format!("{name} is no file")));
+    }
+
+    Ok(Member {
+        name: name.to_owned(),
+        offset: entry.raw_file_position(),
+        size: entry.size(),
+    })
+}
+
+/// How many bytes are left on the disk that holds `path` on this machine.
+pub fn room_at(path: &Path) -> io::Result<u64> {
+    let disk = nix::sys::statvfs::statvfs(path)?;
+
+    Ok((disk.blocks_available() as u64).saturating_mul(disk.fragment_size() as u64))
 }
 
 /// Rewrites a gzipped tar without its first path component. Only files, folders and symlinks
@@ -753,6 +1086,142 @@ mod tests {
         assert_eq!(found[2], ("me-blog-abc/run.sh".into(), 0o755, "new\n".into()));
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A gzipped tar of entries by name, kind, link target and data. Names are written as they are,
+    /// which `tar` itself would refuse for the bad ones.
+    fn tarball(entries: &[(&str, tar::EntryType, &str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, kind, target, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            header.as_old_mut().linkname[..target.len()].copy_from_slice(target.as_bytes());
+            header.set_entry_type(*kind);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, *data).unwrap();
+        }
+
+        builder.into_inner().unwrap()
+    }
+
+    fn zipped(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn a_whole_archive_is_counted_and_a_damaged_one_refused() {
+        use tar::EntryType::{Directory, Fifo, Link, Regular, Symlink};
+
+        let good = tarball(&[
+            ("./", Directory, "", b""),
+            ("./a", Regular, "", b"hello"),
+            ("./b", Link, "./a", b""),
+            ("./out", Symlink, "/etc/passwd", b""),
+            ("./zeros", Regular, "", &[0; 5000]),
+        ]);
+        let contents = check_reader(zipped(&good).as_slice()).unwrap();
+        assert_eq!((contents.files, contents.bytes, contents.special), (2, 5 * 4096, None));
+        assert_eq!(
+            check_reader(zipped(&[0; 1024]).as_slice()).unwrap(),
+            Contents::default()
+        );
+
+        let whole = zipped(&good);
+        let end = good.len();
+        for (what, bytes) in [
+            ("a gzip cut short", whole[..whole.len() - 9].to_vec()),
+            ("no end marker", zipped(&good[..end - 1024])),
+            ("half an end marker", zipped(&good[..end - 512])),
+            ("cut in a file of zeros", zipped(&good[..end - 1024 - 5120 + 2048])),
+            ("cut in a header", zipped(&good[..700])),
+            ("a gzip of something else", zipped(&[7; 4096])),
+            ("no gzip", good.clone()),
+            ("nothing", Vec::new()),
+            ("two in one", [whole.clone(), whole.clone()].concat()),
+        ] {
+            assert!(check_reader(bytes.as_slice()).is_err(), "{what}");
+        }
+
+        for (name, kind, target) in [
+            ("../x", Regular, ""),
+            ("a/../../x", Regular, ""),
+            ("/etc/passwd", Regular, ""),
+            ("./x", Link, "/etc/passwd"),
+            ("./x", Link, "../passwd"),
+        ] {
+            let bytes = zipped(&tarball(&[(name, kind, target, b"")]));
+            assert!(check_reader(bytes.as_slice()).is_err(), "{name} {target}");
+        }
+        for kind in [Fifo, tar::EntryType::Char, tar::EntryType::Block] {
+            let bytes = zipped(&tarball(&[("./odd", kind, "", b"")]));
+            assert_eq!(
+                check_reader(bytes.as_slice()).unwrap().special.as_deref(),
+                Some("./odd")
+            );
+        }
+    }
+
+    #[test]
+    fn a_tar_is_written_and_read_by_its_parts() {
+        let path = std::env::temp_dir().join(format!("hub-ops-members-{}", crate::hex(6)));
+        let long = format!("volumes/{}.tar.gz", "x".repeat(128));
+        let mut bytes = Vec::new();
+        for (name, data) in [
+            ("manifest.json", vec![b'{'; 600]),
+            (&long, vec![1; 512]),
+            ("dumps/a", vec![]),
+        ] {
+            bytes.extend(tar_header(name, data.len() as u64, 1_800_000_000));
+            bytes.extend(&data);
+            bytes.extend(vec![0; tar_padding(data.len() as u64)]);
+        }
+        let end = bytes.len();
+        bytes.extend(TAR_END);
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            members(&path)
+        };
+
+        let found = read(&bytes).unwrap();
+        let names: Vec<(&str, u64)> = found.iter().map(|m| (m.name.as_str(), m.size)).collect();
+        assert_eq!(names, [("manifest.json", 600), (long.as_str(), 512), ("dumps/a", 0)]);
+        assert_eq!(&bytes[found[1].offset as usize..][..512], [1; 512]);
+        assert_eq!(first_member(&path).unwrap().as_ref(), found.first());
+
+        assert!(read(&bytes[..end]).is_err(), "no end");
+        assert!(read(&bytes[..end + 512]).is_err(), "half an end");
+        assert!(read(&bytes[..700]).is_err(), "cut in a file");
+        assert!(
+            read(&[bytes.as_slice(), b"more"].concat()).is_err(),
+            "something behind it"
+        );
+        assert!(read(&bytes[..700]).is_err());
+        assert_eq!(first_member(&path).unwrap().unwrap().size, 600, "it is still arriving");
+        std::fs::write(&path, &bytes[..100]).unwrap();
+        assert_eq!(first_member(&path).unwrap(), None);
+        let link = tarball(&[("manifest.json", tar::EntryType::Symlink, "/etc/passwd", b"")]);
+        assert!(read(&link).is_err());
+        assert!(room_at(&path).unwrap() > 0);
+
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn an_archive_can_be_part_of_a_larger_file() {
+        let path = std::env::temp_dir().join(format!("hub-ops-part-{}", crate::hex(6)));
+        let archive = zipped(&tarball(&[("./a", tar::EntryType::Regular, "", b"hello")]));
+        std::fs::write(&path, [b"before".as_slice(), &archive, b"after"].concat()).unwrap();
+        let size = archive.len() as u64;
+
+        assert_eq!(check_part(&path, 6, size).unwrap().files, 1);
+        assert!(check_part(&path, 6, size + 1).is_err());
+        assert!(check_part(&path, 6, size - 1).is_err());
+
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

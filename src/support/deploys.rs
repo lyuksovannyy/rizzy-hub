@@ -291,7 +291,7 @@ pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation
 
 /// What an operation finds when it hasn't touched a container yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Left {
+pub(crate) enum Left {
     Running,
     /// Stopped by hand, or taken away by a restore.
     Down,
@@ -299,7 +299,7 @@ enum Left {
 }
 
 impl Left {
-    fn words(self) -> &'static str {
+    pub(crate) fn words(self) -> &'static str {
         match self {
             Left::Running => rollouts::STILL_RUNS,
             Left::Down => "None of its containers runs. Deploy it to start them.",
@@ -310,7 +310,7 @@ impl Left {
 
 /// How the last operation that got to the service's containers left them. A restore takes them
 /// away and leaves the service's status to the deploy that follows it.
-async fn left_by_the_last(deployment: &Deployment) -> laravel::Result<Left> {
+pub(crate) async fn left_by_the_last(deployment: &Deployment) -> laravel::Result<Left> {
     let last = Deployment::query()
         .filter(Deployment::service_id.eq(deployment.service_id))
         .filter(Deployment::id.ne(deployment.id))
@@ -462,13 +462,17 @@ pub(crate) fn started_by_its_runner(deployment: &Deployment) -> Builder<Deployme
         .filter(Deployment::runner.eq(deployment.runner.clone()))
 }
 
+fn says_what_it_changed(action: &str) -> bool {
+    matches!(action, "deploy" | "restore")
+}
+
 /// Takes a queued operation on. Answers false when it had been given up before it started.
 pub(crate) async fn begin(deployment: &Deployment) -> laravel::Result<bool> {
     let queued = owned(deployment).filter(Deployment::status.eq("queued"));
     let begun = update!(queued {
         status: "running",
-        // A deploy says so itself, because it can end long before it gets to the containers...
-        changed: Some(deployment.action != Action::Deploy.name()),
+        // A deploy or restore says so itself, because it can end long before it gets to the containers...
+        changed: Some(!says_what_it_changed(&deployment.action)),
     })
     .await?
         == 1;
@@ -595,6 +599,7 @@ async fn restore_failed_during(wait: &Deployment) -> laravel::Result<bool> {
         .filter(Deployment::service_id.eq(wait.service_id))
         .filter(Deployment::action.eq("restore"))
         .filter(Deployment::status.eq("failed"))
+        .filter(Deployment::changed.is_null() | Deployment::changed.eq(true))
         .filter(Deployment::finished_at.ge(wait.created_at))
         .exists()
         .await
@@ -630,15 +635,15 @@ pub(crate) fn is_cut_off(deployment: &Deployment) -> bool {
 }
 
 /// Fails a cut-off operation, unless it showed a sign of life, started or made a container after
-/// `deployment` was read. A deploy that got to no container leaves the service as the last operation
-/// that did.
+/// `deployment` was read. A deploy or restore that got to no container leaves the service as the last
+/// operation that did.
 pub async fn give_up(mut deployment: Deployment) -> laravel::Result<bool> {
     let as_seen = owned(&deployment)
         .filter(Deployment::status.eq(deployment.status.as_str()))
         .filter(Deployment::heartbeat_at.eq(deployment.heartbeat_at))
         .filter(Deployment::held.is_null());
     let log = deployment.log.take().unwrap_or_default();
-    if deployment.action != Action::Deploy.name() || deployment.changed != Some(false) {
+    if !says_what_it_changed(&deployment.action) || deployment.changed != Some(false) {
         return finish(as_seen, &mut deployment, Err(CUT_OFF.into()), log).await;
     }
 
@@ -771,7 +776,7 @@ async fn finish(
         (Err(_), _) if waited => None,
         (Err(_), _) => Some("failed"),
         (Ok(()), "deploy") => Some("running"),
-        // The deploy that follows a restore decides...
+        // `restores` decides about one that failed, the deploy that follows about a good one...
         (Ok(()), "restore") => None,
         (Ok(()), _) => Some("stopped"),
     };

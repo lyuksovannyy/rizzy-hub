@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, Server, Service};
-use crate::support::{backups, deploys, rollout_recovery};
+use crate::support::{backups, deploys, restores, rollout_recovery};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -38,7 +38,7 @@ pub async fn store(hub: Section<Hub>, backup: Backup, Valid(form): Valid<Restore
     if backups::busy(&service).await? {
         inertia::flash("error", deploys::busy_message(&service).await?)?;
     } else {
-        backups::restore(&backup, server.as_ref(), Hub::clone(&hub)).await?;
+        restores::restore(&backup, server.as_ref(), Hub::clone(&hub)).await?;
         inertia::flash("toast", "Restoring…")?;
     }
 

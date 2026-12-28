@@ -1,0 +1,427 @@
+//! Restores of a service's volumes from a backup.
+//!
+//! Everything is downloaded, read to its end and unpacked beside the present data before any of that
+//! is replaced. Until then a restore that fails starts the containers it stopped, and the service goes
+//! on as it was. Then the restored files take the place of the present ones by renames, the containers
+//! are removed, and a deploy starts the service with what is saved.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use hub_ops::{Action, Containers, archive};
+use laravel::model::update;
+use laravel::task;
+
+use crate::config::hub::Hub;
+use crate::models::{Backup, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
+use crate::support::backups::{archive_path, busy, copies_in_order, human_size};
+use crate::support::database_backups;
+use crate::support::deploys::{self, End, Ending, Left, Trigger};
+use crate::support::operations::{self, BEAT};
+use crate::support::rollout_recovery;
+
+/// Restores a backup onto `server` (None = the hub's own machine) and deploys the service there.
+/// Restoring onto another server moves the service once all of it is there; whatever still runs on
+/// the old one stays.
+pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> laravel::Result<Deployment> {
+    let service = Service::find_or_fail(backup.service_id).await?;
+    let deployment = deploys::claim(&service, "restore", Trigger::Manual)
+        .await?
+        .ok_or_else(|| laravel::Error::msg(format!("{} is busy with another operation", service.name)))?;
+
+    let (started, backup_id, server_id) = (deployment.clone(), backup.id, server.map(|s| s.id));
+    task::background(Box::pin(async move {
+        operations::alive(
+            started.runner.clone(),
+            BEAT,
+            || deploys::beat(&started),
+            run(started.clone(), backup_id, server_id, hub),
+        )
+        .await
+    }))?;
+
+    Ok(deployment)
+}
+
+async fn run(mut deployment: Deployment, backup_id: u64, server_id: Option<u64>, hub: Hub) -> laravel::Result<()> {
+    let backup = Backup::find_or_fail(backup_id).await?;
+    let mut service = Service::find_or_fail(backup.service_id).await?;
+    if !deploys::begin(&deployment).await? {
+        return Ok(());
+    }
+
+    let mut restoring = Restoring {
+        containers: Server::containers_for(server_id, &hub).await?,
+        machine: machine_name(server_id).await?,
+        workdir: hub.data_dir().join("restores").join(deployment.id.to_string()),
+        service: &service,
+        deployment: &deployment,
+        backup: &backup,
+        hub: &hub,
+        log: String::new(),
+        stopped: Vec::new(),
+        staged: Vec::new(),
+        made: Vec::new(),
+        swapped: None,
+    };
+    let outcome = restoring.attempt().await;
+    let _ = tokio::fs::remove_dir_all(&restoring.workdir).await;
+    if let Err(error) = outcome {
+        let is_lost = deploys::keep(&deployment).await.is_err();
+        if is_lost {
+            tracing::warn!(
+                deployment = deployment.id,
+                "A restore stopped after it had been given up as cut off"
+            );
+            return Ok(());
+        }
+        let ending = restoring.call_off(error).await?;
+        let log = restoring.log;
+        deploys::record_end(deploys::owned(&deployment), &mut deployment, ending, log).await?;
+
+        return deploys::run_waiting(service.id, hub).await;
+    }
+    let log = restoring.log;
+
+    if service.server_id != server_id {
+        update!(service { server_id }).await?;
+    }
+    // Recorded before the restore ends, so nobody finds the service free in between...
+    let follow_up = deploys::record_queued(&service, deploys::Action::Deploy.name(), Trigger::Restore).await?;
+    if !deploys::end(&mut deployment, Ok(()), log).await? {
+        tracing::warn!(
+            deployment = deployment.id,
+            "A restore ended after it had been given up as cut off"
+        );
+        follow_up.delete().await?;
+        return Ok(());
+    }
+
+    task::background(deploys::running(follow_up.id, deploys::Action::Deploy, hub))
+}
+
+async fn machine_name(server_id: Option<u64>) -> laravel::Result<String> {
+    let server = Server::machine(server_id).await?;
+
+    Ok(server.map_or_else(|| "This machine".to_owned(), |server| server.name))
+}
+
+/// A restore under way, and what it would have to put back.
+struct Restoring<'a> {
+    containers: Containers,
+    machine: String,
+    workdir: PathBuf,
+    service: &'a Service,
+    deployment: &'a Deployment,
+    backup: &'a Backup,
+    hub: &'a Hub,
+    log: String,
+    /// The containers that ran, in the order they were stopped.
+    stopped: Vec<String>,
+    /// The volumes that may hold unpacked files beside their own.
+    staged: Vec<String>,
+    /// The volumes that weren't there before.
+    made: Vec<String>,
+    /// The volumes whose files were replaced, once that began.
+    swapped: Option<Vec<String>>,
+}
+
+impl Restoring<'_> {
+    async fn attempt(&mut self) -> Result<(), String> {
+        let volumes: Vec<String> = self.backup.volume_names().into_iter().map(str::to_owned).collect();
+        tokio::fs::create_dir_all(&self.workdir)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        download(self.backup, &volumes, &self.workdir, &mut self.log).await?;
+        let needed = self.check(&volumes).await?;
+        deploys::keep(self.deployment).await?;
+        self.containers
+            .ensure_helper(&self.hub.containers())
+            .await
+            .map_err(|error| format!("{} has no helper image to unpack with: {error}", self.machine))?;
+
+        let existing = self.stop(&volumes).await?;
+        for volume in &volumes {
+            self.stage(volume, needed[volume]).await?;
+        }
+        self.swap(&volumes).await?;
+        for container in &existing {
+            self.say(&format!("▸ Remove {container}")).await?;
+            self.containers
+                .act(container, Action::Remove)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
+        self.say("▸ Deploying with the restored volumes").await
+    }
+
+    /// Adds a line to the log and shows it. An error once the restore was given up.
+    async fn say(&mut self, line: &str) -> Result<(), String> {
+        self.log.push_str(&format!("{line}\n"));
+
+        deploys::save_log(self.deployment, &self.log).await
+    }
+
+    /// Reads every archive to its end and answers with the room each takes once it is unpacked.
+    async fn check(&mut self, volumes: &[String]) -> Result<BTreeMap<String, u64>, String> {
+        self.say("▸ Check the archives").await?;
+        let paths: Vec<(String, PathBuf)> = volumes
+            .iter()
+            .map(|volume| (volume.clone(), archive_path(&self.workdir, volume)))
+            .collect();
+
+        tokio::task::spawn_blocking(move || {
+            paths
+                .into_iter()
+                .map(|(volume, path)| match archive::check(&path) {
+                    Ok(contents) => Ok((volume, contents.bytes)),
+                    Err(error) => Err(format!("{volume}: {error}")),
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Stops what runs and answers with every container the service has there.
+    async fn stop(&mut self, volumes: &[String]) -> Result<Vec<String>, String> {
+        let existing = self
+            .containers
+            .stack_containers(&self.service.app_name)
+            .await
+            .map_err(|e| e.to_string())?;
+        // From here on, a hub that stops leaves containers down.
+        update!(deploys::owned(self.deployment) { changed: Some(true) })
+            .await
+            .map_err(|e| e.to_string())?;
+        deploys::keep(self.deployment).await?;
+        self.containers
+            .remove_helpers(volumes)
+            .await
+            .map_err(|e| e.to_string())?;
+        for container in existing.iter().filter(|container| container.is_running()) {
+            self.say(&format!("▸ Stop {}", container.name)).await?;
+            // Also one whose stop fails: it may still go down later.
+            self.stopped.push(container.name.clone());
+            self.containers
+                .act(&container.name, Action::Stop)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
+        Ok(existing.into_iter().map(|container| container.name).collect())
+    }
+
+    /// Unpacks a volume's archive beside what it holds.
+    async fn stage(&mut self, volume: &str, needed: u64) -> Result<(), String> {
+        self.say(&format!("▸ Unpack {volume} beside the present data")).await?;
+        if self
+            .containers
+            .make_volume(volume, &self.service.app_name)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.made.push(volume.to_owned());
+        }
+        self.staged.push(volume.to_owned());
+        let room = self.containers.room_beside(volume).await.map_err(|e| e.to_string())?;
+        if room < needed {
+            return Err(format!(
+                "{} has {} left, and {volume} needs {} beside the present data.",
+                self.machine,
+                human_size(room),
+                human_size(needed)
+            ));
+        }
+
+        self.containers
+            .stage_volume(volume, &archive_path(&self.workdir, volume))
+            .await
+            .map_err(|error| format!("{volume} was not unpacked: {error}"))
+    }
+
+    /// Puts the unpacked files in the place of the present ones. There is no way back from the
+    /// first one on.
+    async fn swap(&mut self, volumes: &[String]) -> Result<(), String> {
+        deploys::keep(self.deployment).await?;
+        self.swapped = Some(Vec::new());
+
+        for volume in volumes {
+            self.say(&format!("▸ Replace the files of {volume}")).await?;
+            if let Err(error) = self.containers.swap_staged(volume).await {
+                let done = self.swapped.as_deref().unwrap_or_default();
+                let before = match done {
+                    [] => String::new(),
+                    done => format!(" The backup is in place in {}.", done.join(", ")),
+                };
+                return Err(format!(
+                    "The files of {volume} were not replaced: {error}.{before} Restore again."
+                ));
+            }
+            self.swapped.get_or_insert_default().push(volume.clone());
+        }
+
+        Ok(())
+    }
+
+    /// Ends a restore that failed. Before the first file was replaced, everything goes back to how
+    /// it was.
+    async fn call_off(&mut self, error: String) -> laravel::Result<Ending> {
+        if self.swapped.is_some() {
+            return Ok(Ending {
+                end: End::Failed {
+                    reason: error,
+                    left: String::new(),
+                    still_runs: false,
+                },
+                service_status: Some("failed".into()),
+                changed: None,
+            });
+        }
+
+        for volume in &self.staged {
+            if let Err(error) = self.containers.unstage(volume).await {
+                self.log.push_str(&format!(
+                    "! The next restore or backup removes what was unpacked in {volume}: {error}\n"
+                ));
+            }
+        }
+        for volume in &self.made {
+            if let Err(error) = self.containers.remove_volume(volume).await {
+                self.log
+                    .push_str(&format!("! The new, empty volume {volume} stays: {error}\n"));
+            }
+        }
+        let mut down = Vec::new();
+        for container in self.stopped.iter().rev() {
+            self.log.push_str(&format!("▸ Start {container}\n"));
+            if let Err(error) = self.containers.act(container, Action::Start).await {
+                self.log.push_str(&format!("  ! {error}\n"));
+                down.push(container.as_str());
+            }
+        }
+
+        let reason = format!("Nothing was changed: {error}");
+        if !down.is_empty() {
+            return Ok(Ending {
+                end: End::Failed {
+                    reason,
+                    left: format!("The data is as it was, but {} did not start again.", down.join(" and ")),
+                    still_runs: false,
+                },
+                service_status: Some("failed".into()),
+                changed: None,
+            });
+        }
+        let left = match self.stopped.is_empty() {
+            true => deploys::left_by_the_last(self.deployment).await?,
+            false => Left::Running,
+        };
+
+        Ok(Ending {
+            end: End::Failed {
+                reason,
+                left: match self.stopped.is_empty() {
+                    true => left.words().to_owned(),
+                    false => "What was stopped runs again.".to_owned(),
+                },
+                still_runs: left == Left::Running,
+            },
+            service_status: None,
+            changed: Some(false),
+        })
+    }
+}
+
+/// Whether the service's last restore may have left unpacked files in its volumes: it was cut off, or
+/// its machine went away.
+pub(crate) async fn left_something(service_id: u64) -> laravel::Result<bool> {
+    let last = Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
+        .filter(Deployment::action.eq("restore"))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+
+    Ok(last.is_some_and(|last| last.status == "failed"))
+}
+
+/// Takes the archives from the first destination, by priority, that holds them all.
+async fn download(backup: &Backup, volumes: &[String], workdir: &Path, log: &mut String) -> Result<(), String> {
+    for (copy, destination) in copies_in_order(backup.id).await.map_err(|e| e.to_string())? {
+        if copy.status != "succeeded" {
+            continue;
+        }
+        log.push_str(&format!("▸ Download from {}\n", destination.name));
+
+        match download_from(&destination, backup, volumes, workdir).await {
+            Ok(size) => {
+                log.push_str(&format!("  {}\n", human_size(size)));
+                return Ok(());
+            }
+            Err(error) => log.push_str(&format!("  ! {error}\n")),
+        }
+    }
+
+    Err("No destination could provide this backup.".into())
+}
+
+async fn download_from(
+    destination: &S3Destination,
+    backup: &Backup,
+    volumes: &[String],
+    workdir: &Path,
+) -> Result<u64, String> {
+    let bucket = destination.client().map_err(|e| e.to_string())?;
+    let mut total = 0;
+
+    for volume in volumes {
+        total += bucket
+            .download(&backup.key(volume), &archive_path(workdir, volume))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(total)
+}
+
+/// Restores the newest good backup of every service on `server`, for a machine that was
+/// replaced: the server row keeps its WireGuard address and only its real address changed.
+pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize> {
+    let services = Service::query().filter(Service::server_id.eq(server.id)).get().await?;
+    let mut started = 0;
+
+    for service in services {
+        let Some(backup) = Backup::latest_restorable(service.id).await? else {
+            continue;
+        };
+        rollout_recovery::abandon(
+            &service,
+            "Given up: its machine was replaced and restored from backups.",
+        )
+        .await?;
+        if !busy(&service).await? {
+            restore(&backup, Some(server), hub.clone()).await?;
+            started += 1;
+        }
+    }
+
+    for mut database in Database::query()
+        .filter(Database::server_id.eq(server.id))
+        .get()
+        .await?
+    {
+        if !database.is_managed() || database_backups::busy(&database).await? {
+            continue;
+        }
+        if let Some(backup) = DatabaseBackup::latest_restorable(database.id).await?
+            && database_backups::restore(&mut database, &backup, hub.clone()).await?
+        {
+            started += 1;
+        }
+    }
+
+    Ok(started)
+}

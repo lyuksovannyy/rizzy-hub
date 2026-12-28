@@ -3,7 +3,7 @@
 use app::models::{Backup, BackupCopy, Deployment, Notification, S3Destination, Server, Service};
 use app::support::deploys::{self, Action};
 use app::support::rollouts::{self, Phase};
-use app::support::{backups, operations, rollbacks, rollout_recovery};
+use app::support::{operations, restores, rollbacks, rollout_recovery};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
@@ -540,7 +540,7 @@ async fn a_replaced_machine_gets_everything_back_from_backups(app: Application) 
     })
     .await?;
 
-    assert_eq!(backups::restore_server(&nas, &wiki.hub()).await?, 0);
+    assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?, 0);
     let row = Deployment::find_or_fail(stuck.id).await?;
     assert_eq!(row.status, "running", "without a backup it is not given up");
     let garage = garage().await?;
@@ -558,7 +558,7 @@ async fn a_replaced_machine_gets_everything_back_from_backups(app: Application) 
         status: "succeeded",
     })
     .await?;
-    assert_eq!(backups::restore_server(&nas, &wiki.hub()).await?, 1);
+    assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?, 1);
 
     assert_eq!(Deployment::find_or_fail(stuck.id).await?.status, "failed");
 

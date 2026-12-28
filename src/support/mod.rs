@@ -44,6 +44,7 @@ pub mod proxy_removals;
 pub mod public_ids;
 pub mod registry;
 pub mod removals;
+pub mod restores;
 pub mod rollbacks;
 pub mod rollout_recovery;
 pub mod rollouts;

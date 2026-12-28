@@ -14,7 +14,8 @@ use app::models::{
     S3Destination, Server, Service, ServiceDomain, User,
 };
 use app::support::backup_identity::Identity;
-use app::support::{backups, database_backups, databases, deploys, hub_backups, operations};
+use app::support::{backups, database_backups, databases, deploys, hub_backups, operations, restores};
+use hub_ops::archive;
 use laravel::db;
 use laravel::event::{self, Event};
 use laravel::foundation::ApplicationBuilder;
@@ -31,20 +32,50 @@ const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11
 /// A kilobyte of zeros, which is an empty tar, gzipped.
 const EMPTY_ARCHIVE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x60\x18\x05\xa3\x60\x14\x8c\x54\x00\x00\x2e\xaf\xb5\xef\x00\x04\x00\x00";
 
+/// Parts of what the hub runs in a volume to unpack a backup beside the present files, and to put it
+/// in their place.
+const UNPACKS: &str = "tar --extract --gzip";
+const SWAPS: &str = "into_place()";
+
+/// One file of five bytes.
+static FULL_ARCHIVE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let tar = [
+        archive::tar_header("./a", 5, 0),
+        b"hello".to_vec(),
+        vec![0; 507],
+        archive::TAR_END.to_vec(),
+    ]
+    .concat();
+    let mut gzipped = Vec::new();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime
+            .block_on(archive::gzip(&mut tar.as_slice(), &mut gzipped))
+            .unwrap();
+        gzipped
+    })
+    .join()
+    .unwrap()
+});
+
 /// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
 /// its containers and `made` the names of those a deploy has just made, `calls` collects every command about it, a line in `fail` makes that command
-/// fail, and while `hold` exists its volume commands and archives don't return. `hold-exec` does
+/// fail and one in `refuse` every command it is part of, `room` holds how much fits on its disk, and while `hold` exists its volume commands and archives don't return. `hold-exec` does
 /// the same for what runs inside a container. While `helper` exists somebody has its volumes open.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 for dir in "$here"/*/; do
     app=$(basename "$dir")
     case "$*" in *"$app"*) ;; *) continue ;; esac
-    echo "$*" >> "$dir/calls"
+    echo "$*" | tr '\n' ' ' >> "$dir/calls"
+    echo >> "$dir/calls"
     if grep -qxF -- "$*" "$dir/fail" 2>/dev/null; then
         echo "Error: refused by the test" >&2
         exit 125
     fi
+    [ ! -e "$dir/refuse" ] || while read -r part; do
+        case "$*" in *"$part"*) echo "Error: refused by the test" >&2; exit 125 ;; esac
+    done < "$dir/refuse"
     case "$*" in
         create\ *) all="$*"; made=${all#*--name }; echo "${made%% *}" >> "$dir/made" ;;
         rename\ * | rm\ *) for name; do sed -i "/^$name\$/d" "$dir/made" 2>/dev/null; done ;;
@@ -75,7 +106,8 @@ for dir in "$here"/*/; do
         volume\ inspect\ *) echo "[{\"Name\":\"$3\",\"Driver\":\"local\",\"Labels\":{}}]" ;;
         volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
         exec\ *) while [ -e "$dir/hold-exec" ]; do sleep 0.02; done ;;
-        *\ --extract\ *) cat > /dev/null ;;
+        *\ --extract\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; cat > /dev/null ;;
+        *df\ --output*) cat "$dir/room" 2>/dev/null || echo 1000000000000 ;;
         *\ --create\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; echo archive ;;
     esac
     exit 0
@@ -164,8 +196,12 @@ impl Machine {
         std::fs::read_to_string(self.dir.join("calls"))
             .unwrap_or_default()
             .lines()
-            .map(str::to_owned)
+            .map(|call| call.trim_end().to_owned())
             .collect()
+    }
+
+    fn was_asked(&self, part: &str) -> bool {
+        self.calls().iter().any(|call| call.contains(part))
     }
 }
 
@@ -406,8 +442,8 @@ async fn a_page_opened_during_a_restore_does_not_fail_it(app: Application) -> la
     std::fs::write(machine.dir.join("hold"), "")?;
     let page = format!("/services/{}", service.uuid);
 
-    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
-    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume rm")))).await?;
+    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    until(async || Ok(machine.was_asked(UNPACKS))).await?;
     let waiting = deploys::start_or_wait(service, machine.hub(&app)).await?;
     app.get(&page).with_cookies_from(&session).await.assert_ok();
     app.post(format!("{page}/deployments"))
@@ -441,14 +477,10 @@ async fn a_deploy_that_waited_for_a_failed_restore_does_not_start(app: Applicati
     let service = &machine.service;
     destination().await?;
     let backup = stored_backup(service).await?;
-    let volume = service.stack().unwrap().backed_up_volumes().remove(0);
     std::fs::write(machine.dir.join("hold"), "")?;
-    std::fs::write(
-        machine.dir.join("fail"),
-        format!("volume create --label rizzy.stack={} {volume}\n", service.app_name),
-    )?;
+    std::fs::write(machine.dir.join("refuse"), format!("{SWAPS}\n"))?;
 
-    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
     let waiting = deploys::start_or_wait(service, machine.hub(&app)).await?;
     std::fs::remove_file(machine.dir.join("hold"))?;
     until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
@@ -971,7 +1003,7 @@ async fn open_files_and_terminals_end_before_a_restore_touches_anything(app: App
     let backup = stored_backup(&machine.service).await?;
     machine.open_a_terminal();
 
-    backups::restore(&backup, None, machine.hub(&app)).await?;
+    restores::restore(&backup, None, machine.hub(&app)).await?;
     until(async || Ok(machine.calls().iter().any(|call| call.contains(" --extract ")))).await?;
     machine.assert_terminal_ended_first();
 
@@ -1139,7 +1171,7 @@ async fn a_restored_service_stays_busy_until_its_deploy_and_no_listener_holds_it
     destination().await?;
     let backup = stored_backup(&machine.service).await?;
 
-    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
     until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
     let follow_up = Deployment::query()
         .filter(Deployment::action.eq("deploy"))
@@ -1760,15 +1792,13 @@ async fn a_restore_given_up_while_it_downloads_removes_nothing(app: Application)
     destination_at("garage", &s3.url).await?;
     let backup = stored_backup(&machine.service).await?;
 
-    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
     s3.until_asked_for(".tar.gz").await?;
     assert!(deploys::give_up(Deployment::find_or_fail(restore.id).await?).await?);
     s3.release();
-    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("ps ")))).await?;
     laravel::task::sleep(Duration::from_millis(500)).await;
 
-    let calls = machine.calls();
-    assert!(calls.iter().all(|call| call.starts_with("ps ")), "{calls:?}");
+    assert_eq!(machine.calls(), [""; 0]);
     app.assert_database_count("deployments", 1).await;
 
     Ok(())
@@ -1786,17 +1816,217 @@ async fn a_restore_given_up_between_two_volumes_leaves_the_second_alone(app: App
     assert_eq!(backup.volume_names().len(), 2);
     std::fs::write(machine.dir.join("hold"), "")?;
 
-    let restore = backups::restore(&backup, None, machine.hub(&app)).await?;
-    until(async || Ok(machine.calls().iter().any(|call| call.starts_with("volume rm")))).await?;
+    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    until(async || Ok(machine.was_asked(UNPACKS))).await?;
     assert!(deploys::give_up(Deployment::find_or_fail(restore.id).await?).await?);
     std::fs::remove_file(machine.dir.join("hold"))?;
-    until(async || Ok(machine.calls().iter().any(|call| call.contains(" --extract ")))).await?;
     laravel::task::sleep(Duration::from_millis(500)).await;
 
     let calls = machine.calls();
-    let emptied = calls.iter().filter(|call| call.starts_with("volume rm")).count();
-    assert_eq!(emptied, 1, "{calls:?}");
+    let unpacked = calls.iter().filter(|call| call.contains(UNPACKS)).count();
+    assert_eq!(unpacked, 1, "{calls:?}");
+    assert!(!machine.was_asked(SWAPS), "{calls:?}");
     app.assert_database_count("deployments", 1).await;
+
+    Ok(())
+}
+
+/// Nothing of the present data was replaced, so all of it goes on as it was.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_that_fails_before_the_swap_changes_nothing(app: Application) -> laravel::Result<()> {
+    destination().await?;
+    let holding = |bytes: &'static [u8]| client::fake().with("10.213.7.2:3900/*", client::response().body(bytes));
+
+    for (what, bytes, refused, room, says, stops) in [
+        (
+            "no download",
+            b"".as_slice(),
+            "",
+            "",
+            "No destination could provide",
+            false,
+        ),
+        (
+            "a damaged archive",
+            &EMPTY_ARCHIVE[..20],
+            "",
+            "",
+            "The archive can't be used",
+            false,
+        ),
+        (
+            "no container list",
+            EMPTY_ARCHIVE,
+            "label=rizzy.stack",
+            "",
+            "refused by the test",
+            false,
+        ),
+        (
+            "a stop that fails",
+            EMPTY_ARCHIVE,
+            "stop ",
+            "",
+            "refused by the test",
+            true,
+        ),
+        (
+            "a full disk",
+            FULL_ARCHIVE.as_slice(),
+            "",
+            "4095",
+            "This machine has 4.0 KiB left",
+            true,
+        ),
+        ("no unpacking", EMPTY_ARCHIVE, UNPACKS, "", "was not unpacked", true),
+    ] {
+        let _http = match what {
+            "no download" => client::fake().with("10.213.7.2:3900/*", client::failed_connection()),
+            _ => holding(bytes),
+        };
+        let machine = Machine::new().await?;
+        let backup = stored_backup(&machine.service).await?;
+        std::fs::write(
+            machine.dir.join("refuse"),
+            if refused.is_empty() {
+                String::new()
+            } else {
+                format!("{refused}\n")
+            },
+        )?;
+        if !room.is_empty() {
+            std::fs::write(machine.dir.join("room"), room)?;
+        }
+
+        let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+        until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+        let restore = Deployment::find_or_fail(restore.id).await?;
+        let log = restore.log.unwrap_or_default();
+        assert_eq!(
+            (restore.status.as_str(), restore.changed),
+            ("failed", Some(false)),
+            "{what}: {log}"
+        );
+        assert!(
+            log.contains("Nothing was changed") && log.contains(says),
+            "{what}: {log}"
+        );
+        assert_eq!(
+            Service::find_or_fail(machine.service.id).await?.status,
+            "running",
+            "{what}"
+        );
+        assert!(!machine.was_asked(SWAPS), "{what}");
+        assert!(
+            !machine
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("rm ") || call.starts_with("volume rm")),
+            "{what}"
+        );
+        for container in ["db", "web"] {
+            let started = machine
+                .calls()
+                .contains(&format!("start {}", machine.container(container)));
+            let stopped = machine
+                .calls()
+                .iter()
+                .any(|call| *call == format!("stop {}", machine.container(container)));
+            assert_eq!(started, stopped, "{what}: {container}");
+        }
+        assert_eq!(machine.was_asked("stop "), stops, "{what}");
+    }
+
+    Ok(())
+}
+
+/// The data is whole, so what waited for the restore may deploy.
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_that_waited_starts_after_a_restore_that_changed_nothing(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let machine = Machine::new().await?;
+    destination().await?;
+    let backup = stored_backup(&machine.service).await?;
+    std::fs::write(machine.dir.join("hold"), "")?;
+    std::fs::write(machine.dir.join("refuse"), format!("{UNPACKS}\n"))?;
+
+    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let waiting = deploys::start_or_wait(&machine.service, machine.hub(&app)).await?;
+    std::fs::remove_file(machine.dir.join("hold"))?;
+    until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
+
+    assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "failed");
+    let log = Deployment::find_or_fail(waiting.id).await?.log.unwrap_or_default();
+    assert!(!log.contains("restore before this deploy failed"), "{log}");
+    assert!(machine.was_asked("create "), "{log}");
+
+    Ok(())
+}
+
+/// Until the files are replaced the containers are only stopped, and only then are they removed.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_replaces_the_files_once_all_of_them_are_unpacked(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let mut machine = Machine::new().await?;
+    let two = COMPOSE.replace("mysql']", "mysql', 'more:/more']") + "  more:\n";
+    let service = &mut machine.service;
+    update!(service { compose: two }).await?;
+    destination().await?;
+    let backup = stored_backup(&machine.service).await?;
+
+    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+    let restore = Deployment::find_or_fail(restore.id).await?;
+    assert_eq!(restore.status, "succeeded", "{:?}", restore.log);
+
+    let steps: Vec<&str> = machine
+        .calls()
+        .iter()
+        .filter_map(|call| {
+            [("stop ", "stop"), ("rm --force", "remove")]
+                .iter()
+                .find(|(start, _)| call.starts_with(start))
+                .map(|(_, step)| *step)
+                .or_else(|| call.contains(UNPACKS).then_some("unpack"))
+                .or_else(|| call.contains(SWAPS).then_some("swap"))
+        })
+        .take(8)
+        .collect();
+    assert_eq!(
+        steps,
+        ["stop", "stop", "unpack", "unpack", "swap", "swap", "remove", "remove"]
+    );
+    let follow_up = Deployment::query()
+        .filter(Deployment::action.eq("deploy"))
+        .first()
+        .await?
+        .expect("recorded before the restore ended");
+    assert_eq!(follow_up.trigger.as_deref(), Some("restore"));
+
+    Ok(())
+}
+
+/// The hub died while it downloaded: nothing was stopped, so the service runs.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_cut_off_before_it_stopped_anything_leaves_the_service_running(
+    app: Application,
+) -> laravel::Result<()> {
+    let machine = Machine::new().await?;
+    for (action, status, changed) in [("deploy", "succeeded", true), ("restore", "running", false)] {
+        create!(Deployment {
+            service: &machine.service,
+            action,
+            status,
+            runner: "web-gone",
+            changed,
+        })
+        .await?;
+    }
+
+    app.travel(3.minutes());
+    deploys::recover().await?;
+    assert_eq!(Service::find_or_fail(machine.service.id).await?.status, "running");
 
     Ok(())
 }
