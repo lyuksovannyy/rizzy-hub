@@ -63,6 +63,8 @@ export interface BackupPlan extends BackupSettings {
     own: BackupSettings;
     /** Why a backup would find nothing to copy, going by what runs and not by an edit nobody deployed. */
     nothing: string | null;
+    /** The newest one that can be restored, uploaded ones aside. */
+    latest: { uuid: string; created_at: string } | null;
     /** Its good backups that can be restored, uploaded ones aside: what the number to keep counts. */
     kept: number;
     report: BackupReport;
@@ -76,4 +78,12 @@ export interface ProjectBackups {
     backup_schedule: BackupSettings['schedule'];
     backup_hour: number;
     backup_keep: number;
+}
+
+export type DifferenceLevel = 'none' | 'slight' | 'major';
+
+/** How a backup differs from the service as it is saved now, the worst first. */
+export interface Comparison {
+    level: DifferenceLevel;
+    differences: { level: DifferenceLevel; text: string }[];
 }

@@ -19,6 +19,7 @@ import type { ServiceVolume } from '@/lib/serviceVolumes';
 import { volumePath } from '@/lib/volumeFiles';
 import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
 import type { ProjectService, ServiceContainer } from '@/types';
+import type { BackupPlan } from '@/types/backups';
 import type { LatestDeployment } from '@/types/history';
 
 /** What the machine answered about a service's containers. */
@@ -149,6 +150,8 @@ export default function OverviewTab({
     stack,
     detected,
     backups,
+    latestBackup,
+    hasStorage,
     unanswered,
     deploying,
     onDeployments,
@@ -164,6 +167,8 @@ export default function OverviewTab({
     stack: StackInfo;
     detected: DetectedDatabase[];
     backups: BackupState;
+    latestBackup: BackupPlan['latest'];
+    hasStorage: boolean;
     /** The hub did not answer when it was last asked for the containers. */
     unanswered: boolean;
     /** A deploy is running or waits for its turn, on a machine that answers. */
@@ -238,7 +243,13 @@ export default function OverviewTab({
                 />
             </section>
 
-            <DatabasesBlock service={service} detected={detected} backups={backups} />
+            <DatabasesBlock
+                service={service}
+                detected={detected}
+                backups={backups}
+                latest={latestBackup}
+                hasStorage={hasStorage}
+            />
 
             <section className="space-y-3">
                 <SectionHeader title="Volumes" />

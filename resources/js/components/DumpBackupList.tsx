@@ -6,6 +6,7 @@ import Breakable from '@/components/ui/Breakable';
 import DataList from '@/components/ui/list/DataList';
 import type { RowAction } from '@/components/ui/list/DataList';
 import { formatTime } from '@/lib/time';
+import { download } from '@/lib/unsavedText';
 import type { DumpBackupRow, Paged } from '@/types/history';
 
 const groupings = [byDay<DumpBackupRow>()];
@@ -22,7 +23,7 @@ export default function DumpBackupList({
     empty,
 }: {
     id: 'database-backups' | 'hub-backups';
-    /** Where a backup's log is, without its UUID. */
+    /** Where a backup's log and file are, without its UUID. */
     logs: '/database-backups' | '/hub-backups';
     backups: Paged<DumpBackupRow>;
     /** The names to filter by. */
@@ -41,7 +42,22 @@ export default function DumpBackupList({
             groupings={groupings}
             initial={{ sort: [{ id: 'created', desc: true }] }}
             source={{ kind: 'server', only: ['backups'], ...backups }}
-            actions={restore && ((backup) => ({ primary: isRestorable(backup.status) ? restore(backup) : null }))}
+            actions={(backup) =>
+                isRestorable(backup.status)
+                    ? {
+                          primary: restore?.(backup) ?? null,
+                          menu: [
+                              {
+                                  label: 'Download',
+                                  icon: 'download',
+                                  hint:
+                                      id === 'hub-backups' ? 'Opens only with the recovery key' : 'It is not encrypted',
+                                  onSelect: () => download(`${logs}/${backup.uuid}/download`),
+                              },
+                          ],
+                      }
+                    : {}
+            }
             expand={(backup) => (
                 <div className="space-y-2 py-1 text-sm">
                     {backup.reason && <p className="wrap-anywhere text-danger">{backup.reason}</p>}

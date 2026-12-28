@@ -197,11 +197,8 @@ impl Upload {
         let state = self.state();
         let comparison = match state {
             "receiving" | "checking" => match self.identity().await {
-                Ok(Some(identity)) => match backup_compare::of(&identity, &self.service).await? {
-                    Ok(comparison) => Some(comparison),
-                    // A service without a readable file can be given one later.
-                    Err(_) => None,
-                },
+                // A service without a readable file can be given one later.
+                Ok(Some(identity)) => backup_compare::of(&identity, &self.service).await?.ok(),
                 Ok(None) => None,
                 Err(error) => return Ok(Err(error)),
             },

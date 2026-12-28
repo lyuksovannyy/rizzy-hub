@@ -171,6 +171,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
     let activity = json!({
         "deploying": deploys::unfinished(&service).await?,
         "backing_up": backups::running(&service).await?,
+        "storing_upload": backups::is_storing_upload(&service).await?,
         "finishing": deploys::finishing(&service).await?,
         "waits_for": rollout_recovery::waits_for(&service).await?,
     });

@@ -37,6 +37,7 @@ export const triggerLabels: Record<string, string> = {
     update: 'Automatic update',
     restore: 'Restore',
     schedule: 'Schedule',
+    upload: 'Uploaded',
 };
 
 /** A reason for a list: its start, which says what fell, and as much of the rest as fits. The open row has all of it. */

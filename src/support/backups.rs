@@ -68,6 +68,16 @@ pub(crate) async fn is_under_way(service_id: u64) -> laravel::Result<bool> {
         .await
 }
 
+/// Whether a backup somebody uploaded is on its way to the storage.
+pub async fn is_storing_upload(service: &Service) -> laravel::Result<bool> {
+    Backup::query()
+        .filter(Backup::service_id.eq(service.id))
+        .filter(Backup::status.is_in(ACTIVE))
+        .filter(!Backup::was_made_here())
+        .exists()
+        .await
+}
+
 /// Fails the backups whose hub process stopped before they finished, so they no longer block
 /// their service.
 pub async fn recover() -> laravel::Result<()> {

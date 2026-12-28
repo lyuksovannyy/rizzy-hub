@@ -1,14 +1,19 @@
 import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
+import Button from '@/components/ui/Button';
 import EntityIcon from '@/components/ui/EntityIcon';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping, RowActions } from '@/components/ui/list/DataList';
 import ListCard from '@/components/ui/list/ListCard';
 import SectionHeader from '@/components/ui/SectionHeader';
+import Time from '@/components/ui/Time';
+import { showUpload } from '@/lib/backupUpload';
 import { usePending } from '@/lib/pending';
+import { download } from '@/lib/unsavedText';
 import { cn } from '@/lib/utils';
 import type { ProjectService } from '@/types';
+import type { BackupPlan } from '@/types/backups';
 import type { Display } from '@/types/look';
 
 /** What becomes of a service's backups; `nowhere`: they are on, and there is no S3 destination. */
@@ -83,10 +88,16 @@ export default function DatabasesBlock({
     service,
     detected,
     backups,
+    latest,
+    hasStorage,
 }: {
     service: ProjectService;
     detected: DetectedDatabase[];
     backups: BackupState;
+    /** The newest backup of the whole service. */
+    latest: BackupPlan['latest'];
+    /** There is an S3 destination an uploaded backup can go to. */
+    hasStorage: boolean;
 }) {
     const [pending, during] = usePending();
     if (detected.length === 0) return null;
@@ -112,7 +123,7 @@ export default function DatabasesBlock({
                     label: 'Download a dump',
                     icon: 'download',
                     hint: 'Made now, as a backup makes it',
-                    onSelect: () => window.location.assign(dump),
+                    onSelect: () => download(dump),
                 },
             ],
         };
@@ -120,7 +131,40 @@ export default function DatabasesBlock({
 
     return (
         <section className="space-y-3">
-            <SectionHeader title="Databases" />
+            <SectionHeader
+                title="Databases"
+                description={
+                    latest && (
+                        <>
+                            The latest backup is from <Time value={latest.created_at} form="full" />. Downloaded, it
+                            holds the service&apos;s data unencrypted, and not its variables.
+                        </>
+                    )
+                }
+                actions={
+                    <>
+                        {latest && (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                icon="download"
+                                onClick={() => download(`/backups/${latest.uuid}/download`)}
+                            >
+                                Download the latest backup
+                            </Button>
+                        )}
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            icon="upload"
+                            reason={hasStorage ? null : 'Add an S3 destination first.'}
+                            onClick={() => showUpload(service.uuid)}
+                        >
+                            Upload a backup
+                        </Button>
+                    </>
+                }
+            />
             <DataList
                 id="service-databases"
                 label="Databases"

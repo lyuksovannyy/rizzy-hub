@@ -39,7 +39,20 @@ export function forgetUnsaved(base: string, path: string) {
 
 export const unsavedText = (base: string, path: string) => kept.get(keyOf(base, path));
 
-export const hasUnsaved = () => kept.size > 0;
+/** Whatever else would be lost with the page, such as a file that is being sent. */
+const holds = new Set<string>();
+
+export function holdPage(what: string) {
+    holds.add(what);
+    changed();
+}
+
+export function releasePage(what: string) {
+    holds.delete(what);
+    changed();
+}
+
+export const hasUnsaved = () => kept.size > 0 || holds.size > 0;
 
 /** The files of a volume that have text nobody saved. */
 export const unsavedPaths = (base: string) =>

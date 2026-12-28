@@ -569,6 +569,7 @@ async fn a_service_follows_its_project_until_it_has_settings_of_its_own(app: App
     .assert_redirect_to(&page);
     backups::prune(&wiki).await?;
     assert_eq!(backups_of(&wiki).await?.len(), 3);
+    let latest = Backup::latest_restorable(wiki.id).await?.expect("three are left");
     app.get(&page)
         .with_cookies_from(&session)
         .await
@@ -585,6 +586,10 @@ async fn a_service_follows_its_project_until_it_has_settings_of_its_own(app: App
         )
         .equals("backup_plan.own", json!({ "schedule": "weekly", "hour": 1, "keep": 3 }))
         .equals("backup_plan.nothing", Value::Null)
+        .equals(
+            "backup_plan.latest",
+            json!({ "uuid": latest.uuid, "created_at": latest.created_at }),
+        )
         .missing("service.backup_keep");
     app.get(format!("/projects/{}", project.uuid))
         .with_cookies_from(&session)

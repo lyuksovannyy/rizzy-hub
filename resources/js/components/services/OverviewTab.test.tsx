@@ -130,6 +130,8 @@ const overview = (props: Partial<ComponentProps<typeof OverviewTab>>) =>
                 stack={{ volumes: [], warnings: [], error: null, apps: [], displays: {} }}
                 detected={[]}
                 backups="on"
+                latestBackup={null}
+                hasStorage
                 unanswered={false}
                 deploying={false}
                 onDeployments={() => {}}

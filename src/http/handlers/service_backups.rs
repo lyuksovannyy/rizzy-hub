@@ -201,6 +201,11 @@ pub async fn plan(service: &Service, project: &Project, tz: &TimeZone) -> larave
     plan["project"] = serde_json::to_value(Settings::of(project))?;
     plan["own"] = serde_json::to_value(Settings::own(service))?;
     plan["nothing"] = json!(nothing_to_back_up(service, &running));
+    plan["latest"] = json!(
+        Backup::latest_restorable(service.id)
+            .await?
+            .map(|backup| json!({ "uuid": backup.uuid, "created_at": backup.created_at }))
+    );
     plan["kept"] = json!(
         backup_plans::kept(&[service.id])
             .await?

@@ -92,7 +92,7 @@ export type LatestDeployment = Pick<
 >;
 
 interface BackupBase extends Operation {
-    trigger: 'schedule' | 'manual';
+    trigger: 'schedule' | 'manual' | 'upload';
     /** `partial` is a good backup that left something out; `missing` one whose copies are all gone. */
     status: JobStatus | 'partial' | 'missing';
     size_bytes: number;
@@ -103,6 +103,8 @@ export interface BackupRow extends BackupBase {
     dumps: string[];
     /** What it left out besides copies, such as a container that did not start again. */
     left: string[];
+    /** Of an uploaded one: the service its data is of, and since when. */
+    from: { service: string; created_at: string } | null;
     copies: { destination: string; status: JobStatus; detail: string | null }[];
 }
 

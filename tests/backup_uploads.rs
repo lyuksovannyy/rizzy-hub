@@ -244,7 +244,7 @@ async fn a_downloaded_backup_becomes_one_of_another_service(app: Application) ->
     );
 
     // The parts don't keep the hub unlocked. Once it is unlocked again, the upload goes on.
-    app.travel(2.hours());
+    app.travel(61.minutes());
     assert_eq!(browser.put(&upload, half, &file[half..]).await.status(), 403);
     assert_eq!(browser.progress(&upload).await.status(), 403);
     browser.session = unlock(&app, &browser.session).await?;

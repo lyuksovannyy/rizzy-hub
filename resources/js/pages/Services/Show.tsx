@@ -7,6 +7,7 @@ import type { BackupState, DetectedDatabase } from '@/components/services/Databa
 import DeploymentsTab from '@/components/services/DeploymentsTab';
 import MachineName from '@/components/servers/MachineName';
 import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
+import UploadBackupDialog from '@/components/services/UploadBackupDialog';
 import DomainsTab from '@/components/services/DomainsTab';
 import type { DomainRow, SignIn } from '@/components/services/DomainsTab';
 import OverviewTab from '@/components/services/OverviewTab';
@@ -92,6 +93,8 @@ export default function ServiceShow({
         deploying: boolean;
         backing_up: boolean;
         finishing: boolean;
+        /** An uploaded backup is on its way to the storage, which nothing has to wait for. */
+        storing_upload: boolean;
         waits_for: WaitsFor | null;
     };
     latest_deployment: LatestDeployment | null;
@@ -118,7 +121,7 @@ export default function ServiceShow({
             : activity.backing_up
               ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
               : null;
-    useFollow(busyReason !== null || activity.finishing, [
+    useFollow(busyReason !== null || activity.finishing || activity.storing_upload, [
         'service',
         'env',
         'env_opened',
@@ -245,6 +248,8 @@ export default function ServiceShow({
                 onClose={() => setEditing(false)}
             />
 
+            <UploadBackupDialog service={service} />
+
             <DeployDraftDialog
                 open={askingDeploy}
                 texts={texts}
@@ -287,6 +292,8 @@ export default function ServiceShow({
                                 stack={stack}
                                 detected={detected}
                                 backups={backupState}
+                                latestBackup={backup_plan.latest}
+                                hasStorage={destinations.length > 0}
                                 unanswered={unanswered}
                                 deploying={activity.deploying && !waitsFor}
                                 onCompose={() => setTab('compose', { push: true })}
@@ -337,6 +344,7 @@ export default function ServiceShow({
                             servers={servers}
                             busy={busyReason}
                             waitsFor={waitsFor}
+                            hasDraft={hasDraft}
                         />
                     </TabPanel>
                 )}

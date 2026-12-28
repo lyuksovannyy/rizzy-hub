@@ -93,12 +93,13 @@ export function timing<T extends Operation>(label: string): Column<T>[] {
 /**
  * The columns every backup list has. `copies` says which destinations hold the backup and how many
  * were meant to; `down`, how many containers did not start again. `others` are results only this
- * kind of backup can have.
+ * kind of backup can have, and `triggers` the ways it can come about.
  */
 export function backupColumns<T extends Operation & { trigger: string; size_bytes: number }>(
     destinations: string[],
     copies: (row: T) => { held: string[]; of: number; down?: number },
     others: string[] = [],
+    triggers: string[] = ['schedule', 'manual'],
 ): Column<T>[] {
     const [created, took] = timing<T>('Made');
 
@@ -154,7 +155,7 @@ export function backupColumns<T extends Operation & { trigger: string; size_byte
             id: 'trigger',
             label: 'Started by',
             value: (row) => row.trigger,
-            filter: { kind: 'multi', options: optionsOf(triggerLabels, ['schedule', 'manual']) },
+            filter: { kind: 'multi', options: optionsOf(triggerLabels, triggers) },
             nowrap: true,
         },
         { ...took, visibility: 'optIn' },
