@@ -663,6 +663,8 @@ async fn an_image_that_did_not_work_is_not_tried_again_and_a_new_one_is(app: App
     assert_eq!(night.wiki.runs("web"), old, "the old one runs");
     assert_eq!(night.failed("web").await?, [digest(&bad)]);
     assert_eq!(night.state("web").await?.0, "available", "never up to date");
+    // It is told of beside the deploy.
+    until(async || Notification::query().exists().await).await?;
     let one = Notification::query().count().await?;
     assert_eq!(one, 1, "the failed deploy is told of once");
 
