@@ -5,7 +5,7 @@ use hub_ops::compose_ports::fill_ports;
 use hub_ops::inventory::is_anonymous;
 use hub_ops::labels::SERVICE_LABEL;
 use hub_ops::proxy::Scope;
-use hub_ops::rollout::is_on_trial;
+use hub_ops::rollout::{NEXT, is_on_trial};
 use hub_ops::{ContainerDetails, Stack, VolumeKind};
 use laravel::config::Section;
 use laravel::crypt;
@@ -339,7 +339,8 @@ async fn git_props(service: &Service, builds: bool) -> laravel::Result<Value> {
 }
 
 /// What of the service is on its machine. A container a deploy is still trying out is left out: it
-/// serves nobody, and it goes or takes the place of the one beside it.
+/// goes or takes the place of the one beside it. Only when that one doesn't run is it shown, because
+/// then it is all that serves.
 async fn container_rows(service: &Service, hub: &Hub) -> laravel::Result<Value> {
     let listed = match deploys::containers(service, hub).await {
         Ok(containers) => machines::answer(containers.stack_details(&service.app_name)).await,
@@ -352,11 +353,20 @@ async fn container_rows(service: &Service, hub: &Hub) -> laravel::Result<Value> 
     let displays = Displays::load().await?;
     let list: Vec<Value> = containers
         .iter()
-        .filter(|container| !is_on_trial(&container.name))
+        .filter(|container| !is_on_trial(&container.name) || serves_alone(container, &containers))
         .map(|container| container_row(container, &displays))
         .collect();
 
     Ok(json!({ "list": list, "error": null }))
+}
+
+/// Whether a deploy's new container runs while the one it replaces is gone or stopped.
+fn serves_alone(container: &ContainerDetails, all: &[ContainerDetails]) -> bool {
+    let is_running = |container: &ContainerDetails| container.state == "running";
+
+    container.name.strip_prefix(NEXT).is_some_and(|replaced| {
+        is_running(container) && !all.iter().any(|other| other.name == replaced && is_running(other))
+    })
 }
 
 fn container_row(container: &ContainerDetails, displays: &Displays) -> Value {

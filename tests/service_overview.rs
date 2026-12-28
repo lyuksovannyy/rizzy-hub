@@ -163,6 +163,44 @@ async fn containers_come_after_the_page_with_their_condition_and_volumes(app: Ap
     Ok(())
 }
 
+/// While a deploy is held or was cut off, the new container can be all that runs of its service.
+#[laravel::test(app = app)]
+async fn a_new_container_that_alone_serves_is_shown_under_its_own_name(app: Application) -> laravel::Result<()> {
+    let shop = shop(None).await?;
+    let session = unlocked(&app).await?;
+    let up = r#"{"Status":"running","StartedAt":"2026-12-20T10:00:00Z"}"#;
+    let stopped = r#"{"Status":"exited","ExitCode":0}"#;
+    let created = r#"{"Status":"created"}"#;
+    let next = container("next.shop-ab12cd-web", "web", up, "");
+    let old = container("shop-ab12cd-web", "web", stopped, "");
+    let waiting = container("next.shop-ab12cd-worker", "worker", created, "");
+    let tried = container("try.shop-ab12cd-db", "db", up, "");
+
+    for (found, shown) in [
+        (vec![&next, &waiting, &tried], vec!["next.shop-ab12cd-web"]),
+        (vec![&old, &next], vec!["shop-ab12cd-web", "next.shop-ab12cd-web"]),
+    ] {
+        let found: Vec<&str> = found.into_iter().map(String::as_str).collect();
+        std::fs::write(beside_podman(&app, "inspect.json"), format!("[{}]", found.join(","))).unwrap();
+
+        let loaded = app
+            .get(format!("/services/{}", shop.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .load_deferred_props()
+            .await;
+        loaded.has_count("containers.list", shown.len());
+        for (index, name) in shown.into_iter().enumerate() {
+            loaded
+                .equals(&format!("containers.list.{index}.name"), name)
+                .equals(&format!("containers.list.{index}.service"), "web");
+        }
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn a_machine_that_does_not_answer_holds_nothing_up(app: Application) -> laravel::Result<()> {
     let nas = create!(Server {

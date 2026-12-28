@@ -42,9 +42,9 @@ export function volumesOf(
 
     for (const { service, kind, source, target } of declared) {
         const promised = `${appName}-${service}`;
-        // While a deploy is held the only one that serves can still have the name it was made with.
-        const live =
-            containers.find(({ name }) => name === promised) ?? containers.find((other) => other.service === service);
+        const named = (wanted: string) => containers.find(({ name }) => name === wanted);
+        // The hub lists a deploy's new container only when it alone serves, whatever is left of the old one.
+        const live = named(`next.${promised}`) ?? named(promised);
         const container = live?.name ?? promised;
         const display = displays[service] ?? { name: null, icon: null };
         add(source, { kind, declared: true }, { service, display, target, container, found: live !== undefined });

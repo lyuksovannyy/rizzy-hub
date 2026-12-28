@@ -44,13 +44,16 @@ test('a volume two containers share is one card that names both', () => {
     ]);
 });
 
-test('the container that serves is found by its own name while a deploy is held', () => {
+test('the container that serves is found by its own name before a stopped old one', () => {
     const next = { ...container('web', []), name: 'next.shop-ab12cd-web' };
     const user = (containers: ServiceContainer[]) =>
         volumesOf('shop-ab12cd', [uploads('web')], displays, containers)[0].users;
 
     expect(user([next])).toMatchObject([{ container: 'next.shop-ab12cd-web', found: true }]);
-    expect(user([next, container('web', [])])).toMatchObject([{ container: 'shop-ab12cd-web', found: true }]);
+    // An engine that refused to remove the old one after the switch still has it, stopped.
+    const stopped = { ...container('web', []), status: 'stopped' };
+    expect(user([stopped, next])).toMatchObject([{ container: 'next.shop-ab12cd-web', found: true }]);
+    expect(user([stopped])).toMatchObject([{ container: 'shop-ab12cd-web', found: true }]);
 });
 
 test('what only a container knows of is listed too, and marked as not in the file', () => {
