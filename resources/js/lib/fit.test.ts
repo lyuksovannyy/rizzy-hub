@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { fitting } from './fit';
+import { fitting, rowsToShow } from './fit';
 
 const box = { room: 100, rows: 1, gap: 10, more: 20 };
 
@@ -23,4 +23,17 @@ test('the "+N" stands on the last line, and the lines before it are filled', () 
 test('one that is wider than the box takes a line, and one is always shown', () => {
     expect(fitting([300, 30, 30], { ...box, rows: 2 })).toBe(3);
     expect(fitting([300, 30], box)).toBe(1);
+});
+
+test('rows that matter are never left out while another one is shown', () => {
+    const rows = [30, 30, 30, 30, 30];
+    const none = rows.map(() => false);
+    const space = { room: 100, more: 32 };
+    expect(rowsToShow(rows, none, { ...space, room: 150 })).toEqual([true, true, true, true, true]);
+    expect(rowsToShow(rows, none, space)).toEqual([true, true, false, false, false]);
+    // They keep their place; the healthy ones give way from the end.
+    expect(rowsToShow(rows, [false, false, false, true, false], space)).toEqual([true, false, false, true, false]);
+    expect(rowsToShow(rows, [false, true, false, true, true], space)).toEqual([false, true, false, true, false]);
+    // A high one that matters and doesn't fit is not passed over for a healthy one either.
+    expect(rowsToShow([30, 80, 30], [false, true, false], space)).toEqual([false, false, false]);
 });

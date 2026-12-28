@@ -16,7 +16,7 @@ import type { IconName } from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import SearchField from '@/components/ui/SearchField';
 import { CountOf } from '@/components/ui/StatusCounts';
-import Status, { StatusIcon, stateOf, statusLabel } from '@/components/ui/Status';
+import Status, { isAlarming, StatusIcon, stateOf, statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
 import { colorClass } from '@/lib/entityIcon';
@@ -1343,6 +1343,21 @@ function ShortName({ named, fallback }: { named: { name: string } & Look; fallba
     );
 }
 
+/**
+ * What a deployment still needs a look for. One that a later good one of its service made up for is
+ * history. They come newest first.
+ */
+export const troublesOf = (deployments: RecentDeployment[]) =>
+    deployments.map(({ status, action, service }, index) => {
+        const isMadeUpFor = deployments
+            .slice(0, index)
+            .some(
+                (later) =>
+                    later.service.uuid === service.uuid && later.action === action && later.status === 'succeeded',
+            );
+        return isAlarming(status, 'job') && !isMadeUpFor ? status : null;
+    });
+
 export function DeploymentsWidget({ deployments }: { deployments: RecentDeployment[] }) {
     const titled = useContext(TitleShown);
     const locked = !useUnlocked();
@@ -1354,6 +1369,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
             ) : (
                 <WholeRows
                     href="/deployments"
+                    troubles={troublesOf(deployments)}
                     className={cn('-mx-4 -mb-4', !titled && '-mt-4 [&_th]:border-t-0')}
                     moreClassName="border-t border-line px-4"
                 >
@@ -1605,6 +1621,10 @@ export function sortServers(servers: ServerRow[], sort: ServerSort, order: strin
     }
 }
 
+/** What a server needs a look for: how it is, or a disk that is nearly full. */
+export const troubleOf = ({ status, disk }: ServerRow) =>
+    isAlarming(status, 'server') ? status : disk !== null && disk >= DISK_FULL ? 'needs-attention' : null;
+
 export function ServersWidget({
     servers: unsorted,
     sort,
@@ -1623,7 +1643,7 @@ export function ServersWidget({
             {servers.length === 0 ? (
                 <p className="text-sm text-fg-muted">No remote servers yet. Add them under Servers.</p>
             ) : (
-                <WholeRows href="/servers">
+                <WholeRows href="/servers" troubles={servers.map(troubleOf)}>
                     <ul className="divide-y divide-line">
                         {servers.map((server) => (
                             <li

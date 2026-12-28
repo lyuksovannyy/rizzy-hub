@@ -125,6 +125,10 @@ export function stateOf(value: string, kind: StatusKind = 'service'): State {
 /** A status in words, e.g. for a filter's options. */
 export const statusLabel = (value: string, kind: StatusKind = 'service') => stateOf(value, kind).label;
 
+/** Whether a status asks for a look: something is broken or works only in part. */
+export const isAlarming = (value: string, kind: StatusKind = 'service') =>
+    ['danger', 'warning'].includes(stateOf(value, kind).tone);
+
 const inks: Record<Tone, string> = {
     success: 'text-success',
     info: 'text-info',

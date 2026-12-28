@@ -23,3 +23,27 @@ export function fitting(
     }
     return widths.length;
 }
+
+/**
+ * Which rows of these heights to show in `room`, when a line of height `more` must stand under them unless
+ * all of them fit. Those that `matter` go first, so none of them is left out while another row is shown;
+ * the caller keeps the order they stand in.
+ */
+export function rowsToShow(
+    heights: number[],
+    matters: boolean[],
+    { room, more }: { room: number; more: number },
+): boolean[] {
+    const sum = heights.reduce((total, height) => total + height, 0);
+    if (sum <= room) return heights.map(() => true);
+
+    const shown = heights.map(() => false);
+    const indexes = [...heights.keys()];
+    let left = room - more;
+    for (const index of [...indexes.filter((i) => matters[i]), ...indexes.filter((i) => !matters[i])]) {
+        left -= heights[index];
+        if (left < 0) break;
+        shown[index] = true;
+    }
+    return shown;
+}

@@ -2,30 +2,37 @@ import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { CountOf } from '@/components/ui/StatusCounts';
+import { rowsToShow } from '@/lib/fit';
 import { unlockFirst, useUnlocked } from '@/lib/unlock';
 import { cn } from '@/lib/utils';
+import { summarise } from '@/lib/workload';
 
 /** The line that says how many are left out. */
 const MORE = 32;
 
 /**
  * A widget's rows, as many as fit whole, then a line that links to the rest. Mark each with
- * `data-whole-row`. A widget as tall as its content, as on a phone, shows them all.
+ * `data-whole-row`. A row in trouble is never left out while a healthy one is shown; the line says how
+ * many there was no room for. A widget as tall as its content, as on a phone, shows them all.
  */
 export default function WholeRows({
     href,
+    troubles,
     className,
     moreClassName,
     children,
 }: {
     /** The page with the full list. */
     href: string;
+    /** For each row the status that asks for a look, or null for one that is fine. */
+    troubles: (string | null)[];
     className?: string;
     moreClassName?: string;
     children: ReactNode;
 }) {
     const box = useRef<HTMLDivElement>(null);
-    const [left, setLeft] = useState(0);
+    const [hidden, setHidden] = useState<number[]>([]);
     const locked = !useUnlocked();
 
     useLayoutEffect(() => {
@@ -35,31 +42,41 @@ export default function WholeRows({
             const rows = [...element.querySelectorAll<HTMLElement>('[data-whole-row]')];
             rows.forEach((row) => (row.hidden = false));
             const { top } = element.getBoundingClientRect();
-            const room = element.clientHeight + 1;
-            const ends = rows.map((row) => row.getBoundingClientRect().bottom - top);
-            const whole = (ends.at(-1) ?? 0) <= room ? rows.length : ends.filter((end) => end <= room - MORE).length;
-            rows.forEach((row, index) => (row.hidden = index >= whole));
-            setLeft(rows.length - whole);
+            const boxes = rows.map((row) => row.getBoundingClientRect());
+            const above = (boxes[0]?.top ?? top) - top;
+            const shown = rowsToShow(
+                boxes.map(({ height }) => height),
+                troubles.map((status) => status !== null),
+                { room: element.clientHeight + 1 - above, more: MORE },
+            );
+            rows.forEach((row, index) => (row.hidden = !shown[index]));
+            setHidden([...shown.keys()].filter((index) => !shown[index]));
         };
         fit();
         const observer = new ResizeObserver(fit);
         observer.observe(element);
         return () => observer.disconnect();
+        // `troubles` comes with the rows.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [children]);
+    const missed = summarise(hidden.flatMap((index) => (troubles[index] ? [{ status: troubles[index] }] : [])));
 
     return (
         <div ref={box} className={cn('min-h-0 flex-1 overflow-hidden', className)}>
             {children}
-            {left > 0 && (
+            {hidden.length > 0 && (
                 <Link
                     href={href}
                     onClick={(event) => unlockFirst(event, locked)}
                     className={cn(
-                        'flex h-8 items-center text-xs text-fg-muted hover:text-fg hover:underline',
+                        'flex h-8 items-center gap-x-3 overflow-hidden text-xs text-fg-muted hover:text-fg hover:underline',
                         moreClassName,
                     )}
                 >
-                    {left} more
+                    <span className="shrink-0">{hidden.length} more</span>
+                    {missed.map((count) => (
+                        <CountOf key={count.status} {...count} />
+                    ))}
                 </Link>
             )}
         </div>

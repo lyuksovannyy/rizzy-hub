@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test, vi } from 'vite-plus/test';
 
-import { OverviewWidget, StatusWidget } from '@/components/home/widgets';
+import { OverviewWidget, StatusWidget, troubleOf, troublesOf } from '@/components/home/widgets';
+import type { RecentDeployment, ServerRow } from '@/components/home/widgets';
 import StatusCounts from '@/components/ui/StatusCounts';
 
 vi.mock('@inertiajs/react', async (original) => ({
@@ -28,4 +29,28 @@ test('the overview names what needs attention, in the singular for one', () => {
     expect(words(renderToStaticMarkup(<OverviewWidget overview={{ statuses: ['down'] }} />))).toContain(
         '1 Needs attention',
     );
+});
+
+test('a server asks for a look by its status or its disk', () => {
+    const server = (status: string, disk: number | null = null) => troubleOf({ status, disk } as ServerRow);
+    expect([server('ready'), server('new'), server('ready', 40)]).toEqual([null, null, null]);
+    expect([server('needs-attention'), server('unreachable'), server('ready', 97)]).toEqual([
+        'needs-attention',
+        'unreachable',
+        'needs-attention',
+    ]);
+});
+
+test('a deployment that failed asks for a look until its service had a good one', () => {
+    const run = (uuid: string, status: string, action = 'deploy') =>
+        ({ status, action, service: { uuid } }) as RecentDeployment;
+    expect(
+        troublesOf([
+            run('a', 'succeeded'),
+            run('b', 'succeeded', 'stop'),
+            run('a', 'failed'),
+            run('b', 'failed'),
+            run('c', 'cancelled'),
+        ]),
+    ).toEqual([null, null, null, 'failed', null]);
 });

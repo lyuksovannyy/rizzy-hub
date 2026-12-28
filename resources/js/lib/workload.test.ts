@@ -54,6 +54,8 @@ test('services are counted by how they are, healthy first and then the worst', (
         '1 not deployed',
     ]);
     expect(line()).toEqual([]);
+    expect(line('needs-attention')).toEqual(['1 needs attention']);
+    expect(line('needs-attention', 'needs-attention')).toEqual(['2 need attention']);
     // Nobody knows what it is, so it isn't healthy.
     expect(line('running', 'half_way')).toEqual(['1 healthy', '1 half way']);
 });

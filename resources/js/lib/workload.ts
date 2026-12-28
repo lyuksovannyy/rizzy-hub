@@ -65,6 +65,10 @@ export interface StatusCount {
 /** How many services are how, healthy ones first and then the worst: "3 healthy, 1 down". */
 export function summarise(services: { status: string }[]): StatusCount[] {
     const words: Record<string, string> = { partial: 'partly down', new: 'not deployed' };
+    const wordFor = (status: string, count: number) =>
+        status === 'needs-attention' && count > 1
+            ? 'need attention'
+            : (words[status] ?? statusLabel(status).toLowerCase());
     const counts = new Map<string, number>();
     for (const service of services) {
         // A service without its containers is as down as one whose containers ended.
@@ -74,6 +78,6 @@ export function summarise(services: { status: string }[]): StatusCount[] {
     const place = (status: string) => (status === 'running' ? -1 : byUrgency({ status }));
 
     return [...counts]
-        .map(([status, count]) => ({ status, label: words[status] ?? statusLabel(status).toLowerCase(), count }))
+        .map(([status, count]) => ({ status, label: wordFor(status, count), count }))
         .sort((a, b) => place(a.status) - place(b.status));
 }
