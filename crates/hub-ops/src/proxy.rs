@@ -421,8 +421,8 @@ impl Proxy {
         let ports = self.open_ports(ssh).await?;
         ssh.run_with_input(&["sh", "-c", &private_file("certs.yml")], &self.certificates_config())
             .await?;
-        // Before the routes that name them: Traefik doesn't serve a route whose middleware it can't find.
-        ssh.run_with_input(&["sh", "-c", &private_file("secrets.yml")], &self.secrets_config())
+        // The script puts them in place together with the routes that name them.
+        ssh.run_with_input(&["sh", "-c", &private_file(NEXT_SECRETS)], &self.secrets_config())
             .await?;
 
         let args = self.script_arguments();
@@ -957,6 +957,9 @@ fn prune_acme(stored: &str, keep: &BTreeSet<&str>) -> Option<String> {
 
     changed.then(|| acme.to_string())
 }
+
+/// `secrets.yml` until `SCRIPT` takes it. Traefik reads no file that ends like this.
+const NEXT_SECRETS: &str = ".secrets.yml.next";
 
 /// Writes stdin to one of the files Traefik watches, readable by its owner only.
 fn private_file(name: &str) -> String {
@@ -1600,6 +1603,67 @@ mod tests {
             "TOP-SECRET"
         );
         assert_eq!(Proxy::default().secrets_config().trim(), "{}");
+    }
+
+    /// Runs `script` in `home` with stand-ins for what it calls.
+    async fn run_in(home: &std::path::Path, script: &str, args: &[&str], input: &str) -> bool {
+        let mut child = Command::new("sh")
+            .args(["-c", script, "sh"])
+            .args(args)
+            .env("HOME", home)
+            .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).await.unwrap();
+
+        child.wait().await.unwrap().success()
+    }
+
+    /// A route whose middleware is missing isn't served, so neither file may change without the other.
+    #[tokio::test]
+    async fn a_push_that_breaks_off_leaves_the_routes_with_their_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = std::env::temp_dir().join(format!("rizzy-proxy-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        for program in ["podman", "systemctl", "sleep"] {
+            let file = home.join("bin").join(program);
+            std::fs::write(&file, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let dynamic = home.join(".local/share/rizzy-hub/proxy/dynamic");
+        let read = |file: &str| std::fs::read_to_string(dynamic.join(file)).unwrap_or_default();
+        let stage = private_file(NEXT_SECRETS);
+
+        assert!(run_in(&home, &stage, &[], "with mw-5").await);
+        assert!(run_in(&home, SCRIPT, &["image", "static", "names mw-5"], "").await);
+        assert_eq!(
+            (read("routes.yml").trim(), &*read("secrets.yml")),
+            ("names mw-5", "with mw-5")
+        );
+
+        // The connection drops here...
+        assert!(run_in(&home, &stage, &[], "without").await);
+        assert_eq!(
+            (read("routes.yml").trim(), &*read("secrets.yml")),
+            ("names mw-5", "with mw-5")
+        );
+        // ...and the next push starts afresh.
+        assert!(run_in(&home, &stage, &[], "{}").await);
+        assert!(run_in(&home, SCRIPT, &["image", "static", "names none"], "").await);
+        assert_eq!((read("routes.yml").trim(), &*read("secrets.yml")), ("names none", "{}"));
+        assert!(!dynamic.join(NEXT_SECRETS).exists());
+        let mode = std::fs::metadata(dynamic.join("secrets.yml"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

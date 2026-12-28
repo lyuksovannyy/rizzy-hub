@@ -56,6 +56,9 @@ mkdir -p "$dir/dynamic" "$dir/acme" "$HOME/.config/containers/systemd"
 chmod 600 "$dir/acme/acme.json"
 
 printf '%s\n' "$dynamic" > "$dir/dynamic/.routes.yml.new"
+# Passwords and keys came over stdin and waited for this: Traefik doesn't serve a route whose middleware
+# it can't find, so both files change in one go.
+[ ! -e "$dir/dynamic/.secrets.yml.next" ] || mv "$dir/dynamic/.secrets.yml.next" "$dir/dynamic/secrets.yml"
 mv "$dir/dynamic/.routes.yml.new" "$dir/dynamic/routes.yml"
 
 restart=no
