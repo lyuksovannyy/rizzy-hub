@@ -34,8 +34,9 @@ test('an address with a login in it is never asked about', () => {
     ]) {
         expect(askable({ provider: '', repository: '', url: typed })).toBeNull();
         expect(askable({ provider: 'a1', repository: typed, url: '' })).toBeNull();
-        expect(loginProblem(typed)).toContain('Leave the login out');
+        expect(loginProblem(typed, false)).toContain('Leave the login out');
+        expect(loginProblem(typed, true)).toBe('Type owner/name, without a login.');
     }
-    expect(loginProblem('https://git.example.com/@me/blog')).toBeNull();
+    expect(loginProblem('https://git.example.com/@me/blog', false)).toBeNull();
     expect(askable({ provider: '', repository: '', url: 'https://git.example.com/@me/blog' })).not.toBeNull();
 });

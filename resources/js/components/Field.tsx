@@ -7,10 +7,17 @@ import { answersItself, inWords, useFieldError } from '@/lib/fieldErrors';
 export default function Field({
     label,
     error: given,
+    problem,
     ...input
-}: InputHTMLAttributes<HTMLInputElement> & { label: string; error?: string }) {
+}: InputHTMLAttributes<HTMLInputElement> & {
+    label: string;
+    error?: string;
+    /** What is wrong with the text as it stands. An error goes with the next key, this one stays until it is right. */
+    problem?: string | null;
+}) {
     const errorId = useId();
-    const [error, changed] = useFieldError(given);
+    const [refused, changed] = useFieldError(given);
+    const error = problem ?? refused;
     const [length, setLength] = useState(String(input.defaultValue ?? input.value ?? '').length);
     const max = input.maxLength;
 

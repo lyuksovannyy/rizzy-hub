@@ -2,10 +2,13 @@
 const withLogin = /^\s*https?:\/\/[^/?#\s]*@/i;
 
 /** What the hub says about such an address. It is said here: asking would put the login into its access log. */
-export const loginProblem = (typed: string) =>
-    withLogin.test(typed)
-        ? 'Leave the login out of the address. A private repository needs a connected account.'
-        : null;
+export function loginProblem(typed: string, hasAccount: boolean): string | null {
+    if (!withLogin.test(typed)) return null;
+
+    return hasAccount
+        ? 'Type owner/name, without a login.'
+        : 'Leave the login out of the address. A private repository needs a connected account.';
+}
 
 /** The query that names a repository to `GET /git-files`, or null while what was typed names none yet. */
 export function askable({
@@ -18,7 +21,7 @@ export function askable({
     repository: string;
     url: string;
 }): string | null {
-    if (loginProblem(provider ? repository : url)) return null;
+    if (loginProblem(provider ? repository : url, provider !== '')) return null;
     const address = /^https?:\/\/[^/\s]+\/\S+$/;
     if (!provider) {
         const typed = url.trim();

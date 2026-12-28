@@ -47,7 +47,7 @@ export default function GitSourceFields({
 
     const answer = useRepositories(provider);
     const [files, branches, reading] = useRepositoryFiles(askable({ provider, repository, url }), branch);
-    const problem = loginProblem(provider ? repository : url);
+    const problem = loginProblem(provider ? repository : url, provider !== '');
     const found = files?.compose_files ?? [];
     // One at the top is the app's own, and so is the only one; of many others nobody can tell.
     const preset = found.length === 1 ? found[0] : found.find((file) => !file.includes('/'));
@@ -96,7 +96,7 @@ export default function GitSourceFields({
                     key={provider}
                     answer={answer}
                     initial={repository}
-                    error={errors.repository}
+                    error={problem ?? errors.repository}
                     onChange={(name) => choose(() => setRepository(name))}
                 />
             ) : (
@@ -109,6 +109,7 @@ export default function GitSourceFields({
                     spellCheck={false}
                     value={url}
                     onChange={(event) => choose(() => setUrl(event.target.value))}
+                    problem={problem}
                     error={errors.git_url}
                 />
             )}
@@ -139,20 +140,14 @@ export default function GitSourceFields({
                     error={errors.compose_path}
                 />
             </div>
-            <p
-                role="status"
-                className={`text-xs empty:hidden ${problem || files?.error ? 'text-warning' : 'text-fg-muted'}`}
-            >
-                {problem ??
-                    (reading
-                        ? 'Reading the repository…'
-                        : files?.error
-                          ? `Could not list its Compose files. ${files.error}`
-                          : isOpenChoice
-                            ? `${found.length} Compose files, none of them at the top: pick the one to run.`
-                            : files &&
-                              found.length === 0 &&
-                              'No Compose file has the usual name there. Type its path.')}
+            <p role="status" className={`text-xs empty:hidden ${files?.error ? 'text-warning' : 'text-fg-muted'}`}>
+                {reading
+                    ? 'Reading the repository…'
+                    : files?.error
+                      ? `Could not list its Compose files. ${files.error}`
+                      : isOpenChoice
+                        ? `${found.length} Compose files, none of them at the top: pick the one to run.`
+                        : files && found.length === 0 && 'No Compose file has the usual name there. Type its path.'}
             </p>
         </>
     );
