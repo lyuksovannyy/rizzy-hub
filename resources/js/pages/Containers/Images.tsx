@@ -19,6 +19,7 @@ import type { Placed } from '@/components/containers/fleet';
 import OwnerName from '@/components/containers/OwnerName';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
+import { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
@@ -257,9 +258,11 @@ export default function ImagesIndex() {
                     </EmptyState>
                 }
             />
-            {cleaning && (
-                <CleanupDialog machines={cleanable} images={rows} start={cleaning} onClose={() => setCleaning(null)} />
-            )}
+            <DialogFor value={cleaning}>
+                {(start) => (
+                    <CleanupDialog machines={cleanable} images={rows} start={start} onClose={() => setCleaning(null)} />
+                )}
+            </DialogFor>
         </AppLayout>
     );
 }

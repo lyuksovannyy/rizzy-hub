@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import RepositoryFileDialog from '@/components/services/compose/RepositoryFileDialog';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
+import { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
@@ -186,18 +187,20 @@ export default function RepositoryFiles({ service, git }: { service: string; git
                     />
                 </div>
             )}
-            {editing !== null && (
-                <RepositoryFileDialog
-                    service={service}
-                    path={editing || null}
-                    taken={listing?.files.map(({ path }) => path) ?? []}
-                    onClose={() => setEditing(null)}
-                    onDone={() => {
-                        setEditing(null);
-                        if (open) reload();
-                    }}
-                />
-            )}
+            <DialogFor value={editing}>
+                {(path) => (
+                    <RepositoryFileDialog
+                        service={service}
+                        path={path || null}
+                        taken={listing?.files.map(({ path }) => path) ?? []}
+                        onClose={() => setEditing(null)}
+                        onDone={() => {
+                            setEditing(null);
+                            if (open) reload();
+                        }}
+                    />
+                )}
+            </DialogFor>
         </section>
     );
 }

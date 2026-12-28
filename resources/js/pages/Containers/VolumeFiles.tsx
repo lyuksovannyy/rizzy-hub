@@ -6,6 +6,7 @@ import { FileNameDialog, UploadDialog } from '@/components/containers/VolumeFile
 import VolumeFileEditor from '@/components/containers/VolumeFileEditor';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
+import { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import Icon from '@/components/ui/Icon';
 import DataList from '@/components/ui/list/DataList';
@@ -367,18 +368,21 @@ export default function VolumeFiles({
                     </EmptyState>
                 }
             />
-            {asking === 'upload' && (
-                <UploadDialog
-                    action={action}
-                    folder={path}
-                    place={place}
-                    taken={new Set(rows.map((row) => row.name))}
-                    onClose={() => setAsking(null)}
-                />
-            )}
-            {asking && asking !== 'upload' && (
-                <FileNameDialog action={action} folder={path} {...asking} onClose={() => setAsking(null)} />
-            )}
+            <DialogFor value={asking}>
+                {(about) =>
+                    about === 'upload' ? (
+                        <UploadDialog
+                            action={action}
+                            folder={path}
+                            place={place}
+                            taken={new Set(rows.map((row) => row.name))}
+                            onClose={() => setAsking(null)}
+                        />
+                    ) : (
+                        <FileNameDialog action={action} folder={path} {...about} onClose={() => setAsking(null)} />
+                    )
+                }
+            </DialogFor>
         </AppLayout>
     );
 }

@@ -19,7 +19,7 @@ import OwnerName, { ownerLabel } from '@/components/containers/OwnerName';
 import Field from '@/components/Field';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
-import Dialog from '@/components/ui/Dialog';
+import Dialog, { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
@@ -198,7 +198,9 @@ export default function VolumesIndex() {
                     </EmptyState>
                 }
             />
-            {deleting && <DeleteDialog volume={deleting} onClose={() => setDeleting(null)} />}
+            <DialogFor value={deleting}>
+                {(volume) => <DeleteDialog volume={volume} onClose={() => setDeleting(null)} />}
+            </DialogFor>
         </AppLayout>
     );
 }

@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { createContext, use, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import {
@@ -17,6 +17,42 @@ type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 
 /** What someone fills in. A search is not worth a question, and neither is a password alone. */
 const typedInto = 'input:not([type="search"], [type="password"], [type="hidden"], [type="file"]), textarea, select';
+
+/** Whether the dialogs inside are closing, because what they were about is gone. */
+const Leaving = createContext(false);
+
+/** A little longer than `--motion-exit`, so the fade is over. */
+const EXIT = 200;
+
+/**
+ * Draws a dialog that exists only while it has something to be about, and keeps it until it has faded
+ * out. Each opening starts afresh.
+ */
+export function DialogFor<T>({ value, children }: { value: T | null; children: (value: T) => ReactNode }) {
+    const [kept, setKept] = useState({ value, gone: value === null, opening: 0 });
+    if (value === null ? !kept.gone : kept.gone || value !== kept.value) {
+        setKept({
+            value: value ?? kept.value,
+            gone: value === null,
+            opening: kept.opening + (value !== null && kept.gone ? 1 : 0),
+        });
+    }
+    const leaving = kept.gone && kept.value !== null;
+
+    useEffect(() => {
+        if (!leaving) return;
+        const timer = setTimeout(() => setKept((now) => ({ ...now, value: null })), EXIT);
+        return () => clearTimeout(timer);
+    }, [leaving]);
+
+    return (
+        kept.value !== null && (
+            <Leaving key={kept.opening} value={leaving}>
+                {children(kept.value)}
+            </Leaving>
+        )
+    );
+}
 
 /**
  * A modal with a title and a close button; focus is trapped and Escape or an outside click closes it.
@@ -56,6 +92,10 @@ export default function Dialog({
 }) {
     const panel = useRef<HTMLDivElement>(null);
     const lost = useLost();
+    const leaving = use(Leaving);
+    // Drawn closed first: one that was mounted open would have nothing to move in from.
+    const [mounted, setMounted] = useState(false);
+    useLayoutEffect(() => setMounted(true), []);
     /** Each control the reader has been in, and what it held before. */
     const before = useRef(new Map<Control, string>());
 
@@ -73,7 +113,7 @@ export default function Dialog({
 
     return (
         <BaseDialog
-            open={open}
+            open={open && mounted && !leaving}
             onOpenChange={(next, { reason }) => {
                 if (!next) void leave(reason);
             }}

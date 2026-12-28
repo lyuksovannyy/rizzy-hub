@@ -7,6 +7,7 @@ import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import Badge from '@/components/ui/Badge';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
+import { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import EntityIcon from '@/components/ui/EntityIcon';
 import DataList from '@/components/ui/list/DataList';
@@ -189,33 +190,37 @@ export default function ServiceBlocks({
                     </EmptyState>
                 }
             />
-            {adding && (
-                <AddDatabase
-                    service={service}
-                    texts={now}
-                    engines={engines}
-                    blocks={read.blocks}
-                    onClose={() => setAdding(false)}
-                    onDone={(answer, note) => {
-                        read.apply(answer, true);
-                        onNote(note);
-                        setAdding(false);
-                    }}
-                />
-            )}
-            {editing && (
-                <ServiceBlockDialog
-                    service={service}
-                    {...editing}
-                    texts={now}
-                    onClose={() => setEditing(null)}
-                    onDone={(answer) => {
-                        read.apply(answer);
-                        onNote(answer.note);
-                        setEditing(null);
-                    }}
-                />
-            )}
+            <DialogFor value={adding || null}>
+                {() => (
+                    <AddDatabase
+                        service={service}
+                        texts={now}
+                        engines={engines}
+                        blocks={read.blocks}
+                        onClose={() => setAdding(false)}
+                        onDone={(answer, note) => {
+                            read.apply(answer, true);
+                            onNote(note);
+                            setAdding(false);
+                        }}
+                    />
+                )}
+            </DialogFor>
+            <DialogFor value={editing}>
+                {(block) => (
+                    <ServiceBlockDialog
+                        service={service}
+                        {...block}
+                        texts={now}
+                        onClose={() => setEditing(null)}
+                        onDone={(answer) => {
+                            read.apply(answer);
+                            onNote(answer.note);
+                            setEditing(null);
+                        }}
+                    />
+                )}
+            </DialogFor>
         </section>
     );
 }
