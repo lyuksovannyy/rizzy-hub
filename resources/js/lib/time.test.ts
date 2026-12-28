@@ -41,7 +41,21 @@ test('a time is told in English in every form', () => {
 
 test('hovering tells the other form', () => {
     expect(opposite('relative')).toBe('full');
-    expect((['full', 'date', 'time'] as const).map(opposite)).toEqual(['relative', 'relative', 'relative']);
+    expect((['full', 'date', 'day', 'time'] as const).map(opposite)).toEqual(Array(4).fill('relative'));
+});
+
+test("a day is counted from the hub's today, whatever the hour", () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-27T23:30:00Z') });
+    setHubZone('Europe/Berlin');
+    expect(timeIn('2026-12-28', 'day')).toBe('Mon, 28 Dec 2026');
+    expect(timeIn('2026-12-28', 'relative')).toBe('today');
+    expect(timeIn('2026-12-27', 'relative')).toBe('yesterday');
+    expect(timeIn('2026-12-24', 'relative')).toBe('4 days ago');
+    setHubZone('America/New_York');
+    expect(timeIn('2026-12-28', 'day')).toBe('Mon, 28 Dec 2026');
+    expect(timeIn('2026-12-28', 'relative')).toBe('tomorrow');
+    setHubZone(null);
+    vi.useRealTimers();
 });
 
 test('times are told again every minute while somebody looks', () => {

@@ -1,5 +1,7 @@
 /** Words and numbers the history lists share. */
 
+import { timeIn } from '@/lib/time';
+
 const ACTIVE = ['waiting', 'queued', 'running'];
 
 export const isActive = (status: string) => ACTIVE.includes(status);
@@ -79,16 +81,5 @@ export function duration(seconds: number): string {
     return minutes % 60 === 0 ? `${minutes / 60} h` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-const weekday = new Intl.DateTimeFormat('en-GB', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-});
-
-/** A `2026-12-24` day as a group's header: "Thu, 24 Dec 2026". */
-export function dayLabel(day: string): string {
-    const [year, month, date] = day.split('-').map(Number);
-    const at = new Date(year, month - 1, date);
-    return Number.isNaN(at.getTime()) ? day : weekday.format(at);
-}
+/** A `2026-12-24` day as a group's name: "Thu, 24 Dec 2026". */
+export const dayLabel = (day: string) => timeIn(day, 'day');

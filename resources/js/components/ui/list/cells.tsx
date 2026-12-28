@@ -8,6 +8,7 @@ import Icon from '@/components/ui/Icon';
 import Menu, { MenuItem, MenuSeparator } from '@/components/ui/Menu';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import { turn } from '@/components/ui/turn';
 import type { Column, RowAction, RowActions } from '@/components/ui/list/types';
 import { confirm } from '@/lib/confirm';
 import { describeFilter } from '@/lib/list';
@@ -113,12 +114,12 @@ function NameLink<T>({ parts, row, stretch }: { parts: RowParts<T>; row: T; stre
         stretch && 'after:absolute after:inset-0',
     );
     return /^https?:/.test(href) ? (
-        <a href={href} target="_blank" rel="noreferrer" className={link}>
+        <a href={href} target="_blank" rel="noreferrer" data-stretched={stretch || undefined} className={link}>
             {content}
             <span className="sr-only"> (opens in a new tab)</span>
         </a>
     ) : (
-        <Link href={href} className={link}>
+        <Link href={href} data-stretched={stretch || undefined} className={link}>
             {content}
         </Link>
     );
@@ -316,8 +317,6 @@ export function ExpandButton({
         </button>
     );
 }
-
-export const turn = 'transition-[rotate] duration-(--motion-fast) ease-out-soft motion-reduce:transition-none';
 
 /** The row's place, and the two buttons that change it. */
 export function OrderCell<T>({ parts, row, index }: { parts: RowParts<T>; row: T; index: number }) {

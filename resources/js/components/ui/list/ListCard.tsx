@@ -63,7 +63,7 @@ export default function ListCard({
 function Title({ href, onOpen, children }: { href?: string | null; onOpen?: () => void; children: ReactNode }) {
     if (href && /^https?:/.test(href)) {
         return (
-            <a href={href} target="_blank" rel="noreferrer" className={stretched}>
+            <a href={href} target="_blank" rel="noreferrer" data-stretched className={stretched}>
                 {children}
                 <span className="sr-only"> (opens in a new tab)</span>
             </a>
@@ -71,14 +71,14 @@ function Title({ href, onOpen, children }: { href?: string | null; onOpen?: () =
     }
     if (href) {
         return (
-            <Link href={href} className={stretched}>
+            <Link href={href} data-stretched className={stretched}>
                 {children}
             </Link>
         );
     }
     if (!onOpen) return children;
     return (
-        <button type="button" onClick={onOpen} className={cn('text-left', stretched)}>
+        <button type="button" onClick={onOpen} data-stretched className={cn('text-left', stretched)}>
             {children}
         </button>
     );

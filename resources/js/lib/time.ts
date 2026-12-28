@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
-/** How a time is told: "3 hours ago", "27 Dec 2026, 15:30", "27 Dec 2026" or "15:30". */
-export type TimeForm = 'relative' | 'full' | 'date' | 'time';
+/** How a time is told: "3 hours ago", "27 Dec 2026, 15:30", "27 Dec 2026", "Sun, 27 Dec 2026" or "15:30". */
+export type TimeForm = 'relative' | 'full' | 'date' | 'day' | 'time';
 
 // English with 24 hours whatever the browser speaks, because the panel's text is English.
 const LOCALE = 'en-GB';
@@ -15,15 +15,21 @@ const units: [Intl.RelativeTimeFormatUnit, number][] = [
     ['minute', 60],
 ];
 
+const weekday = { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' } as const;
+
 const relative = new Intl.RelativeTimeFormat(LOCALE, { numeric: 'auto' });
 
 const absoluteIn = (timeZone?: string) => ({
     full: new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeStyle: 'short', timeZone }),
     date: new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeZone }),
+    day: new Intl.DateTimeFormat(LOCALE, { ...weekday, timeZone }),
     time: new Intl.DateTimeFormat(LOCALE, { timeStyle: 'short', timeZone }),
     // Sweden writes `2026-12-24 22:08:35`, which is what a log line needs.
     stamp: new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'medium', timeZone }),
 });
+
+/** A day has no zone of its own, so it is read and told in the same one. */
+const wholeDay = new Intl.DateTimeFormat(LOCALE, { ...weekday, timeZone: 'UTC' });
 
 let absolute = absoluteIn();
 let zone: string | null = null;
@@ -44,19 +50,25 @@ export function setHubZone(name: string | null) {
 export const isTimestamp = (value: unknown): value is string =>
     typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(value);
 
-/** A timestamp in one of the forms; what is no date comes back as it is. */
+/** Whether a value is a day of the hub's, like `2026-12-24`. */
+export const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+/** A timestamp or a day in one of the forms; what is no date comes back as it is. */
 export function timeIn(iso: string, form: TimeForm): string {
     const at = Date.parse(iso);
     if (Number.isNaN(at)) return iso;
-    if (form !== 'relative') return absolute[form].format(at);
+    const day = isDay(iso);
+    if (form !== 'relative') return (day ? wholeDay : absolute[form]).format(at);
 
-    const seconds = (at - Date.now()) / 1000;
+    // Days are counted from the hub's today, whatever the hour.
+    const now = day ? Date.parse(absolute.stamp.format(Date.now()).slice(0, 10)) : Date.now();
+    const seconds = (at - now) / 1000;
     for (const [unit, size] of units) {
         if (Math.abs(seconds) >= size) {
             return relative.format(Math.round(seconds / size), unit);
         }
     }
-    return relative.format(0, 'second');
+    return relative.format(0, day ? 'day' : 'second');
 }
 
 /** What hovering a time tells: how long ago for an exact one, exactly when for the other. */

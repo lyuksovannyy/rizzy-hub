@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
 
 import Icon from '@/components/ui/Icon';
-import { turn } from '@/components/ui/list/cells';
+import Time from '@/components/ui/Time';
+import { turn } from '@/components/ui/turn';
 import type { Group } from '@/lib/list';
+import { isDay } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
 /** A group's name and total, and the button that folds it. */
@@ -38,7 +40,9 @@ export default function GroupHeader({
                         group.count === 0 && 'invisible',
                     )}
                 />
-                <span className="min-w-0 wrap-anywhere">{title ?? group.label}</span>
+                <span className="min-w-0 wrap-anywhere">
+                    {title ?? (isDay(group.key) ? <Time value={group.key} form="day" /> : group.label)}
+                </span>
                 <span className="rounded-full bg-surface-2 px-2 text-xs/5 font-medium text-fg-muted tabular-nums">
                     {group.count}
                 </span>

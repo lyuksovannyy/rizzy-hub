@@ -176,7 +176,7 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 - Say the real thing: the command, the port, the scope, the risk.
 - Errors: what failed, why, what to do. "Could not reach nas over SSH: connection timed out. Check that it is on, then check again."
 - Terms are fixed by `PRODUCT.md`: project, service, container, server, machine, app, unlock.
-- Times come from `ui/Time`, which shows one form and the opposite on hover: a relative time shows the full one, a full one, a date or a time of day shows the relative one. Relative is the default. Dates are in English with 24 hours, whatever the browser's language, because the panel's text is. Never a raw ISO string. Where the time is a history row's name, it is the exact one, with the relative one on the line under it (`Moment` in `history/cells`): "2 weeks ago" names five rows at once. Exact times are in the hub's time zone.
+- Times come from `ui/Time`, which shows one form and the opposite on hover: a relative time shows the full one, a full one, a date, a day or a time of day shows the relative one. Screen readers hear both, and on touch a tap changes one for the other. Relative is the default. A day over a group of rows is `form="day"`, which `DataList` draws by itself. Dates are in English with 24 hours, whatever the browser's language, because the panel's text is. Never a raw ISO string. Where the time is a history row's name, it is the exact one, with the relative one on the line under it (`Moment` in `history/cells`): "2 weeks ago" names five rows at once. Exact times are in the hub's time zone.
 
 ## 12. Icons and accessibility
 
