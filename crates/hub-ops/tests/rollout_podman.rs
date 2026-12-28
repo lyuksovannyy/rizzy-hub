@@ -466,6 +466,54 @@ async fn a_broken_version_answers_no_neighbour() {
     clear(&engine, name, &[&volume]).await;
 }
 
+/// The hub dies while it stops a container that takes its time.
+#[tokio::test]
+#[ignore]
+async fn a_container_whose_stop_was_killed_can_be_brought_back_and_set_aside() {
+    let engine = common::engine();
+    if engine.runtime() == Runtime::Docker {
+        return; // Its daemon goes on with the stop by itself.
+    }
+    let name = "rizzy-probe-rollout-stopping";
+    let of = |seconds: u32| {
+        stack(
+            &engine,
+            name,
+            &format!(
+                "services: {{web: {{image: ALPINE, command: sleep {seconds}, volumes: ['data:/d']}}}}\nvolumes: {{data: {{}}}}"
+            ),
+        )
+    };
+    let volume = format!("{name}_data");
+    let web = format!("{name}-web");
+    clear(&engine, name, &[&volume]).await;
+    worked(deploy(&engine, &of(600)).await);
+    let cut_off = async || {
+        // `sleep` as a container's first process ignores SIGTERM.
+        let mut stop = tokio::process::Command::new("podman")
+            .args(["stop", &web])
+            .spawn()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        stop.kill().await.unwrap();
+        let now = one(&engine, &web).await;
+        assert!(now.stopping && now.running && !now.up, "{now:?}");
+        now
+    };
+
+    let now = cut_off().await;
+    worked(run(&engine, &return_steps(&now, name, &now.restart, true)).await);
+    let back = one(&engine, &web).await;
+    assert!(back.up && back.id == now.id, "{back:?}");
+
+    cut_off().await;
+    worked(deploy(&engine, &of(601)).await);
+    let new = one(&engine, &web).await;
+    assert!(new.up && new.id != now.id, "{new:?}");
+
+    clear(&engine, name, &[&volume]).await;
+}
+
 #[tokio::test]
 #[ignore]
 async fn a_paused_or_crashing_container_can_be_set_aside() {

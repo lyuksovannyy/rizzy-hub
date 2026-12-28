@@ -35,13 +35,16 @@ pub struct Existing {
     pub id: String,
     pub name: String,
     pub image_id: String,
-    /// It runs, or its engine is about to start it again.
+    /// A process of it may be at work: it runs, or its engine is about to start it again.
     pub running: bool,
     /// It runs at this moment, and not only between two crashes.
     pub up: bool,
     /// Its own check says so.
     pub unhealthy: bool,
     pub paused: bool,
+    /// Somebody asked it to stop and its process is still there. It stays that way when the `stop`
+    /// is killed: Podman starts it only after another one.
+    pub stopping: bool,
     /// As `update --restart` takes it.
     pub restart: String,
     pub mounts: Vec<Mounted>,
@@ -224,16 +227,18 @@ impl Existing {
             && !raw.state.stopped_by_user
             && !runtime.ends_only_when_stopped(&policy.name);
         let paused = raw.state.status == "paused";
+        let stopping = raw.state.status == "stopping";
         let health = raw.state.health.or(raw.state.healthcheck).unwrap_or_default();
 
         Self {
             id: raw.id,
             name: raw.name.trim_start_matches('/').to_owned(),
             image_id: bare_id(&raw.image),
-            running: raw.state.running || paused || raw.state.status == "restarting" || comes_back,
-            up: raw.state.running && !paused && raw.state.status != "restarting",
+            running: raw.state.running || paused || stopping || raw.state.status == "restarting" || comes_back,
+            up: raw.state.running && !paused && !stopping && raw.state.status != "restarting",
             unhealthy: health.status == "unhealthy",
             paused,
+            stopping,
             restart,
             mounts: raw
                 .mounts
@@ -648,10 +653,7 @@ pub fn hold_steps(old: &Existing, stack: &str, can_change_restart: bool) -> Vec<
         ));
     }
     if old.running {
-        steps.push(Step::new(
-            format!("Stop {label}"),
-            vec!["stop".into(), old.name.clone()],
-        ));
+        steps.push(stop_step(&label, &old.name));
     }
     if can_change_restart && old.restart != "no" {
         steps.push(restart_step(&label, &old.name, "no"));
@@ -682,6 +684,10 @@ fn restart_step(what: &str, container: &str, policy: &str) -> Step {
     )
 }
 
+fn stop_step(what: &str, container: &str) -> Step {
+    Step::new(format!("Stop {what}"), vec!["stop".into(), container.to_owned()])
+}
+
 fn start_step(title: &str, container: &str) -> Step {
     Step::new(title, vec!["start".into(), container.to_owned()])
 }
@@ -690,6 +696,9 @@ fn start_step(title: &str, container: &str) -> Step {
 pub fn return_steps(now: &Existing, stack: &str, restart: &str, was_running: bool) -> Vec<Step> {
     let label = old_one(&now.name, stack);
     let mut steps = Vec::new();
+    if now.stopping {
+        steps.push(stop_step(&label, &now.name));
+    }
     if now.restart != restart {
         steps.push(restart_step(&label, &now.name, restart));
     }
@@ -1350,6 +1359,21 @@ volumes: {data: {}}
     }
 
     #[test]
+    fn one_that_never_stopped_is_stopped_before_it_starts_again() {
+        let stopping = Existing {
+            name: "s-web".into(),
+            running: true,
+            stopping: true,
+            restart: "always".into(),
+            ..Existing::default()
+        };
+
+        let verbs = |steps: Vec<Step>| -> Vec<String> { steps.into_iter().map(|s| s.args[0].clone()).collect() };
+        assert_eq!(verbs(return_steps(&stopping, "s", "always", true)), ["stop", "start"]);
+        assert_eq!(verbs(hold_steps(&stopping, "s", true)), ["stop", "update"]);
+    }
+
+    #[test]
     fn both_engines_tell_what_a_container_holds() {
         let podman = r#"[{"Id":"a1","Name":"s-web","Image":"8464","State":{"Status":"exited","Running":false},
           "HostConfig":{"RestartPolicy":{"Name":"always","MaximumRetryCount":0},
@@ -1397,6 +1421,12 @@ volumes: {data: {}}
             ),
             (r#"{"Status":"restarting","Running":true}"#, false, false),
             (r#"{"Status":"paused","Running":true,"Paused":true}"#, false, false),
+            // Podman's, of one whose `stop` never came back.
+            (
+                r#"{"Status":"stopping","Running":false,"StoppedByUser":true}"#,
+                false,
+                false,
+            ),
         ] {
             let web = Existing::parse(&format!(r#"[{{"Id":"c3","State":{state}}}]"#), Runtime::Docker)
                 .unwrap()

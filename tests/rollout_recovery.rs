@@ -188,6 +188,54 @@ async fn a_deploy_cut_off_before_its_commit_is_undone(app: Application) -> larav
     Ok(())
 }
 
+/// Podman keeps a container as "stopping", with its process at work, when the `stop` is killed.
+fn never_stopped(wiki: &Wiki, service: &str) {
+    std::fs::write(wiki.path(service).join("state"), "stopping\n").unwrap();
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_old_container_whose_stop_was_cut_off_runs_again(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let old = standing(&wiki);
+    wiki.image("db");
+    let cut = cut_off(&wiki, None, "stop APP-db", Command::NeverHappens).await?;
+    never_stopped(&wiki, "db");
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed");
+    assert!(
+        log(&ended).trim_end().ends_with("The version before it runs again."),
+        "{}",
+        log(&ended)
+    );
+    assert_eq!(standing(&wiki), old);
+    assert_eq!(wiki.service().await?.status, "running");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_container_that_never_stopped_is_stopped_before_the_new_one_starts(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    wiki.image("db");
+    never_stopped(&wiki, "db");
+    let before = wiki.calls().len();
+
+    let deployment = wiki.deploy().await?;
+
+    assert_eq!(deployment.status, "succeeded", "{}", log(&deployment));
+    let calls = wiki.calls().split_off(before);
+    let place = |call: &str| {
+        let call = call.replace("APP", &wiki.service.app_name);
+        calls.iter().position(|made| *made == call)
+    };
+    let (stop, start) = (place("stop APP-db"), place("start next.APP-db"));
+    assert!(stop.is_some() && stop < start, "{calls:#?}");
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_commit_goes_on_wherever_it_was_cut(app: Application) -> laravel::Result<()> {
     for (at, command) in [

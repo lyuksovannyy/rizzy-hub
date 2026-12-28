@@ -1115,7 +1115,8 @@ async fn bring_back(
     let label = label_of(service, old);
     let mut trouble = None;
     for step in rollout::return_steps(now, &service.app_name, &old.restart, old.running) {
-        let is_start = step.args.first().is_some_and(|verb| verb == "start");
+        let verb = step.args.first().map(String::as_str).unwrap_or_default();
+        let is_start = verb == "start";
         if is_start {
             log.push_str(&format!("▸ {}\n", step.title));
         }
@@ -1127,6 +1128,7 @@ async fn bring_back(
                     "",
                 ));
             }
+            Err(error) if verb == "stop" => log.push_str(&format!("! {label} could not be stopped: {error}\n")),
             Err(error) => log.push_str(&format!(
                 "! {label} does not start with the machine any more: {error}\n"
             )),
