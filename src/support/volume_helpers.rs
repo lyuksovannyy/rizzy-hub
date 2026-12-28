@@ -3,7 +3,8 @@
 //! on its machine yet.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::pin::pin;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use hub_ops::compose::STACK_LABEL;
@@ -11,7 +12,7 @@ use hub_ops::database::DATABASE_LABEL;
 use hub_ops::labels::HELPER_LABEL;
 use hub_ops::{ContainerDetails, Engine, FileError, OpsError, inventory};
 use laravel::task;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::config::hub::Hub;
 use crate::models::{Database, Deployment, Service};
@@ -21,7 +22,7 @@ use crate::support::machines::{self, Busy, Machine};
 /// How often an open terminal or an upload looks whether the hub needs the volume.
 const LOOK: Duration = Duration::from_secs(2);
 
-/// How long the reason of a terminal that was ended from outside may take to find.
+/// How long the answer to what the hub is doing right now may take.
 const ASK: Duration = Duration::from_secs(5);
 
 pub const HUBS_OWN: &str = "Rizzy Hub keeps its data in this volume, so it can't be opened here.";
@@ -194,41 +195,47 @@ pub async fn until_work(claims: &[Labels]) -> String {
 /// Looks out for work on a volume on behalf of a socket, which has no way to the database itself.
 /// Ends with it.
 pub struct Watch {
-    work: oneshot::Receiver<Option<String>>,
-    ended: Arc<Notify>,
+    work: oneshot::Receiver<String>,
+    asks: mpsc::Sender<oneshot::Sender<Option<String>>>,
 }
 
 impl Watch {
     pub fn on(claims: Vec<Labels>) -> Self {
-        let ended = Arc::new(Notify::new());
-        let (mut said, work) = oneshot::channel();
-        task::spawn({
-            let ended = ended.clone();
-            async move {
+        let (said, work) = oneshot::channel();
+        let (asks, mut asked) = mpsc::channel::<oneshot::Sender<Option<String>>>(1);
+        task::spawn(async move {
+            let mut said = Some(said);
+            let mut begins = pin!(until_work(&claims));
+            loop {
                 task::select! {
-                    work = until_work(&claims) => { let _ = said.send(Some(work)); }
-                    () = ended.notified() => { let _ = said.send(work_on(&claims).await.ok().flatten()); }
-                    () = said.closed() => {}
+                    work = &mut begins, if said.is_some() => {
+                        let _ = said.take().map(|said| said.send(work));
+                    }
+                    ask = asked.recv() => match ask {
+                        Some(answer) => { let _ = answer.send(work_on(&claims).await.ok().flatten()); }
+                        None => return,
+                    }
                 }
             }
         });
 
-        Self { work, ended }
+        Self { work, asks }
     }
 
     /// Waits until the hub starts work on the volume.
     pub async fn begun(&mut self) -> String {
         match (&mut self.work).await {
-            Ok(Some(work)) => work,
-            _ => std::future::pending().await,
+            Ok(work) => work,
+            Err(_) => std::future::pending().await,
         }
     }
 
-    /// Asks once more, for a terminal that ended without having been told to.
-    pub async fn why(self) -> Option<String> {
-        self.ended.notify_one();
+    /// What the hub is doing at this moment, without waiting for the next look.
+    pub async fn now(&self) -> Option<String> {
+        let (ask, answer) = oneshot::channel();
+        self.asks.send(ask).await.ok()?;
 
-        task::timeout(ASK, self.work).await.ok()?.ok()?
+        task::timeout(ASK, answer).await.ok()?.ok()?
     }
 }
 

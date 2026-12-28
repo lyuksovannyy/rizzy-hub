@@ -122,14 +122,24 @@ pub async fn volume(
 
     Ok(upgrade
         .on_upgrade(async move |mut socket| {
-            let watch = match opened {
+            let mut watch = match opened {
                 Ok(watch) => watch,
                 Err(reason) => return say(&mut socket, &reason).await,
             };
             let image = tokio::select! {
-                image = shell_image(&mut socket, &machine, &own, &name) => image,
+                image = shell_image(&mut socket, &machine, &own, &name) => Ok(image),
                 _ = lease.ended() => return,
+                work = watch.begun() => Err(closed_for(&work)),
             };
+            let image = match image {
+                Ok(image) => image,
+                Err(reason) => return say(&mut socket, &reason).await,
+            };
+            // Fetching the image takes long enough for the hub to begin work on the volume, or for
+            // somebody to delete it: the engine would make it again.
+            if let Some(reason) = no_longer(&machine, &name, &watch).await {
+                return say(&mut socket, &reason).await;
+            }
             let shell = image.and_then(|image| {
                 terminal::open_volume(&machine.engine, &name, &image, size.rows(), size.cols())
                     .map_err(|error| error.to_string())
@@ -148,6 +158,15 @@ pub async fn volume(
             }
         })
         .into_response())
+}
+
+/// Why a terminal on a volume that could be opened a while ago can't be opened now.
+async fn no_longer(machine: &Machine, volume: &str, watch: &Watch) -> Option<String> {
+    if let Err(closed) = volume_helpers::find(machine, volume).await {
+        return Some(closed.words(volume, machine));
+    }
+
+    watch.now().await.map(|work| closed_for(&work))
 }
 
 /// The helper's image, or where that can't be had the image of a container that has the volume:
@@ -232,7 +251,7 @@ async fn relay_volume(mut socket: WebSocket, terminal: Terminal, lease: &Lease, 
     let last_words = carry(&mut socket, terminal, lease, async { closed_for(&watch.begun().await) }).await;
     let last_words = match last_words {
         Some(words) => Some(words),
-        None => watch.why().await.map(|work| closed_for(&work)),
+        None => watch.now().await.map(|work| closed_for(&work)),
     };
     close(socket, last_words).await;
 }
