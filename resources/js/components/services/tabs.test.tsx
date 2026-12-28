@@ -4,21 +4,26 @@ import { expect, test, vi } from 'vite-plus/test';
 
 import ServiceShow from '@/pages/Services/Show';
 
+const { post, buttons } = vi.hoisted(() => ({
+    post: vi.fn(),
+    buttons: [] as { children?: ReactNode; onClick?: () => void }[],
+}));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     Form: () => null,
-    router: { on: () => () => {} },
+    router: { on: () => () => {}, post },
     usePage: () => ({ props: {}, url: '/services/shop' }),
     usePoll: () => ({ start: () => {}, stop: () => {} }),
 }));
 vi.mock('@/layouts/AppLayout', () => ({ default: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/ui/Button', () => ({ default: (props: (typeof buttons)[number]) => void buttons.push(props) }));
 vi.mock('@/components/services/ComposeTab', () => ({ default: () => null }));
 
-function open(search: string, props: Partial<ComponentProps<typeof ServiceShow>> = {}) {
+function open(search: string, props: Partial<ComponentProps<typeof ServiceShow>> = {}, draft: string | null = null) {
     const location = { search, pathname: '/services/shop', href: `http://hub/services/shop${search}` };
     vi.stubGlobal('window', {
         location,
-        localStorage: { getItem: () => null },
+        localStorage: { getItem: () => draft },
         matchMedia: () => ({ matches: false }),
     });
     vi.stubGlobal('localStorage', { getItem: () => null });
@@ -67,4 +72,21 @@ test('the machine goes by its name, and backups without a destination are not ca
     expect(page).toContain('Could not read the containers on Hub.');
     expect(page).toContain('Backups have nowhere to go');
     expect(page).not.toContain('Backed up with the service');
+});
+
+test('Redeploy asks while there is a draft, and deploys at once without one', () => {
+    const redeploy = () => buttons.find(({ children }) => children === 'Redeploy')?.onClick?.();
+    // Only the first render can be looked at here, so what the question's state does then is no matter.
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    buttons.length = 0;
+    open('', {}, JSON.stringify({ sealed: 'x', at: '2026-12-28T10:00:00Z' }));
+    redeploy();
+    expect(post).not.toHaveBeenCalled();
+
+    buttons.length = 0;
+    open('');
+    redeploy();
+    expect(post).toHaveBeenCalledExactlyOnceWith('/services/shop/deployments', {}, { preserveScroll: true });
+    quiet.mockRestore();
 });

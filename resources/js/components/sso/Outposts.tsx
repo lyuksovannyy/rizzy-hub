@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
 import { MachineName } from '@/components/apps/parts';
@@ -11,8 +11,10 @@ import type { Column, RowActions } from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import { confirmDraft } from '@/lib/deployDraft';
 import { usePending } from '@/lib/pending';
 import { useFollow } from '@/lib/useFollow';
+import type { SharedProps } from '@/types';
 import type { OutpostOverview, OutpostRow } from '@/types/outposts';
 
 /** What needs a look comes first. */
@@ -146,6 +148,7 @@ function forgetting({ server, guards }: OutpostRow): string {
 /** The outposts of Authentik on other servers. */
 export default function Outposts({ outposts }: { outposts: OutpostOverview | null }) {
     const [adding, setAdding] = useState(false);
+    const account = usePage<SharedProps>().props.auth?.id ?? 0;
     const [pending, during] = usePending();
     useFollow(
         outposts?.rows.some(
@@ -163,6 +166,10 @@ export default function Outposts({ outposts }: { outposts: OutpostOverview | nul
             Add outpost
         </Button>
     );
+    const run = async (row: OutpostRow) => {
+        if (!(await confirmDraft(account, row.service))) return;
+        router.post(`/services/${row.service}/deployments`, {}, during(row.uuid, 'deploying'));
+    };
     const actionsOf = (row: OutpostRow): RowActions => {
         const busy = moving.includes(row.status) ? 'Wait for the running operation to finish.' : null;
 
@@ -172,8 +179,7 @@ export default function Outposts({ outposts }: { outposts: OutpostOverview | nul
             primary: deploy
                 ? {
                       label: deploy,
-                      onSelect: () =>
-                          router.post(`/services/${row.service}/deployments`, {}, during(row.uuid, 'deploying')),
+                      onSelect: () => void run(row),
                   }
                 : undefined,
             menu: [

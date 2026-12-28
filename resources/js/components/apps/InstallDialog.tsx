@@ -1,4 +1,4 @@
-import { Link, router } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 
@@ -13,8 +13,10 @@ import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import { BrandIcon } from '@/components/ui/Icon';
 import Status from '@/components/ui/Status';
+import { confirmDraft } from '@/lib/deployDraft';
 import { reachFor } from '@/lib/reach';
 import { cn } from '@/lib/utils';
+import type { SharedProps } from '@/types';
 import type { AppHost, AppInstall, CatalogApp, ProxyOption } from '@/types/apps';
 
 type Step = 'where' | 'review' | 'progress';
@@ -527,14 +529,16 @@ function HostProgress({
     busy: boolean;
     onRetry: () => void;
 }) {
+    const account = usePage<SharedProps>().props.auth?.id ?? 0;
     const [redeploying, setRedeploying] = useState(false);
     const { install, status } = progressOf(app, host, attempt);
     const reason = attempt.state === 'refused' ? attempt.reason : install?.failure;
-    const retry = () => {
+    const retry = async () => {
         if (!install) {
             onRetry();
             return;
         }
+        if (!isStorage(app) && !(await confirmDraft(account, install.uuid))) return;
         router.post(
             isStorage(app) ? `/s3/${install.uuid}/checks` : `/services/${install.uuid}/deployments`,
             {},
@@ -559,7 +563,13 @@ function HostProgress({
             {(install || status === 'failed') && (
                 <div className="flex flex-wrap items-center gap-3">
                     {status === 'failed' && (
-                        <Button type="button" variant="ghost" size="sm" disabled={busy || redeploying} onClick={retry}>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy || redeploying}
+                            onClick={() => void retry()}
+                        >
                             Try again
                         </Button>
                     )}

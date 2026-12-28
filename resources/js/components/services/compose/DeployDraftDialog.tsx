@@ -2,6 +2,7 @@ import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import Reason from '@/components/ui/Reason';
+import { saveThenDeploy } from '@/lib/deployDraft';
 
 /** Asked before a deploy while there is a draft: a deploy runs what is saved. */
 export default function DeployDraftDialog({
@@ -22,11 +23,11 @@ export default function DeployDraftDialog({
     onRefused: () => void;
 }) {
     const { saving, opening, conflict } = texts;
-    const saveFirst = async () => {
+    const save = async () => {
         const saved = await texts.save();
         onClose();
-        if (saved) onDeploy();
-        else onRefused();
+
+        return saved;
     };
     const reason = opening
         ? 'Your draft is still being opened.'
@@ -71,7 +72,7 @@ export default function DeployDraftDialog({
                     data-autofocus
                     disabled={saving}
                     reason={reason}
-                    onClick={() => void saveFirst()}
+                    onClick={() => void saveThenDeploy(save, onDeploy, onRefused)}
                 >
                     {saving ? 'Saving…' : 'Save and deploy'}
                 </Button>
