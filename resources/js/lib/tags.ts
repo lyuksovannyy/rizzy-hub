@@ -15,9 +15,16 @@ export function finishedTags(text: string): { tags: string[]; rest: string } {
     return { tags: parts, rest: last.trimStart() };
 }
 
-/** What a box that reads `typed` reads once `pasted` took the place of what is selected in it. */
-export const pastedInto = (typed: string, pasted: string, start: number | null, end: number | null) =>
-    typed.slice(0, start ?? typed.length) + pasted + typed.slice(end ?? typed.length);
+/**
+ * What a box that reads `typed` reads once `pasted` took the place of what is selected in it. Several tags
+ * pasted after a word leave that word a tag of its own.
+ */
+export function pastedInto(typed: string, pasted: string, start: number | null, end: number | null) {
+    const before = typed.slice(0, start ?? typed.length);
+    const after = typed.slice(end ?? typed.length);
+    const isSeveral = pasted.split(/[,\n]/).filter((tag) => tag.trim()).length > 1;
+    return before + (isSeveral && !after ? ',' : '') + pasted + after;
+}
 
 /**
  * `tags` with these added at the end: trimmed, none twice whatever the capitals, and spelled as other

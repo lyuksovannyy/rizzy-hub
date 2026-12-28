@@ -40,9 +40,13 @@ test('a full field takes no text and says so', () => {
 });
 
 test('pasted tags join what is typed already, where the cursor is', () => {
-    expect(pastedInto('home ', 'media, backup', 5, 5)).toBe('home media, backup');
+    const tags = (text: string) => typeTags([], `${text},`, { known: [], max: 8, longest: 24 }).tags;
+    expect(tags(pastedInto('home', 'media, backup', 4, 4))).toEqual(['home', 'media', 'backup']);
+    expect(tags(pastedInto('home', ' media\nbackup', 4, 4))).toEqual(['home', 'media', 'backup']);
+    // One tag goes on where the word stopped.
+    expect(tags(pastedInto('back', 'up,', 4, 4))).toEqual(['backup']);
     expect(pastedInto('ab', 'x, y', 1, 1)).toBe('ax, yb');
-    expect(pastedInto('home', 'media, backup', 0, 4)).toBe('media, backup');
+    expect(tags(pastedInto('home', 'media, backup', 0, 4))).toEqual(['media', 'backup']);
     expect(typeTags([], `${pastedInto('web', ', db', 3, 3)},`, limits).tags).toEqual(['web', 'db']);
 });
 
