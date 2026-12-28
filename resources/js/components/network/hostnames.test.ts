@@ -149,6 +149,7 @@ describe('problemWith', () => {
             'page',
             'page.',
             'page.li',
+            'sub.examplepage',
             'page.linky.you',
             'Page.LAN.',
             'linky.you',
@@ -159,7 +160,7 @@ describe('problemWith', () => {
     });
 
     test('refuses an ending that has only begun once nobody is typing', () => {
-        for (const typed of ['something.in', 'something.li', 'something.la', 'web.h']) {
+        for (const typed of ['something.in', 'something.li', 'something.la', 'web.h', 'sub.examplepage']) {
             expect(problemWith(typed, options(), blog), typed).toBeNull();
             expect(problemWith(typed, options(), blog, { finished: true }), typed).toMatch(
                 /is not under a domain you added/,

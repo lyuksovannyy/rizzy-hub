@@ -22,7 +22,7 @@ export interface HostnameOptions {
     local_dns: boolean;
     /** Which proxy would serve a name of each reach; null when no machine was asked for. */
     serving: Record<Reach, { server?: string; on_lan?: boolean; problem?: string }> | null;
-    /** What the service publishes, like `8080:80` or `53:53/udp`. */
+    /** What the service publishes, like `8080:80`, `53:53/udp`, or `127.0.0.1:8080:80` where no proxy reaches it. */
     ports: string[];
     /** The domain being edited has no DNS record yet, and saving it makes one. */
     lacks_record: boolean;
@@ -167,9 +167,16 @@ export function suggest(
 const isHeld = (other: HostnameOptions['claims'][number] | undefined, outside: boolean) =>
     other !== undefined && !(outside && other.service === null);
 
-/** Whether the text stops inside an ending or before one, so there is nothing to say against it yet. */
+/**
+ * Whether there is nothing to say against the text yet: it stops inside an ending or before one, or its
+ * last label is no public ending, so the list offers the whole of it with every ending there is.
+ */
 function isBegun(name: string, typed: string, endings: string[]): boolean {
-    return !name.includes('.') || typed.trim().endsWith('.') || endings.some((ending) => completed(name, ending));
+    return (
+        withoutPublicEnding(name) === name ||
+        typed.trim().endsWith('.') ||
+        endings.some((ending) => completed(name, ending))
+    );
 }
 
 /** Why the hub would refuse a name, in its own words; null for one that is fine or, unless `finished`, only begun. */
