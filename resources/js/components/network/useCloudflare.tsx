@@ -8,6 +8,7 @@ import type { Host, Protocol } from '@/components/network/hosts';
 /**
  * The Cloudflare mark of a form and the line about it, for `HostnameField`. Of a `host` that exists
  * nothing changes while the mark can't be pressed or isn't there; a new name starts without Cloudflare.
+ * `proxied` is what the form will send.
  */
 export function useCloudflare({
     hostname,
@@ -43,6 +44,7 @@ export function useCloudflare({
     ) : null;
 
     return {
+        proxied,
         note,
         noteId,
         mark: state ? (

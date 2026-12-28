@@ -7,6 +7,7 @@ import FixedHostname from '@/components/network/FixedHostname';
 import HostnameField from '@/components/network/HostnameField';
 import { protocolLabel, targetOf } from '@/components/network/hosts';
 import type { Host, Protocol, ProxyChoice } from '@/components/network/hosts';
+import { useMiddlewares } from '@/components/network/MiddlewareFields';
 import { useCloudflare } from '@/components/network/useCloudflare';
 import { useHostnames } from '@/components/network/useHostnames';
 import { Checkbox } from '@/components/ui/base/checkbox';
@@ -61,138 +62,145 @@ export function OutsideRouteForm({
     const raw = protocol !== 'http';
     const { options, failed } = useHostnames(null, null, { host });
     const [proxiedError, setProxiedError] = useState<string>();
-    const { mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
+    const { proxied, mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
+    const middlewares = useMiddlewares({ host, protocol, proxied });
 
     return (
-        <Form
-            action={host ? `/service-domains/${host.uuid}` : `/proxies/${chosen}/routes`}
-            method={host ? 'put' : 'post'}
-            options={{ preserveScroll: true }}
-            onSuccess={onClose}
-            onError={(errors) => setProxiedError(errors.proxied)}
-            className="space-y-4"
-        >
-            {({ errors, processing }) => (
-                <>
-                    {host ? (
-                        <FixedHostname
-                            host={host}
-                            server={proxy?.server}
-                            problem={unreachable}
-                            trailing={mark}
-                            note={note}
-                            noteId={noteId}
-                            error={errors.hostname}
-                        />
-                    ) : (
-                        <HostnameField
-                            placeholder="nas.lan"
-                            service={outside}
-                            options={options}
-                            failed={failed}
-                            value={hostname}
-                            onChange={setHostname}
-                            protocol={protocol}
-                            anyDomain
-                            servedBy={
-                                proxy && {
-                                    public: unreachable ? { problem: unreachable } : proxy,
-                                    lan: proxy,
-                                    internal: proxy,
+        <>
+            <Form
+                action={host ? `/service-domains/${host.uuid}` : `/proxies/${chosen}/routes`}
+                method={host ? 'put' : 'post'}
+                transform={(data) => ({ ...data, ...middlewares.changes })}
+                hidden={middlewares.creating}
+                options={{ preserveScroll: true }}
+                onSuccess={onClose}
+                onError={(errors) => setProxiedError(errors.proxied)}
+                className="space-y-4"
+            >
+                {({ errors, processing }) => (
+                    <>
+                        {host ? (
+                            <FixedHostname
+                                host={host}
+                                server={proxy?.server}
+                                problem={unreachable}
+                                trailing={mark}
+                                note={note}
+                                noteId={noteId}
+                                error={errors.hostname}
+                            />
+                        ) : (
+                            <HostnameField
+                                placeholder="nas.lan"
+                                service={outside}
+                                options={options}
+                                failed={failed}
+                                value={hostname}
+                                onChange={setHostname}
+                                protocol={protocol}
+                                anyDomain
+                                servedBy={
+                                    proxy && {
+                                        public: unreachable ? { problem: unreachable } : proxy,
+                                        lan: proxy,
+                                        internal: proxy,
+                                    }
                                 }
-                            }
-                            trailing={mark}
-                            note={note}
-                            noteId={noteId}
-                            error={errors.hostname}
+                                trailing={mark}
+                                note={note}
+                                noteId={noteId}
+                                error={errors.hostname}
+                            />
+                        )}
+                        {(!host || raw) && (
+                            <div className="grid gap-4 sm:grid-cols-2">
+                                {!host && (
+                                    <SelectField
+                                        label="Type"
+                                        name="protocol"
+                                        value={protocol}
+                                        onChange={(event) => setProtocol(event.target.value as Protocol)}
+                                        options={(['http', 'tcp', 'udp'] as const).map((value) => ({
+                                            value,
+                                            label: protocolLabel[value],
+                                        }))}
+                                        error={errors.protocol}
+                                    />
+                                )}
+                                {raw && (
+                                    <Field
+                                        label="Public port (optional)"
+                                        name="public_port"
+                                        type="number"
+                                        min={1}
+                                        max={65535}
+                                        defaultValue={host?.public_port}
+                                        placeholder="same as the target"
+                                        error={errors.public_port}
+                                    />
+                                )}
+                            </div>
+                        )}
+                        {proxies.length > 1 || errors.proxy ? (
+                            <SelectField
+                                label="Reached from"
+                                name="proxy"
+                                value={chosen}
+                                onChange={(event) => setChosen(event.target.value)}
+                                options={proxies.map(({ uuid, server, address }) => ({
+                                    value: uuid,
+                                    label: `${server} (${address ?? 'no public address'})`,
+                                }))}
+                                hint={
+                                    host && proxy && proxy.uuid !== host.proxy && !unreachable
+                                        ? moveHint(host, proxy)
+                                        : 'Its proxy passes the route on, and 127.0.0.1 below is that machine.'
+                                }
+                                error={errors.proxy}
+                            />
+                        ) : (
+                            <input type="hidden" name="proxy" value={chosen} />
+                        )}
+                        <Field
+                            label="Target"
+                            name="target"
+                            defaultValue={host && `${targetOf(host, false)}:${host.port}`}
+                            placeholder={raw ? '127.0.0.1:25565' : '127.0.0.1:8443'}
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            required
+                            error={errors.target ?? errors.port}
                         />
-                    )}
-                    {(!host || raw) && (
-                        <div className="grid gap-4 sm:grid-cols-2">
-                            {!host && (
-                                <SelectField
-                                    label="Type"
-                                    name="protocol"
-                                    value={protocol}
-                                    onChange={(event) => setProtocol(event.target.value as Protocol)}
-                                    options={(['http', 'tcp', 'udp'] as const).map((value) => ({
-                                        value,
-                                        label: protocolLabel[value],
-                                    }))}
-                                    error={errors.protocol}
-                                />
-                            )}
-                            {raw && (
-                                <Field
-                                    label="Public port (optional)"
-                                    name="public_port"
-                                    type="number"
-                                    min={1}
-                                    max={65535}
-                                    defaultValue={host?.public_port}
-                                    placeholder="same as the target"
-                                    error={errors.public_port}
-                                />
-                            )}
-                        </div>
-                    )}
-                    {proxies.length > 1 || errors.proxy ? (
-                        <SelectField
-                            label="Reached from"
-                            name="proxy"
-                            value={chosen}
-                            onChange={(event) => setChosen(event.target.value)}
-                            options={proxies.map(({ uuid, server, address }) => ({
-                                value: uuid,
-                                label: `${server} (${address ?? 'no public address'})`,
-                            }))}
-                            hint={
-                                host && proxy && proxy.uuid !== host.proxy && !unreachable
-                                    ? moveHint(host, proxy)
-                                    : 'Its proxy passes the route on, and 127.0.0.1 below is that machine.'
-                            }
-                            error={errors.proxy}
+                        {!raw && (
+                            <label className="tap-line flex items-center gap-2 text-sm">
+                                <Checkbox name="target_https" value="1" defaultChecked={host?.target_https} /> Target
+                                speaks HTTPS (not verified)
+                            </label>
+                        )}
+                        <details>
+                            <summary className="tap cursor-pointer text-sm font-medium">Targets and ports</summary>
+                            <p className="mt-2 text-xs text-fg-muted">
+                                127.0.0.1 is the proxy&apos;s own machine. An address needs its port (127.0.0.1:8443,
+                                [fd00::5]:8443); a name without one gets 443 when the target speaks HTTPS, otherwise 80.
+                                A web interface still on port 80 or 443 must move first (Mailcow: HTTP_BIND and
+                                HTTPS_BIND=127.0.0.1, HTTP_PORT=8080, HTTPS_PORT=8443). Ports another program already
+                                holds, such as a mail server&apos;s own 25 or 993, are refused: those keep working
+                                without the proxy.
+                            </p>
+                        </details>
+                        {middlewares.fields(errors)}
+                        <DialogActions
+                            onClose={onClose}
+                            processing={processing}
+                            label={host ? 'Save changes' : 'Add route'}
+                            busyLabel={host ? 'Saving…' : 'Adding…'}
                         />
-                    ) : (
-                        <input type="hidden" name="proxy" value={chosen} />
-                    )}
-                    <Field
-                        label="Target"
-                        name="target"
-                        defaultValue={host && `${targetOf(host, false)}:${host.port}`}
-                        placeholder={raw ? '127.0.0.1:25565' : '127.0.0.1:8443'}
-                        autoComplete="off"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        required
-                        error={errors.target ?? errors.port}
-                    />
-                    {!raw && (
-                        <label className="tap-line flex items-center gap-2 text-sm">
-                            <Checkbox name="target_https" value="1" defaultChecked={host?.target_https} /> Target speaks
-                            HTTPS (not verified)
-                        </label>
-                    )}
-                    <details>
-                        <summary className="tap cursor-pointer text-sm font-medium">Targets and ports</summary>
-                        <p className="mt-2 text-xs text-fg-muted">
-                            127.0.0.1 is the proxy&apos;s own machine. An address needs its port (127.0.0.1:8443,
-                            [fd00::5]:8443); a name without one gets 443 when the target speaks HTTPS, otherwise 80. A
-                            web interface still on port 80 or 443 must move first (Mailcow: HTTP_BIND and
-                            HTTPS_BIND=127.0.0.1, HTTP_PORT=8080, HTTPS_PORT=8443). Ports another program already holds,
-                            such as a mail server&apos;s own 25 or 993, are refused: those keep working without the
-                            proxy.
-                        </p>
-                    </details>
-                    <DialogActions
-                        onClose={onClose}
-                        processing={processing}
-                        label={host ? 'Save changes' : 'Add route'}
-                        busyLabel={host ? 'Saving…' : 'Adding…'}
-                    />
-                </>
-            )}
-        </Form>
+                    </>
+                )}
+            </Form>
+            {middlewares.creator}
+        </>
     );
 }
 

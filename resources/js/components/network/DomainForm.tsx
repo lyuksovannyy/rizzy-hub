@@ -7,6 +7,7 @@ import FixedHostname from '@/components/network/FixedHostname';
 import HostnameField from '@/components/network/HostnameField';
 import { protocolLabel } from '@/components/network/hosts';
 import type { Host, Protocol } from '@/components/network/hosts';
+import { useMiddlewares } from '@/components/network/MiddlewareFields';
 import PortField from '@/components/network/PortField';
 import { offeredPorts, pairOf } from '@/components/network/ports';
 import { useCloudflare } from '@/components/network/useCloudflare';
@@ -38,99 +39,106 @@ export function DomainForm({
     const reach = host?.scope ?? reachFor(hostname);
     const raw = protocol !== 'http';
     const [proxiedError, setProxiedError] = useState<string>();
-    const { mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
+    const { proxied, mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
+    const middlewares = useMiddlewares({ host, protocol, proxied });
 
     return (
-        <Form
-            action={host ? `/service-domains/${host.uuid}` : `/services/${service.uuid}/domains`}
-            method={host ? 'put' : 'post'}
-            options={{ preserveScroll: true }}
-            onSuccess={onClose}
-            onError={(errors) => setProxiedError(errors.proxied)}
-            className="space-y-4"
-        >
-            {({ errors, processing }) => (
-                <>
-                    {host ? (
-                        <FixedHostname
-                            host={host}
-                            trailing={mark}
-                            note={note}
-                            noteId={noteId}
-                            error={errors.hostname}
-                        />
-                    ) : (
-                        <HostnameField
-                            service={{ ...service, internal_host: service.internal_host ?? null }}
-                            options={options}
-                            failed={failed}
-                            value={hostname}
-                            onChange={setHostname}
-                            protocol={protocol}
-                            trailing={mark}
-                            note={note}
-                            noteId={noteId}
-                            error={errors.hostname}
-                        />
-                    )}
-                    <div className="grid gap-4 sm:grid-cols-2">
-                        {!host && (
-                            <SelectField
-                                label="Type"
-                                name="protocol"
-                                value={protocol}
-                                onChange={(event) => setProtocol(event.target.value as Protocol)}
-                                options={(['http', 'tcp', 'udp'] as const).map((value) => ({
-                                    value,
-                                    label:
-                                        reach === 'internal' && value === 'udp'
-                                            ? `${protocolLabel.udp}, not over WireGuard`
-                                            : protocolLabel[value],
-                                }))}
-                                hint={reach && typeHint(raw, reach === 'public')}
-                                error={errors.protocol}
+        <>
+            <Form
+                action={host ? `/service-domains/${host.uuid}` : `/services/${service.uuid}/domains`}
+                method={host ? 'put' : 'post'}
+                transform={(data) => ({ ...data, ...middlewares.changes })}
+                hidden={middlewares.creating}
+                options={{ preserveScroll: true }}
+                onSuccess={onClose}
+                onError={(errors) => setProxiedError(errors.proxied)}
+                className="space-y-4"
+            >
+                {({ errors, processing }) => (
+                    <>
+                        {host ? (
+                            <FixedHostname
+                                host={host}
+                                trailing={mark}
+                                note={note}
+                                noteId={noteId}
+                                error={errors.hostname}
+                            />
+                        ) : (
+                            <HostnameField
+                                service={{ ...service, internal_host: service.internal_host ?? null }}
+                                options={options}
+                                failed={failed}
+                                value={hostname}
+                                onChange={setHostname}
+                                protocol={protocol}
+                                trailing={mark}
+                                note={note}
+                                noteId={noteId}
+                                error={errors.hostname}
                             />
                         )}
-                        <PortField
-                            value={port}
-                            onChange={setTypedPort}
-                            ports={ports}
-                            protocol={protocol}
-                            error={errors.port}
+                        <div className="grid gap-4 sm:grid-cols-2">
+                            {!host && (
+                                <SelectField
+                                    label="Type"
+                                    name="protocol"
+                                    value={protocol}
+                                    onChange={(event) => setProtocol(event.target.value as Protocol)}
+                                    options={(['http', 'tcp', 'udp'] as const).map((value) => ({
+                                        value,
+                                        label:
+                                            reach === 'internal' && value === 'udp'
+                                                ? `${protocolLabel.udp}, not over WireGuard`
+                                                : protocolLabel[value],
+                                    }))}
+                                    hint={reach && typeHint(raw, reach === 'public')}
+                                    error={errors.protocol}
+                                />
+                            )}
+                            <PortField
+                                value={port}
+                                onChange={setTypedPort}
+                                ports={ports}
+                                protocol={protocol}
+                                error={errors.port}
+                            />
+                            {raw && (
+                                <Field
+                                    label="Public port (optional)"
+                                    name="public_port"
+                                    type="number"
+                                    min={1}
+                                    max={65535}
+                                    defaultValue={host?.public_port}
+                                    placeholder="same as the service port"
+                                    error={errors.public_port}
+                                />
+                            )}
+                            {raw && reach !== 'lan' && reach !== 'internal' && (
+                                <Field
+                                    label="SRV service (optional)"
+                                    name="srv_service"
+                                    defaultValue={host?.srv_service ?? undefined}
+                                    placeholder="minecraft"
+                                    autoCapitalize="none"
+                                    spellCheck={false}
+                                    error={errors.srv_service}
+                                />
+                            )}
+                        </div>
+                        {middlewares.fields(errors)}
+                        <DialogActions
+                            onClose={onClose}
+                            processing={processing}
+                            label={host ? 'Save changes' : 'Add domain'}
+                            busyLabel={host ? 'Saving…' : 'Adding…'}
                         />
-                        {raw && (
-                            <Field
-                                label="Public port (optional)"
-                                name="public_port"
-                                type="number"
-                                min={1}
-                                max={65535}
-                                defaultValue={host?.public_port}
-                                placeholder="same as the service port"
-                                error={errors.public_port}
-                            />
-                        )}
-                        {raw && reach !== 'lan' && reach !== 'internal' && (
-                            <Field
-                                label="SRV service (optional)"
-                                name="srv_service"
-                                defaultValue={host?.srv_service ?? undefined}
-                                placeholder="minecraft"
-                                autoCapitalize="none"
-                                spellCheck={false}
-                                error={errors.srv_service}
-                            />
-                        )}
-                    </div>
-                    <DialogActions
-                        onClose={onClose}
-                        processing={processing}
-                        label={host ? 'Save changes' : 'Add domain'}
-                        busyLabel={host ? 'Saving…' : 'Adding…'}
-                    />
-                </>
-            )}
-        </Form>
+                    </>
+                )}
+            </Form>
+            {middlewares.creator}
+        </>
     );
 }
 
