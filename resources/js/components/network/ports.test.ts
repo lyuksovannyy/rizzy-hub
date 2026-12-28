@@ -21,6 +21,20 @@ test('says what the Compose file has against it', () => {
     expect(settlePort('53', ports, 'http')).toMatchObject({ contradicts: null, isPublished: false });
 });
 
+test('knows a port published where no proxy reaches it, without offering it', () => {
+    const local = ['3000:3000', '127.0.0.1:18931:80', '[::1]:5353:53/udp'];
+    expect(settlePort('18931', local, 'http')).toEqual({
+        pair: '18931:80',
+        contradicts: null,
+        isPublished: true,
+        elsewhere: '127.0.0.1',
+    });
+    expect(settlePort('18931:18931', local, 'http')).toMatchObject({ contradicts: '18931:80' });
+    expect(settlePort('5353', local, 'udp')).toMatchObject({ pair: '5353:53', elsewhere: '[::1]' });
+    expect(settlePort('3000', local, 'http')).toMatchObject({ elsewhere: null });
+    expect(offeredPorts(local, 'http')).toEqual(['3000:3000']);
+});
+
 test('offers the single ports of the type', () => {
     expect(offeredPorts(ports, 'http')).toEqual(['8080:80', '3000:3000']);
     expect(offeredPorts(ports, 'udp')).toEqual(['53:53']);

@@ -9,7 +9,7 @@ use crate::support::{dns, port_pairs, proxies, routing};
 pub struct Asked {
     /// The machine the name will lead to: `local`, or a server's UUID.
     pub server: Option<String>,
-    /// The service it will lead to, whose published ports are offered.
+    /// The service it will lead to, whose published ports the field knows.
     pub service: Option<String>,
     /// The domain being edited, when the hub keeps no DNS record for it.
     pub domain: Option<String>,
@@ -46,7 +46,7 @@ pub async fn index(Query(asked): Query<Asked>) -> laravel::Result<Json<Value>> {
         "claims": routing::claims().await?,
         "local_dns": Proxy::query().filter(Proxy::dns.eq(true)).exists().await?,
         "serving": serving,
-        "ports": ports.iter().filter(|port| port.is_reached()).map(ToString::to_string).collect::<Vec<_>>(),
+        "ports": ports.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "lacks_record": lacks_record,
     })))
 }

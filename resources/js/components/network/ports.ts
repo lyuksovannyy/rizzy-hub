@@ -1,6 +1,8 @@
 import type { Host, Protocol } from '@/components/network/hosts';
 
 interface Published {
+    /** The only address it is published on, when no proxy reaches it there. */
+    elsewhere: string | null;
     host: number;
     container: number;
     /** How many follow the first one. */
@@ -8,12 +10,18 @@ interface Published {
     udp: boolean;
 }
 
-/** Reads what the hub sends: `8080:80`, `53:53/udp`, `9000-9002:7000-7002`. */
+/** Reads what the hub sends: `8080:80`, `53:53/udp`, `9000-9002:7000-7002`, `127.0.0.1:8080:80`. */
 function parse(entry: string): Published | null {
-    const found = /^(\d+)(?:-(\d+))?:(\d+)(?:-\d+)?(\/udp)?$/.exec(entry);
+    const found = /^(?:(.+):)?(\d+)(?:-(\d+))?:(\d+)(?:-\d+)?(\/udp)?$/.exec(entry);
     if (!found) return null;
-    const host = Number(found[1]);
-    return { host, container: Number(found[3]), more: Number(found[2] ?? host) - host, udp: Boolean(found[4]) };
+    const host = Number(found[2]);
+    return {
+        elsewhere: found[1] ?? null,
+        host,
+        container: Number(found[4]),
+        more: Number(found[3] ?? host) - host,
+        udp: Boolean(found[5]),
+    };
 }
 
 const publishedFor = (ports: string[], protocol: Protocol) =>
@@ -22,7 +30,7 @@ const publishedFor = (ports: string[], protocol: Protocol) =>
 /** The single ports a domain of this type can lead to, as the field writes them. */
 export const offeredPorts = (ports: string[], protocol: Protocol) =>
     publishedFor(ports, protocol)
-        .filter(({ more }) => more === 0)
+        .filter(({ more, elsewhere }) => more === 0 && !elsewhere)
         .map(({ host, container }) => `${host}:${container}`);
 
 /**
@@ -46,6 +54,8 @@ export function settlePort(typed: string, ports: string[], protocol: Protocol) {
         /** The pair the file has instead. */
         contradicts: real !== undefined && real !== container ? `${host}:${real}` : null,
         isPublished: real !== undefined,
+        /** The address the file publishes it on, when no proxy reaches it there. */
+        elsewhere: published?.elsewhere ?? null,
     };
 }
 

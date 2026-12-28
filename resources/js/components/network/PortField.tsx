@@ -28,6 +28,12 @@ export default function PortField({
     const settled = settlePort(value, ports, protocol);
     const offered = offeredPorts(ports, protocol);
     const contradiction = settled?.contradicts;
+    const lacking =
+        settled?.elsewhere != null
+            ? `publishes ${settled.pair.split(':')[0]} on ${settled.elsewhere} only, where the proxy can’t reach it`
+            : settled && isRead && !settled.isPublished
+              ? `doesn’t publish ${settled.pair.split(':')[0]} yet`
+              : null;
 
     return (
         <div>
@@ -63,8 +69,8 @@ export default function PortField({
                 <p id={`${id}-hint`} className="mt-1.5 text-xs text-fg-muted">
                     {contradiction
                         ? `The Compose file publishes ${contradiction}.`
-                        : settled && isRead && !settled.isPublished
-                          ? `The Compose file doesn’t publish ${value.trim().split(':')[0]} yet. Add "${settled.pair}${protocol === 'udp' ? '/udp' : ''}" under ports and deploy.`
+                        : lacking
+                          ? `The Compose file ${lacking}. Add "${settled?.pair}${protocol === 'udp' ? '/udp' : ''}" under ports and deploy.`
                           : 'The port on its machine, then the one in the container. One number means both.'}
                 </p>
             )}

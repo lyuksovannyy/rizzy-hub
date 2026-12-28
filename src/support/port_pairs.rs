@@ -77,9 +77,16 @@ impl std::fmt::Display for Published {
             0 => first.to_string(),
             more => format!("{first}-{}", first.saturating_add(more)),
         };
+        let address = self.elsewhere.iter().map(|address| format!("{address}:"));
         let protocol = if self.udp { "/udp" } else { "" };
 
-        write!(f, "{}:{}{protocol}", range(self.host), range(self.container))
+        write!(
+            f,
+            "{}{}:{}{protocol}",
+            address.collect::<String>(),
+            range(self.host),
+            range(self.container)
+        )
     }
 }
 
@@ -217,9 +224,17 @@ mod tests {
         .iter()
         .filter_map(|mapping| Published::parse(mapping, Some(Ipv4Addr::new(10, 213, 7, 2))))
         .collect();
-        let reached = published.iter().filter(|entry| entry.is_reached());
-        let shown: Vec<String> = reached.map(ToString::to_string).collect();
-        assert_eq!(shown, ["8080:80", "3000:3000", "5353:53/udp", "9000-9002:7000-7002"]);
+        let shown: Vec<String> = published.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            shown,
+            [
+                "8080:80",
+                "3000:3000",
+                "5353:53/udp",
+                "9000-9002:7000-7002",
+                "127.0.0.1:5432:5432"
+            ]
+        );
 
         assert_eq!(first_web_port(&published[1..]), Some((3000, 3000)));
         assert_eq!(first_web_port(&published[2..]), None);

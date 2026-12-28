@@ -920,7 +920,10 @@ async fn a_port_on_an_address_the_proxy_does_not_reach_is_told(app: Application)
         .with_cookies_from(&lab.session)
         .await
         .json();
-    assert_eq!(answer["ports"], json!(["8081:81", "8082:82", "8083:83"]));
+    assert_eq!(
+        answer["ports"],
+        json!(["8081:81", "8082:82", "8083:83", "192.168.1.5:8080:80"])
+    );
 
     Ok(())
 }
