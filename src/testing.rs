@@ -12,7 +12,36 @@ pub fn create() -> Application {
 }
 
 pub fn configure() -> ApplicationBuilder {
-    without_refresh().refresh_database()
+    without_refresh()
+        .with_env("DATABASE_URL", format!("sqlite://{}?mode=rwc", database()))
+        .refresh_database()
+}
+
+/// A database file no test of this process still has open. The framework gives a test's file to
+/// the next test before the connection of the last one has closed, and then "database is locked"
+/// ends that one while it boots.
+fn database() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const FILES: u32 = 16;
+
+    let open: Vec<PathBuf> = std::fs::read_dir("/proc/self/fd")
+        .into_iter()
+        .flatten()
+        .filter_map(|file| std::fs::read_link(file.ok()?.path()).ok())
+        .collect();
+    let is_open = |number: u32| {
+        // The framework numbers its copies of the file it is given.
+        let name = format!("testing-{number}_");
+        open.iter()
+            .filter_map(|path| path.file_name()?.to_str())
+            .any(|file| file.contains(&name))
+    };
+    let number = (0..FILES)
+        .map(|_| NEXT.fetch_add(1, Ordering::Relaxed) % FILES)
+        .find(|number| !is_open(*number))
+        .unwrap_or(FILES);
+
+    format!("storage/app/testing-{number}.sqlite")
 }
 
 /// Leaves the database to the test. `refresh_database` runs a whole test on one connection, and
