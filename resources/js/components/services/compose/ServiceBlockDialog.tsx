@@ -72,9 +72,9 @@ const volumeColumns: Column<ComposeBlockVolume>[] = [
         id: 'kind',
         label: 'Kind',
         value: ({ kind }) => kindLabels[kind],
+        cell: ({ kind, external }) => (external ? `${kindLabels[kind]}, ${external}` : kindLabels[kind]),
         filter: { kind: 'select' },
         mobile: 'secondary',
-        nowrap: true,
     },
 ];
 
@@ -312,8 +312,6 @@ function Volumes({
     onDetach: (target: string) => void;
 }) {
     const [attaching, setAttaching] = useState(false);
-    const fixed = 'Change it in the text.';
-
     return (
         <section className="space-y-3" aria-label="Volumes">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -331,10 +329,10 @@ function Volumes({
                 rowId={({ target }) => target}
                 columns={volumeColumns}
                 source={{ kind: 'client', rows: block.volumes }}
-                actions={({ target, kind }) => ({
+                actions={({ target, reason }) => ({
                     primary: {
                         label: 'Detach',
-                        reason: kind === 'named' ? (busy ? 'Something is being changed.' : null) : fixed,
+                        reason: busy ? 'Something is being changed.' : reason,
                         onSelect: () => onDetach(target),
                     },
                 })}
@@ -350,7 +348,7 @@ function Volumes({
                     known={[
                         ...new Set(
                             blocks.flatMap(({ volumes }) =>
-                                volumes.filter(({ kind }) => kind === 'named').map(({ name }) => name),
+                                volumes.filter(({ kind }) => kind !== 'bind').map(({ name }) => name),
                             ),
                         ),
                     ]}
