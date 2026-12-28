@@ -637,7 +637,8 @@ async fn a_neighbour_that_did_not_ask_is_not_touched(app: Application) -> larave
                 .iter()
                 .any(|verb| call.starts_with(verb))
         })
-        .filter(|call| call.contains("-db"))
+        // The random end of the app name may begin with `db` too.
+        .filter(|call| call.contains(&format!("{}-db", night.wiki.service.app_name)))
         .collect();
     assert!(db_calls.is_empty(), "{db_calls:#?}");
     let asked_about_db = night

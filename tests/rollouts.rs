@@ -1301,13 +1301,13 @@ async fn an_update_starts_from_what_runs_and_touches_nothing_else(app: Applicati
     );
     assert_eq!(Old::of(&wiki, &["db"]), old);
     let calls = wiki.calls().split_off(before);
+    let service = wiki.service().await?;
+    // The random end of the app name may begin with `db` too.
+    let db = format!("{}-db", service.app_name);
     assert!(
-        !calls
-            .iter()
-            .any(|call| call.starts_with("pull") && call.contains("-db")),
+        !calls.iter().any(|call| call.starts_with("pull") && call.contains(&db)),
         "{calls:#?}"
     );
-    let service = wiki.service().await?;
     assert!(service.compose.starts_with("# edited"), "and still saved");
     assert_eq!(service.status, "running");
     assert!(
