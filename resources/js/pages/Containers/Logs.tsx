@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { useDeferredValue, useMemo, useState } from 'react';
 
 import ContainerName from '@/components/containers/ContainerName';
+import OwnerName from '@/components/containers/OwnerName';
 import { machineName } from '@/components/containers/fleet';
 import { useLogStream } from '@/components/containers/useLogStream';
 import type { LogState } from '@/components/containers/useLogStream';
@@ -18,7 +19,7 @@ import AppLayout from '@/layouts/AppLayout';
 import { shownName } from '@/lib/containers';
 import { searchLines, showLine } from '@/lib/logs';
 import { requestUnlock } from '@/lib/unlock';
-import type { Machine } from '@/types/containers';
+import type { Machine, Owner } from '@/types/containers';
 import type { Display } from '@/types/look';
 
 interface Props {
@@ -26,6 +27,8 @@ interface Props {
     name: string;
     /** Missing until its machine answered, for a container the hub did not deploy. */
     display?: Display | null;
+    /** The service or database it is part of, when the hub started it. */
+    owner: Owner | null;
     /** How many of the older lines it starts with. */
     tail: number;
     since: number | null;
@@ -50,7 +53,7 @@ const states: Record<LogState, State> = {
 
 const counted = (lines: number) => `${lines} ${lines === 1 ? 'line' : 'lines'}`;
 
-export default function ContainerLogs({ machine, name, display, tail, since }: Props) {
+export default function ContainerLogs({ machine, name, display, owner, tail, since }: Props) {
     const known = shownName(name, display);
     const path = `/containers/${machine.id}/${encodeURIComponent(name)}`;
     const query = since === null ? '' : `?since=${since}`;
@@ -97,6 +100,11 @@ export default function ContainerLogs({ machine, name, display, tail, since }: P
                     <span className="wrap-anywhere">
                         <ContainerName name={name} display={display} lines="one" />
                         {known !== name && <span className="font-mono text-xs"> {name}</span>} on {machineName(machine)}
+                        {owner && (
+                            <>
+                                , part of <OwnerName owner={owner} />
+                            </>
+                        )}
                     </span>
                 }
                 actions={

@@ -291,12 +291,14 @@ async fn a_container_goes_by_the_name_its_service_gives_it(app: Application) -> 
             .assert_inertia()
             .component(component)
             .equals("name", format!("{STACK}-web"))
-            .equals("display.name", "Probe web");
+            .equals("display.name", "Probe web")
+            .equals("owner.kind", "service");
         let page = app
             .get(format!("/containers/local/gone/{path}"))
             .with_cookies_from(&session)
             .await
             .assert_inertia();
+        page.equals("owner", Option::<String>::None);
         page.missing("display").deferred("default", &["display"]);
         page.load_deferred_props()
             .await

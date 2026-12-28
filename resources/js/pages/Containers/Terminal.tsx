@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 import ContainerName from '@/components/containers/ContainerName';
+import OwnerName from '@/components/containers/OwnerName';
 import { machineName } from '@/components/containers/fleet';
 
 import Button from '@/components/ui/Button';
@@ -9,7 +10,7 @@ import WebTerminal from '@/components/WebTerminal';
 import type { TerminalState } from '@/components/WebTerminal';
 import AppLayout from '@/layouts/AppLayout';
 import { shownName } from '@/lib/containers';
-import type { Machine } from '@/types/containers';
+import type { Machine, Owner } from '@/types/containers';
 import type { Display } from '@/types/look';
 
 const states: Record<TerminalState, string> = {
@@ -22,11 +23,13 @@ export default function ContainerTerminal({
     machine,
     name,
     display,
+    owner,
 }: {
     machine: Machine;
     name: string;
     /** Missing until its machine answered, for a container the hub did not deploy. */
     display?: Display | null;
+    owner: Owner | null;
 }) {
     const shown = shownName(name, display);
     const path = `/containers/${machine.id}/${encodeURIComponent(name)}`;
@@ -42,6 +45,11 @@ export default function ContainerTerminal({
                     <span className="wrap-anywhere">
                         <ContainerName name={name} display={display} lines="one" />
                         {shown !== name && <span className="font-mono text-xs"> {name}</span>} on {machineName(machine)}
+                        {owner && (
+                            <>
+                                , part of <OwnerName owner={owner} />
+                            </>
+                        )}
                         . <span role="status">{states[state]}.</span> Leaving this page ends the shell and what runs in
                         it.
                     </span>

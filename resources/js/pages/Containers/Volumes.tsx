@@ -35,6 +35,10 @@ type Row = Placed<Volume>;
 const uses = { used: 'In use', unused: 'Not used' };
 const useOf = (row: Row): keyof typeof uses => (row.used_by.length > 0 ? 'used' : 'unused');
 
+const LEFT = '/left';
+/** The group of a volume: its machine, or what is left over on it. */
+const placeOf = (row: Row) => (row.anonymous && useOf(row) === 'unused' ? `${row.machine.id}${LEFT}` : row.machine.id);
+
 function columnsFor(machines: Machine[]): Column<Row>[] {
     return [
         {
@@ -128,12 +132,24 @@ export default function VolumesIndex() {
         {
             id: 'server',
             label: 'Server',
-            key: (row) => row.machine.id,
-            groups: serverGroups(machines, failed),
-            title: ({ key }) => machines.filter((machine) => machine.id === key).map(machineName)[0],
+            key: placeOf,
+            // What nobody named and nothing uses is noise beside the data of the services.
+            groups: serverGroups(machines, failed).flatMap((group) => [
+                group,
+                { key: `${group.key}${LEFT}`, label: `${group.label}, unnamed and not used`, collapsed: true },
+            ]),
+            title: ({ key }) =>
+                machines
+                    .filter((machine) => key === machine.id || key === `${machine.id}${LEFT}`)
+                    .map((machine) => (
+                        <span key={machine.id} className="inline-flex flex-wrap gap-x-1.5">
+                            {machineName(machine)}
+                            {key !== machine.id && <span className="text-fg-muted">unnamed, not used</span>}
+                        </span>
+                    ))[0],
             detail: (group) => {
                 if (isFailed(group.key, failed)) return notRead;
-                const sizes = rows.filter((row) => row.machine.id === group.key).map((row) => row.size ?? 0);
+                const sizes = rows.filter((row) => placeOf(row) === group.key).map((row) => row.size ?? 0);
                 return <span className="tabular-nums">{humanSize(sizes.reduce((sum, size) => sum + size, 0))}</span>;
             },
         },

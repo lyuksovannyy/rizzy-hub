@@ -233,6 +233,22 @@ impl Owners {
         })
     }
 
+    /// The service or database a container or volume is part of, told by the engine's name for it alone:
+    /// `wiki-ab12cd-web`, `wiki-ab12cd_data`. `None` when the hub made nothing of that name.
+    pub fn named(&self, name: &str) -> Option<Owner> {
+        let of_stack = |app_name: &str| {
+            name.strip_prefix(app_name)
+                .is_some_and(|rest| rest.starts_with(['-', '_']))
+        };
+        let of_database = |container: &str| name == container || name.strip_suffix("-data") == Some(container);
+
+        self.services
+            .iter()
+            .find(|(app_name, _)| of_stack(app_name))
+            .or_else(|| self.databases.iter().find(|(container, _)| of_database(container)))
+            .map(|(_, owner)| owner.clone())
+    }
+
     /// Who `name` belongs to, by its labels. `None` for something started by hand.
     pub fn of(&self, name: &str, labels: &BTreeMap<String, String>) -> Option<Owner> {
         if inventory::hubs_part(name, labels).is_some() {

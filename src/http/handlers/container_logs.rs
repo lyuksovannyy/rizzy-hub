@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::config::hub::Hub;
 use crate::support::displays::Displays;
-use crate::support::machines::{self, Machine};
+use crate::support::machines::{self, Machine, Owners};
 
 /// The older lines a log starts with, however far back it may go. The browser keeps five times as many.
 pub const TAIL: u32 = 2000;
@@ -36,7 +36,11 @@ pub async fn show(
 /// its time or not answer at all.
 pub async fn named(machine: Machine, name: String) -> laravel::Result<Props> {
     let displays = Displays::load().await?;
-    let mut props = Props::new().with("machine", &machine).with("name", &name);
+    let owner = Owners::load(&displays).await?.named(&name);
+    let mut props = Props::new()
+        .with("machine", &machine)
+        .with("name", &name)
+        .with("owner", owner);
     match displays.named(&name) {
         Some(display) => props.insert("display", display),
         None => props.insert(

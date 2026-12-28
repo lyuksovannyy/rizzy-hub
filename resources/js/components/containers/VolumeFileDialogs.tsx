@@ -21,6 +21,7 @@ export function FileNameDialog({
     folder,
     kind,
     current,
+    onCreated,
     onClose,
 }: {
     /** Where the volume's files are. */
@@ -29,6 +30,8 @@ export function FileNameDialog({
     kind: 'folder' | 'file';
     /** The name it has now, when it is there already. */
     current?: string;
+    /** Told the name of what was just made. */
+    onCreated: (name: string) => void;
     onClose: () => void;
 }) {
     const form = useForm({ file_name: current ?? '' });
@@ -37,7 +40,13 @@ export function FileNameDialog({
         const options = { ...during, onSuccess: onClose };
         if (current === undefined) {
             form.transform(({ file_name }) => ({ kind, path: folder, file_name }));
-            form.post(action, options);
+            form.post(action, {
+                ...options,
+                onSuccess: () => {
+                    onClose();
+                    onCreated(form.data.file_name.trim());
+                },
+            });
         } else {
             form.transform(({ file_name }) => ({ path: joined(folder, current), file_name }));
             form.put(action, options);

@@ -1,6 +1,7 @@
 import { Link, router, usePoll } from '@inertiajs/react';
 import { Fragment, useEffect, useState } from 'react';
 
+import OwnerName from '@/components/containers/OwnerName';
 import { machineName } from '@/components/containers/fleet';
 import { FileNameDialog, UploadDialog } from '@/components/containers/VolumeFileDialogs';
 import VolumeFileEditor from '@/components/containers/VolumeFileEditor';
@@ -18,9 +19,9 @@ import AppLayout from '@/layouts/AppLayout';
 import { shownName } from '@/lib/containers';
 import { humanSize } from '@/lib/history';
 import { download, unsavedPaths } from '@/lib/unsavedText';
-import { downloadUrl, filesUrl, groupOf, inOneLine, joined, stepsTo, volumePath } from '@/lib/volumeFiles';
+import { downloadUrl, filesUrl, groupOf, inOneLine, joined, stepsTo, volumeName, volumePath } from '@/lib/volumeFiles';
 import type { FileGroup } from '@/lib/volumeFiles';
-import type { Machine, VolumeFile, VolumeListing } from '@/types/containers';
+import type { Machine, Owner, VolumeFile, VolumeListing } from '@/types/containers';
 
 const groups: Record<FileGroup, string> = { folder: 'Folders', file: 'Files', other: 'Other' };
 const kinds: Record<FileGroup, string> = { folder: 'Folder', file: 'File', other: 'Other' };
@@ -113,12 +114,15 @@ type Asking = { kind: 'folder' | 'file'; current?: string } | 'upload' | null;
 export default function VolumeFiles({
     machine,
     volume,
+    owner,
     path,
     editing,
     listing,
 }: {
     machine: Machine;
     volume: string;
+    /** The service or database it is part of, when the hub made it. */
+    owner: Owner | null;
     /** Inside the volume; empty at its top. */
     path: string;
     /** `path` is a file, open in the editor. */
@@ -129,7 +133,8 @@ export default function VolumeFiles({
     const base = volumePath(machine, volume);
     const action = `${base}/files`;
     const steps = stepsTo(path);
-    const place = steps.at(-1)?.name ?? volume;
+    const called = volumeName(volume, owner);
+    const place = steps.at(-1)?.name ?? called;
     const [asking, setAsking] = useState<Asking>(null);
     const [again, setAgain] = useState(false);
 
@@ -157,12 +162,18 @@ export default function VolumeFiles({
                 <>
                     In{' '}
                     <span className="font-mono text-xs">
-                        {[volume, ...steps.slice(0, -1).map((step) => inOneLine(step.name))].join('/')}
+                        {[called, ...steps.slice(0, -1).map((step) => inOneLine(step.name))].join('/')}
                     </span>{' '}
                 </>
             )}
-            {path ? 'on ' : 'On '}
+            {!path && called !== volume && <span className="font-mono text-xs">{volume} </span>}
+            {path || called !== volume ? 'on ' : 'On '}
             {machineName(machine)}
+            {owner && (
+                <>
+                    , part of <OwnerName owner={owner} />
+                </>
+            )}
             {listing && !listing.closed && !listing.error && `, ${usedBy(listing)}`}
         </span>
     );
@@ -172,9 +183,9 @@ export default function VolumeFiles({
         </p>
     ));
     const layout = {
-        title: `${inOneLine(place)} in ${volume}`,
+        title: path ? `${inOneLine(place)} in ${called}` : called,
         crumbs: [
-            { label: volume, href: path ? filesUrl(base, '') : undefined },
+            { label: called, href: path ? filesUrl(base, '') : undefined },
             ...steps.map((step, index) => ({
                 label: inOneLine(step.name),
                 href: index < steps.length - 1 ? filesUrl(base, step.path) : undefined,
@@ -185,7 +196,7 @@ export default function VolumeFiles({
     if (listing?.closed) {
         return (
             <AppLayout {...layout}>
-                <PageHeader icon="volumes" title={volume} description={description} />
+                <PageHeader icon="volumes" title={called} description={description} />
                 <EmptyState icon="lock" title="This volume can't be opened">
                     {listing.closed}
                 </EmptyState>
@@ -379,7 +390,16 @@ export default function VolumeFiles({
                             onClose={() => setAsking(null)}
                         />
                     ) : (
-                        <FileNameDialog action={action} folder={path} {...about} onClose={() => setAsking(null)} />
+                        <FileNameDialog
+                            action={action}
+                            folder={path}
+                            {...about}
+                            // An empty file is made to be written into.
+                            onCreated={(name) =>
+                                about.kind === 'file' && router.visit(filesUrl(base, joined(path, name), true))
+                            }
+                            onClose={() => setAsking(null)}
+                        />
                     )
                 }
             </DialogFor>

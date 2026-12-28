@@ -1,4 +1,4 @@
-import type { Machine, VolumeFile } from '@/types/containers';
+import type { Machine, Owner, VolumeFile } from '@/types/containers';
 
 /** Where a volume's pages are. */
 export const volumePath = (machine: Pick<Machine, 'id'>, volume: string) =>
@@ -53,3 +53,7 @@ export const mixesLineBreaks = (text: string) => /\r\n/.test(text) && /(^|[^\r])
 
 /** A name on one line: a line break or tab in it would look like nothing. */
 export const inOneLine = (name: string) => name.replace(/\p{Cc}/gu, '\uFFFD');
+
+/** What a Compose file calls a volume of its service: `data` of `wiki-ab12cd_data`. */
+export const volumeName = (volume: string, owner: Owner | null) =>
+    owner?.kind === 'service' && volume.startsWith(`${owner.key}_`) ? volume.slice(owner.key.length + 1) : volume;

@@ -65,9 +65,11 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     let machine = Machine::find(&server, &hub).await?;
     let path = place.path.unwrap_or_default();
+    let owner = Owners::load(&Displays::load().await?).await?.named(&volume);
     let props = Props::new()
         .with("machine", &machine)
         .with("volume", &volume)
+        .with("owner", owner)
         .with("path", &path)
         .with("editing", place.edit)
         .with(

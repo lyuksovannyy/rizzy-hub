@@ -1,13 +1,14 @@
 import { useState } from 'react';
 
+import OwnerName from '@/components/containers/OwnerName';
 import { machineName } from '@/components/containers/fleet';
 import Button from '@/components/ui/Button';
 import PageHeader from '@/components/ui/PageHeader';
 import WebTerminal from '@/components/WebTerminal';
 import type { TerminalState } from '@/components/WebTerminal';
 import AppLayout from '@/layouts/AppLayout';
-import { filesUrl, volumePath } from '@/lib/volumeFiles';
-import type { Machine } from '@/types/containers';
+import { filesUrl, volumeName, volumePath } from '@/lib/volumeFiles';
+import type { Machine, Owner } from '@/types/containers';
 
 const states: Record<TerminalState, string> = {
     connecting: 'Connecting…',
@@ -18,10 +19,12 @@ const states: Record<TerminalState, string> = {
 export default function VolumeTerminal({
     machine,
     volume,
+    owner,
     warnings = [],
 }: {
     machine: Machine;
     volume: string;
+    owner: Owner | null;
     /** What changing the files does to what runs on them; missing until its machine answered. */
     warnings?: string[];
 }) {
@@ -32,15 +35,21 @@ export default function VolumeTerminal({
     return (
         <AppLayout
             title={`${volume} terminal`}
-            crumbs={[{ label: volume, href: filesUrl(base, '') }, { label: 'Terminal' }]}
+            crumbs={[{ label: volumeName(volume, owner), href: filesUrl(base, '') }, { label: 'Terminal' }]}
         >
             <PageHeader
                 icon="terminal"
                 title="Terminal"
                 description={
                     <span className="wrap-anywhere">
-                        On the volume <span className="font-mono text-xs">{volume}</span> on {machineName(machine)}, in
-                        a container of its own that ends with this page. <span role="status">{states[state]}</span>
+                        On the volume <span className="font-mono text-xs">{volume}</span> on {machineName(machine)}
+                        {owner && (
+                            <>
+                                , part of <OwnerName owner={owner} />
+                            </>
+                        )}
+                        . It runs in a container of its own that ends with this page.{' '}
+                        <span role="status">{states[state]}</span>
                     </span>
                 }
                 actions={
