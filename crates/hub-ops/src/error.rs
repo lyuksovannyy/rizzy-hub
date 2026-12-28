@@ -14,6 +14,9 @@ pub enum OpsError {
     Parse { program: String, message: String },
     #[error("{service} {reason}")]
     Unhealthy { service: String, reason: String },
+    /// The engine gave no verdict on the container, which may be fine.
+    #[error("{service} {reason}")]
+    Unseen { service: String, reason: String },
     #[error("invalid {what}: {value}")]
     Invalid { what: &'static str, value: String },
     #[error(transparent)]

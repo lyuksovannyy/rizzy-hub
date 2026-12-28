@@ -13,7 +13,7 @@ use hub_ops::compose::{Step, is_image_id};
 use hub_ops::rollout::{
     self, Existing, Known, MountKind, NEXT, Placed, Placement, Rehearsal, Rollout, Trial, Turn, is_on_trial,
 };
-use hub_ops::{Container, Containers, Stack};
+use hub_ops::{Container, Containers, OpsError, Stack};
 use laravel::db::Json;
 use laravel::model::update;
 use laravel::task;
@@ -499,14 +499,40 @@ impl Rolling<'_> {
                     (Some((service, what)), None) => format!("{service} could not be {what}: {error}"),
                     _ => error.to_string(),
                 };
+                let service = match &error {
+                    // A wait may be for a neighbour.
+                    OpsError::Unhealthy { service, .. } | OpsError::Unseen { service, .. } => Some(service.as_str()),
+                    _ => doing.map(|(service, _)| service),
+                };
                 return Err(Failure {
-                    service: doing.map(|(service, _)| service.to_owned()),
+                    service: service.map(str::to_owned),
                     reason,
+                    by_container: self.is_by_container(step, &error).await,
                 });
             }
         }
 
         self.show().await
+    }
+
+    /// Whether a step failed because of the container it is about, and not because of its machine.
+    async fn is_by_container(&self, step: &Step, error: &OpsError) -> bool {
+        let is_start = step.args.first().is_some_and(|verb| verb == "start" || verb == "run");
+        match error {
+            OpsError::Unhealthy { .. } => true,
+            OpsError::Failed { stderr, .. } if is_start && !self.containers.runtime().is_the_machines_fault(stderr) => {
+                // A connection that dropped says nothing about it either.
+                let look = machines::answer(self.containers.stack_containers(&self.service.app_name)).await;
+                look.is_ok_and(|found| {
+                    let is_it = |container: &&Container| step.args.contains(&container.name);
+                    found
+                        .iter()
+                        .find(is_it)
+                        .is_some_and(|container| !container.is_running())
+                })
+            }
+            _ => false,
+        }
     }
 
     /// Makes every new container, and starts none of them. A refusal here costs nothing.
@@ -712,6 +738,7 @@ impl Rolling<'_> {
             Ok(Some(fallen)) => Err(Failure {
                 reason: format!("{} doesn't stay up: it {}.", fallen.service, fallen.reason),
                 service: Some(fallen.service),
+                by_container: true,
             }),
             Err(error) => Err(format!("Could not see whether the new containers stay up: {error}").into()),
         }

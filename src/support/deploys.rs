@@ -780,11 +780,18 @@ pub(crate) struct Failure {
     /// The Compose service it came from, when there is one.
     pub service: Option<String>,
     pub reason: String,
+    /// The service's new container ran and failed, or could not be started for itself. Not when the
+    /// machine refused something or stopped answering.
+    pub by_container: bool,
 }
 
 impl From<String> for Failure {
     fn from(reason: String) -> Self {
-        Self { service: None, reason }
+        Self {
+            service: None,
+            reason,
+            by_container: false,
+        }
     }
 }
 
@@ -1041,9 +1048,11 @@ async fn call_off(
     if read_again(deployment).await.is_err() {
         return Ok(Way::Lost);
     }
-    // Before it held anything, no new image had run.
+    // Before it held anything, no image was under suspicion.
+    let is_to_blame = failure.by_container && !progress.cancelled;
+    let blamed = failure.service.as_deref().filter(|_| is_to_blame);
     if deployment.held.is_some()
-        && let Err(error) = image_updates::blame(deployment, failure.service.as_deref(), progress.cancelled).await
+        && let Err(error) = image_updates::blame(deployment, blamed).await
     {
         tracing::error!(deployment = deployment.id, %error, "Every image of an update counts as bad");
     }

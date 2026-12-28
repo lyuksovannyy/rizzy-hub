@@ -467,6 +467,61 @@ async fn a_pull_that_failed_marks_nothing_and_comes_again(app: Application) -> l
 }
 
 #[laravel::test(app = with_fake_podman)]
+async fn what_the_machine_refuses_blames_no_image(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let new = night.publish("web");
+    for (refused, answer) in [
+        ("^create", "no space left on device"),
+        ("^start next", "listen tcp 0.0.0.0:8080: bind: address already in use"),
+    ] {
+        night.wiki.put("fail", refused);
+        night.wiki.put("says", answer);
+        assert_eq!(night.updates().await?.status, "failed", "{refused}");
+        assert_eq!(night.row("web").await?.failed_digest, None, "{refused}");
+        night.next();
+    }
+    // An image without its program is no trouble of the machine.
+    night.wiki.put("says", "executable file `serve` not found in $PATH");
+    night.updates().await?;
+    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&new)));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_machine_that_went_silent_blames_no_image(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let old = night.wiki.runs("web");
+    let new = night.publish("web");
+    night.wiki.put("hold", "^start next\\.");
+    let before = night.wiki.calls().len();
+    let hub = night.hub();
+    let job = laravel::task::spawn(async move { Box::pin(image_updates::run_due(&hub)).await });
+    until(async || {
+        Ok(night.wiki.calls()[before..]
+            .iter()
+            .any(|call| call.starts_with("start next.")))
+    })
+    .await?;
+    // The new one starts, and then nobody can see whether it stays up.
+    night.wiki.put("fail", "^ps");
+    night.wiki.take("hold");
+    job.await??;
+    assert_eq!(night.row("web").await?.failed_digest, None);
+    night.wiki.take("fail");
+    let cut = night.wiki.latest().await?.id;
+    app.tick("cut-off-rollouts").await?;
+    assert_eq!(night.wiki.ended(cut).await?.status, "failed");
+    assert_eq!(night.wiki.runs("web"), old);
+
+    night.next();
+    assert_eq!(night.updates().await?.status, "succeeded");
+    assert_eq!(night.wiki.runs("web"), Some(new));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
 async fn of_two_images_only_the_broken_one_is_marked(app: Application) -> laravel::Result<()> {
     let api = WEB.replace("web", "api").replace("8080", "8081");
     let night = Night::after(&app, &format!("{DB}{api}{WEB}{VOLUMES}")).await?;

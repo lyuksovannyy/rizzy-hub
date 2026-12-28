@@ -602,7 +602,7 @@ impl Containers {
                 Err(error) => {
                     failures += 1;
                     if failures >= INSPECT_ATTEMPTS {
-                        return Err(wait.failed(&format!("could not be inspected {failures} times in a row: {error}")));
+                        return Err(wait.unseen(&format!("could not be inspected {failures} times in a row: {error}")));
                     }
                 }
             }

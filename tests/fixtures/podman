@@ -9,6 +9,7 @@
 #
 # A test may leave these files beside it, or in a folder named after a stack, for that stack alone:
 #   fail     lines of patterns; a command that matches one is refused
+#   says     what a refused command answers
 #   hold     the same; a command that matches waits until the file is gone
 #   crashes  image IDs whose containers exit with code 2 as soon as they start
 #   sick     image IDs whose containers run and turn unhealthy
@@ -38,7 +39,7 @@ refuse() {
 for dir in $dirs; do
     while [ -e "$dir/hold" ] && echo "$all" | grep -qf "$dir/hold"; do sleep 0.02; done
     if [ -e "$dir/fail" ] && echo "$all" | grep -qf "$dir/fail"; then
-        refuse "refused by the test"
+        refuse "$(cat "$dir/says" 2>/dev/null || echo "refused by the test")"
     fi
 done
 

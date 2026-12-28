@@ -853,16 +853,10 @@ pub(crate) async fn proven(deployment: &Deployment) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Takes the mark off every image that did not fail. `failed` is the Compose service that did;
-/// without one nobody knows, and all keep theirs. An update that somebody stopped blames none.
-pub(crate) async fn blame(deployment: &Deployment, failed: Option<&str>, cancelled: bool) -> laravel::Result<()> {
-    if failed.is_none() && !cancelled {
-        return Ok(());
-    }
-    for (name, change) in updated(deployment) {
-        if !cancelled && Some(name.as_str()) == failed {
-            continue;
-        }
+/// Takes the mark off every image but that of `failed`, the Compose service whose new container did
+/// not work. Without one it was the machine or a person, so the hub may try them all again.
+pub(crate) async fn blame(deployment: &Deployment, failed: Option<&str>) -> laravel::Result<()> {
+    for (name, change) in updated(deployment).filter(|(name, _)| Some(name.as_str()) != failed) {
         let row = row_of(deployment, name);
         match change.version {
             Some(_) => {

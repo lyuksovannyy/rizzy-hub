@@ -269,6 +269,21 @@ impl Runtime {
     pub(crate) fn no_such_container(self, stderr: &str) -> bool {
         stderr.to_ascii_lowercase().contains("no such container")
     }
+
+    /// Whether a container did not start for something its machine lacks, whatever its image: a free
+    /// port, room or memory.
+    pub fn is_the_machines_fault(self, stderr: &str) -> bool {
+        let stderr = stderr.to_ascii_lowercase();
+
+        [
+            "address already in use",
+            "port is already allocated",
+            "no space left on device",
+            "cannot allocate memory",
+        ]
+        .iter()
+        .any(|lack| stderr.contains(lack))
+    }
 }
 
 #[derive(Deserialize)]

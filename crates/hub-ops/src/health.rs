@@ -194,6 +194,14 @@ impl Wait {
         }
     }
 
+    /// The error for a wait that learned nothing about the container.
+    pub(crate) fn unseen(&self, reason: &str) -> OpsError {
+        OpsError::Unseen {
+            service: self.service.clone(),
+            reason: reason.to_owned(),
+        }
+    }
+
     /// Why a wait that ran out of time did: how long it was given and, when the engine never
     /// ran a check, the likely reason.
     pub(crate) fn timed_out(&self, state: Option<&State>, runtime: Runtime) -> OpsError {
@@ -210,9 +218,10 @@ impl Wait {
                          (linger off or no user D-Bus): click Check server on its page",
                     );
                 }
+                return self.unseen(&reason);
             }
             Some(state) => reason.push_str(&state.last_check()),
-            None => {}
+            None => return self.unseen(&reason),
         }
 
         self.failed(&reason)
