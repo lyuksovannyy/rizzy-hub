@@ -205,6 +205,7 @@ export function SearchWidget({
 }) {
     const { apps } = usePage<SharedProps>().props;
     const [query, setQuery] = useState('');
+    const [isUsed, setIsUsed] = useState(!autoFocus);
     const [open, setOpen] = useState(false);
     const scope = chosenScope;
     const webUrl = engine ? engines[engine].url : searchUrl;
@@ -280,6 +281,13 @@ export function SearchWidget({
                 name="q"
                 data-home-search
                 size="large"
+                // The page put the focus here by itself, so its ring stays quiet until somebody uses the field.
+                className={isUsed ? undefined : 'has-[input:focus]:ring-1'}
+                onKeyDown={(event) => {
+                    setIsUsed(true);
+                    parts.inputProps.onKeyDown(event);
+                }}
+                onPointerDown={() => setIsUsed(true)}
                 plain={plain}
                 label={placeholder}
                 placeholder={placeholder}
