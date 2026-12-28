@@ -34,7 +34,8 @@ struct Watched {
     container: String,
     /// It may also exit with code 0, and won't be started again after that.
     may_finish: bool,
-    /// How often a failure is followed by another start; `None` when there is no end to it.
+    /// How often a failure, and nothing else, is followed by another start; `None` when there is
+    /// no end to it.
     tries: Option<i64>,
     /// Nothing else started with it that it could still be waiting for, so a few crashes tell.
     alone: bool,
@@ -76,13 +77,11 @@ fn watched(stack: &Stack, containers: &BTreeMap<String, String>) -> Vec<Watched>
         .filter(|service| !matches!(service.health, Some(Health::Check(_))) && !finishes(&service.name))
         .filter_map(|service| {
             let container = containers.get(&service.name)?;
-            // A trial that ended well says nothing about how the real one, which is started again
-            // then, would go on.
             let is_trial = container.starts_with(TRIAL);
             Some(Watched {
                 service: service.name.clone(),
                 container: container.clone(),
-                may_finish: is_trial || service.restart == "no" || service.restart.starts_with("on-failure"),
+                may_finish: service.restart == "no" || service.restart.starts_with("on-failure"),
                 tries: match service.restart.as_str() {
                     "no" => Some(0),
                     _ if is_trial => Some(TRIAL_RESTARTS),
@@ -137,6 +136,8 @@ impl Watched {
 
         match container.exit_code {
             0 if self.may_finish => Verdict::Steady,
+            // The real one would be started again, so it isn't meant to end.
+            0 if self.tries.is_some() => Verdict::Fallen(self.reason(Some(container))),
             _ if self.tries.is_some_and(|tries| container.restarts >= tries) => {
                 Verdict::Fallen(self.reason(Some(container)))
             }
@@ -360,9 +361,13 @@ mod tests {
             trial().look(Some(&container("exited", 1, 5)), NEEDS, start),
             Verdict::Fallen("exited with code 1 and was started again 5 times".into())
         );
-        // Its real policy would start it again...
+        // Nothing starts a trial again after a good end, which is no way for a service to run.
         assert_eq!(
             trial().look(Some(&container("exited", 0, 0)), NEEDS, start),
+            Verdict::Fallen("exited with code 0".into())
+        );
+        assert_eq!(
+            named("try.s-web", "on-failure").look(Some(&container("exited", 0, 0)), NEEDS, start),
             Verdict::Steady
         );
     }

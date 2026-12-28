@@ -401,6 +401,13 @@ async fn a_trial_runs_where_nobody_asks_for_it() {
     assert_eq!(answers(&engine, &asker, "try-web").await, ["new"]);
     engine.discard(&trial.container).await.unwrap();
 
+    let done = of("new", "exit 0\n");
+    let trial = Trial::of(&done, "web").unwrap();
+    worked(run(&engine, std::slice::from_ref(&trial.start)).await);
+    let fallen = engine.stay_up(&done, &started(&trial), watch).await.unwrap();
+    assert_eq!(fallen.unwrap().reason, "exited with code 0");
+    engine.discard(&trial.container).await.unwrap();
+
     let bad = of("new", "exit 4\n");
     let trial = Trial::of(&bad, "web").unwrap();
     worked(run(&engine, std::slice::from_ref(&trial.start)).await);

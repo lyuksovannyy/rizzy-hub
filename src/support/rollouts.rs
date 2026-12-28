@@ -648,7 +648,7 @@ impl Rolling<'_> {
             return Err(failure);
         }
 
-        self.say(&format!("  {service} runs, so its trial ends"));
+        self.say(&format!("  {service} passed its trial"));
         deploys::keep(self.deployment).await?;
         self.containers
             .discard(&trial.container)
