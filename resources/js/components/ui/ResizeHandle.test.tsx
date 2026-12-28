@@ -8,7 +8,7 @@ vi.mock('@inertiajs/react', () => ({ usePage: () => ({ props: { auth: { id: 'ego
 
 afterEach(() => vi.unstubAllGlobals());
 
-const usual = { label: 'Compose file', lines: 18, lineHeight: 19 };
+const usual = { label: 'Compose file', lines: 18, lineHeight: 19, onToggle: () => {} };
 
 /** Runs a component once with its hooks and gives back what it drew, handlers included. */
 function drawn<P>(component: (props: P) => React.JSX.Element, props: P): React.JSX.Element {
@@ -63,6 +63,28 @@ test('the handle follows the pointer only while it is held, and a double click r
     expect(onReset).toHaveBeenCalledTimes(1);
 });
 
+test('a press that hardly moves is a click, which shows the whole text or the usual height', () => {
+    const [onResize, onToggle] = [vi.fn(), vi.fn()];
+    const { props } = drawn(ResizeHandle, { ...usual, onResize, onReset: () => {}, onToggle });
+    const press = () =>
+        props.onPointerDown({ button: 0, clientY: 100, currentTarget: { setPointerCapture: () => {} } });
+
+    press();
+    props.onPointerMove({ clientY: 102 });
+    props.onPointerUp();
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(onResize).not.toHaveBeenCalled();
+
+    press();
+    props.onPointerMove({ clientY: 157 });
+    props.onPointerMove({ clientY: 100 });
+    props.onPointerUp();
+    // A touch that became a scroll.
+    press();
+    props.onLostPointerCapture();
+    expect(onToggle).toHaveBeenCalledTimes(1);
+});
+
 test('arrow and Page keys move the handle, shortcuts of the browser do not', () => {
     vi.stubGlobal('requestAnimationFrame', vi.fn());
     const [onResize, preventDefault] = [vi.fn(), vi.fn()];
@@ -99,5 +121,10 @@ test('the height is remembered per account and field, until it is reset', () => 
     expect(handle().lines).toBe(24);
     handle().onReset();
     expect(kept.size).toBe(0);
+    expect(handle().lines).toBe(18);
+    // An empty text is as low as a field gets.
+    handle().onToggle();
+    expect(handle().lines).toBe(4);
+    handle().onToggle();
     expect(handle().lines).toBe(18);
 });

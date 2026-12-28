@@ -150,6 +150,7 @@ export default function MonacoEditor({
     fontSize,
     lineHeight,
     plain,
+    whole,
 }: EditorBodyProps) {
     const host = useRef<HTMLDivElement>(null);
     const editorRef = useRef<monaco.editor.IStandaloneCodeEditor>(null);
@@ -209,6 +210,7 @@ export default function MonacoEditor({
             scrollbar: { alwaysConsumeMouseWheel: false, horizontal: 'visible' },
         });
         editorRef.current = editor;
+        whole.current = () => Math.round(editor.getContentHeight() / lineHeight);
         // Without a line to go by, Monaco ends new ones the way of the reader's system.
         if (editor.getModel()!.getLineCount() === 1) editor.getModel()!.setEOL(monaco.editor.EndOfLineSequence.LF);
         const measure = () => {
@@ -241,10 +243,11 @@ export default function MonacoEditor({
             window.removeEventListener(appearanceEvent, retheme);
             stopSettling();
             editorRef.current = null;
+            whole.current = null;
             editor.getModel()?.dispose();
             editor.dispose();
         };
-    }, [label, defaultValue, language, readOnly, placeholder, fontSize, lineHeight, before]);
+    }, [label, defaultValue, language, readOnly, placeholder, fontSize, lineHeight, before, whole]);
 
     return (
         <>

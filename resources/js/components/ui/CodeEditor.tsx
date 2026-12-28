@@ -3,7 +3,7 @@ import { lazy, Suspense, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref, RefObject } from 'react';
 
 import ResizeHandle from '@/components/ui/ResizeHandle';
-import { clampLines, codeSize, readLines, textInField, wholeLine } from '@/lib/editorLines';
+import { clampLines, codeSize, plainBreaks, readLines, textInField, wholeLine } from '@/lib/editorLines';
 import type { SharedProps } from '@/types';
 
 export type CodeLanguage = 'yaml' | 'ini' | 'shell' | 'plaintext';
@@ -44,6 +44,8 @@ export interface EditorBodyProps extends Omit<CodeEditorProps, 'rows' | 'sizeKey
     lineHeight: number;
     /** The field that stands in until Monaco has loaded. */
     plain: RefObject<HTMLTextAreaElement | null>;
+    /** How many lines the whole text takes, wrapped ones counted. Monaco puts it in. */
+    whole: RefObject<(() => number) | null>;
 }
 
 const Monaco = lazy(() => import('@/components/ui/MonacoEditor'));
@@ -55,16 +57,30 @@ const Monaco = lazy(() => import('@/components/ui/MonacoEditor'));
  */
 export default function CodeEditor({ rows = 8, sizeKey, ...props }: CodeEditorProps) {
     const plain = useRef<HTMLTextAreaElement>(null);
+    const whole = useRef<() => number>(null);
     const [{ fontSize, lineHeight }] = useState(() => codeSize(rootFontSize()));
     const [lines, resize, reset] = useLines(rows, sizeKey);
-    const body = { ...props, lines, fontSize, lineHeight, plain };
+    const body = { ...props, lines, fontSize, lineHeight, plain, whole };
+
+    const toggle = () => {
+        const all = clampLines(whole.current?.() ?? plainBreaks(plain.current?.value ?? '').split('\n').length);
+        if (lines === all) reset();
+        else resize(all);
+    };
 
     return (
         <div className="relative rounded-lg border border-line-strong bg-bg pt-2 not-has-[[role=separator]:focus]:focus-within:border-accent-ink">
             <Suspense fallback={<PlainEditor {...body} />}>
                 <Monaco {...body} />
             </Suspense>
-            <ResizeHandle label={props.label} lines={lines} lineHeight={lineHeight} onResize={resize} onReset={reset} />
+            <ResizeHandle
+                label={props.label}
+                lines={lines}
+                lineHeight={lineHeight}
+                onResize={resize}
+                onReset={reset}
+                onToggle={toggle}
+            />
         </div>
     );
 }
