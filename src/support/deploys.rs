@@ -1084,13 +1084,17 @@ async fn call_off(
         Some(Phase::Commit) => return rollouts::settle(hub, deployment, progress.log).await,
         Some(Phase::Prepare) => {
             let cleared = match containers(service, hub).await {
-                Ok(containers) => rollouts::drop_trials(&containers, &service.app_name).await,
+                Ok(containers) => rollouts::drop_trials(&containers, &service.app_name, deployment).await,
                 Err(error) => Err(error.to_string()),
             };
-            if let Err(error) = cleared {
-                progress.log.push_str(&format!(
-                    "! The next deploy removes the containers this one made: {error}\n"
-                ));
+            if cleared.is_err() {
+                // A new container may start with the machine, beside the one that runs, so somebody has to
+                // come back for it.
+                let noted = rollouts::call_off(deployment, &reason, progress.cancelled).await;
+                return match noted {
+                    Ok(()) => rollouts::undo(hub, deployment, progress.log).await,
+                    Err(_) => Ok(Way::Lost),
+                };
             }
         }
         None => {}

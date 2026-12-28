@@ -283,6 +283,110 @@ async fn a_commit_goes_on_wherever_it_was_cut(app: Application) -> laravel::Resu
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_commit_never_ends_with_a_new_container_that_is_down(app: Application) -> laravel::Result<()> {
+    let without_port = SERVICES.replace("    ports: ['8080:80']\n", "");
+    for (compose, said) in [
+        // The old web server had to stop, or ran on beside the new one.
+        (SERVICES, "The old web runs again. Deploy it again."),
+        (&without_port, "The old web still runs. Deploy it again."),
+    ] {
+        for falls in [true, false] {
+            let wiki = Wiki::new(&app).await?;
+            wiki.image("web");
+            wiki.save_compose("one", compose).await?;
+            assert_eq!(wiki.deploy().await?.status, "succeeded");
+            let old = standing(&wiki);
+            let web = wiki.image("web");
+            let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+            assert_eq!(phase(&cut), Phase::Commit);
+            std::fs::write(wiki.path("next.web").join("state"), "exited\n")?;
+            if falls {
+                wiki.put("crashes", &web);
+            }
+
+            let ended = tended(&app, &wiki, cut.id).await?;
+
+            assert!(
+                log(&ended).contains("▸ Start web again, which is down"),
+                "{}",
+                log(&ended)
+            );
+            assert_eq!(wiki.containers(), ["db", "web"]);
+            let service = wiki.service().await?;
+            if falls {
+                assert_eq!(ended.status, "failed", "{}", log(&ended));
+                assert!(
+                    log(&ended)
+                        .contains("✗ web went down after it was proven and doesn't stay up: it exited with code 2"),
+                    "{}",
+                    log(&ended)
+                );
+                assert!(log(&ended).trim_end().ends_with(said), "{}", log(&ended));
+                assert_eq!(standing(&wiki), old);
+                assert_eq!(service.status, "failed");
+            } else {
+                assert_eq!(ended.status, "succeeded", "{}", log(&ended));
+                assert_eq!(wiki.runs("web"), Some(web));
+                assert_eq!(service.status, "running");
+            }
+        }
+    }
+
+    // On a first deploy there is nothing to go back to, and still it is no success.
+    let wiki = Wiki::new(&app).await?;
+    let web = wiki.image("web");
+    wiki.save_compose("one", SERVICES).await?;
+    let cut = cut_off(&wiki, None, "rename", Command::NeverHappens).await?;
+    std::fs::write(wiki.path("next.web").join("state"), "exited\n")?;
+    wiki.put("crashes", &web);
+    let ended = tended(&app, &wiki, cut.id).await?;
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert_eq!(wiki.containers(), ["db", "web"]);
+    assert_eq!(wiki.service().await?.status, "failed");
+
+    Ok(())
+}
+
+fn on_an_old_podman() -> Application {
+    app::testing::configure()
+        .with_env("HUB_PODMAN", wiki::old_podman().to_string_lossy())
+        .create()
+}
+
+#[laravel::test(app = crate::on_an_old_podman)]
+async fn an_old_podman_is_waited_for_while_a_new_container_can_start_by_itself(
+    app: Application,
+) -> laravel::Result<()> {
+    let wiki = Wiki::on(&app, &wiki::old_podman()).await?;
+    wiki.image("web");
+    wiki.save_compose("one", SERVICES).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let old = standing(&wiki);
+    wiki.image("db");
+    let cut = cut_off(&wiki, None, "create --name next.APP-db", Command::StillHappens).await?;
+    wiki.put("fail", ".");
+    tried(&app, cut.id).await?;
+    app.travel(1.hours());
+
+    let row = tried(&app, cut.id).await?;
+
+    assert_eq!(row.status, "running", "{}", log(&row));
+    assert_eq!(phase(&row), Phase::Prepare);
+    until(async || {
+        let title = Notification::title.eq("Wiki: a deploy waits for this machine");
+        Notification::query().filter(title).exists().await
+    })
+    .await?;
+    wiki.take("fail");
+    let ended = tended(&app, &wiki, cut.id).await?;
+    assert_eq!(ended.status, "failed");
+    assert_eq!(standing(&wiki), old);
+    assert_eq!(wiki.containers(), ["db", "web"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn what_follows_a_good_deploy_is_caught_up_on_once(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
     let good = wiki.latest().await?;

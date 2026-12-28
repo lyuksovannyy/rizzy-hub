@@ -147,7 +147,7 @@ async fn follow_up(hub: &Hub, deployment: &mut Deployment) -> laravel::Result<()
 }
 
 /// After an hour without its machine, a deploy that stopped nothing ends, and any other one is told
-/// of once.
+/// of once. So is one whose new containers would start beside the old ones with the machine.
 async fn wait_longer(deployment: &mut Deployment) -> laravel::Result<()> {
     deployment.refresh().await?;
     if deployment.runner.is_some() {
@@ -161,7 +161,7 @@ async fn wait_longer(deployment: &mut Deployment) -> laravel::Result<()> {
     };
     let service = Service::find_or_fail(deployment.service_id).await?;
     let machine = rollouts::machine_of(&service).await?;
-    if held.phase == Phase::Prepare {
+    if held.phase == Phase::Prepare && !held.armed {
         return give_up(deployment, held, &machine).await;
     }
     if held.told {

@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hub_ops::rollout::{Existing, Known, Placed, Placement, Rehearsal, Rollout, Trial, return_steps};
-use hub_ops::{Containers, Runtime, Stack};
+use hub_ops::rollout::{Existing, Known, Placed, Placement, Rehearsal, Rollout, Trial, hold_steps, return_steps};
+use hub_ops::{Containers, Runtime, Stack, Standstill};
 
 mod common;
 
@@ -211,7 +211,13 @@ async fn the_old_container_comes_back_with_its_port_and_data_when_the_new_one_fa
 
     engine.discard(&fallen.container).await.unwrap();
     let now = one(&engine, &old[0].name).await;
-    worked(run(&engine, &return_steps(&now, name, &old[0].restart, old[0].running)).await);
+    worked(
+        run(
+            &engine,
+            &return_steps(&now, name, &old[0].restart, old[0].running, false),
+        )
+        .await,
+    );
     let back = one(&engine, &old[0].name).await;
     assert_eq!(
         (&back.id, &back.restart, back.running),
@@ -507,7 +513,7 @@ async fn a_container_whose_stop_was_killed_can_be_brought_back_and_set_aside() {
     };
 
     let now = cut_off().await;
-    worked(run(&engine, &return_steps(&now, name, &now.restart, true)).await);
+    worked(run(&engine, &return_steps(&now, name, &now.restart, true, false)).await);
     let back = one(&engine, &web).await;
     assert!(back.up && back.id == now.id, "{back:?}");
 
@@ -517,6 +523,50 @@ async fn a_container_whose_stop_was_killed_can_be_brought_back_and_set_aside() {
     assert!(new.up && new.id != now.id, "{new:?}");
 
     clear(&engine, name, &[&volume]).await;
+}
+
+/// Podman says `exited` of a container that keeps failing for the moments between two tries, and a
+/// deploy may have seen it in one of them.
+#[tokio::test]
+#[ignore]
+async fn a_container_that_keeps_failing_rests_once_it_is_set_aside() {
+    let engine = common::engine();
+    let name = "rizzy-probe-fx-ops-rollout-failing";
+    let volume = format!("{name}_data");
+    let db = format!("{name}-db");
+    let mut between = 0;
+    for restart in ["on-failure", "always"].into_iter().cycle().take(20) {
+        clear(&engine, name, &[&volume]).await;
+        let failing = shell("sleep 0.2; exit 1");
+        let stack = stack(
+            &engine,
+            name,
+            &format!(
+                "services: {{db: {{image: ALPINE, command: {failing}, restart: {restart}, volumes: ['data:/d']}}}}\nvolumes: {{data: {{}}}}"
+            ),
+        );
+        worked(deploy(&engine, &stack).await);
+        let mut seen = one(&engine, &db).await;
+        for _ in 0..100 {
+            if !seen.up {
+                break;
+            }
+            seen = one(&engine, &db).await;
+        }
+        between += u32::from(!seen.up);
+
+        worked(run(&engine, &hold_steps(&seen, name, true)).await);
+        let mut look = Standstill::of(&engine, name).among(vec![seen.id.clone()]).at_a_glance();
+        assert!(look.moving().await.unwrap().is_empty(), "{restart}");
+        let rests = one(&engine, &db).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let still = one(&engine, &db).await;
+        assert!(!rests.running && !still.running && still.restart == "no", "{still:?}");
+    }
+    clear(&engine, name, &[&volume]).await;
+    println!("seen between two tries {between} times of 20");
+    // Docker says `restarting` there, which is a state of its own.
+    assert!(between > 0, "the moment this is about never came");
 }
 
 #[tokio::test]

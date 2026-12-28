@@ -28,6 +28,15 @@ pub struct Fallen {
     pub reason: String,
 }
 
+/// A container from before a deploy that was started again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Returned {
+    pub service: String,
+    pub container: String,
+    /// Its restart policy.
+    pub restart: String,
+}
+
 /// One service whose container is watched.
 struct Watched {
     service: String,
@@ -201,12 +210,44 @@ impl Containers {
         started: &BTreeMap<String, String>,
         needs: Duration,
     ) -> Result<Option<Fallen>> {
-        let mut left = watched(stack, started);
+        let mut fallen = self.watch(&stack.name, watched(stack, started), needs, true).await?;
+
+        Ok(fallen.pop())
+    }
+
+    /// `stay_up` for containers of `stack` that ran before a deploy and run again. Answers with every
+    /// one that doesn't get there.
+    pub async fn stay_back(&self, stack: &str, returned: &[Returned], needs: Duration) -> Result<Vec<Fallen>> {
+        let watched = returned
+            .iter()
+            .map(|one| {
+                let ends_for_good = one.restart == "no" || one.restart.starts_with("on-failure");
+                Watched {
+                    service: one.service.clone(),
+                    container: one.container.clone(),
+                    may_finish: ends_for_good,
+                    ends_for_good,
+                    has_ports: false,
+                    tries: (one.restart == "no").then_some(0),
+                    alone: returned.len() == 1,
+                    first_look: None,
+                    run: None,
+                    last_exit: None,
+                }
+            })
+            .collect();
+
+        self.watch(stack, watched, needs, false).await
+    }
+
+    /// Watches until each is steady or has fallen, or until the `first` has fallen.
+    async fn watch(&self, stack: &str, mut left: Vec<Watched>, needs: Duration, first: bool) -> Result<Vec<Fallen>> {
         let deadline = Instant::now() + needs * PATIENCE;
         let mut failures = 0;
+        let mut fallen = Vec::new();
 
         while !left.is_empty() {
-            match self.stack_containers(&stack.name).await {
+            match self.stack_containers(stack).await {
                 Ok(containers) => {
                     failures = 0;
                     let now = Instant::now();
@@ -222,11 +263,14 @@ impl Containers {
                             Verdict::Waiting => service.reason(container),
                             Verdict::Fallen(reason) => reason,
                         };
-                        return Ok(Some(Fallen {
+                        fallen.push(Fallen {
                             container: service.container,
                             service: service.service,
                             reason,
-                        }));
+                        });
+                        if first {
+                            return Ok(fallen);
+                        }
                     }
                     left = waiting;
                     if left.is_empty() {
@@ -243,7 +287,7 @@ impl Containers {
             tokio::time::sleep(POLL).await;
         }
 
-        Ok(None)
+        Ok(fallen)
     }
 }
 

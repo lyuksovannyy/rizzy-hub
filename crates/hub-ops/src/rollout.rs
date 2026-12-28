@@ -45,6 +45,8 @@ pub struct Existing {
     /// Somebody asked it to stop and its process is still there. It stays that way when the `stop`
     /// is killed: Podman starts it only after another one.
     pub stopping: bool,
+    /// Nothing ever started it.
+    pub fresh: bool,
     /// As `update --restart` takes it.
     pub restart: String,
     pub mounts: Vec<Mounted>,
@@ -89,11 +91,12 @@ impl HostPort {
 impl Mounted {
     fn is_shared_with(&self, other: &Self) -> bool {
         let same = match (self.kind, other.kind) {
-            (MountKind::Volume, MountKind::Volume) => self.source == other.source,
             (MountKind::Path, MountKind::Path) => {
                 contains(&self.source, &other.source) || contains(&other.source, &self.source)
             }
-            _ => false,
+            (MountKind::Path, _) | (_, MountKind::Path) => false,
+            // A Compose file can name a volume by the ID it got when nobody named it.
+            _ => self.source == other.source,
         };
 
         same && (self.writable || other.writable)
@@ -156,6 +159,8 @@ struct Raw {
     #[serde(default)]
     state: RawState,
     #[serde(default)]
+    restart_count: u32,
+    #[serde(default)]
     host_config: RawHostConfig,
     #[serde(default)]
     mounts: Option<Vec<RawMount>>,
@@ -166,6 +171,7 @@ struct Raw {
 struct RawState {
     status: String,
     running: bool,
+    exit_code: i64,
     /// Podman's.
     stopped_by_user: bool,
     health: Option<RawHealth>,
@@ -220,12 +226,18 @@ impl Existing {
             (name, 0) => name.to_owned(),
             (name, times) => format!("{name}:{times}"),
         };
-        // Podman says "exited" between two starts of a container that keeps crashing. Docker says
-        // "restarting" there, and "exited" only of one that somebody stopped.
-        let comes_back = matches!(restart.as_str(), "always" | "unless-stopped")
+        let is_tried_again = match policy.name.as_str() {
+            "always" | "unless-stopped" => true,
+            "on-failure" => {
+                let times = policy.maximum_retry_count;
+                raw.state.exit_code != 0 && (times == 0 || raw.restart_count < times)
+            }
+            _ => false,
+        };
+        let comes_back = is_tried_again
             && matches!(raw.state.status.as_str(), "exited" | "stopped")
             && !raw.state.stopped_by_user
-            && !runtime.ends_only_when_stopped(&policy.name);
+            && !runtime.says_restarting();
         let paused = raw.state.status == "paused";
         let stopping = raw.state.status == "stopping";
         let health = raw.state.health.or(raw.state.healthcheck).unwrap_or_default();
@@ -239,6 +251,7 @@ impl Existing {
             unhealthy: health.status == "unhealthy",
             paused,
             stopping,
+            fresh: raw.restart_count == 0 && matches!(raw.state.status.as_str(), "created" | "configured"),
             restart,
             mounts: raw
                 .mounts
@@ -662,7 +675,10 @@ fn has_fixed_port(service: &StackService) -> bool {
     })
 }
 
-/// Stops a container and keeps it stopped through a reboot.
+/// Stops a container and keeps it stopped through a reboot. `old` may be from a moment between two
+/// tries, so one that has ended is stopped all the same if its engine could start it. The policy goes
+/// second: Podman can't change that of a container whose process ends at the same moment, which one
+/// that keeps failing does all the time. So whoever runs these looks afterwards (`Standstill`).
 pub fn hold_steps(old: &Existing, stack: &str, can_change_restart: bool) -> Vec<Step> {
     let label = old_one(&old.name, stack);
     let mut steps = Vec::new();
@@ -673,7 +689,7 @@ pub fn hold_steps(old: &Existing, stack: &str, can_change_restart: bool) -> Vec<
             vec!["unpause".into(), old.name.clone()],
         ));
     }
-    if old.running {
+    if old.running || old.restart != "no" && !old.fresh {
         steps.push(stop_step(&label, &old.name));
     }
     if can_change_restart && old.restart != "no" {
@@ -709,12 +725,17 @@ fn stop_step(what: &str, container: &str) -> Step {
     Step::new(format!("Stop {what}"), vec!["stop".into(), container.to_owned()])
 }
 
+/// One more stop of an old container that started again after its first.
+pub fn stop_again(container: &str, stack: &str) -> Step {
+    stop_step(&old_one(container, stack), container)
+}
+
 fn start_step(title: &str, container: &str) -> Step {
     Step::new(title, vec!["start".into(), container.to_owned()])
 }
 
 /// What brings an old container back to how it was. `now` is how it stands.
-pub fn return_steps(now: &Existing, stack: &str, restart: &str, was_running: bool) -> Vec<Step> {
+pub fn return_steps(now: &Existing, stack: &str, restart: &str, was_running: bool, was_paused: bool) -> Vec<Step> {
     let label = old_one(&now.name, stack);
     let mut steps = Vec::new();
     if now.stopping {
@@ -723,9 +744,16 @@ pub fn return_steps(now: &Existing, stack: &str, restart: &str, was_running: boo
     if now.restart != restart {
         steps.push(restart_step(&label, &now.name, restart));
     }
-    if was_running {
+    // One that is still paused was never woken.
+    if was_running && !now.paused {
         // Harmless on one that never stopped.
         steps.push(start_step(&format!("Start {label} again"), &now.name));
+        if was_paused {
+            steps.push(Step::new(
+                format!("Pause {label} again"),
+                vec!["pause".into(), now.name.clone()],
+            ));
+        }
     }
 
     steps
@@ -858,6 +886,7 @@ pub(crate) mod tests {
     fn mounted(mount: &str) -> Mounted {
         let parts: Vec<&str> = mount.splitn(3, ':').collect();
         let (kind, source, target) = match parts[..] {
+            [source, target, ..] if source.len() == 64 => (MountKind::Unnamed, source.to_owned(), target),
             [target] => (MountKind::Unnamed, "f".repeat(64), target),
             [source, target, ..] if source.starts_with('/') => (MountKind::Path, source.to_owned(), target),
             [source, target, ..] => (MountKind::Volume, source.to_owned(), target),
@@ -893,6 +922,7 @@ pub(crate) mod tests {
                         restart: argument(&step.args, "--restart").unwrap().to_owned(),
                         mounts: arguments(&step.args, "--volume").map(mounted).collect(),
                         ports: arguments(&step.args, "--publish").map(host_port).collect(),
+                        fresh: true,
                         ..Existing::default()
                     };
                     assert!(
@@ -904,6 +934,7 @@ pub(crate) mod tests {
                     let container = self.containers.get_mut(last).unwrap();
                     container.running = verb == "start";
                     container.up = container.running;
+                    container.fresh &= verb == "stop";
                 }
                 "update" => self.containers.get_mut(last).unwrap().restart = step.args[2].clone(),
                 "network" | "volume" | "pull" | "build" => {}
@@ -1021,7 +1052,7 @@ pub(crate) mod tests {
             machine.containers.remove(name);
         }
         for was in turns.iter().flat_map(|turn| &turn.aside) {
-            for step in return_steps(machine.get(&was.name), "s", &was.restart, was.running) {
+            for step in return_steps(machine.get(&was.name), "s", &was.restart, was.running, was.paused) {
                 machine.run(&step);
             }
         }
@@ -1062,6 +1093,7 @@ pub(crate) mod tests {
 
     #[test]
     fn whatever_holds_what_a_new_one_needs_stops_first() {
+        let unnamed = "ab".repeat(32);
         let moved = [
             // The service got another name.
             (
@@ -1093,10 +1125,18 @@ pub(crate) mod tests {
                 "services: {a: {image: x, ports: ['80:80']}, b: {image: x}}",
                 "Stop the old b",
             ),
+            // The volume nobody named, declared by its ID, and the service got another name.
+            (
+                &format!("services: {{db: {{image: x, volumes: ['{unnamed}:/d']}}}}"),
+                &format!("services: {{postgres: {{image: x, volumes: ['{unnamed}:/d']}}}}"),
+                "Stop the old db",
+            ),
         ];
 
         for (before, after, stops) in moved {
-            let titles = never_both(&format!("{before}{DATA}"), &format!("{after}{DATA}"));
+            let data = format!("{DATA}\n  {unnamed}: {{external: true}}")
+                .replace("{data: {}, other: {}}", "\n  data: {}\n  other: {}");
+            let titles = never_both(&format!("{before}{data}"), &format!("{after}{data}"));
             let at = |title: &str| {
                 titles
                     .iter()
@@ -1316,7 +1356,7 @@ volumes: {data: {}}
         assert_eq!(turns[0].aside[0].name, "s-seed");
         assert_eq!(turns[1].waits[0].wait.as_ref().unwrap().container, "next.s-seed");
         assert!(
-            return_steps(&old[0], "s", "no", false).is_empty(),
+            return_steps(&old[0], "s", "no", false, false).is_empty(),
             "a finished job isn't run again"
         );
     }
@@ -1378,6 +1418,83 @@ volumes: {data: {}}
             .map(|s| s.args[0].clone())
             .collect();
         assert_eq!(verbs, ["unpause", "stop", "update"]);
+
+        // On the way back it is paused again, and left alone when it was never woken.
+        let verbs = |now: &Existing| -> Vec<String> {
+            let steps = return_steps(now, "s", "always", true, true);
+            steps.into_iter().map(|step| step.args[0].clone()).collect()
+        };
+        assert!(verbs(&paused).is_empty());
+        let held = Existing {
+            running: false,
+            paused: false,
+            restart: "no".into(),
+            ..paused
+        };
+        assert_eq!(verbs(&held), ["update", "start", "pause"]);
+    }
+
+    #[test]
+    fn one_that_failed_and_is_tried_again_is_stopped() {
+        let read = |state: &str, policy: &str, restarts: u32, runtime| {
+            let json = format!(
+                r#"[{{"Id":"d4","Name":"s-db","RestartCount":{restarts},"State":{state},
+                    "HostConfig":{{"RestartPolicy":{policy}}}}}]"#
+            );
+            Existing::parse(&json, runtime).unwrap().remove(0)
+        };
+        let verbs = |container: &Existing| -> Vec<String> {
+            let steps = hold_steps(container, "s", true);
+            steps.into_iter().map(|step| step.args[0].clone()).collect()
+        };
+        let (failed, fine) = (
+            r#"{"Status":"exited","ExitCode":1}"#,
+            r#"{"Status":"exited","ExitCode":0}"#,
+        );
+        let (five, any) = (
+            r#"{"Name":"on-failure","MaximumRetryCount":5}"#,
+            r#"{"Name":"on-failure"}"#,
+        );
+
+        for (state, policy, restarts, runtime, running) in [
+            (failed, five, 2, Runtime::Podman, true),
+            (failed, any, 9, Runtime::Podman, true),
+            (failed, five, 5, Runtime::Podman, false),
+            (fine, any, 0, Runtime::Podman, false),
+            (failed, five, 2, Runtime::Docker, false),
+        ] {
+            let db = read(state, policy, restarts, runtime);
+            assert_eq!(db.running, running, "{state} {policy} {restarts} {runtime:?}");
+            // The look may be from between two tries whatever it says, and the stop does no harm.
+            assert_eq!(verbs(&db), ["stop", "update"]);
+        }
+        let done = read(failed, r#"{"Name":"no"}"#, 0, Runtime::Podman);
+        assert!(verbs(&done).is_empty(), "nothing starts it");
+        let created = read(r#"{"Status":"created"}"#, any, 0, Runtime::Podman);
+        assert_eq!(verbs(&created), ["update"], "it never ran");
+    }
+
+    #[test]
+    fn a_new_job_is_waited_for_even_if_nothing_new_needs_it() {
+        let yaml = "services: {seed: {image: x, restart: 'no', healthcheck: {test: [CMD, 'true']}}, web: {image: x, depends_on: {seed: {condition: service_completed_successfully}}}}";
+        let stack = stack(yaml);
+        let last = |changes: &[&str]| -> Vec<(String, Until)> {
+            let rollout = Rollout::plan(
+                &stack,
+                &Known {
+                    old: &[],
+                    placed: &Placement::new(),
+                    images: &BTreeMap::new(),
+                    only: Some(&changes.iter().map(|name| (*name).to_owned()).collect()),
+                },
+            );
+            let waits = rollout.last_waits(&stack).into_iter().filter_map(|step| step.wait);
+            waits.map(|wait| (wait.container, wait.until)).collect()
+        };
+
+        assert_eq!(last(&["seed"]), [("next.s-seed".to_owned(), Until::Finished)]);
+        assert!(last(&["seed", "web"]).is_empty(), "web's turn waited for it");
+        assert!(last(&["web"]).is_empty());
     }
 
     #[test]
@@ -1391,7 +1508,10 @@ volumes: {data: {}}
         };
 
         let verbs = |steps: Vec<Step>| -> Vec<String> { steps.into_iter().map(|s| s.args[0].clone()).collect() };
-        assert_eq!(verbs(return_steps(&stopping, "s", "always", true)), ["stop", "start"]);
+        assert_eq!(
+            verbs(return_steps(&stopping, "s", "always", true, false)),
+            ["stop", "start"]
+        );
         assert_eq!(verbs(hold_steps(&stopping, "s", true)), ["stop", "update"]);
     }
 

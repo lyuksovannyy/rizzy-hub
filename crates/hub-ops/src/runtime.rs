@@ -198,6 +198,12 @@ impl Runtime {
         self == Self::Docker && matches!(restart, "always" | "unless-stopped")
     }
 
+    /// Whether it says `restarting` between two starts of a container that keeps failing, and `exited`
+    /// only of one that nothing starts again. Podman says `exited` of both.
+    pub(crate) fn says_restarting(self) -> bool {
+        self == Self::Docker
+    }
+
     /// The `info` template for the directory images, containers and volumes are kept under.
     pub(crate) fn storage_template(self) -> &'static str {
         match self {
