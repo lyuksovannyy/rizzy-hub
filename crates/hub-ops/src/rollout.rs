@@ -609,10 +609,22 @@ fn has_check(service: &StackService) -> bool {
 
 /// Whether a service does its work once and ends.
 pub fn is_one_shot(stack: &Stack, service: &StackService) -> bool {
-    service.restart == "no"
-        || stack.services.iter().flat_map(|s| &s.depends_on).any(|dependency| {
-            dependency.service == service.name && dependency.condition == Condition::ServiceCompletedSuccessfully
+    service.restart == "no" || finish_dependents(stack, &service.name).next().is_some()
+}
+
+/// The services that start only once this one has finished.
+fn finish_dependents<'a>(stack: &'a Stack, service: &'a str) -> impl Iterator<Item = &'a StackService> {
+    stack.services.iter().filter(move |other| {
+        other.depends_on.iter().any(|dependency| {
+            dependency.service == service && dependency.condition == Condition::ServiceCompletedSuccessfully
         })
+    })
+}
+
+/// Whether a service that ends with code 0 is down, and not done: one that restarts only after a
+/// failure may be a job, unless it publishes a port.
+pub fn is_to_stay(stack: &Stack, service: &StackService) -> bool {
+    !is_one_shot(stack, service) && !(service.restart.starts_with("on-failure") && service.ports.is_empty())
 }
 
 /// Whether a service can write to data that outlives its container.

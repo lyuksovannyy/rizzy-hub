@@ -12,6 +12,8 @@
 #   says     what a refused command answers
 #   hold     the same; a command that matches waits until the file is gone
 #   crashes  image IDs whose containers exit with code 2 as soon as they start
+#   ends     image IDs whose containers exit with code 0 as soon as they start
+#   restless image IDs whose containers go on running after a stop
 #   sick     image IDs whose containers run and turn unhealthy
 #   image-<service>  the ID the image of that service leads to (in a stack's folder). `image inspect`
 #            answers with it only after a pull or a build, which note it as here-<service>
@@ -23,12 +25,20 @@ last=
 for last; do :; done
 mkdir -p "$here/containers"
 
+# A container named by its ID belongs to its stack all the same.
+about=$all
+case "$last" in
+    ????????????????????????????????????????????????????????????????)
+        for box in "$here"/containers/*/; do
+            [ -e "$box/id" ] && [ "$(cat "$box/id")" = "$last" ] && about="$all $(basename "$box")"
+        done ;;
+esac
 dirs=$here
 for dir in "$here"/*/; do
     app=${dir%/}
     app=${app##*/}
     case "$app" in containers | images | volumes) continue ;; esac
-    case "$all" in *"$app"*) dirs="$dir $dirs" ;; esac
+    case "$about" in *"$app"*) dirs="$dir $dirs" ;; esac
 done
 own=${dirs%% *}
 echo "$all" >>"$own/calls"
@@ -87,7 +97,10 @@ listed_in() {
 start_container() {
     echo x >>"$1/starts"
     [ "$(cat "$1/state")" != stopping ] || refuse "container must be in Created or Stopped state to be started"
-    if listed_in crashes "$(cat "$1/image")"; then echo exited >"$1/state"; else echo running >"$1/state"; fi
+    [ "$(cat "$1/state")" != paused ] || refuse "unable to start container: container is paused"
+    if listed_in crashes "$(cat "$1/image")"; then echo exited >"$1/state"; return; fi
+    if listed_in ends "$(cat "$1/image")"; then echo stopped >"$1/state"; return; fi
+    echo running >"$1/state"
 }
 make_container() {
     name= restart=no stack= service= ports= mounts= image=
@@ -214,7 +227,12 @@ case "$1" in
         make_container "$@"
         [ -z "$name" ] || start_container "$made" ;;
     start) must_find "$last"; start_container "$found" ;;
-    stop) must_find "$last"; [ "$(cat "$found/state")" = created ] || echo stopped >"$found/state" ;;
+    stop)
+        must_find "$last"
+        [ "$(cat "$found/state")" != paused ] || refuse "cannot stop a paused container"
+        listed_in restless "$(cat "$found/image")" || [ "$(cat "$found/state")" = created ] || echo stopped >"$found/state" ;;
+    pause) must_find "$last"; echo paused >"$found/state" ;;
+    unpause) must_find "$last"; echo running >"$found/state" ;;
     restart) must_find "$last"; start_container "$found" ;;
     update) must_find "$last"; echo "$3" >"$found/restart" ;;
     rename) must_find "$2"; [ ! -d "$here/containers/$3" ] || refuse "name in use"; mv "$found" "$here/containers/$3" ;;

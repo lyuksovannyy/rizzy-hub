@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::compose::Condition;
-use crate::rollout::{TRIAL, TRIAL_RESTARTS};
+use crate::rollout::{TRIAL, TRIAL_RESTARTS, is_to_stay};
 use crate::{Container, Containers, Health, Result, Stack};
 
 const POLL: Duration = Duration::from_secs(1);
@@ -34,6 +34,9 @@ struct Watched {
     container: String,
     /// It may also exit with code 0, and won't be started again after that.
     may_finish: bool,
+    /// Nothing starts it again after a good end.
+    ends_for_good: bool,
+    has_ports: bool,
     /// How often a failure, and nothing else, is followed by another start; `None` when there is
     /// no end to it.
     tries: Option<i64>,
@@ -81,7 +84,9 @@ fn watched(stack: &Stack, containers: &BTreeMap<String, String>) -> Vec<Watched>
             Some(Watched {
                 service: service.name.clone(),
                 container: container.clone(),
-                may_finish: service.restart == "no" || service.restart.starts_with("on-failure"),
+                may_finish: !is_to_stay(stack, service),
+                ends_for_good: service.restart == "no" || service.restart.starts_with("on-failure"),
+                has_ports: !service.ports.is_empty(),
                 tries: match service.restart.as_str() {
                     "no" => Some(0),
                     _ if is_trial => Some(TRIAL_RESTARTS),
@@ -136,13 +141,33 @@ impl Watched {
 
         match container.exit_code {
             0 if self.may_finish => Verdict::Steady,
+            0 if self.ends_for_good => Verdict::Fallen(
+                "ended by itself with code 0, but it publishes a port, so it should keep running".into(),
+            ),
             // The real one would be started again, so it isn't meant to end.
-            0 if self.tries.is_some() => Verdict::Fallen(self.reason(Some(container))),
+            0 if self.tries.is_some() => Verdict::Fallen(self.good_end()),
             _ if self.tries.is_some_and(|tries| container.restarts >= tries) => {
                 Verdict::Fallen(self.reason(Some(container)))
             }
             _ => Verdict::Waiting,
         }
+    }
+
+    /// Why a trial that ended with code 0 did not pass, which reads like a success, and the way
+    /// out of that.
+    fn good_end(&self) -> String {
+        let way_out = match self.has_ports {
+            // With a port it may not end under any policy.
+            true => "Press Stop and then Deploy to start it without a trial",
+            false => {
+                "If it is meant to end once, set restart: on-failure, or press Stop and then Deploy, which skips the \
+                 trial"
+            }
+        };
+
+        format!(
+            "ended by itself with code 0 on its trial, and its restart policy says it should keep running. {way_out}"
+        )
     }
 
     fn reason(&self, container: Option<&Container>) -> String {
@@ -364,12 +389,39 @@ mod tests {
         // Nothing starts a trial again after a good end, which is no way for a service to run.
         assert_eq!(
             trial().look(Some(&container("exited", 0, 0)), NEEDS, start),
-            Verdict::Fallen("exited with code 0".into())
+            Verdict::Fallen(
+                "ended by itself with code 0 on its trial, and its restart policy says it should keep running. If it is \
+                 meant to end once, set restart: on-failure, or press Stop and then Deploy, which skips the trial"
+                    .into()
+            )
         );
         assert_eq!(
             named("try.s-web", "on-failure").look(Some(&container("exited", 0, 0)), NEEDS, start),
             Verdict::Steady
         );
+    }
+
+    #[test]
+    fn a_service_with_a_port_is_not_done_with_code_0() {
+        for (restart, stays) in [("on-failure", true), ("on-failure:3", true), ("no", false)] {
+            let stack = stack(&format!(
+                "services: {{web: {{image: x, restart: '{restart}', ports: ['80:80']}}}}"
+            ));
+            for name in ["try.s-web", "next.s-web"] {
+                let started = BTreeMap::from([("web".to_owned(), name.to_owned())]);
+                let verdict =
+                    watched(&stack, &started)
+                        .remove(0)
+                        .look(Some(&container("exited", 0, 0)), NEEDS, Instant::now());
+                match stays {
+                    true => assert!(
+                        matches!(&verdict, Verdict::Fallen(why) if why.contains("publishes a port")),
+                        "{restart} {name}: {verdict:?}"
+                    ),
+                    false => assert_eq!(verdict, Verdict::Steady, "{name}"),
+                }
+            }
+        }
     }
 
     #[test]
