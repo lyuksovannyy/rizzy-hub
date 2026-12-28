@@ -8,6 +8,7 @@ import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
 import { confirm } from '@/lib/confirm';
+import { namesOf } from '@/lib/textDraft';
 import { timeAgo, useNow } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
@@ -16,7 +17,7 @@ import { cn } from '@/lib/utils';
  * nothing moves with the first letter typed.
  */
 export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTexts; savedCompose: string }) {
-    const { dirty, draftAt, opening, unanswered, lost, conflict, saving, errors, other } = texts;
+    const { dirty, draftAt, opening, unanswered, lost, trouble, conflict, saving, errors, other } = texts;
     const [comparing, setComparing] = useState(false);
     const [asking, setAsking] = useState(false);
     const [unread, setUnread] = useState(false);
@@ -33,11 +34,12 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
         texts.keepMine();
         void texts.save();
     };
-    const takeOther = async (path: string) => {
+    const from = other && namesOf(other.source);
+    const takeOther = async (source: string) => {
         const question = 'Replace the text in the editor? It holds a draft, and there is one for each file.';
         if (dirty.compose && !(await confirm(question, { action: 'Replace' }))) return;
         setAsking(true);
-        setUnread(!(await texts.takeOther(path)));
+        setUnread(!(await texts.takeOther(source)));
         setAsking(false);
     };
 
@@ -76,6 +78,13 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
                                 {errors.compose ? 'the Compose file' : 'the environment'}.
                             </p>
                         )}
+                        {edited && trouble && (
+                            <p role="alert" className="text-warning">
+                                {trouble === 'elsewhere'
+                                    ? 'This browser already keeps another draft of it, from another tab. Save this one, or it goes with this page.'
+                                    : 'This browser could not keep it yet, because the hub is locked or did not answer. Leave this page open.'}
+                            </p>
+                        )}
                         {conflict && (
                             <p role="alert" className="text-warning">
                                 The saved Compose file changed since this draft began.
@@ -107,12 +116,21 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
                     </Button>
                 </div>
             </div>
-            {other && !opening && (
+            {other && from && !opening && (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3">
                     <p className="min-w-0 flex-1 basis-56 text-fg-muted">
                         There is also a draft of{' '}
-                        {other.path ? (
-                            <span className="font-mono wrap-anywhere">{other.path}</span>
+                        {from.path ? (
+                            <>
+                                <span className="font-mono wrap-anywhere">{from.path}</span>
+                                {from.repository && (
+                                    <>
+                                        {' '}
+                                        in <span className="font-mono wrap-anywhere">{from.repository}</span> on{' '}
+                                        <span className="font-mono wrap-anywhere">{from.branch}</span>
+                                    </>
+                                )}
+                            </>
                         ) : (
                             'the hand-written file'
                         )}
@@ -124,11 +142,11 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
                             variant="ghost"
                             size="sm"
                             disabled={asking}
-                            onClick={() => void takeOther(other.path)}
+                            onClick={() => void takeOther(other.source)}
                         >
                             Put it into the editor
                         </Button>
-                        <Button type="button" variant="ghost" size="sm" onClick={() => texts.dropOther(other.path)}>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => texts.dropOther(other.source)}>
                             Discard it
                         </Button>
                     </div>

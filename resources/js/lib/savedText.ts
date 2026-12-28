@@ -44,6 +44,22 @@ export function afterSave(live: LiveText, sent: string, saved: Saved, merges: bo
     return { text: live.text, opened: saved };
 }
 
+/** What a save sends of the two texts, given what the hub has. */
+export function changesToSave(
+    { compose, env }: Record<'compose' | 'env', LiveText>,
+    saved: Record<'compose' | 'env', Saved>,
+) {
+    const edited = isEdited(compose, saved.compose);
+
+    return {
+        // Sent as the hub has it unless it was edited, so its line endings alone never make another file.
+        compose: edited ? compose.text : saved.compose.text,
+        compose_opened: edited ? compose.opened.version : saved.compose.version,
+        // Left out, the hub keeps every variable.
+        ...(isEdited(env, saved.env) && { env: env.text, env_opened: env.opened.version }),
+    };
+}
+
 /** Space the hub trimmed is not taken away under the cursor. */
 const settled = ({ text }: LiveText, saved: Saved): LiveText => ({
     text: same(text, saved.text) ? text : saved.text,

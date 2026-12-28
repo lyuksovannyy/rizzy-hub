@@ -1,18 +1,23 @@
 import { router, usePage } from '@inertiajs/react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { plainBreaks } from '@/lib/editorLines';
-import { afterSave, isEdited, takeOver, untouched } from '@/lib/savedText';
+import { afterSave, changesToSave, isEdited, takeOver, untouched } from '@/lib/savedText';
 import type { LiveText, Saved } from '@/lib/savedText';
 import {
     composeKey,
+    discardStored,
     dropDraft,
     dropOldDrafts,
     envKey,
     isKept,
     keepDraft,
+    namesOf,
+    onTrouble,
     openDraft,
     otherDraft,
+    showDraft,
+    troubleOf,
 } from '@/lib/textDraft';
 import type { Draft } from '@/lib/textDraft';
 import type { SharedProps } from '@/types';
@@ -47,16 +52,16 @@ const both = ({ compose, compose_version, env, env_opened }: SavedTexts): Record
  */
 export function useServiceTexts({
     service,
-    path,
+    source,
     saved,
 }: {
     service: string;
-    /** The Compose file's path in the repository; empty for one written by hand. */
-    path: string;
+    /** Which Compose file it is, from `sourceOf`. */
+    source: string;
     saved: SavedTexts;
 }) {
     const account = usePage<SharedProps>().props.auth?.id ?? 0;
-    const keys: Record<Part, string> = { compose: composeKey(account, service, path), env: envKey(account, service) };
+    const keys: Record<Part, string> = { compose: composeKey(account, service, source), env: envKey(account, service) };
     const hub = both(saved);
 
     const [texts, setTexts] = useState<Texts>(() => ({ compose: untouched(hub.compose), env: untouched(hub.env) }));
@@ -77,7 +82,16 @@ export function useServiceTexts({
     const ready = useRef(new Set<string>());
 
     const put = useCallback(
-        (part: Part, next: LiveText, when = new Date().toISOString(), shown = now.current.texts[part].text) => {
+        (
+            part: Part,
+            next: LiveText,
+            /** `shown` is what the editor holds, `at` when a draft that is stored already was typed. */
+            {
+                shown = now.current.texts[part].text,
+                typed = false,
+                at,
+            }: { shown?: string; typed?: boolean; at?: string } = {},
+        ) => {
             const { keys, hub, texts } = now.current;
             now.current.texts = { ...texts, [part]: next };
             setTexts(now.current.texts);
@@ -85,15 +99,17 @@ export function useServiceTexts({
             if (!ready.current.has(keys[part])) return;
             if (!isEdited(next, hub[part])) return dropDraft(keys[part]);
 
+            const when = at ?? new Date().toISOString();
+            setAt((times) => ({ ...times, [part]: when }));
+            if (at) return;
             const { text, opened } = next;
             const content =
                 part === 'compose'
-                    ? { service, path, compose: text, compose_opened: opened.version }
+                    ? { service, path: namesOf(source).path, compose: text, compose_opened: opened.version }
                     : { service, env: text, env_opened: opened.version };
-            keepDraft(keys[part], content, when);
-            setAt((times) => ({ ...times, [part]: when }));
+            keepDraft(keys[part], content, { at: when, typed });
         },
-        [service, path],
+        [service, source],
     );
 
     useLayoutEffect(() => {
@@ -123,7 +139,7 @@ export function useServiceTexts({
             const { content } = draft;
             const [text, version] =
                 part === 'compose' ? [content.compose, content.compose_opened] : [content.env, content.env_opened];
-            put(part, { text: text ?? '', opened: { text: null, version: version ?? '' } }, draft.at);
+            put(part, { text: text ?? '', opened: { text: null, version: version ?? '' } }, { at: draft.at });
         };
         const open = async () => {
             try {
@@ -147,6 +163,16 @@ export function useServiceTexts({
         };
     }, [service, keys.compose, keys.env, put]);
 
+    useEffect(() => {
+        const hide = [showDraft(keys.compose), showDraft(keys.env)];
+        return () => hide.forEach((stop) => stop());
+    }, [keys.compose, keys.env]);
+    const trouble = useSyncExternalStore(
+        onTrouble,
+        () => troubleOf(keys.compose) ?? troubleOf(keys.env),
+        () => null,
+    );
+
     const edit = (part: Part) => (text: string, from: 'typing' | 'edit') => {
         const live = now.current.texts[part];
         // The editor also repeats what it was given.
@@ -154,24 +180,17 @@ export function useServiceTexts({
         setErrors((errors) => ({ ...errors, [part]: undefined }));
         setLost(false);
         // Back at what it was opened with, it follows the hub again.
-        put(part, takeOver({ ...live, text }, now.current.hub[part]), undefined, from === 'typing' ? text : live.text);
+        put(part, takeOver({ ...live, text }, now.current.hub[part]), {
+            shown: from === 'typing' ? text : live.text,
+            typed: true,
+        });
     };
 
     const save = () =>
         new Promise<boolean>((resolve) => {
             const { texts: sent, hub } = now.current;
-            const changes: Record<string, string> = {
-                // Sent as the hub has it unless it was edited, so its line endings alone never make another file.
-                compose: isEdited(sent.compose, hub.compose) ? sent.compose.text : hub.compose.text,
-                compose_opened: isEdited(sent.compose, hub.compose) ? sent.compose.opened.version : hub.compose.version,
-            };
-            // Left out, the hub keeps every variable.
-            if (isEdited(sent.env, hub.env)) {
-                changes.env = sent.env.text;
-                changes.env_opened = sent.env.opened.version;
-            }
             let accepted = false;
-            router.put(`/services/${service}`, changes, {
+            router.put(`/services/${service}`, changesToSave(sent, hub), {
                 preserveScroll: true,
                 preserveState: true,
                 onStart: () => {
@@ -198,7 +217,7 @@ export function useServiceTexts({
         });
 
     const dirty = { compose: isEdited(texts.compose, hub.compose), env: isEdited(texts.env, hub.env) };
-    const other = otherDraft(account, service, path);
+    const other = otherDraft(account, service, source);
 
     return {
         compose: texts.compose.text,
@@ -212,6 +231,8 @@ export function useServiceTexts({
         opening,
         /** The hub did not answer when it was asked to open the draft. It is asked again. */
         unanswered,
+        /** Why what was typed is only in this tab's memory so far. */
+        trouble,
         /** A draft of this service could not be opened any more. */
         lost,
         /** A Compose draft for another source than the one in use. */
@@ -243,7 +264,7 @@ export function useServiceTexts({
             }
         },
         dropOther: (from: string) => {
-            dropDraft(composeKey(account, service, from));
+            discardStored(composeKey(account, service, from));
             looked((times) => times + 1);
         },
     };

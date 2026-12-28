@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { afterSave, isEdited, takeOver, untouched } from './savedText';
+import { afterSave, changesToSave, isEdited, takeOver, untouched } from './savedText';
 
 const saved = { text: 'A=1', version: 'one' };
 const changed = { text: 'A=1\nADMIN_PASSWORD=x', version: 'two' };
@@ -67,4 +67,18 @@ test('line endings alone are no edit, whichever way the file was saved', () => {
 
     expect(takeOver({ text: 'a: 1\nb: 2\n', opened: windows }, newer)).toEqual(untouched(newer));
     expect(isEdited({ text: 'a: 1\nb: 5\n', opened: windows }, newer)).toBe(true);
+});
+
+test('a save leaves out an environment nobody edited, so the hub keeps every variable', () => {
+    const hub = { compose: { text: 'services: {}\r\n', version: 'c1' }, env: saved };
+    const texts = { compose: untouched(hub.compose), env: opened };
+    expect(changesToSave(texts, hub)).toEqual({ compose: hub.compose.text, compose_opened: 'c1' });
+
+    const old = { text: null, version: 'c0' };
+    expect(changesToSave({ compose: { text: 'services:', opened: old }, env: { ...opened, text: '' } }, hub)).toEqual({
+        compose: 'services:',
+        compose_opened: 'c0',
+        env: '',
+        env_opened: 'one',
+    });
 });

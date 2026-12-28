@@ -28,6 +28,7 @@ import Tabs, { TabPanel, useTab } from '@/components/ui/Tabs';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
 import type { EngineChoice } from '@/lib/engines';
+import { sourceOf } from '@/lib/textDraft';
 import { useFollow } from '@/lib/useFollow';
 import { useUnanswered } from '@/lib/useUnanswered';
 import { isOff } from '@/lib/workload';
@@ -153,7 +154,7 @@ export default function ServiceShow({
     const [editing, setEditing] = useState(false);
     const texts = useServiceTexts({
         service: service.uuid,
-        path: git?.compose_path ?? '',
+        source: sourceOf(git),
         saved: { compose: service.compose, compose_version, env, env_opened },
     });
     const hasDraft = texts.dirty.compose || texts.dirty.env || texts.opening;
