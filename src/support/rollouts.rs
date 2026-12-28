@@ -299,14 +299,14 @@ pub(crate) async fn roll_out(
     }
     if !plan.unheard.is_empty() {
         rolling.say(&format!(
-            "  Newer than what keeps running, and unknown to it: {}. A container that needs one gets it with Stop and then \
-             Deploy.",
-            a_few(&plan.unheard)
+            "  Not known yet in what keeps running ({}): {}. Stop, then Deploy if one needs it.",
+            a_few(plan.unheard.keys()),
+            a_few(plan.unheard.values().flatten().collect::<BTreeSet<_>>())
         ));
     }
     for change in plan.changes.iter().filter(|change| !change.misled_by.is_empty()) {
         rolling.say(&format!(
-            "▸ {} is made again, because {} leads elsewhere now",
+            "▸ {} is made again, because this is new to it or leads elsewhere now: {}",
             change.service,
             a_few(&change.misled_by)
         ));
@@ -421,13 +421,14 @@ pub(crate) async fn roll_out(
 }
 
 /// The first three of these names, and how many more there are.
-fn a_few(names: &BTreeSet<String>) -> String {
-    let mut shown: Vec<String> = names.iter().take(3).cloned().collect();
-    if names.len() > shown.len() {
-        shown.push(format!("{} more", names.len() - shown.len()));
-    }
+fn a_few<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+    let mut names = names.into_iter();
+    let shown: Vec<&str> = names.by_ref().take(3).map(String::as_str).collect();
 
-    shown.join(" and ")
+    match names.count() {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
 }
 
 /// What a service goes back to when its deploy ends without changing it. One whose status says no

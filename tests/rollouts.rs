@@ -51,6 +51,31 @@ async fn installed(app: &Application) -> laravel::Result<Wiki> {
     Ok(wiki)
 }
 
+/// Another service gets this name. Answers with the server whose proxy serves it.
+async fn give_a_name(name: &str) -> laravel::Result<Server> {
+    let gateway = create!(Server {
+        name: "gateway",
+        host: "203.0.113.7",
+        port: 22,
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.1".to_owned()),
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &gateway }).await?;
+    create!(ServiceDomain {
+        proxy_id: proxy.id,
+        hostname: name,
+        protocol: "http",
+        public_port: 443,
+        scope: "internal",
+        port: 8099,
+    })
+    .await?;
+
+    Ok(gateway)
+}
+
 fn log(deployment: &Deployment) -> &str {
     deployment.log.as_deref().unwrap_or_default()
 }
@@ -288,35 +313,18 @@ async fn a_network_without_dns_is_told(app: Application) -> laravel::Result<()> 
 async fn a_name_another_service_got_since_restarts_nobody(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
     let old = Old::of(&wiki, &["db", "web"]);
-    let mut gateway = create!(Server {
-        name: "gateway",
-        host: "203.0.113.7",
-        port: 22,
-        username: "podman",
-        public_key: "",
-        wg_address: Some("10.213.7.1".to_owned()),
-    })
-    .await?;
-    let proxy = create!(Proxy { server: &gateway }).await?;
-    create!(ServiceDomain {
-        proxy_id: proxy.id,
-        hostname: "shop.internal",
-        protocol: "http",
-        public_port: 443,
-        scope: "internal",
-        port: 8099,
-    })
-    .await?;
+    let mut gateway = give_a_name("shop.internal").await?;
 
     let second = wiki.deploy().await?;
 
     assert_eq!(second.status, "succeeded", "{}", log(&second));
     assert_eq!(Old::of(&wiki, &["db", "web"]), old, "{}", log(&second));
     assert!(
-        log(&second).contains("unknown to it: shop.internal. A container"),
+        log(&second).contains("  Not known yet in what keeps running (db, web): shop.internal. Stop, then Deploy"),
         "{}",
         log(&second)
     );
+    assert_eq!(log(&second).matches("shop.internal").count(), 1, "{}", log(&second));
 
     // Now it does know the name, which leads elsewhere later.
     wiki.save_compose("two", &pair().replace("8080", "8081")).await?;
@@ -329,12 +337,42 @@ async fn a_name_another_service_got_since_restarts_nobody(app: Application) -> l
     let moved = wiki.deploy().await?;
     assert_eq!(moved.status, "succeeded", "{}", log(&moved));
     assert!(
-        log(&moved).contains("▸ web is made again, because shop.internal leads elsewhere now"),
+        log(&moved).contains("▸ web is made again, because this is new to it or leads elsewhere now: shop.internal"),
         "{}",
         log(&moved)
     );
     assert_ne!(wiki.about("web", "id"), web);
     assert_eq!(Old::of(&wiki, &["db"]).0[..], old.0[..1]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_new_name_replaces_what_mentions_it_and_no_database(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    // The image of a real database, which the hub knows calls nobody.
+    let calling = pair().replace("APP-db:1", "docker.io/library/postgres:17").replace(
+        "    ports:",
+        "    environment: {SHOP: 'https://shop.internal/'}\n    ports:",
+    );
+    wiki.save_compose("one", &calling).await?;
+    let first = wiki.deploy().await?;
+    assert_eq!(first.status, "succeeded", "{}", log(&first));
+    let (db, web) = (Old::of(&wiki, &["db"]), wiki.about("web", "id"));
+    give_a_name("shop.internal").await?;
+
+    let second = wiki.deploy().await?;
+
+    assert_eq!(second.status, "succeeded", "{}", log(&second));
+    assert_ne!(wiki.about("web", "id"), web, "{}", log(&second));
+    assert_eq!(Old::of(&wiki, &["db"]), db, "{}", log(&second));
+    assert!(log(&second).contains("▸ web is made again"), "{}", log(&second));
+    assert!(!log(&second).contains("Not known yet"), "{}", log(&second));
+
+    // Everything that asks for names has them now.
+    let third = wiki.deploy().await?;
+    assert!(log(&third).contains("Nothing changed"), "{}", log(&third));
+    assert!(!log(&third).contains("shop.internal"), "{}", log(&third));
 
     Ok(())
 }

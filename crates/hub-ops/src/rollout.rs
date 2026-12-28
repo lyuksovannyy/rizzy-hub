@@ -341,8 +341,8 @@ pub struct Rollout {
     pub changes: Vec<Change>,
     /// Containers of services the file no longer lists.
     pub dropped: Vec<String>,
-    /// The hub's names that something left alone can't resolve, because they are newer than it.
-    pub unheard: BTreeSet<String>,
+    /// What is left alone and can't resolve these names of the hub, because they are newer than it.
+    pub unheard: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,7 +392,7 @@ impl Rollout {
             let name = stack.container_name(service);
             known.old.iter().find(|container| container.name == name)
         };
-        let mut unheard = BTreeSet::new();
+        let mut unheard = BTreeMap::new();
         let mut misled: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut is_unchanged = |service: &StackService| {
             if let Some(only) = known.only {
@@ -412,7 +412,9 @@ impl Rollout {
             }
             match stack.likeness(&service.name, &placed.settings) {
                 Likeness::Same { newer } => {
-                    unheard.extend(newer);
+                    if !newer.is_empty() {
+                        unheard.insert(service.name.clone(), newer);
+                    }
                     true
                 }
                 Likeness::Misled { names } => {
@@ -1301,7 +1303,8 @@ volumes: {data: {}}
 
         let rollout = decide(&with(&[("a.internal", "10.0.0.1"), ("b.internal", "10.0.0.1")]));
         assert!(rollout.is_empty(), "{rollout:?}");
-        assert_eq!(rollout.unheard, BTreeSet::from(["b.internal".to_owned()]));
+        let newer = BTreeSet::from(["b.internal".to_owned()]);
+        assert_eq!(rollout.unheard, BTreeMap::from([("web".to_owned(), newer)]));
 
         let rollout = decide(&with(&[("a.internal", "10.0.0.2")]));
         assert_eq!(rollout.unchanged, ["db"], "it calls nobody by these names");
