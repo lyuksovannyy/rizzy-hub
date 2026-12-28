@@ -276,12 +276,15 @@
 }
 
 @layer base {
-    /* What the keyboard moves to is scrolled clear of the sticky top bar, and of a message stuck below it. */
+    /* What the keyboard moves to is scrolled clear of the sticky top bar, and of a message or a draft's bar stuck below it. */
     html {
         scroll-padding-top: 5rem;
     }
-    html:has([data-flash]) {
+    html:has([data-flash], [data-draft-bar]) {
         scroll-padding-top: 9rem;
+    }
+    html:has([data-flash]):has([data-draft-bar]) {
+        scroll-padding-top: 13rem;
     }
 
     body {
@@ -502,9 +505,6 @@
         }
     }
 
-    /* A row of tabs fades out only at an edge that still hides something (lib/useTabStrip). */
-    .tab-strip {
-        --before: 0px;
     /*
      * A cell keeps this much room for its text before it wraps, but never more than what is drawn in
      * it takes: a value may be much longer than what the page shows of it.
@@ -521,6 +521,9 @@
         padding-block: 0.25rem;
     }
 
+    /* A row of tabs fades out only at an edge that still hides something (lib/useTabStrip). */
+    .tab-strip {
+        --before: 0px;
         --after: 0px;
         &[data-before] {
             --before: 1.5rem;
@@ -608,9 +611,6 @@
         inset: -0.25rem -0.5rem -0.75rem;
     }
 
-    .tap-line {
-        padding-block: 0.625rem;
-    }
     .card-foot .cell-links a {
         padding-block: 0.875rem;
         &::after {
@@ -618,10 +618,28 @@
         }
     }
 
+    .tap-line {
+        padding-block: 0.625rem;
+    }
 
     input[type='checkbox'],
     input[type='radio'] {
         width: 1.25rem;
         height: 1.25rem;
+    }
+}
+
+/* A system that picks its own colours draws no shadows and no fills: the edge and the focus of a field, and all there is of the primary button. */
+@media (forced-colors: active) {
+    .input,
+    .search:not([data-plain]),
+    .btn {
+        border: 1px solid ButtonText;
+    }
+
+    .input:focus,
+    .input:has(input:focus),
+    .search:has(input:focus) {
+        outline: 2px solid Highlight;
     }
 }

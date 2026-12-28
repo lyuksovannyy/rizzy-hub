@@ -184,7 +184,7 @@ Plain, exact, operational. Sentence case, no full stop on labels, buttons and ti
 - Icons come from `ui/Icon` by name. One icon means one thing where the hub chose it: a project is `projects`, a service `services`, a container `containers`. What a person picked for a project, service, server or container means what they want. An icon-only button has an `aria-label`.
 - A page opened from a link inside a page is named in a live region and gets the focus at its start. A sidebar entry keeps it.
 - When the focused thing disappears, focus goes to what took its place. `DataList` does this for removed rows: the next row, else the one before, else the list.
-- Everything works from the keyboard with a visible focus ring, clear of the sticky top bar (`scroll-padding-top`). Escape closes the topmost layer and returns focus.
+- Everything works from the keyboard with a visible focus ring, clear of the sticky top bar, a message and a draft's bar (`scroll-padding-top`). In forced colours a field keeps an edge and an outline. Escape closes the topmost layer and returns focus.
 - Changes the user caused but cannot see (a result count, a finished save) are announced in a polite live region. Polling is not announced.
 
 ## Appendix: declaring a list

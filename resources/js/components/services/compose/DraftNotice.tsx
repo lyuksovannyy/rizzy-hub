@@ -57,6 +57,7 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
     return (
         <section
             aria-label="Draft"
+            data-draft-bar
             className={cn(
                 'sticky top-16 z-4 space-y-3 rounded-2xl border bg-popover px-4 py-3 text-sm backdrop-blur-lg',
                 // Clear of a message, which sticks to the same place.
