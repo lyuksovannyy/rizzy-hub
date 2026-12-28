@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use laravel::config::Section;
 use laravel::db::{self, Json, col};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
@@ -9,10 +10,12 @@ use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::config::backups::DEFAULTS;
+use crate::config::hub::Hub;
 use crate::models::{Database, Deployment, Project, Server, Service, ServiceDomain};
 use crate::rules::{EntityColor, EntityIcon};
 use crate::support;
 use crate::support::backup_plans::{self, Plan};
+use crate::support::backup_standing;
 use crate::support::live_status::{LiveStatuses, Shown};
 use crate::support::looks::{self, AppIcons};
 use crate::support::{deploys, removals};
@@ -196,7 +199,7 @@ pub async fn store(Valid(form): Valid<ProjectForm>) -> laravel::Result<Redirect>
     Ok(redirect!(show, &project))
 }
 
-pub async fn show(project: Project) -> laravel::Result<Page> {
+pub async fn show(hub: Section<Hub>, project: Project) -> laravel::Result<Page> {
     deploys::recover().await?;
     let machines = machines().await?;
     let live = LiveStatuses::load().await?;
@@ -204,6 +207,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     let lines = service_lines(Some(&project)).await?;
     let ids: Vec<u64> = lines.iter().map(|service| service.id).collect();
     let plans = backup_plans::in_project(&project).await?;
+    let mut backups = backup_standing::in_project(&project, &hub.timezone()).await?;
     let following: Vec<u64> = ids
         .iter()
         .filter(|id| plans.get(id).is_some_and(|plan| plan.inherits))
@@ -264,6 +268,7 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
                 "commit": service.commit,
                 "internal_host": service.internal_host,
                 "backup_schedule": plans.get(&service.id).map(Plan::schedule),
+                "backup": backups.remove(&service.id),
                 "domains": hostnames,
                 "address": address,
                 "engines": engines,

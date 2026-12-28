@@ -5,7 +5,10 @@ import DumpBackupList from '@/components/DumpBackupList';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
 import { useFollow } from '@/lib/useFollow';
+import type { BackupReport, BackupServiceRow } from '@/types/backups';
 import type { DumpBackupRow, Paged } from '@/types/history';
+import BackupServiceList from '@/components/services/BackupServiceList';
+import { StandingCell } from '@/components/services/BackupStanding';
 import EmptyState from '@/components/ui/EmptyState';
 import Button from '@/components/ui/Button';
 import CopyBlock from '@/components/ui/CopyBlock';
@@ -22,6 +25,8 @@ interface RecoveryKey {
 }
 
 export default function BackupsIndex({
+    services,
+    hub_report,
     backups,
     running,
     recovery_key,
@@ -29,6 +34,9 @@ export default function BackupsIndex({
     destinations,
     sheet_outdated,
 }: {
+    services: BackupServiceRow[];
+    /** How the hub's own backups stand; null before it has a recovery key. */
+    hub_report: BackupReport | null;
     backups: Paged<DumpBackupRow>;
     running: boolean;
     recovery_key: RecoveryKey | null;
@@ -39,7 +47,8 @@ export default function BackupsIndex({
 }) {
     const { recoveryKey } = usePage().flash as { recoveryKey?: string };
     const [secret, setSecret] = useState(recoveryKey ?? null);
-    useFollow(running, ['backups', 'running']);
+    const active = running || services.some(({ backing_up }) => backing_up);
+    useFollow(active, ['backups', 'running', 'services', 'hub_report']);
 
     useEffect(() => {
         if (recoveryKey) setSecret(recoveryKey);
@@ -47,11 +56,11 @@ export default function BackupsIndex({
 
     const hour = `${String(schedule.hour).padStart(2, '0')}:00 ${schedule.timezone}`;
     const blocked = !recovery_key
-        ? 'Create a recovery key first.'
+        ? 'The hub needs a recovery key before it can back itself up.'
         : destinations.length === 0
-          ? 'Add an S3 destination first.'
+          ? 'The hub needs an S3 destination before it can back itself up.'
           : null;
-    const reason = running ? 'A backup is running. You can start another when it finishes.' : blocked;
+    const reason = running ? 'The hub is backing itself up. You can start another when it finishes.' : blocked;
 
     const newKey = () => {
         const warning = recovery_key
@@ -79,18 +88,10 @@ export default function BackupsIndex({
             <PageHeader
                 icon="backups"
                 title="Backups"
-                description={
-                    <>
-                        Every night at {hour} the hub seals its own data and sends it to every{' '}
-                        <Link href="/s3" className="text-accent-ink hover:underline">
-                            S3 destination
-                        </Link>
-                        .
-                    </>
-                }
+                description="How well each service is backed up, and the hub itself."
                 actions={
                     <Button reason={reason} onClick={() => router.post('/backups', {}, { preserveScroll: true })}>
-                        Back up now
+                        Back up the hub
                     </Button>
                 }
             />
@@ -111,6 +112,14 @@ export default function BackupsIndex({
                     </div>
                 </section>
             )}
+
+            <section className="space-y-3">
+                <SectionHeader
+                    title="Services"
+                    description="Every service with a volume of its own. Its Backups tab has the schedule and the backups."
+                />
+                <BackupServiceList services={services} hasDestinations={destinations.length > 0} />
+            </section>
 
             <section className="card space-y-3 text-sm">
                 <h2 className="text-base font-medium">To rebuild the hub</h2>
@@ -165,8 +174,22 @@ export default function BackupsIndex({
             <section className="space-y-3">
                 <SectionHeader
                     title="Hub backups"
-                    description={`The hub's database, its SSH and WireGuard keys and its APP_KEY, sealed with your recovery key. The newest ${schedule.keep} are kept.`}
+                    description={
+                        <>
+                            Every night at {hour} the hub seals its database, its SSH and WireGuard keys and its APP_KEY
+                            with your recovery key and sends them to every{' '}
+                            <Link href="/s3" className="text-accent-ink hover:underline">
+                                S3 destination
+                            </Link>
+                            . The newest {schedule.keep} are kept.
+                        </>
+                    }
                 />
+                {hub_report && (
+                    <div className="text-sm">
+                        <StandingCell report={hub_report} />
+                    </div>
+                )}
                 <DumpBackupList
                     id="hub-backups"
                     logs="/hub-backups"

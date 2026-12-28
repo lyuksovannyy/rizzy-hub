@@ -178,7 +178,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         Some(id) => Some(Server::find_or_fail(id).await?),
         None => None,
     };
-    let backup_plan = service_backups::plan(&service, &project).await?;
+    let backup_plan = service_backups::plan(&service, &project, &hub.timezone()).await?;
     let destinations = dump_backups::destination_names().await?;
     let tz = hub.timezone();
     let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
@@ -540,13 +540,10 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
     }
 
     let removal = Action::Remove { volumes: form.volumes };
-    if deploys::start_if_free(&service, removal, Hub::clone(&hub))
-        .await?
-        .is_none()
-    {
+    let Some(_) = deploys::start_if_free(&service, removal, Hub::clone(&hub)).await? else {
         inertia::flash("error", deploys::busy_message(&service).await?)?;
         return Ok(Redirect::back());
-    }
+    };
     inertia::flash("toast", format!("Removing {}…", service.name))?;
 
     Ok(redirect!(super::projects::show, &project))

@@ -5,7 +5,11 @@ export const notificationKinds: { value: NotificationKind; label: string; when: 
     { value: 'servers', label: 'Servers', when: 'A server or its container engine stops answering' },
     { value: 'containers', label: 'Containers', when: 'One that should run is down, unhealthy or keeps restarting' },
     { value: 'disks', label: 'Disks', when: 'A disk is 90% full' },
-    { value: 'backups', label: 'Backups', when: 'A backup fails or misses a destination' },
+    {
+        value: 'backups',
+        label: 'Backups',
+        when: 'One fails, is missed, gets too old or lacks a copy, or a destination stops answering',
+    },
     { value: 'deploys', label: 'Deploys', when: 'A deploy, stop, restore or removal fails' },
     { value: 'certificates', label: 'Certificates', when: 'One ends within 14 days and was not renewed' },
 ];

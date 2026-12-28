@@ -11,7 +11,7 @@ use crate::config::hub::Hub;
 use crate::models::{Database, Notification};
 use crate::support::{
     agents, authentik_setup, backups, database_backups, databases, deploys, health_watch, hub_backups, notifications,
-    proxies, sso_wiring,
+    proxies, s3_checks, sso_wiring,
 };
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
@@ -25,6 +25,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("backups")
         .every_fifteen_minutes()
         .without_overlapping_for(12.hours());
+
+    schedule
+        .call(check_backup_storage)
+        .name("backup-storage")
+        .every_fifteen_minutes()
+        .without_overlapping_for(1.hours());
 
     schedule
         .call(renew_certificates)
@@ -93,7 +99,7 @@ pub async fn recover_operations() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Looks at every machine, its containers and the hub's certificates.
+/// Looks at every machine, its containers, the hub's certificates and what should be backed up.
 pub async fn watch_health(hub: Section<Hub>) -> laravel::Result<()> {
     health_watch::watch(&hub).await
 }
@@ -103,6 +109,11 @@ pub async fn send_undelivered() -> laravel::Result<()> {
     notifications::retry().await?;
 
     Notification::prune().await
+}
+
+/// Asks the S3 destinations once a night whether they take backups, and a silent one every hour.
+pub async fn check_backup_storage(hub: Section<Hub>) -> laravel::Result<()> {
+    s3_checks::check_due(&hub).await
 }
 
 /// Links T3 Code instances that came up since, and keeps idle links from expiring.

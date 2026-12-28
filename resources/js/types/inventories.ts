@@ -1,3 +1,4 @@
+import type { BackupReport } from '@/types/backups';
 import type { Database } from '@/types';
 import type { Figures, Seen } from '@/types/health';
 import type { Look } from '@/types/look';
@@ -55,6 +56,8 @@ export interface ServiceRow extends Look {
     internal_host: string | null;
     /** `off` unless the service opted in; else how often, by its own settings or its project's. */
     backup_schedule: 'daily' | 'weekly' | 'off';
+    /** How well it is backed up; null while it is off. */
+    backup: BackupReport | null;
     /** The hostnames somebody attached, without the service's own .internal name; the widest reach first. */
     domains: string[];
     /** The one of them to open in a browser. */

@@ -12,9 +12,11 @@ use laravel::task;
 use laravel::time::Timestamp;
 
 use crate::config::hub::Hub;
-use crate::models::{Certificate, Database, HealthProblem, Outpost, Server, ServerSample, Service};
+use crate::models::{Certificate, Database, HealthProblem, Outpost, S3Destination, Server, ServerSample, Service};
+use crate::support::backup_standing::{self, Board, Report, Standing as BackupStanding};
 use crate::support::displays::Displays;
 use crate::support::notifications::{self, Kind, Message};
+use crate::support::s3_checks::Refusal;
 use crate::support::{backups, database_backups, machines};
 
 const AT_ONCE: usize = 4;
@@ -62,6 +64,7 @@ pub async fn watch(hub: &Hub) -> laravel::Result<()> {
         }
     }
     check_certificates().await?;
+    check_backups(hub).await?;
     ServerSample::prune().await
 }
 
@@ -743,6 +746,200 @@ pub async fn check_certificates() -> laravel::Result<()> {
     for name in problems.unseen(Kind::Certificates, &seen) {
         problems.look(Kind::Certificates, &name, Look::Moot).await?;
     }
+
+    Ok(())
+}
+
+/// What the services' backups are filed under, and the S3 destinations.
+const BACKUP_OF: &str = "backup:service:";
+const STORAGE: &str = "backup:s3:";
+/// The hub's own backup, and the lack of any storage: that is told once, not per service.
+const HUB_BACKUP: &str = "backup:hub";
+const NO_STORAGE: &str = "backup:storage";
+
+pub(crate) fn storage(destination: &S3Destination) -> String {
+    format!("{STORAGE}{}", destination.uuid)
+}
+
+/// Tells of backups that should have been made and were not. One that was tried and failed told so
+/// itself when it ended.
+pub async fn check_backups(hub: &Hub) -> laravel::Result<()> {
+    let mut problems = Problems::on(None).await?;
+    let mut seen = HashSet::new();
+    let mut wanted = false;
+
+    let board = Board::load(&hub.timezone()).await?;
+    for service in Service::query().order_by(Service::id.asc()).get().await? {
+        if !board.plan(&service).is_some_and(|plan| plan.enabled) {
+            continue;
+        }
+        let report = board.report(&service).await?;
+        wanted |= report.standing == BackupStanding::Nowhere;
+        let subject = format!("{BACKUP_OF}{}", service.uuid);
+        let look = match board.is_busy(&service) {
+            true => Look::Unclear,
+            false => judge_backups(report.standing),
+        };
+        let news = problems.look(Kind::Backups, &subject, look).await?;
+        seen.insert(subject);
+        let path = format!("/services/{}?tab=backups", service.uuid);
+        tell_of_backups(news, &service.name, report, path, hub).await?;
+    }
+
+    if let Some(report) = backup_standing::of_hub(hub).await? {
+        wanted = true;
+        let look = judge_backups(report.standing);
+        let news = problems.look(Kind::Backups, HUB_BACKUP, look).await?;
+        seen.insert(HUB_BACKUP.to_owned());
+        tell_of_backups(news, "The hub", report, "/backups".into(), hub).await?;
+    }
+
+    let destinations = S3Destination::query().get().await?;
+    wanted = wanted
+        || Database::query()
+            .filter(Database::service_id.is_null())
+            .filter(Database::status.eq("running"))
+            .filter(Database::backup_schedule.ne("off"))
+            .exists()
+            .await?;
+    let look = match (destinations.is_empty(), wanted) {
+        (false, _) => Look::Good,
+        (true, true) => Look::Bad,
+        (true, false) => Look::Moot,
+    };
+    let told = match problems.look(Kind::Backups, NO_STORAGE, look).await? {
+        Some(News::Broke { again }) => Some((
+            "nowhere",
+            broke(
+                again,
+                "Backups are on but have nowhere to go".into(),
+                Some("There is no S3 destination, so nothing is backed up. Add one.".into()),
+            ),
+        )),
+        Some(News::Over { lasted }) => Some((
+            "ok",
+            (
+                "Backups have somewhere to go again".into(),
+                Some(over("There was no S3 destination for", lasted)),
+            ),
+        )),
+        None => None,
+    };
+    seen.insert(NO_STORAGE.to_owned());
+    if let Some((status, (title, body))) = told {
+        tell_backups(status, title, body, "/s3".into()).await?;
+    }
+
+    // Removed, or switched off. The destinations' own problems are judged when they are checked.
+    seen.extend(destinations.iter().map(storage));
+    for subject in problems.unseen(Kind::Backups, &seen) {
+        problems.look(Kind::Backups, &subject, Look::Moot).await?;
+    }
+
+    Ok(())
+}
+
+/// A failed try was told when it ended, and a lack of storage is told once for the whole hub. A
+/// partial backup was told too, but it is a backup: what was missed before it is over.
+fn judge_backups(standing: BackupStanding) -> Look {
+    match standing {
+        BackupStanding::Missed | BackupStanding::Stale | BackupStanding::Unreadable => Look::Bad,
+        BackupStanding::Protected | BackupStanding::Partial => Look::Good,
+        BackupStanding::Failed | BackupStanding::Nowhere => Look::Unclear,
+        BackupStanding::Off | BackupStanding::Idle | BackupStanding::Nothing | BackupStanding::Scheduled => Look::Moot,
+    }
+}
+
+async fn tell_of_backups(
+    news: Option<News>,
+    name: &str,
+    report: Report,
+    path: String,
+    hub: &Hub,
+) -> laravel::Result<()> {
+    let tz = hub.timezone();
+    let on = |at: Timestamp, form: &str| at.to_zoned_datetime(tz.clone()).strftime(form).to_string();
+    let last_good = report.last_good_at.map(|at| on(at, "%-d %b"));
+    let (status, (title, body)) = match news {
+        Some(News::Broke { again }) => {
+            let (status, title, body) = match report.standing {
+                BackupStanding::Unreadable => (
+                    "unreadable",
+                    format!("{name} can't be backed up"),
+                    // What a parser quotes may be a password.
+                    Some("The hub can't read its Compose file. Its Backups tab says why.".to_owned()),
+                ),
+                BackupStanding::Stale => (
+                    "stale",
+                    match &last_good {
+                        Some(day) => format!("{name} has no good backup since {day}"),
+                        None => format!("{name} has no good backup"),
+                    },
+                    report.reason,
+                ),
+                _ => (
+                    "missed",
+                    format!("{name} was not backed up last night"),
+                    report.reason.map(|reason| match &last_good {
+                        Some(day) => format!("{reason} The last good backup is from {day}."),
+                        None => format!("{reason} There is no good backup yet."),
+                    }),
+                ),
+            };
+            (status, broke(again, title, body))
+        }
+        Some(News::Over { .. }) => (
+            "protected",
+            (
+                format!("{name} is backed up again"),
+                report
+                    .last_good_at
+                    .map(|at| format!("The newest good backup is from {}.", on(at, "%-d %b, %H:%M"))),
+            ),
+        ),
+        None => return Ok(()),
+    };
+
+    tell_backups(status, title, body, path).await
+}
+
+/// Judges an S3 destination by what a check of it said. The answers come hours apart, so looking
+/// at its row every few minutes would count one of them many times.
+pub async fn judge_storage(destination: &S3Destination, answer: &Result<(), Refusal>) -> laravel::Result<()> {
+    let mut problems = Problems::on(None).await?;
+    let look = if answer.is_ok() { Look::Good } else { Look::Bad };
+    let news = problems.look(Kind::Backups, &storage(destination), look).await?;
+    let name = &destination.name;
+    let (status, (title, body)) = match (news, answer) {
+        (Some(News::Broke { again }), Err(refusal)) => {
+            let title = match refusal.answered {
+                true => format!("Backup storage {name} refuses backups"),
+                false => format!("Backup storage {name} doesn't answer"),
+            };
+            ("failed", broke(again, title, Some(refusal.why.clone())))
+        }
+        (Some(News::Over { lasted }), _) => (
+            "ok",
+            (
+                format!("Backup storage {name} takes backups again"),
+                Some(over("It didn't for", lasted)),
+            ),
+        ),
+        _ => return Ok(()),
+    };
+
+    tell_backups(status, title, body, "/s3".into()).await
+}
+
+async fn tell_backups(status: &'static str, title: String, body: Option<String>, path: String) -> laravel::Result<()> {
+    notifications::send(Message {
+        kind: Kind::Backups,
+        status,
+        title,
+        body,
+        path: Some(path),
+    })
+    .await?;
 
     Ok(())
 }

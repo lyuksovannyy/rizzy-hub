@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use laravel::db::Builder;
+use laravel::db::{self, AssertSqlSafe, Builder, Raw};
 use laravel::foundation;
 use laravel::str::Uuid;
 use laravel::task;
@@ -224,7 +224,7 @@ async fn tell(event: OperationFinished) -> laravel::Result<()> {
 /// A program's error can run over many lines; the operation's log has all of it. The query of a
 /// URL is left out, because an S3 address carries its signature there and a summary may be sent
 /// to other services.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     shortened(text, MAX_SUMMARY)
 }
 
@@ -241,9 +241,56 @@ fn shortened(text: &str, longest: usize) -> String {
     line.chars().take(longest - 1).chain(['…']).collect()
 }
 
+/// The end of a failed or cancelled row's log, for `reason`. The byte length decides and characters are cut,
+/// so it leaves room for four bytes each: MariaDB answers nothing when asked for more than there is.
+pub fn failure(table: &'static str) -> Raw {
+    db::raw!(AssertSqlSafe(format!(
+        "case when {table}.status in ('failed', 'cancelled') then \
+         case when length({table}.log) > 2000 then substr({table}.log, -500) else {table}.log end end"
+    )))
+}
+
+/// Why an operation failed, in one line: what its log ends with. One that is too long loses its
+/// middle, because it starts with what was tried and ends with the cause.
+pub fn reason(end_of_log: Option<&str>) -> Option<String> {
+    const LONGEST: usize = 240;
+    const START: usize = 80;
+    let end = end_of_log?.trim();
+    let error = match end.rsplit_once("✗ ") {
+        Some((_, error)) => error,
+        None => end.lines().next_back()?,
+    };
+    let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    let length = line.chars().count();
+    if length <= LONGEST {
+        return Some(line);
+    }
+
+    let end = line.chars().skip(length - (LONGEST - START - 1));
+    Some(line.chars().take(START).chain(['…']).chain(end).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_is_the_error_a_log_ends_with() {
+        assert_eq!(
+            reason(Some("▸ Pull\n\n✗ podman failed:\n  no such image\n")).as_deref(),
+            Some("podman failed: no such image")
+        );
+        assert_eq!(reason(Some("▸ Pull\ntimed out\n")).as_deref(), Some("timed out"));
+        assert_eq!(reason(Some(" \n")), None);
+        assert_eq!(reason(None), None);
+        assert_eq!(reason(Some(&"ж".repeat(500))).unwrap().chars().count(), 240);
+        let long = format!("Error: copying {}: toomanyrequests", "layer ".repeat(80));
+        let cut = reason(Some(&long)).unwrap();
+        assert!(cut.starts_with("Error: copying") && cut.ends_with(": toomanyrequests"));
+    }
 
     #[test]
     fn a_summary_is_one_short_line() {

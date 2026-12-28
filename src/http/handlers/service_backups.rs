@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use laravel::config::Section;
 use laravel::db;
 use laravel::inertia;
@@ -12,6 +14,7 @@ use crate::http::handlers::operation_logs::{failed_with, failure, reason};
 use crate::models::{Backup, BackupCopy, Project, S3Destination, Service};
 use crate::support::backup_identity::Running;
 use crate::support::backup_plans::{self, Settings, plan_of};
+use crate::support::backup_standing::Board;
 use crate::support::lists::{ListQuery, Paged, day_of};
 use crate::support::{backups, deploys};
 
@@ -149,7 +152,7 @@ fn lines(text: Option<&str>) -> Vec<&str> {
 pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redirect> {
     if !backups::has_destinations().await? {
         inertia::flash("error", "Add an S3 destination before backing up.")?;
-    } else if let Some(reason) = nothing_to_back_up(&service).await? {
+    } else if let Some(reason) = nothing_to_back_up(&service, &Running::of(&service).await?) {
         inertia::flash("error", reason)?;
     } else if backups::start(&service, "manual", Hub::clone(&hub)).await?.is_some() {
         inertia::flash("toast", "Backing up…")?;
@@ -160,24 +163,26 @@ pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redir
     Ok(Redirect::back())
 }
 
-async fn nothing_to_back_up(service: &Service) -> laravel::Result<Option<String>> {
-    Ok(match Running::of(service).await? {
+fn nothing_to_back_up(service: &Service, running: &Result<Running, String>) -> Option<String> {
+    match running {
         Ok(running) if running.stack.backed_up_volumes().is_empty() => {
             Some("This service declares no named volumes, so there is nothing to back up.".into())
         }
         Ok(_) => None,
         Err(_) if service.is_blank() => Some(deploys::BLANK.into()),
         Err(error) => Some(format!("Could not read the Compose file: {error}")),
-    })
+    }
 }
 
 /// What the Backups tab starts from: the plan that counts, what the project and the service itself
-/// would give, how many backups count towards the number to keep, and why none can be made.
-pub async fn plan(service: &Service, project: &Project) -> laravel::Result<Value> {
+/// would give, how many backups count towards the number to keep, why none can be made, how well
+/// it is backed up, and what a removal of the service would leave in the storages.
+pub async fn plan(service: &Service, project: &Project, tz: &TimeZone) -> laravel::Result<Value> {
+    let running = Running::of(service).await?;
     let mut plan = serde_json::to_value(plan_of(service, project))?;
     plan["project"] = serde_json::to_value(Settings::of(project))?;
     plan["own"] = serde_json::to_value(Settings::own(service))?;
-    plan["nothing"] = json!(nothing_to_back_up(service).await?);
+    plan["nothing"] = json!(nothing_to_back_up(service, &running));
     plan["kept"] = json!(
         backup_plans::kept(&[service.id])
             .await?
@@ -186,5 +191,33 @@ pub async fn plan(service: &Service, project: &Project) -> laravel::Result<Value
             .unwrap_or_default()
     );
 
+    plan["report"] = json!(Board::of(service, tz).await?.judge(service, &running));
+    plan["stored"] = stored(service).await?;
+
     Ok(plan)
+}
+
+/// How many backups there are to lose sight of, uploaded ones too, and on which destinations.
+async fn stored(service: &Service) -> laravel::Result<Value> {
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::status.eq("succeeded"))
+        .filter(
+            BackupCopy::backup_id.is_in(
+                Backup::query()
+                    .filter(Backup::service_id.eq(service.id))
+                    .pluck(Backup::id)
+                    .await?,
+            ),
+        )
+        .get()
+        .await?;
+    let backups: HashSet<u64> = copies.iter().map(|copy| copy.backup_id).collect();
+    let on: Vec<String> = S3Destination::by_priority()
+        .await?
+        .into_iter()
+        .filter(|destination| copies.iter().any(|copy| copy.s3_destination_id == destination.id))
+        .map(|destination| destination.name)
+        .collect();
+
+    Ok(json!({ "count": backups.len(), "on": on }))
 }

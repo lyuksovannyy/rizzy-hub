@@ -22,7 +22,7 @@ use crate::support::{catalog, databases, deploys, forgejo, machines};
 const KEPT_VERSIONS: usize = 2;
 
 /// How many deploys of a service are kept.
-const KEPT_DEPLOYS: usize = 10;
+pub(crate) const KEPT_DEPLOYS: usize = 10;
 
 /// How many deployments are searched for the variables a service has now.
 const COMPARED: u64 = 50;

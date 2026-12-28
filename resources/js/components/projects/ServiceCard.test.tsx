@@ -28,6 +28,7 @@ const blog: ServiceRow = {
     commit: null,
     internal_host: 'lab-blog-abc123.internal',
     backup_schedule: 'off',
+    backup: null,
     domains: ['blog.example.com'],
     address: 'blog.example.com',
     engines: [],

@@ -1,0 +1,546 @@
+//! How well each service is backed up, as the pages say it, and what the hub tells when a backup
+//! that should be there is not. The clock is moved, the storage is faked, and no container runs.
+
+use app::config::hub::Hub;
+use app::models::{
+    Backup, BackupCopy, Database, Deployment, HubBackup, Notification, Project, RecoveryKey, S3Destination, Service,
+    User,
+};
+use app::support::notifications::Kind;
+use app::support::{backups, health_watch, s3_checks};
+use laravel::http::client;
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::time::{Timestamp, ToSpan};
+use serde_json::{Value, json};
+
+const COMPOSE: &str =
+    "services:\n  web:\n    image: docker.io/library/nginx:1\n    volumes: ['data:/data']\nvolumes:\n  data:\n";
+/// Three o'clock is when backups start here, and seven when they no longer do.
+const NIGHT: &str = "2026-12-20T03:05:00Z";
+
+fn hub() -> Application {
+    app::testing::configure().with_env("HUB_TIMEZONE", "UTC").create()
+}
+
+fn section(app: &Application) -> Hub {
+    app.config().section::<Hub>().clone()
+}
+
+fn at(time: &str) -> Timestamp {
+    time.parse().unwrap()
+}
+
+/// Signs in anew each time, because a session ends while the clock jumps.
+async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {
+    if !User::query().exists().await? {
+        create!(User {
+            name: "Egor",
+            email: "egor@example.test",
+            password: "correct-horse"
+        })
+        .await?;
+    }
+    let login = app
+        .post("/login")
+        .form([("email", "egor@example.test"), ("password", "correct-horse")])
+        .await;
+
+    Ok(app
+        .post("/unlock")
+        .with_cookies_from(&login)
+        .form([("password", "correct-horse")])
+        .await)
+}
+
+async fn project() -> laravel::Result<Project> {
+    create!(Project { name: "Lab" }).await
+}
+
+/// Backed up daily, and running since a good deploy just now.
+async fn service(project: &Project, name: &str) -> laravel::Result<Service> {
+    let service = create!(Service {
+        project: project,
+        name,
+        app_name: Service::app_name_for(name),
+        compose: COMPOSE,
+        status: "running",
+        backup_enabled: true,
+        backup_enabled_at: laravel::now(),
+    })
+    .await?;
+    operation(&service, "deploy").await?;
+
+    Ok(service)
+}
+
+async fn operation(service: &Service, action: &str) -> laravel::Result<()> {
+    create!(Deployment {
+        service: service,
+        action,
+        status: "succeeded",
+        finished_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(())
+}
+
+async fn destination(name: &str, host: &str) -> laravel::Result<S3Destination> {
+    create!(S3Destination {
+        name,
+        endpoint: format!("http://{host}:3900"),
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK123",
+        secret_key: "secret",
+        path_style: true,
+    })
+    .await
+}
+
+/// One made now; a good one is held by every destination.
+async fn backup(service: &Service, status: &str) -> laravel::Result<Backup> {
+    let mut backup = backups::create(service, "schedule").await?;
+    update!(backup {
+        status,
+        volumes: Some(format!("{}_data", service.app_name)),
+        log: (status == "failed").then(|| "✗ disk full".to_owned()),
+    })
+    .await?;
+    update!(BackupCopy::query().filter(BackupCopy::backup_id.eq(backup.id)) { status }).await?;
+
+    Ok(backup)
+}
+
+async fn hub_backup(key: &RecoveryKey) -> laravel::Result<HubBackup> {
+    create!(HubBackup {
+        recovery_key: key,
+        trigger: "schedule",
+        status: "succeeded",
+        key: "rizzy-hub-self/one",
+        stored_on: Some("garage".to_owned()),
+    })
+    .await
+}
+
+/// What the service's page says.
+async fn report(app: &Application, service: &Service) -> laravel::Result<Value> {
+    let session = unlocked(app).await?;
+    let page = app
+        .get(format!("/services/{}", service.uuid))
+        .with_cookies_from(&session)
+        .await;
+
+    Ok(page
+        .assert_ok()
+        .assert_inertia()
+        .prop("backup_plan.report")
+        .cloned()
+        .unwrap())
+}
+
+async fn standing(app: &Application, service: &Service) -> laravel::Result<String> {
+    Ok(report(app, service).await?["standing"].as_str().unwrap().to_owned())
+}
+
+/// Enough looks for a problem to be told, and for its end.
+async fn look(app: &Application) -> laravel::Result<()> {
+    for _ in 0..3 {
+        health_watch::check_backups(&section(app)).await?;
+    }
+
+    Ok(())
+}
+
+async fn told() -> laravel::Result<Vec<String>> {
+    let notifications = Notification::query().order_by(Notification::id.asc()).get().await?;
+    assert!(notifications.iter().all(|told| told.kind == Kind::Backups));
+
+    Ok(notifications.into_iter().map(|told| told.title).collect())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_service_says_how_well_it_is_backed_up(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-19T12:00:00Z"));
+    let project = project().await?;
+    let mut wiki = service(&project, "Wiki").await?;
+    assert_eq!(standing(&app, &wiki).await?, "nowhere");
+    destination("garage", "10.213.7.2").await?;
+    let new = report(&app, &wiki).await?;
+    assert_eq!(new["standing"], "scheduled");
+    assert_eq!(new["next_at"], "2026-12-20T03:00:00Z");
+    assert!(
+        new["notes"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("garage is the only destination")
+    );
+
+    app.travel_to(at(NIGHT));
+    let good = backup(&wiki, "succeeded").await?;
+    app.travel_to(at("2026-12-20T12:00:00Z"));
+    let fine = report(&app, &wiki).await?;
+    assert_eq!(
+        (&fine["standing"], &fine["reason"]),
+        (&json!("protected"), &Value::Null)
+    );
+    assert_eq!(fine["next_at"], "2026-12-21T03:00:00Z");
+
+    let b2 = destination("b2", "10.213.7.3").await?;
+    let copy = create!(BackupCopy {
+        backup: &good,
+        s3_destination: &b2,
+        status: "failed",
+        detail: Some("no answer".to_owned()),
+    })
+    .await?;
+    let partial = report(&app, &wiki).await?;
+    assert_eq!(partial["standing"], "partial");
+    assert_eq!(partial["detail"], "1 of 2 copies");
+    assert_eq!(partial["reason"], "b2: no answer");
+    assert_eq!(partial["notes"], json!([]));
+    copy.delete().await?;
+
+    app.travel_to(at("2026-12-21T06:59:00Z"));
+    assert_eq!(standing(&app, &wiki).await?, "protected");
+    app.travel_to(at("2026-12-21T07:01:00Z"));
+    assert_eq!(standing(&app, &wiki).await?, "missed");
+    backup(&wiki, "failed").await?;
+    let failed = report(&app, &wiki).await?;
+    assert_eq!(failed["standing"], "failed");
+    assert_eq!(failed["reason"], "The last try failed: disk full");
+    app.travel_to(at("2026-12-22T07:06:00Z"));
+    assert_eq!(standing(&app, &wiki).await?, "stale");
+
+    // A file only the project's database could complete, say.
+    let deploys = Deployment::query().filter(Deployment::service_id.eq(wiki.id));
+    update!(deploys {
+        compose: Some("services: [".to_owned())
+    })
+    .await?;
+    assert_eq!(standing(&app, &wiki).await?, "unreadable");
+    let deploys = Deployment::query().filter(Deployment::service_id.eq(wiki.id));
+    update!(deploys {
+        compose: Some("services: {web: {image: nginx}}".to_owned())
+    })
+    .await?;
+    assert_eq!(standing(&app, &wiki).await?, "nothing");
+    update!(wiki { status: "stopped" }).await?;
+    assert_eq!(standing(&app, &wiki).await?, "idle");
+    update!(wiki { backup_enabled: false }).await?;
+    assert_eq!(standing(&app, &wiki).await?, "off");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn what_does_not_run_or_has_no_data_never_raises_an_alarm(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-01T12:00:00Z"));
+    let project = create!(Project {
+        name: "Lab",
+        backup_enabled: true
+    })
+    .await?;
+    let mut stopped = service(&project, "Stopped").await?;
+    operation(&stopped, "stop").await?;
+    update!(stopped { status: "stopped" }).await?;
+    let mut blank = service(&project, "Blank").await?;
+    update!(blank {
+        compose: "",
+        status: "new"
+    })
+    .await?;
+    let mut never = service(&project, "Never deployed").await?;
+    update!(never { status: "new" }).await?;
+    let mut bare = service(&project, "Bare").await?;
+    update!(bare {
+        compose: "services: {web: {image: nginx}}"
+    })
+    .await?;
+    let mut broken = service(&project, "Broken").await?;
+    update!(broken { status: "failed" }).await?;
+
+    // Without a storage first, then with one, a month on.
+    look(&app).await?;
+    app.travel_to(at("2027-01-05T12:00:00Z"));
+    look(&app).await?;
+    destination("garage", "10.213.7.2").await?;
+    look(&app).await?;
+    assert_eq!(told().await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn one_that_was_stopped_for_a_month_starts_afresh(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-11-01T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let wiki = service(&project().await?, "Wiki").await?;
+    app.travel_to(at("2026-11-02T03:05:00Z"));
+    backup(&wiki, "succeeded").await?;
+    app.travel_to(at("2026-11-02T12:00:00Z"));
+    operation(&wiki, "stop").await?;
+    app.travel_to(at("2026-12-05T12:00:00Z"));
+    operation(&wiki, "deploy").await?;
+
+    let back = report(&app, &wiki).await?;
+    assert_eq!(back["standing"], "scheduled");
+    assert_eq!(back["last_good_at"], "2026-11-02T03:05:00Z");
+    look(&app).await?;
+    assert_eq!(told().await?, Vec::<String>::new());
+
+    // From its first night on it counts again.
+    app.travel_to(at("2026-12-06T07:01:00Z"));
+    assert_eq!(standing(&app, &wiki).await?, "missed");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_missed_night_is_told_once_and_again_when_it_is_made_up_for(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-19T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let project = project().await?;
+    let wiki = service(&project, "Wiki").await?;
+    app.travel_to(at(NIGHT));
+    backup(&wiki, "succeeded").await?;
+
+    app.travel_to(at("2026-12-21T07:05:00Z"));
+    // The night isn't over while the hub still works through it.
+    let shop = service(&project, "Shop").await?;
+    let mut last = backup(&shop, "running").await?;
+    look(&app).await?;
+    assert_eq!(told().await?, Vec::<String>::new());
+    update!(last { status: "succeeded" }).await?;
+    look(&app).await?;
+    assert_eq!(told().await?, ["Wiki was not backed up last night"]);
+    let first = Notification::query().first().await?.expect("told");
+    assert_eq!(first.path, Some(format!("/services/{}?tab=backups", wiki.uuid)));
+    assert_eq!(
+        first.body.as_deref(),
+        Some(
+            "None started between 03:00 and 07:00. The hub was off or busy. \
+             The last good backup is from 20 Dec."
+        )
+    );
+
+    // A failed try tells so itself, and doesn't end it.
+    backup(&wiki, "failed").await?;
+    look(&app).await?;
+    assert_eq!(told().await?.len(), 1);
+    backup(&wiki, "succeeded").await?;
+    look(&app).await?;
+    assert_eq!(told().await?[1..], ["Wiki is backed up again"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_old_backup_and_an_unreadable_file_are_told(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-19T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let project = project().await?;
+    let wiki = service(&project, "Wiki").await?;
+    let shop = service(&project, "Shop").await?;
+    let deploys = Deployment::query().filter(Deployment::service_id.eq(shop.id));
+    update!(deploys {
+        compose: Some("services: {web: {image: 's3cret'".to_owned())
+    })
+    .await?;
+    app.travel_to(at(NIGHT));
+    backup(&wiki, "succeeded").await?;
+
+    app.travel_to(at("2026-12-22T07:06:00Z"));
+    look(&app).await?;
+    assert_eq!(
+        told().await?,
+        ["Wiki has no good backup since 20 Dec", "Shop can't be backed up"]
+    );
+    for notification in Notification::query().get().await? {
+        assert!(!notification.body.unwrap_or_default().contains("s3cret"));
+    }
+
+    // Switched off, it is nobody's concern any more.
+    update!(Service::query() { backup_enabled: false }).await?;
+    look(&app).await?;
+    app.assert_database_count("health_problems", 0).await;
+    assert_eq!(told().await?.len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_lack_of_storage_is_told_once_for_the_whole_hub(app: Application) -> laravel::Result<()> {
+    let project = project().await?;
+    for name in ["Wiki", "Shop", "Photos"] {
+        service(&project, name).await?;
+    }
+    look(&app).await?;
+    assert_eq!(told().await?, ["Backups are on but have nowhere to go"]);
+    destination("garage", "10.213.7.2").await?;
+    look(&app).await?;
+    assert_eq!(told().await?[1..], ["Backups have somewhere to go again"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_database_or_the_hub_itself_wants_a_storage_too(app: Application) -> laravel::Result<()> {
+    let mut database = create!(Database {
+        project: &project().await?,
+        name: "shop",
+        engine: "mariadb",
+        version: "11",
+        container: "shop-ab12cd",
+        username: "shop",
+        password: "secret",
+        database_name: "shop",
+        status: "running",
+        backup_schedule: "daily",
+    })
+    .await?;
+    health_watch::check_backups(&section(&app)).await?;
+    app.assert_database_count("health_problems", 1).await;
+    update!(database { status: "stopped" }).await?;
+    health_watch::check_backups(&section(&app)).await?;
+    app.assert_database_count("health_problems", 0).await;
+
+    create!(RecoveryKey { recipient: "age1abc" }).await?;
+    look(&app).await?;
+    assert_eq!(told().await?, ["Backups are on but have nowhere to go"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_night_the_hub_did_not_back_itself_up_is_told(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-19T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let key = create!(RecoveryKey { recipient: "age1abc" }).await?;
+    app.travel_to(at("2026-12-20T02:00:00Z"));
+    hub_backup(&key).await?;
+    look(&app).await?;
+    app.travel_to(at("2026-12-21T07:00:00Z"));
+    look(&app).await?;
+    assert_eq!(told().await?, ["The hub was not backed up last night"]);
+    hub_backup(&key).await?;
+    look(&app).await?;
+    assert_eq!(told().await?[1..], ["The hub is backed up again"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_silent_storage_is_told_and_over_again(app: Application) -> laravel::Result<()> {
+    let hub = section(&app);
+    app.travel_to(at("2026-12-20T01:55:00Z"));
+    let mut garage = destination("garage", "10.213.7.2").await?;
+    let sealed_after = garage.updated_at;
+    {
+        let http = client::fake().with("10.213.7.2*", client::failed_connection());
+        s3_checks::check_due(&hub).await?;
+        http.assert_nothing_sent();
+
+        app.travel_to(at("2026-12-20T02:00:00Z"));
+        s3_checks::check_due(&hub).await?;
+        garage.refresh().await?;
+        assert_eq!(garage.status, "failed");
+        assert_eq!(
+            garage.updated_at, sealed_after,
+            "a later one outdates the restore sheet"
+        );
+        // Looking at its row again is no second answer.
+        look(&app).await?;
+        app.travel(15.minutes());
+        s3_checks::check_due(&hub).await?;
+        assert_eq!(told().await?, Vec::<String>::new());
+
+        app.travel(45.minutes());
+        s3_checks::check_due(&hub).await?;
+        assert_eq!(told().await?, ["Backup storage garage doesn't answer"]);
+    }
+
+    let _http = client::fake();
+    for _ in 0..2 {
+        app.travel(60.minutes());
+        s3_checks::check_due(&hub).await?;
+    }
+    assert_eq!(told().await?[1..], ["Backup storage garage takes backups again"]);
+    assert_eq!(S3Destination::find_or_fail(garage.id).await?.status, "ok");
+
+    garage.delete().await?;
+    look(&app).await?;
+    app.assert_database_count("health_problems", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_storage_that_works_is_asked_once_a_night(app: Application) -> laravel::Result<()> {
+    let hub = section(&app);
+    destination("garage", "10.213.7.2").await?;
+    let http = client::fake();
+    for time in ["2026-12-20T02:00:00Z", "2026-12-20T03:15:00Z", "2026-12-20T14:00:00Z"] {
+        app.travel_to(at(time));
+        s3_checks::check_due(&hub).await?;
+    }
+    http.assert_sent_count(2);
+    app.travel_to(at("2026-12-21T02:00:00Z"));
+    s3_checks::check_due(&hub).await?;
+    http.assert_sent_count(4);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn the_backups_page_lists_every_service_with_data(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-19T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let project = project().await?;
+    let wiki = service(&project, "Wiki").await?;
+    let mut off = service(&project, "Off").await?;
+    update!(off { backup_enabled: false }).await?;
+    let mut bare = service(&project, "Bare").await?;
+    update!(bare {
+        compose: "services: {web: {image: nginx}}"
+    })
+    .await?;
+    app.travel_to(at(NIGHT));
+    backup(&wiki, "succeeded").await?;
+    app.travel_to(at("2026-12-21T07:01:00Z"));
+
+    let session = unlocked(&app).await?;
+    let page = app.get("/backups").with_cookies_from(&session).await;
+    let services = page.assert_ok().assert_inertia().prop("services").cloned().unwrap();
+    let rows: Vec<_> = services
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap(),
+                row["report"]["standing"].as_str().unwrap(),
+                row["needs_attention"].as_bool().unwrap(),
+                row["good"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, [("Off", "off", false, 0), ("Wiki", "missed", true, 1)]);
+
+    let page = app
+        .get(format!("/projects/{}", project.uuid))
+        .with_cookies_from(&session)
+        .await;
+    let services = page.assert_ok().assert_inertia().prop("services").cloned().unwrap();
+    let of = |name: &str| {
+        let rows = services.as_array().unwrap();
+        rows.iter().find(|row| row["name"] == name).unwrap()["backup"].clone()
+    };
+    assert_eq!(of("Wiki")["standing"], "missed");
+    assert_eq!(of("Bare")["standing"], "nothing");
+    assert_eq!(of("Off"), Value::Null);
+
+    Ok(())
+}

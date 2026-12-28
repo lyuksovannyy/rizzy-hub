@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import ServiceCard from '@/components/projects/ServiceCard';
+import { StandingCell } from '@/components/services/BackupStanding';
 import LiveStatus from '@/components/services/LiveStatus';
 import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
 import { BLANK, stopQuestion } from '@/components/services/shared';
@@ -13,6 +14,7 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import { scheduleLabels, scheduleOptions, standingOptions, standings } from '@/lib/backups';
 import { confirm } from '@/lib/confirm';
 import { engineLabel, engineOptions } from '@/lib/engines';
 import type { EngineChoice } from '@/lib/engines';
@@ -138,15 +140,19 @@ const columnsFor = (known: EngineChoice[]): Column<ServiceRow>[] => [
     {
         id: 'backups',
         label: 'Backups',
+        value: ({ backup }) => backup?.standing ?? 'off',
+        cell: ({ backup }) => (backup ? <StandingCell report={backup} /> : <Status value="off" />),
+        filter: { kind: 'multi', options: standingOptions },
+        sortable: true,
+        sortValue: ({ backup }) => standings.indexOf(backup?.standing ?? 'off'),
+        visibility: 'optIn',
+    },
+    {
+        id: 'schedule',
+        label: 'Backup schedule',
         value: ({ backup_schedule }) => backup_schedule,
-        filter: {
-            kind: 'multi',
-            options: [
-                { value: 'daily', label: 'Daily' },
-                { value: 'weekly', label: 'Weekly' },
-                { value: 'off', label: 'Off' },
-            ],
-        },
+        cell: ({ backup_schedule }) => scheduleLabels[backup_schedule],
+        filter: { kind: 'multi', options: scheduleOptions },
         visibility: 'optIn',
     },
     { id: 'branch', label: 'Branch', value: ({ branch }) => branch, mono: true, visibility: 'optIn' },

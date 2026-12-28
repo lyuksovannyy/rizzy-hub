@@ -1,0 +1,982 @@
+//! How well a service is backed up, in one word and why. Computed whenever somebody asks, never
+//! stored: `standing` holds the rules and knows no database, `Board` gathers what it judges by.
+//! Its page, the list on `/backups`, the services of a project and the notifications all ask here.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use hub_ops::VolumeKind;
+use laravel::db::{self, col};
+use laravel::time::tz::TimeZone;
+use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
+use serde::Serialize;
+
+use crate::config::backups::WINDOW_HOURS;
+use crate::config::hub::Hub;
+use crate::models::{
+    Backup, DatabaseBackup, HubBackup, Project, RecoveryKey, S3Destination, Server, ServerSample, Service,
+};
+use crate::support::backup_identity::Running;
+use crate::support::backup_plans::{self, Plan, Settings, plan_of};
+use crate::support::operations::{failure, reason};
+use crate::support::rollbacks::KEPT_DEPLOYS;
+use crate::support::{backups, nightly};
+
+const DEPLOY_FAILED: &str = "Its last deploy failed, so the hub doesn't back it up. Deploy it again.";
+
+/// One of `ui/Status`'s words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// Nobody asked for backups.
+    Off,
+    /// Nothing of it runs, so nothing is due.
+    Idle,
+    /// No volume of its own.
+    Nothing,
+    /// There is no storage.
+    Nowhere,
+    /// The hub can't read the Compose file, so it doesn't know what to copy.
+    Unreadable,
+    /// Its first night is still to come.
+    Scheduled,
+    /// The newest good one is too old, or there never was one.
+    Stale,
+    /// The newest try failed.
+    Failed,
+    /// The last night passed without a try.
+    Missed,
+    /// The newest good one lacks a copy or something else.
+    Partial,
+    Protected,
+}
+
+impl Standing {
+    /// Whether somebody has to do something about it.
+    pub fn needs_attention(self) -> bool {
+        matches!(
+            self,
+            Self::Nowhere | Self::Unreadable | Self::Stale | Self::Failed | Self::Missed | Self::Partial
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub standing: Standing,
+    /// How much of it: "2 of 3 copies".
+    pub detail: Option<String>,
+    pub reason: Option<String>,
+    /// The newest good one that a storage still has.
+    pub last_good_at: Option<Timestamp>,
+    pub last_attempt_at: Option<Timestamp>,
+    /// When the next one may start. None when none is coming.
+    pub next_at: Option<Timestamp>,
+    /// What to know besides, one sentence each.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Also while an operation has it.
+    Runs,
+    /// Its last deploy failed, and containers of it run all the same.
+    FailedButUp,
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Contents {
+    Volumes,
+    Nothing,
+    /// Why the Compose file can't be read.
+    Unreadable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub at: Timestamp,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    UnderWay,
+    Failed(Option<String>),
+    Good,
+    Partial {
+        detail: String,
+        reason: Option<String>,
+    },
+    /// It worked, and every storage that had it was removed.
+    Gone,
+}
+
+impl Attempt {
+    fn is_good(&self) -> bool {
+        matches!(self.outcome, Outcome::Good | Outcome::Partial { .. })
+    }
+}
+
+/// What `standing` judges by.
+#[derive(Debug, Clone)]
+pub struct Facts {
+    pub state: State,
+    pub storage: bool,
+    pub contents: Contents,
+    pub enabled_at: Option<Timestamp>,
+    /// Since when it runs without a break. None when it doesn't yet.
+    pub up_since: Option<Timestamp>,
+    /// The newest first, without uploads.
+    pub attempts: Vec<Attempt>,
+    /// A nightly backup is being made, so those that wait behind it haven't been missed.
+    pub night_goes_on: bool,
+    pub notes: Vec<String>,
+}
+
+/// The first that applies, from top to bottom. A window from before the service was both switched
+/// on and running never counts, so one that was stopped for a month isn't too old the day it
+/// comes back.
+pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) -> Report {
+    let last_good = facts.attempts.iter().find(|attempt| attempt.is_good());
+    let mut report = Report {
+        standing: Standing::Off,
+        detail: None,
+        reason: None,
+        last_good_at: last_good.map(|attempt| attempt.at),
+        last_attempt_at: facts.attempts.first().map(|attempt| attempt.at),
+        next_at: None,
+        notes: Vec::new(),
+    };
+    if !plan.enabled {
+        return report;
+    }
+    report.standing = Standing::Idle;
+    if facts.state == State::Idle {
+        return report;
+    }
+    // Before the storage: a service without data needs none.
+    match &facts.contents {
+        Contents::Nothing => {
+            report.standing = Standing::Nothing;
+            report.reason = Some("Its Compose file declares no named volumes.".into());
+            report.notes = facts.notes.clone();
+            return report;
+        }
+        _ if !facts.storage => {
+            report.standing = Standing::Nowhere;
+            report.reason = Some("Backups need an S3 destination, and there is none.".into());
+            return report;
+        }
+        Contents::Unreadable(why) => {
+            report.standing = Standing::Unreadable;
+            report.reason = Some(format!("The hub can't read its Compose file: {why}"));
+            return report;
+        }
+        Contents::Volumes => report.notes = facts.notes.clone(),
+    }
+
+    let schedule = Schedule {
+        settings: &plan.settings,
+        now,
+        tz,
+    };
+    let last_try = facts.attempts.iter().find(|try_| try_.outcome != Outcome::UnderWay);
+    let failed = last_try.and_then(|attempt| match &attempt.outcome {
+        Outcome::Failed(why) => Some(match why {
+            Some(why) => format!("The last try failed: {why}"),
+            None => "The last try failed. Its log says why.".into(),
+        }),
+        _ => None,
+    });
+    let deploy_failed = (facts.state == State::FailedButUp).then(|| DEPLOY_FAILED.to_owned());
+    if deploy_failed.is_none() {
+        report.next_at = schedule.next(report.last_attempt_at);
+    }
+
+    let since = match (facts.enabled_at, facts.up_since) {
+        (Some(enabled), Some(up)) => Some(enabled.max(up)),
+        (None, up) => up,
+        (Some(_), None) => None,
+    };
+    let closed = schedule
+        .last_closed(facts.night_goes_on)
+        .filter(|window| since.is_some_and(|since| window.start >= since));
+    let Some(window) = closed else {
+        report.standing = Standing::Scheduled;
+        report.reason = deploy_failed.or(failed);
+        return report;
+    };
+
+    let interval = schedule.interval_hours();
+    let two_closed = since.is_some_and(|since| window.start - interval.hours() >= since);
+    let too_old = now.timestamp() - (2 * interval + WINDOW_HOURS).hours();
+    let missed = report
+        .last_attempt_at
+        .is_none_or(|at| at < window.start - (interval - 24).hours());
+    let not_started = || {
+        let clock = |at: Timestamp| at.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
+        format!(
+            "None started between {} and {}. The hub was off or busy.",
+            clock(window.start),
+            clock(window.end)
+        )
+    };
+
+    (report.standing, report.reason) = if two_closed && last_good.is_none_or(|good| good.at < too_old) {
+        let why = failed.or_else(|| missed.then(not_started));
+        (Standing::Stale, deploy_failed.or(why))
+    } else if failed.is_some() {
+        (Standing::Failed, deploy_failed.or(failed))
+    } else if missed {
+        (Standing::Missed, deploy_failed.or_else(|| Some(not_started())))
+    } else {
+        match last_good.map(|good| &good.outcome) {
+            Some(Outcome::Partial { detail, reason }) => {
+                report.detail = Some(detail.clone());
+                (Standing::Partial, deploy_failed.or_else(|| reason.clone()))
+            }
+            Some(_) => (Standing::Protected, deploy_failed),
+            // One is being made, or the storage that had it is gone.
+            None => (Standing::Scheduled, deploy_failed),
+        }
+    };
+
+    report
+}
+
+struct Schedule<'a> {
+    settings: &'a Settings,
+    now: &'a ZonedDateTime,
+    tz: &'a TimeZone,
+}
+
+impl Schedule<'_> {
+    fn interval_hours(&self) -> i64 {
+        backups::interval_hours(&self.settings.schedule).unwrap_or(24)
+    }
+
+    /// The window that opened last before `at`.
+    fn window(&self, at: Timestamp) -> Option<Range<Timestamp>> {
+        nightly::window(self.settings.hour, &at.to_zoned_datetime(self.tz.clone()), self.tz)
+    }
+
+    /// The last window that is over. The night isn't while it goes on: the services take turns,
+    /// and the last one may start hours after its window.
+    fn last_closed(&self, night_goes_on: bool) -> Option<Range<Timestamp>> {
+        let now = self.now.timestamp();
+        let window = self.window(now)?;
+        let still_on = night_goes_on && now < window.end + 12.hours();
+        if window.end <= now && !still_on {
+            return Some(window);
+        }
+
+        self.window(window.start - 1.seconds())
+    }
+
+    /// When the next backup may start, now included, by the rule of `backups::is_due`.
+    fn next(&self, last: Option<Timestamp>) -> Option<Timestamp> {
+        let now = self.now.timestamp();
+        let mut window = self.window(now)?;
+        for _ in 0..=8 {
+            let since = window.start - (self.interval_hours() - 24).hours();
+            if window.end > now && last.is_none_or(|last| last < since) {
+                return Some(window.start.max(now));
+            }
+            // The night after, whose day may have 25 hours.
+            window = self.window(window.start + 25.hours())?;
+        }
+
+        None
+    }
+}
+
+/// What the verdicts of all services, or of one, are made from.
+pub struct Board {
+    tz: TimeZone,
+    now: ZonedDateTime,
+    projects: HashMap<u64, Project>,
+    servers: HashMap<u64, Server>,
+    destinations: Vec<S3Destination>,
+    /// By service, the newest first.
+    attempts: HashMap<u64, Vec<Made>>,
+    /// By service, the oldest first.
+    operations: HashMap<u64, Vec<Operation>>,
+    /// Services by machine and name that had a container up in the last look.
+    up: HashSet<(Option<u64>, String)>,
+    night_goes_on: bool,
+}
+
+#[derive(db::FromRow)]
+struct BackupLine {
+    id: u64,
+    service_id: u64,
+    status: String,
+    left: Option<String>,
+    failure: Option<String>,
+    created_at: Timestamp,
+}
+
+#[derive(db::FromRow)]
+struct CopyLine {
+    backup_id: u64,
+    s3_destination_id: u64,
+    status: String,
+    detail: Option<String>,
+}
+
+#[derive(db::FromRow)]
+struct HubLine {
+    status: String,
+    stored_on: Option<String>,
+    missed: Option<String>,
+    failure: Option<String>,
+    created_at: Timestamp,
+}
+
+struct Made {
+    attempt: Attempt,
+    /// The storages that have it.
+    held_by: Vec<u64>,
+}
+
+#[derive(Debug, Clone, db::FromRow)]
+struct Operation {
+    service_id: u64,
+    action: String,
+    status: String,
+    finished_at: Option<Timestamp>,
+}
+
+impl Board {
+    pub async fn load(tz: &TimeZone) -> laravel::Result<Self> {
+        Self::gather(tz, None).await
+    }
+
+    pub async fn of(service: &Service, tz: &TimeZone) -> laravel::Result<Self> {
+        Self::gather(tz, Some(service.id)).await
+    }
+
+    async fn gather(tz: &TimeZone, only: Option<u64>) -> laravel::Result<Self> {
+        let destinations = S3Destination::by_priority().await?;
+
+        Ok(Self {
+            tz: tz.clone(),
+            now: laravel::now(),
+            projects: by_id(Project::query().get().await?, |project| project.id),
+            servers: by_id(Server::query().get().await?, |server| server.id),
+            attempts: attempts(only, &destinations).await?,
+            operations: operations(only).await?,
+            up: services_up().await?,
+            night_goes_on: night_goes_on().await?,
+            destinations,
+        })
+    }
+
+    pub fn plan(&self, service: &Service) -> Option<Plan> {
+        Some(plan_of(service, self.projects.get(&service.project_id)?))
+    }
+
+    /// Whether the hub is doing something to it, so its verdict may be another one in a moment.
+    pub fn is_busy(&self, service: &Service) -> bool {
+        self.is_backing_up(service)
+            || self.operations.get(&service.id).is_some_and(|operations| {
+                operations
+                    .iter()
+                    .any(|operation| matches!(operation.status.as_str(), "waiting" | "queued" | "running"))
+            })
+    }
+
+    /// How many good backups it has that a storage still holds.
+    pub fn good(&self, service: &Service) -> usize {
+        self.attempts
+            .get(&service.id)
+            .map_or(0, |made| made.iter().filter(|made| made.attempt.is_good()).count())
+    }
+
+    pub fn is_backing_up(&self, service: &Service) -> bool {
+        self.attempts
+            .get(&service.id)
+            .is_some_and(|made| made.iter().any(|made| made.attempt.outcome == Outcome::UnderWay))
+    }
+
+    pub async fn report(&self, service: &Service) -> laravel::Result<Report> {
+        Ok(self.judge(service, &Running::of(service).await?))
+    }
+
+    pub fn judge(&self, service: &Service, running: &Result<Running, String>) -> Report {
+        let plan = self.plan(service).unwrap_or_else(|| Plan {
+            enabled: false,
+            inherits: false,
+            settings: Settings::own(service),
+        });
+        let made = self.attempts.get(&service.id).map(Vec::as_slice).unwrap_or_default();
+        let attempts: Vec<_> = made.iter().map(|made| made.attempt.clone()).collect();
+        let runs = !matches!(service.status.as_str(), "new" | "stopped" | "failed");
+        let facts = Facts {
+            state: match service.status.as_str() {
+                _ if service.is_blank() => State::Idle,
+                "failed" if self.up.contains(&(service.server_id, service.app_name.clone())) => State::FailedButUp,
+                _ if runs => State::Runs,
+                _ => State::Idle,
+            },
+            storage: !self.destinations.is_empty(),
+            contents: match running {
+                Ok(running) if running.stack.backed_up_volumes().is_empty() => Contents::Nothing,
+                Ok(_) => Contents::Volumes,
+                Err(why) => Contents::Unreadable(why.clone()),
+            },
+            enabled_at: service.backup_enabled_at,
+            up_since: up_since(
+                self.operations.get(&service.id).map(Vec::as_slice).unwrap_or_default(),
+                (service.status == "running").then_some(service.created_at),
+                &attempts,
+            ),
+            notes: self.notes(service, running.as_ref().ok(), made),
+            attempts,
+            night_goes_on: self.night_goes_on,
+        };
+
+        standing(&plan, &facts, &self.now, &self.tz)
+    }
+
+    fn notes(&self, service: &Service, running: Option<&Running>, made: &[Made]) -> Vec<String> {
+        let mut notes = Vec::new();
+        let server = service.server_id.and_then(|id| self.servers.get(&id));
+        let held_by = made
+            .iter()
+            .find(|made| made.attempt.is_good())
+            .map(|made| made.held_by.as_slice())
+            .unwrap_or_default();
+        let holders: Vec<_> = self
+            .destinations
+            .iter()
+            .filter(|destination| held_by.is_empty() || held_by.contains(&destination.id))
+            .collect();
+        if !holders.is_empty() && holders.iter().all(|destination| destination.is_on(server)) {
+            let machine = server.map_or("the hub's own machine", |server| &server.name);
+            notes.push(format!(
+                "Every copy is on {machine}, like the service itself: if that machine is lost, so are the backups. Add a destination elsewhere."
+            ));
+        } else if let [only] = self.destinations.as_slice() {
+            notes.push(format!(
+                "{} is the only destination: if it is lost, so are the backups. A second one gets a copy automatically.",
+                only.name
+            ));
+        }
+        if let Some(running) = running {
+            let left_out = |kind: VolumeKind| {
+                let mut sources: Vec<&str> = Vec::new();
+                for volume in &running.stack.volumes {
+                    if volume.kind == kind && holds_data(&volume.source) && !sources.contains(&volume.source.as_str()) {
+                        sources.push(&volume.source);
+                    }
+                }
+                sources.join(", ")
+            };
+            let (paths, external) = (left_out(VolumeKind::Bind), left_out(VolumeKind::External));
+            if !paths.is_empty() {
+                notes.push(format!("Host paths are not in its backups: {paths}."));
+            }
+            if !external.is_empty() {
+                notes.push(format!("External volumes are not in its backups: {external}."));
+            }
+        }
+
+        notes
+    }
+}
+
+/// Not a socket, a device or the machine's clock, which nobody expects in a backup.
+fn holds_data(path: &str) -> bool {
+    let system = ["/dev", "/proc", "/sys", "/run", "/var/run"];
+
+    !path.ends_with(".sock")
+        && !["/etc/localtime", "/etc/timezone"].contains(&path)
+        && !system.iter().any(|folder| {
+            path.strip_prefix(folder)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+}
+
+fn by_id<T>(rows: Vec<T>, id: impl Fn(&T) -> u64) -> HashMap<u64, T> {
+    rows.into_iter().map(|row| (id(&row), row)).collect()
+}
+
+async fn attempts(only: Option<u64>, destinations: &[S3Destination]) -> laravel::Result<HashMap<u64, Vec<Made>>> {
+    let lines: Vec<BackupLine> = db::table("backups")
+        .select(["id", "service_id", "status", "left", "created_at"])
+        .add_select([failure("backups").alias("failure")])
+        .filter(col("trigger").ne("upload"))
+        .when_some(only, |query, service| query.filter(col("service_id").eq(service)))
+        .order_by(col("id").desc())
+        .get()
+        .await?;
+    let copies: Vec<CopyLine> = db::table("backup_copies")
+        .select(["backup_id", "s3_destination_id", "status", "detail"])
+        .when_some(only, |query, service| {
+            let own = db::table("backups")
+                .select(["id"])
+                .filter(col("service_id").eq(service));
+            query.filter(col("backup_id").is_in(own))
+        })
+        .order_by("id")
+        .get()
+        .await?;
+    let mut of_backup: HashMap<u64, Vec<CopyLine>> = HashMap::new();
+    for copy in copies {
+        of_backup.entry(copy.backup_id).or_default().push(copy);
+    }
+
+    let mut attempts: HashMap<u64, Vec<Made>> = HashMap::new();
+    for line in lines {
+        let copies = of_backup.remove(&line.id).unwrap_or_default();
+        attempts.entry(line.service_id).or_default().push(Made {
+            attempt: Attempt {
+                at: line.created_at,
+                outcome: outcome(&line, &copies, destinations),
+            },
+            held_by: copies
+                .iter()
+                .filter(|copy| copy.status == "succeeded")
+                .map(|copy| copy.s3_destination_id)
+                .collect(),
+        });
+    }
+
+    Ok(attempts)
+}
+
+fn outcome(line: &BackupLine, copies: &[CopyLine], destinations: &[S3Destination]) -> Outcome {
+    match line.status.as_str() {
+        "succeeded" => {}
+        "failed" => return Outcome::Failed(reason(line.failure.as_deref())),
+        _ => return Outcome::UnderWay,
+    }
+    let held = copies.iter().filter(|copy| copy.status == "succeeded").count();
+    let left: Vec<_> = line
+        .left
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect();
+    if held == 0 {
+        return Outcome::Gone;
+    }
+    let mut reasons: Vec<String> = copies
+        .iter()
+        .filter(|copy| copy.status != "succeeded")
+        .map(|copy| {
+            let name = destinations
+                .iter()
+                .find(|destination| destination.id == copy.s3_destination_id)
+                .map_or("a destination", |destination| &destination.name);
+            match &copy.detail {
+                Some(detail) => format!("{name}: {detail}"),
+                None => format!("{name} has no copy"),
+            }
+        })
+        .collect();
+    reasons.extend(left.iter().map(|&left| left.to_owned()));
+
+    match (held < copies.len(), left.len()) {
+        (false, 0) => Outcome::Good,
+        (true, _) => Outcome::Partial {
+            detail: format!("{held} of {} copies", copies.len()),
+            reason: Some(reasons.join("; ")),
+        },
+        (false, down) => Outcome::Partial {
+            detail: format!("{down} not started again"),
+            reason: Some(reasons.join("; ")),
+        },
+    }
+}
+
+async fn operations(only: Option<u64>) -> laravel::Result<HashMap<u64, Vec<Operation>>> {
+    let rows: Vec<Operation> = db::table("deployments")
+        .select(["service_id", "action", "status", "finished_at"])
+        .when_some(only, |query, service| query.filter(col("service_id").eq(service)))
+        .order_by("id")
+        .get()
+        .await?;
+    let mut operations: HashMap<u64, Vec<Operation>> = HashMap::new();
+    for row in rows {
+        operations.entry(row.service_id).or_default().push(row);
+    }
+
+    Ok(operations)
+}
+
+/// Since the first good deploy after the last Stop or restore. `made` is when a running service was
+/// created, for one the hub has no deploy of. The hub keeps few deploys, so for one that is
+/// deployed many times a day the oldest says little: a backup shortly before it shows that the
+/// service ran then too.
+fn up_since(operations: &[Operation], made: Option<Timestamp>, attempts: &[Attempt]) -> Option<Timestamp> {
+    let worked = |operation: &&Operation| operation.status == "succeeded";
+    let breaks = operations
+        .iter()
+        .rposition(|operation| worked(&operation) && matches!(operation.action.as_str(), "stop" | "restore"));
+    let after = breaks.map_or(0, |place| place + 1);
+    let deploys = || {
+        operations[after..]
+            .iter()
+            .filter(|operation| operation.action == "deploy")
+    };
+    let first = deploys().find(worked).and_then(|deploy| deploy.finished_at);
+
+    match (breaks, first) {
+        (None, None) => made,
+        (None, Some(first)) if deploys().count() >= KEPT_DEPLOYS => attempts
+            .iter()
+            .map(|attempt| attempt.at)
+            .find(|at| *at < first)
+            .filter(|at| *at >= first - (48 + WINDOW_HOURS).hours())
+            .or(Some(first)),
+        _ => first,
+    }
+}
+
+async fn services_up() -> laravel::Result<HashSet<(Option<u64>, String)>> {
+    let mut up = HashSet::new();
+    for sample in ServerSample::latest_with_containers().await? {
+        let containers = sample.containers.map(|containers| containers.0).unwrap_or_default();
+        up.extend(
+            containers
+                .into_iter()
+                .filter(|container| container.is_running())
+                .filter_map(|container| Some((sample.server_id, container.stack?))),
+        );
+    }
+
+    Ok(up)
+}
+
+/// The nightly run makes one backup after the other, of the hub, the databases and the services.
+async fn night_goes_on() -> laravel::Result<bool> {
+    const ACTIVE: [&str; 2] = ["queued", "running"];
+    let service = Backup::query()
+        .filter(Backup::trigger.eq("schedule"))
+        .filter(Backup::status.is_in(ACTIVE));
+    let database = DatabaseBackup::query()
+        .filter(DatabaseBackup::trigger.eq("schedule"))
+        .filter(DatabaseBackup::status.is_in(ACTIVE));
+    let hub = HubBackup::query()
+        .filter(HubBackup::trigger.eq("schedule"))
+        .filter(HubBackup::status.is_in(ACTIVE));
+
+    Ok(service.exists().await? || database.exists().await? || hub.exists().await?)
+}
+
+/// The verdict on each service of a project that asked for backups, by its id.
+pub async fn in_project(project: &Project, tz: &TimeZone) -> laravel::Result<HashMap<u64, Report>> {
+    let enabled: Vec<u64> = backup_plans::in_project(project)
+        .await?
+        .into_iter()
+        .filter(|(_, plan)| plan.enabled)
+        .map(|(id, _)| id)
+        .collect();
+    let mut reports = HashMap::new();
+    if enabled.is_empty() {
+        return Ok(reports);
+    }
+
+    let board = Board::load(tz).await?;
+    for service in Service::query().filter(Service::id.is_in(enabled)).get().await? {
+        reports.insert(service.id, board.report(&service).await?);
+    }
+
+    Ok(reports)
+}
+
+/// How the backups of the hub itself stand. None until it has a recovery key.
+pub async fn of_hub(hub: &Hub) -> laravel::Result<Option<Report>> {
+    let Some(key) = RecoveryKey::query().order_by(RecoveryKey::id.asc()).first().await? else {
+        return Ok(None);
+    };
+    let destinations = S3Destination::query()
+        .order_by(S3Destination::created_at.asc())
+        .get()
+        .await?;
+    let rows: Vec<HubLine> = db::table("hub_backups")
+        .select(["status", "stored_on", "missed", "created_at"])
+        .add_select([failure("hub_backups").alias("failure")])
+        .order_by(col("id").desc())
+        .limit(60)
+        .get()
+        .await?;
+    let attempts = rows
+        .into_iter()
+        .map(|line| {
+            let lines = |text: &Option<String>| text.as_deref().map_or(0, |text| text.lines().count());
+            let outcome = match (line.status.as_str(), line.missed) {
+                ("succeeded", None) => Outcome::Good,
+                ("succeeded", Some(missed)) => {
+                    let held = lines(&line.stored_on);
+                    let not = missed.lines().count();
+                    Outcome::Partial {
+                        detail: format!("{held} of {} copies", held + not),
+                        reason: Some(missed.lines().collect::<Vec<_>>().join("; ")),
+                    }
+                }
+                ("failed", _) => Outcome::Failed(reason(line.failure.as_deref())),
+                _ => Outcome::UnderWay,
+            };
+            Attempt {
+                at: line.created_at,
+                outcome,
+            }
+        })
+        .collect();
+    let plan = Plan {
+        enabled: true,
+        inherits: false,
+        settings: Settings {
+            schedule: "daily".into(),
+            hour: hub.backup_hour,
+            keep: hub.backup_keep,
+        },
+    };
+    let facts = Facts {
+        state: State::Runs,
+        storage: !destinations.is_empty(),
+        contents: Contents::Volumes,
+        enabled_at: Some(key.created_at),
+        up_since: destinations.first().map(|oldest| oldest.created_at),
+        attempts,
+        night_goes_on: night_goes_on().await?,
+        notes: Vec::new(),
+    };
+
+    Ok(Some(standing(&plan, &facts, &laravel::now(), &hub.timezone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: &str = "2026-12-28T12:00:00Z";
+
+    fn at(time: &str) -> Timestamp {
+        time.parse().unwrap()
+    }
+
+    fn plan(schedule: &str) -> Plan {
+        Plan {
+            enabled: true,
+            inherits: false,
+            settings: Settings {
+                schedule: schedule.into(),
+                hour: 3,
+                keep: 3,
+            },
+        }
+    }
+
+    fn made(time: &str, outcome: Outcome) -> Attempt {
+        Attempt { at: at(time), outcome }
+    }
+
+    /// On and running since the start of December.
+    fn facts(attempts: Vec<Attempt>) -> Facts {
+        Facts {
+            state: State::Runs,
+            storage: true,
+            contents: Contents::Volumes,
+            enabled_at: Some(at("2026-12-01T12:00:00Z")),
+            up_since: Some(at("2026-12-01T11:00:00Z")),
+            attempts,
+            night_goes_on: false,
+            notes: Vec::new(),
+        }
+    }
+
+    fn judged(schedule: &str, facts: &Facts, now: &str) -> Report {
+        let now = at(now).to_zoned_datetime(TimeZone::UTC);
+        standing(&plan(schedule), facts, &now, &TimeZone::UTC)
+    }
+
+    fn found(facts: &Facts) -> Standing {
+        judged("daily", facts, NOW).standing
+    }
+
+    #[test]
+    fn what_is_not_expected_to_be_backed_up_is_never_in_trouble() {
+        let old = facts(vec![made("2026-12-02T03:00:00Z", Outcome::Good)]);
+        assert_eq!(found(&old), Standing::Stale);
+
+        let mut off = plan("daily");
+        off.enabled = false;
+        let now = at(NOW).to_zoned_datetime(TimeZone::UTC);
+        assert_eq!(standing(&off, &old, &now, &TimeZone::UTC).standing, Standing::Off);
+        let idle = Facts {
+            state: State::Idle,
+            ..old.clone()
+        };
+        let report = judged("daily", &idle, NOW);
+        assert_eq!((report.standing, report.next_at), (Standing::Idle, None));
+        assert_eq!(report.last_good_at, Some(at("2026-12-02T03:00:00Z")));
+        // Nothing to copy needs no storage either.
+        let empty = Facts {
+            contents: Contents::Nothing,
+            storage: false,
+            ..old
+        };
+        assert_eq!(found(&empty), Standing::Nothing);
+    }
+
+    #[test]
+    fn what_makes_every_backup_impossible_is_said_first() {
+        let good = facts(vec![made("2026-12-28T03:00:00Z", Outcome::Good)]);
+        assert_eq!(found(&good), Standing::Protected);
+        assert_eq!(
+            found(&Facts {
+                storage: false,
+                ..good.clone()
+            }),
+            Standing::Nowhere
+        );
+        let unreadable = Facts {
+            contents: Contents::Unreadable("DB_X is not set".into()),
+            ..good
+        };
+        let report = judged("daily", &unreadable, NOW);
+        assert_eq!(report.standing, Standing::Unreadable);
+        assert!(report.reason.unwrap().ends_with("DB_X is not set"));
+    }
+
+    #[test]
+    fn a_window_counts_only_when_the_service_was_on_and_running_as_it_opened() {
+        let since = |enabled: &str, up: Option<&str>| {
+            found(&Facts {
+                enabled_at: Some(at(enabled)),
+                up_since: up.map(at),
+                ..facts(vec![made("2026-11-20T03:00:00Z", Outcome::Good)])
+            })
+        };
+        let long_ago = "2026-11-01T00:00:00Z";
+
+        assert_eq!(since(long_ago, None), Standing::Scheduled);
+        assert_eq!(since(long_ago, Some("2026-12-28T10:00:00Z")), Standing::Scheduled);
+        assert_eq!(since("2026-12-28T06:55:00Z", Some(long_ago)), Standing::Scheduled);
+        assert_eq!(since(long_ago, Some("2026-12-28T02:59:00Z")), Standing::Missed);
+        assert_eq!(since(long_ago, Some("2026-12-27T03:00:00Z")), Standing::Stale);
+    }
+
+    #[test]
+    fn a_night_without_a_try_is_missed_and_two_make_the_last_one_too_old() {
+        let last = facts(vec![made("2026-12-27T03:05:00Z", Outcome::Good)]);
+        assert_eq!(
+            judged("daily", &last, "2026-12-28T06:59:00Z").standing,
+            Standing::Protected
+        );
+        let missed = judged("daily", &last, "2026-12-28T07:00:00Z");
+        assert_eq!(missed.standing, Standing::Missed);
+        assert!(missed.reason.unwrap().contains("between 03:00 and 07:00"));
+        assert_eq!(missed.next_at, Some(at("2026-12-29T03:00:00Z")));
+        assert_eq!(judged("daily", &last, "2026-12-29T07:06:00Z").standing, Standing::Stale);
+
+        // Those that wait behind another one's backup may still get their turn.
+        let waits = Facts {
+            night_goes_on: true,
+            ..last
+        };
+        assert_eq!(
+            judged("daily", &waits, "2026-12-28T08:00:00Z").standing,
+            Standing::Protected
+        );
+        // One by hand makes up for it.
+        let by_hand = facts(vec![made("2026-12-28T10:00:00Z", Outcome::Good)]);
+        assert_eq!(found(&by_hand), Standing::Protected);
+    }
+
+    #[test]
+    fn a_week_is_a_week() {
+        let last = facts(vec![made("2026-12-20T03:05:00Z", Outcome::Good)]);
+        let on = |time: &str| judged("weekly", &last, time);
+        assert_eq!(on("2026-12-26T12:00:00Z").standing, Standing::Protected);
+        assert_eq!(on("2026-12-26T12:00:00Z").next_at, Some(at("2026-12-27T03:00:00Z")));
+        assert_eq!(on("2026-12-27T07:00:00Z").standing, Standing::Missed);
+        assert_eq!(on("2027-01-03T06:00:00Z").standing, Standing::Missed);
+        assert_eq!(on("2027-01-03T07:06:00Z").standing, Standing::Stale);
+    }
+
+    #[test]
+    fn a_failed_try_and_a_missing_copy_say_why() {
+        let good = made("2026-12-27T03:00:00Z", Outcome::Good);
+        let failed = made("2026-12-28T03:00:00Z", Outcome::Failed(Some("disk full".into())));
+        let report = judged("daily", &facts(vec![failed.clone(), good.clone()]), NOW);
+        assert_eq!(report.standing, Standing::Failed);
+        assert_eq!(report.reason.as_deref(), Some("The last try failed: disk full"));
+        assert_eq!(found(&facts(vec![failed])), Standing::Stale);
+        // A new try is no answer yet.
+        let again = made("2026-12-28T11:59:00Z", Outcome::UnderWay);
+        assert_eq!(found(&facts(vec![again, good])), Standing::Protected);
+
+        let partial = Outcome::Partial {
+            detail: "1 of 2 copies".into(),
+            reason: Some("b2: no answer".into()),
+        };
+        let report = judged("daily", &facts(vec![made("2026-12-28T03:00:00Z", partial)]), NOW);
+        assert_eq!(report.standing, Standing::Partial);
+        assert_eq!(report.detail.as_deref(), Some("1 of 2 copies"));
+        let gone = made("2026-12-28T03:00:00Z", Outcome::Gone);
+        assert_eq!(found(&facts(vec![gone])), Standing::Stale);
+    }
+
+    #[test]
+    fn a_failed_deploy_that_left_containers_running_is_the_reason() {
+        let left = Facts {
+            state: State::FailedButUp,
+            ..facts(vec![made("2026-12-27T03:00:00Z", Outcome::Good)])
+        };
+        let report = judged("daily", &left, NOW);
+        assert_eq!((report.standing, report.next_at), (Standing::Missed, None));
+        assert_eq!(report.reason.as_deref(), Some(DEPLOY_FAILED));
+    }
+
+    #[test]
+    fn it_runs_since_the_first_good_deploy_after_a_stop() {
+        let operation = |action: &str, status: &str, time: &str| Operation {
+            service_id: 1,
+            action: action.into(),
+            status: status.into(),
+            finished_at: Some(at(time)),
+        };
+        let long_ago = Some(at("2026-01-01T00:00:00Z"));
+        let mut history = vec![
+            operation("deploy", "succeeded", "2026-12-01T00:00:00Z"),
+            operation("stop", "succeeded", "2026-12-02T00:00:00Z"),
+        ];
+        assert_eq!(up_since(&history, long_ago, &[]), None);
+        history.push(operation("deploy", "failed", "2026-12-20T00:00:00Z"));
+        history.push(operation("deploy", "succeeded", "2026-12-21T00:00:00Z"));
+        history.push(operation("stop", "failed", "2026-12-22T00:00:00Z"));
+        history.push(operation("deploy", "succeeded", "2026-12-23T00:00:00Z"));
+        assert_eq!(up_since(&history, long_ago, &[]), Some(at("2026-12-21T00:00:00Z")));
+        assert_eq!(up_since(&[], long_ago, &[]), long_ago);
+
+        // Its older deploys were trimmed, and last night's backup shows that it ran before these.
+        let busy_day = vec![operation("deploy", "succeeded", "2026-12-28T09:00:00Z"); KEPT_DEPLOYS];
+        let backup = |time: &str| [made(time, Outcome::Good)];
+        let last_night = at("2026-12-28T03:00:00Z");
+        assert_eq!(
+            up_since(&busy_day, long_ago, &backup("2026-12-28T03:00:00Z")),
+            Some(last_night)
+        );
+        assert_eq!(
+            up_since(&busy_day, long_ago, &backup("2026-11-28T03:00:00Z")),
+            Some(at("2026-12-28T09:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn sockets_and_clocks_are_no_data() {
+        for path in ["/srv/media", "/development", "/home/me/dev", "/runner"] {
+            assert!(holds_data(path), "{path}");
+        }
+        for path in ["/run/podman/podman.sock", "/dev/dri", "/etc/localtime", "/proc"] {
+            assert!(!holds_data(path), "{path}");
+        }
+    }
+}

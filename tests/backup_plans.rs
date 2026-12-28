@@ -22,6 +22,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
+use serde_json::Value;
 
 const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql']\nvolumes:\n  data:\n";
 
@@ -572,20 +573,18 @@ async fn a_service_follows_its_project_until_it_has_settings_of_its_own(app: App
         .with_cookies_from(&session)
         .await
         .assert_inertia()
+        .equals("backup_plan.enabled", true)
+        .equals("backup_plan.inherits", false)
+        .equals("backup_plan.schedule", "weekly")
+        .equals("backup_plan.hour", 1)
+        .equals("backup_plan.keep", 3)
+        .equals("backup_plan.kept", 3)
         .equals(
-            "backup_plan",
-            json!({
-                "enabled": true,
-                "inherits": false,
-                "schedule": "weekly",
-                "hour": 1,
-                "keep": 3,
-                "kept": 3,
-                "project": { "schedule": "daily", "hour": 14, "keep": 2 },
-                "own": { "schedule": "weekly", "hour": 1, "keep": 3 },
-                "nothing": null,
-            }),
+            "backup_plan.project",
+            json!({ "schedule": "daily", "hour": 14, "keep": 2 }),
         )
+        .equals("backup_plan.own", json!({ "schedule": "weekly", "hour": 1, "keep": 3 }))
+        .equals("backup_plan.nothing", Value::Null)
         .missing("service.backup_keep");
     app.get(format!("/projects/{}", project.uuid))
         .with_cookies_from(&session)

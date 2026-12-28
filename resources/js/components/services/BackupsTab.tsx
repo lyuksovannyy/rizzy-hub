@@ -5,6 +5,7 @@ import { backupColumns, byDay, isRestorable } from '@/components/history/cells';
 import OperationLog from '@/components/history/OperationLog';
 import { notReady } from '@/components/servers/readiness';
 import BackupPlanForm from '@/components/services/BackupPlanForm';
+import BackupStanding from '@/components/services/BackupStanding';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
@@ -76,14 +77,11 @@ export default function BackupsTab({
 
     return (
         <>
+            <BackupStanding report={plan.report} />
+
             <section className="space-y-3">
                 <SectionHeader title="Schedule" />
                 <BackupPlanForm service={service} project={project} plan={plan} timezone={timezone} noStorage={none} />
-                {destinations.length === 1 && (
-                    <p className="text-xs text-fg-muted">
-                        Only one destination: if it is lost, so are the backups. A second one gets a copy automatically.
-                    </p>
-                )}
             </section>
 
             <section className="space-y-3">
