@@ -4,6 +4,7 @@ pub mod authentik;
 pub mod authentik_setup;
 pub mod authentik_shell;
 pub mod backup_compare;
+pub mod backup_downloads;
 pub mod backup_identity;
 pub mod backup_plans;
 pub mod backup_removals;

@@ -13,6 +13,7 @@ pub mod appearance_themes;
 pub mod appearances;
 pub mod apps;
 pub mod backup_comparisons;
+pub mod backup_downloads;
 pub mod backup_restores;
 pub mod bookmark_groups;
 pub mod bookmarks;

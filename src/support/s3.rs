@@ -5,10 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use laravel::http::client;
-use laravel::stream::TryStreamExt;
+use laravel::stream::{BoxStream, TryStreamExt};
 use rusty_s3::actions::CreateMultipartUpload;
 use rusty_s3::{Bucket as Location, Credentials, S3Action, UrlStyle};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use url::Url;
 
 const SIGNATURE_LIFETIME: Duration = Duration::from_secs(300);
@@ -25,6 +25,18 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub struct Bucket {
     location: Location,
     credentials: Credentials,
+}
+
+/// An object on its way from the bucket.
+pub struct Object {
+    chunks: BoxStream<'static, Result<Vec<u8>, S3Error>>,
+}
+
+impl Object {
+    /// The next bytes, or `None` at the end.
+    pub async fn read(&mut self) -> Result<Option<Vec<u8>>, S3Error> {
+        self.chunks.try_next().await
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -91,32 +103,57 @@ impl Bucket {
 
     /// Uploads a file of any size, in parts when it is larger than one part, and returns its size.
     pub async fn upload(&self, key: &str, path: &Path) -> Result<u64, S3Error> {
+        let size = tokio::fs::metadata(path).await?.len();
+        self.upload_part_of(key, path, 0, size).await?;
+
+        Ok(size)
+    }
+
+    /// `upload` for an object that is `size` bytes of a larger file, from `offset`.
+    pub async fn upload_part_of(&self, key: &str, path: &Path, offset: u64, size: u64) -> Result<(), S3Error> {
         let mut file = tokio::fs::File::open(path).await?;
-        let size = file.metadata().await?.len();
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+        let mut file = file.take(size);
 
         if size <= PART_SIZE as u64 {
             let mut body = Vec::with_capacity(size as usize);
             file.read_to_end(&mut body).await?;
-            self.put(key, body).await?;
-            return Ok(size);
+            return self.put(key, body).await;
         }
 
         let upload_id = self.start_multipart(key).await?;
-        match self.send_parts(key, &upload_id, &mut file).await {
-            Ok(()) => Ok(size),
-            Err(error) => {
-                let url = self
-                    .location
-                    .abort_multipart_upload(Some(&self.credentials), key, &upload_id)
-                    .sign(SIGNATURE_LIFETIME);
-                let _ = client::delete(url.as_str()).await;
-                Err(error)
-            }
+        let sent = self.send_parts(key, &upload_id, &mut file).await;
+        if sent.is_err() {
+            let url = self
+                .location
+                .abort_multipart_upload(Some(&self.credentials), key, &upload_id)
+                .sign(SIGNATURE_LIFETIME);
+            let _ = client::delete(url.as_str()).await;
         }
+
+        sent
     }
 
-    /// Downloads an object into a file without holding it in memory.
-    pub async fn download(&self, key: &str, path: &Path) -> Result<u64, S3Error> {
+    /// How large an object is, which also says that it is there.
+    pub async fn size(&self, key: &str) -> Result<u64, S3Error> {
+        let url = self
+            .location
+            .head_object(Some(&self.credentials), key)
+            .sign(SIGNATURE_LIFETIME);
+        let response = client::head(url.as_str())
+            .await
+            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+        refused("Download", response.status().as_u16(), "")?;
+
+        response
+            .header("content-length")
+            .and_then(|length| length.parse().ok())
+            .ok_or(S3Error::Unexpected("asking for an object's size"))
+    }
+
+    /// Starts reading an object. The time a request gets counts for each chunk, so one that arrives
+    /// slowly is no trouble.
+    pub async fn stream(&self, key: &str) -> Result<Object, S3Error> {
         let url = self
             .location
             .get_object(Some(&self.credentials), key)
@@ -133,17 +170,25 @@ impl Bucket {
                 .await
                 .map(|r| r.text().into_owned())
                 .unwrap_or_default();
-            return refused("Download", status, &body).map(|()| 0);
+            refused("Download", status, &body)?;
+            return Err(S3Error::Unexpected("a download"));
         }
+        let chunks = response
+            .chunks()
+            .map_ok(|chunk| chunk.to_vec())
+            .map_err(|error| S3Error::Unreachable(error.to_string()));
 
+        Ok(Object {
+            chunks: Box::pin(chunks),
+        })
+    }
+
+    /// Downloads an object into a file without holding it in memory.
+    pub async fn download(&self, key: &str, path: &Path) -> Result<u64, S3Error> {
+        let mut object = self.stream(key).await?;
         let mut file = tokio::fs::File::create(path).await?;
-        let mut chunks = response.chunks();
         let mut written = 0;
-        while let Some(chunk) = chunks
-            .try_next()
-            .await
-            .map_err(|error| S3Error::Unreachable(error.to_string()))?
-        {
+        while let Some(chunk) = object.read().await? {
             file.write_all(&chunk).await?;
             written += chunk.len() as u64;
         }
@@ -168,13 +213,13 @@ impl Bucket {
         Ok(started.upload_id().to_owned())
     }
 
-    async fn send_parts(&self, key: &str, upload_id: &str, file: &mut tokio::fs::File) -> Result<(), S3Error> {
+    async fn send_parts(&self, key: &str, upload_id: &str, file: &mut (impl AsyncRead + Unpin)) -> Result<(), S3Error> {
         let mut etags = Vec::new();
         let mut part = Vec::with_capacity(PART_SIZE);
 
         loop {
             part.clear();
-            (&mut *file).take(PART_SIZE as u64).read_to_end(&mut part).await?;
+            file.take(PART_SIZE as u64).read_to_end(&mut part).await?;
             if part.is_empty() {
                 break;
             }

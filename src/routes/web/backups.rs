@@ -3,9 +3,9 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    backup_comparisons, backup_restores, database_backup_schedules, database_backups, database_restores, hub_backups,
-    operation_logs, project_backup_settings, recovery_keys, recovery_sheets, s3_destination_checks,
-    s3_destination_priorities, s3_destinations, service_backup_schedules, service_backups,
+    backup_comparisons, backup_downloads, backup_restores, database_backup_schedules, database_backups,
+    database_restores, hub_backups, operation_logs, project_backup_settings, recovery_keys, recovery_sheets,
+    s3_destination_checks, s3_destination_priorities, s3_destinations, service_backup_schedules, service_backups,
 };
 
 pub fn routes(route: &mut Router) {
@@ -13,6 +13,8 @@ pub fn routes(route: &mut Router) {
     route.put("/services/{service}/backup-schedule", service_backup_schedules::update);
     route.put("/projects/{project}/backup-settings", project_backup_settings::update);
     route.get("/backups/{backup}/comparison", backup_comparisons::show);
+    route.get("/backups/{backup}/download", backup_downloads::show);
+    route.get("/backups/{backup}/dumps/{file}", backup_downloads::dump);
     route.post("/backups/{backup}/restores", backup_restores::store);
     route.get("/backups/{backup}/log", operation_logs::backup);
     route.post("/databases/{database}/backups", database_backups::store);
@@ -25,6 +27,11 @@ pub fn routes(route: &mut Router) {
         "/database-backups/{database_backup}/log",
         operation_logs::database_backup,
     );
+    route.get(
+        "/database-backups/{database_backup}/download",
+        backup_downloads::database,
+    );
+    route.get("/hub-backups/{hub_backup}/download", backup_downloads::hub);
     route.get("/hub-backups/{hub_backup}/log", operation_logs::hub_backup);
     route.get("/backups", hub_backups::index);
     route.post("/backups", hub_backups::store);
