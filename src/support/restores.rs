@@ -250,6 +250,12 @@ impl Restoring<'_> {
         self.compare().await?;
         // Unpacking takes long enough for somebody to start one by hand.
         self.rest().await?;
+        deploys::keep(self.deployment).await?;
+        // Whoever reads there would get old and restored files mixed.
+        self.containers
+            .remove_helpers(&volumes)
+            .await
+            .map_err(|e| e.to_string())?;
         self.swap(&volumes).await?;
         for container in &existing {
             self.say(&format!("▸ Remove {container}")).await?;
@@ -464,6 +470,8 @@ impl Restoring<'_> {
                 ));
             }
         }
+        // One that stays holds its volume, and then the removal says so.
+        let _ = self.containers.remove_helpers(&self.made).await;
         for volume in &self.made {
             if let Err(error) = self.containers.remove_volume(volume).await {
                 self.log

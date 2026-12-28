@@ -62,7 +62,8 @@ static FULL_ARCHIVE: LazyLock<Vec<u8>> = LazyLock::new(|| {
 /// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
 /// its containers and `made` the names of those a deploy has just made, `calls` collects every command about it, a line in `fail` makes that command
 /// fail and one in `refuse` every command it is part of, `room` holds how much fits on its disk, and while `hold` exists its volume commands and archives don't return. `hold-exec` does
-/// the same for what runs inside a container. While `helper` exists somebody has its volumes open.
+/// the same for what runs inside a container. While `helper` exists somebody has its volumes open. `missing` holds the volumes
+/// it has yet to make, and while `keeps-old` exists the files from before a restore can't be deleted.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 for dir in "$here"/*/; do
@@ -107,8 +108,13 @@ for dir in "$here"/*/; do
             done
             echo ']' ;;
         version\ *) echo 5.4.2 ;;
-        volume\ inspect\ *) echo "[{\"Name\":\"$3\",\"Driver\":\"local\",\"Labels\":{}}]" ;;
-        volume\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done ;;
+        volume\ inspect\ *)
+            if grep -qxF -- "$3" "$dir/missing" 2>/dev/null; then echo "Error: no such volume $3" >&2; exit 125; fi
+            echo "[{\"Name\":\"$3\",\"Driver\":\"local\",\"Labels\":{}}]" ;;
+        volume\ *)
+            for name; do sed -i "/^$name\$/d" "$dir/missing" 2>/dev/null; done
+            while [ -e "$dir/hold" ]; do sleep 0.02; done
+            [ "$2" != rm ] || [ ! -e "$dir/helper" ] || { echo "Error: volume is being used" >&2; exit 2; } ;;
         exec\ *) while [ -e "$dir/hold-exec" ]; do sleep 0.02; done ;;
         *\ --extract\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; cat > /dev/null ;;
         *df\ --output*) cat "$dir/room" 2>/dev/null || echo 1000000000000 ;;
@@ -1081,6 +1087,44 @@ async fn open_files_and_terminals_end_before_a_restore_touches_anything(app: App
     restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(machine.calls().iter().any(|call| call.contains(" --extract ")))).await?;
     machine.assert_terminal_ended_first();
+
+    Ok(())
+}
+
+/// Reading a volume is allowed while the hub unpacks beside its files, but not while it replaces them.
+#[laravel::test(app = crate::hub)]
+async fn a_download_begun_while_a_restore_unpacks_ends_before_the_swap(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    destination().await?;
+    for fails in [false, true] {
+        let machine = Machine::new().await?;
+        let backup = stored_backup(&machine.service).await?;
+        let volume = format!("{}_data", machine.service.app_name);
+        std::fs::write(machine.dir.join("hold"), "")?;
+        if fails {
+            std::fs::write(machine.dir.join("missing"), format!("{volume}\n"))?;
+        }
+
+        let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+        if fails {
+            until(async || Ok(machine.was_asked("volume create"))).await?;
+            std::fs::write(machine.dir.join("refuse"), format!("{UNPACKS}\n"))?;
+        } else {
+            until(async || Ok(machine.was_asked(UNPACKS))).await?;
+        }
+        machine.open_a_terminal();
+        std::fs::remove_file(machine.dir.join("hold"))?;
+        until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+        let calls = machine.calls();
+        let place = |part: &str| calls.iter().position(|call| call.contains(part));
+        let ended = place("rm --force helper-of-");
+        let replaced = place(if fails { "volume rm" } else { SWAPS });
+        assert!(ended.is_some() && replaced.is_some() && ended < replaced, "{calls:?}");
+        let log = Deployment::find_or_fail(restore.id).await?.log.unwrap_or_default();
+        assert_eq!(log.contains("Nothing was changed"), fails, "{log}");
+        assert!(!log.contains("The new, empty volume"), "{log}");
+    }
 
     Ok(())
 }
