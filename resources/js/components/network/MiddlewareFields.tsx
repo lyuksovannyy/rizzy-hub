@@ -32,6 +32,8 @@ export function useMiddlewares({
     const [picked, setPicked] = useState(() => host?.middlewares.map(({ value }) => value) ?? []);
     const [signIn, setSignIn] = useState(() => signInOf(host));
     const [creating, setCreating] = useState(false);
+    /** The one that was just made here, which the keyboard goes on from. */
+    const [made, setMade] = useState<string>();
     const opener = useRef<HTMLButtonElement>(null);
 
     useEffect(() => {
@@ -60,8 +62,12 @@ export function useMiddlewares({
                 const fresh = answer.middlewares.filter(({ value }) => !known.includes(value));
                 setChoices(answer);
                 setPicked((before) => [...before, ...fresh.map(({ value }) => value)]);
+                setMade(fresh.at(-1)?.value);
             })
-            .catch(() => setFailed(true));
+            .catch(() => {
+                setFailed(true);
+                opener.current?.focus();
+            });
     };
 
     const web = protocol === 'http';
@@ -74,6 +80,7 @@ export function useMiddlewares({
                     choices={choices}
                     failed={failed}
                     picked={picked}
+                    made={made}
                     onPick={setPicked}
                     signIn={signIn}
                     onSignIn={setSignIn}
@@ -96,7 +103,7 @@ export function useMiddlewares({
         changes: web ? changesOf(host, { picked, signIn }) : {},
         creating,
         creator: creating && (
-            <section className="space-y-4">
+            <section ref={focusFirstControl} className="space-y-4">
                 <h3 className="text-base font-medium">New middleware</h3>
                 <MiddlewareForm onClose={leaveCreator} onSaved={added} />
             </section>
@@ -104,11 +111,16 @@ export function useMiddlewares({
     };
 }
 
+const focusFirstControl = (section: HTMLElement | null) =>
+    section?.querySelector<HTMLElement>('select, input')?.focus();
+const focusIt = (control: HTMLElement | null) => control?.focus();
+
 function Fields({
     host,
     choices,
     failed,
     picked,
+    made,
     onPick,
     signIn,
     onSignIn,
@@ -120,6 +132,8 @@ function Fields({
     choices: MiddlewareChoices | null;
     failed: boolean;
     picked: string[];
+    /** Takes the focus once it is in the list. */
+    made?: string;
     onPick: (picked: string[]) => void;
     signIn: string;
     onSignIn: (signIn: string) => void;
@@ -170,6 +184,7 @@ function Fields({
                                     key={choice.value}
                                     name={choice.name}
                                     checked={isPicked}
+                                    focused={choice.value === made}
                                     onChange={(on) =>
                                         onPick(
                                             on
@@ -199,6 +214,7 @@ function Row({
     name,
     icon,
     checked,
+    focused = false,
     onChange,
     reason,
     children,
@@ -206,6 +222,8 @@ function Row({
     name: string;
     icon?: ReactNode;
     checked: boolean;
+    /** It has the focus from the start. */
+    focused?: boolean;
     onChange: (checked: boolean) => void;
     /** Why it can't be used. */
     reason?: string | null;
@@ -222,6 +240,7 @@ function Row({
             )}
         >
             <Checkbox
+                ref={focused ? focusIt : undefined}
                 checked={checked}
                 disabled={blocked}
                 aria-describedby={`${id}-about`}

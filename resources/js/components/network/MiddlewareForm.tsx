@@ -106,7 +106,6 @@ export default function MiddlewareForm({
                             onChange={(event) => setKind(event.target.value as OwnKind)}
                             options={kinds.map(({ value }) => ({ value, label: kindLabel[value] }))}
                             hint={about?.hint}
-                            autoFocus
                             error={errors.kind}
                         />
                     )}
