@@ -572,6 +572,7 @@ async fn the_proxy_and_local_dns_tabs_list_every_proxy(app: Application) -> lara
         .equals("proxies.0.server.name", "vps")
         .equals("proxies.0.public_address", "203.0.113.10")
         .equals("proxies.0.hosts", 2)
+        .equals("proxies.0.on_lan", false)
         .has_count("proxies.0.moves", 0)
         .equals(
             "proxies.0.kept_by",

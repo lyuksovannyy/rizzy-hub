@@ -7,7 +7,7 @@ import { hostsWhere } from '@/components/network/domains';
 import OutsideRouteDialog from '@/components/network/OutsideRouteDialog';
 import { usePending } from '@/components/network/usePending';
 import Button from '@/components/ui/Button';
-import Dialog from '@/components/ui/Dialog';
+import Dialog, { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
@@ -36,6 +36,8 @@ interface Proxy {
     home_network: string | null;
     wg_address: string | null;
     dns: boolean;
+    /** Whether a device on the local network finds the .lan and .home names it serves. */
+    on_lan: boolean;
     server: { uuid: string; name: string } & Look;
     hosts: number;
     /** Where its services' names go when it is removed. */
@@ -219,7 +221,6 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
     const [pending, during] = usePending();
     const close = () => setDialog(null);
     const failed = proxies.filter(({ status }) => status === 'failed').length;
-    const routed = dialog?.kind === 'route' ? dialog.proxy : null;
     const add = machines.some(({ docker }) => !docker) && (
         <Button type="button" icon="add" onClick={() => setInstalling(true)}>
             Install a proxy
@@ -324,22 +325,18 @@ export default function ProxiesIndex({ proxies, machines }: { proxies: Proxy[]; 
             />
 
             <InstallDialog machines={machines} open={installing} onClose={() => setInstalling(false)} />
-            <OutsideRouteDialog
-                proxies={
-                    routed
-                        ? [
-                              {
-                                  uuid: routed.uuid,
-                                  server: routed.server.name,
-                                  address: routed.public_address,
-                              },
-                          ]
-                        : []
-                }
-                open={routed !== null}
-                onClose={close}
-            />
-            <LanAddressDialog proxy={dialog?.kind === 'lan' ? dialog.proxy : null} onClose={close} />
+            <DialogFor value={dialog?.kind === 'route' ? dialog.proxy : null}>
+                {({ uuid, server, public_address, on_lan }) => (
+                    <OutsideRouteDialog
+                        proxies={[{ uuid, server: server.name, address: public_address, on_lan }]}
+                        open
+                        onClose={close}
+                    />
+                )}
+            </DialogFor>
+            <DialogFor value={dialog?.kind === 'lan' ? dialog.proxy : null}>
+                {(proxy) => <LanAddressDialog proxy={proxy} onClose={close} />}
+            </DialogFor>
         </AppLayout>
     );
 }
@@ -400,57 +397,55 @@ function InstallDialog({ machines, open, onClose }: { machines: Machine[]; open:
     );
 }
 
-function LanAddressDialog({ proxy, onClose }: { proxy: Proxy | null; onClose: () => void }) {
+function LanAddressDialog({ proxy, onClose }: { proxy: Proxy; onClose: () => void }) {
     return (
         <Dialog
-            open={proxy !== null}
+            open
             onClose={onClose}
             title="Set the LAN address"
-            description={`Where .lan and .home names lead: the address of ${proxy?.server.name ?? 'the machine'} on your home network.`}
+            description={`Where .lan and .home names lead: the address of ${proxy.server.name} on your home network.`}
         >
-            {proxy && (
-                <Form
-                    action={`/proxies/${proxy.uuid}`}
-                    method="put"
-                    options={{ preserveScroll: true }}
-                    onSuccess={onClose}
-                    className="space-y-4"
-                >
-                    {({ errors, processing }) => (
-                        <>
+            <Form
+                action={`/proxies/${proxy.uuid}`}
+                method="put"
+                options={{ preserveScroll: true }}
+                onSuccess={onClose}
+                className="space-y-4"
+            >
+                {({ errors, processing }) => (
+                    <>
+                        <Field
+                            label="LAN address"
+                            name="lan_address"
+                            placeholder="192.168.1.5"
+                            defaultValue={proxy.lan_address ?? ''}
+                            error={errors.lan_address}
+                        />
+                        <div className="space-y-1.5">
                             <Field
-                                label="LAN address"
-                                name="lan_address"
-                                placeholder="192.168.1.5"
-                                defaultValue={proxy.lan_address ?? ''}
-                                error={errors.lan_address}
+                                label="Name of this home network (optional)"
+                                name="home_network"
+                                placeholder="Cabin"
+                                maxLength={40}
+                                defaultValue={proxy.home_network ?? ''}
+                                autoComplete="off"
+                                aria-describedby="home-network-help"
+                                error={errors.home_network}
                             />
-                            <div className="space-y-1.5">
-                                <Field
-                                    label="Name of this home network (optional)"
-                                    name="home_network"
-                                    placeholder="Cabin"
-                                    maxLength={40}
-                                    defaultValue={proxy.home_network ?? ''}
-                                    autoComplete="off"
-                                    aria-describedby="home-network-help"
-                                    error={errors.home_network}
-                                />
-                                <p id="home-network-help" className="text-xs text-fg-muted">
-                                    Only when two of your homes use the same addresses, such as 192.168.1.x. Proxies in
-                                    the same home need the same name.
-                                </p>
-                            </div>
-                            <DialogActions
-                                onClose={onClose}
-                                processing={processing}
-                                label="Save address"
-                                busyLabel="Saving…"
-                            />
-                        </>
-                    )}
-                </Form>
-            )}
+                            <p id="home-network-help" className="text-xs text-fg-muted">
+                                Only when two of your homes use the same addresses, such as 192.168.1.x. Proxies in the
+                                same home need the same name.
+                            </p>
+                        </div>
+                        <DialogActions
+                            onClose={onClose}
+                            processing={processing}
+                            label="Save address"
+                            busyLabel="Saving…"
+                        />
+                    </>
+                )}
+            </Form>
         </Dialog>
     );
 }

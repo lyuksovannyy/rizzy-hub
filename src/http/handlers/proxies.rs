@@ -34,6 +34,7 @@ pub async fn index() -> laravel::Result<Page> {
         let server = &proxy.server;
         taken.push(server.id);
         let rehoming = routing::rehoming(&proxy).await?;
+        let on_lan = proxies::is_on_lan(&proxy).await?;
         let hosts: Vec<_> = domains.iter().filter(|domain| domain.proxy_id == proxy.id).collect();
         proxies.push(json!({
             "uuid": proxy.uuid,
@@ -47,6 +48,7 @@ pub async fn index() -> laravel::Result<Page> {
             "home_network": proxy.home_network,
             "wg_address": server.wg_address,
             "dns": proxy.dns,
+            "on_lan": on_lan,
             "server": looks::machine(server),
             "hosts": hosts.len(),
             // What removing it does: where names go, whose DNS the person has to change, and

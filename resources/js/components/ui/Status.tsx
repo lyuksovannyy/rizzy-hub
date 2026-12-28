@@ -69,6 +69,7 @@ export const states: Record<string, State> = {
     wiring: inProgress('Connecting'),
     removing: as('info', 'delete', true)('Removing'),
     deleting: as('info', 'delete', true)('Deleting'),
+    forgetting: as('info', 'delete', true)('Forgetting'),
     stopping: as('info', 'stop', true)('Stopping'),
     cancelling: as('info', 'stop', true)('Cancelling'),
 

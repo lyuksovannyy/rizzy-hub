@@ -40,6 +40,7 @@ const design = `
     wiring: Connecting, info, progress
     removing: Removing, info, delete
     deleting: Deleting, info, delete
+    forgetting: Forgetting, info, delete
     stopping: Stopping, info, stop
     cancelling: Cancelling, info, stop
     ready: Ready, success, done
