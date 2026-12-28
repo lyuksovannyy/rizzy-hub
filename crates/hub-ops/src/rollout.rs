@@ -39,6 +39,8 @@ pub struct Existing {
     pub running: bool,
     /// It runs at this moment, and not only between two crashes.
     pub up: bool,
+    /// How often its engine started it again.
+    pub restarts: i64,
     /// Its own check says so.
     pub unhealthy: bool,
     pub paused: bool,
@@ -134,6 +136,14 @@ impl Existing {
     /// The volumes that nobody gave a name, and that go with it unless another container has them too.
     pub fn unnamed_volumes(&self) -> impl Iterator<Item = &Mounted> {
         self.mounts.iter().filter(|mount| mount.kind == MountKind::Unnamed)
+    }
+
+    /// `is_to_stay` for a container whose Compose file nobody has at hand.
+    pub fn has_to_stay(&self) -> bool {
+        match self.restart.as_str() {
+            "no" => false,
+            policy => !(policy.starts_with("on-failure") && self.ports.is_empty()),
+        }
     }
 
     /// Reads what `inspect --type container` printed.
@@ -245,6 +255,7 @@ impl Existing {
             image_id: bare_id(&raw.image),
             running: raw.state.running || paused || stopping || raw.state.status == "restarting" || comes_back,
             up: raw.state.running && !paused && !stopping && raw.state.status != "restarting",
+            restarts: raw.restart_count.into(),
             unhealthy: health.status == "unhealthy",
             paused,
             stopping,

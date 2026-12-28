@@ -13,6 +13,7 @@
 #   hold     the same; a command that matches waits until the file is gone
 #   crashes  image IDs whose containers exit with code 2 as soon as they start
 #   ends     image IDs whose containers exit with code 0 as soon as they start
+#   loops    image IDs whose containers fail and run again between any two looks at the list
 #   restless image IDs whose containers go on running after a stop
 #   sick     image IDs whose containers run and turn unhealthy
 #   image-<service>  the ID the image of that service leads to (in a stack's folder). `image inspect`
@@ -175,9 +176,11 @@ describe() {
         comma=,
     done
     created=$(cat "$box/created" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
+    restarts=0
+    listed_in loops "$image" && restarts=40
     # A crash loop is not over: the engine would start it again.
-    printf '{"Id":"%s","Name":"%s","Created":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Image":"%s","Labels":%s}}' \
-        "$(cat "$box/id")" "$name" "$created" "$image" "$state" "$running" \
+    printf '{"RestartCount":%s,"Id":"%s","Name":"%s","Created":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Image":"%s","Labels":%s}}' \
+        "$restarts" "$(cat "$box/id")" "$name" "$created" "$image" "$state" "$running" \
         "$([ "$state" = exited ] && echo 2 || echo 0)" "$(case "$state" in stop*) echo true ;; *) echo false ;; esac)" "$health" \
         "$(cat "$box/restart")" "$bindings" "$mounts" "$(cat "$box/reference" 2>/dev/null)" \
         "$(labels_of "$box")"
@@ -211,6 +214,10 @@ case "$1" in
             exit=0 restarts=0
             [ "$state" = exited ] && exit=2 restarts=8
             [ "$state" = stopped ] && state=exited
+            if [ "$state" = running ] && listed_in loops "$(cat "$container/image")"; then
+                echo x >>"$container/looks"
+                restarts=$((40 + $(wc -l <"$container/looks")))
+            fi
             printf '%s{"Id":"%s","Names":["%s"],"Image":"i","ImageID":"%s","State":"%s","ExitCode":%s,"Restarts":%s,"Labels":%s}' \
                 "$separator" "$(cat "$container/id")" "$(basename "$container")" "$(cat "$container/image")" \
                 "$state" "$exit" "$restarts" "$(labels_of "$container")"

@@ -347,6 +347,121 @@ async fn a_commit_never_ends_with_a_new_container_that_is_down(app: Application)
     Ok(())
 }
 
+/// A hub that watches for longer than one look.
+fn watchful() -> Application {
+    wiki::configured().with_env("HUB_DEPLOY_WATCH_SECONDS", "1").create()
+}
+
+#[laravel::test(app = crate::watchful)]
+async fn a_commit_never_ends_with_a_new_container_that_keeps_failing(app: Application) -> laravel::Result<()> {
+    let without_port = SERVICES.replace("    ports: ['8080:80']\n", "");
+    for (compose, said) in [
+        (SERVICES, "The old web runs again. Deploy it again."),
+        (&without_port, "The old web still runs. Deploy it again."),
+    ] {
+        let wiki = Wiki::new(&app).await?;
+        wiki.image("web");
+        wiki.save_compose("one", compose).await?;
+        assert_eq!(wiki.deploy().await?.status, "succeeded");
+        let old = standing(&wiki);
+        let web = wiki.image("web");
+        let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+        assert_eq!(phase(&cut), Phase::Commit);
+        // It runs at every look, and failed before each.
+        wiki.put("loops", &web);
+
+        let ended = tended(&app, &wiki, cut.id).await?;
+
+        assert_eq!(ended.status, "failed", "{}", log(&ended));
+        assert!(
+            log(&ended).contains("✗ web went down after it was proven and doesn't stay up: it was started again"),
+            "{}",
+            log(&ended)
+        );
+        assert!(!log(&ended).contains("which is down"), "{}", log(&ended));
+        assert!(log(&ended).trim_end().ends_with(said), "{}", log(&ended));
+        assert_eq!(standing(&wiki), old);
+        assert_eq!(wiki.containers(), ["db", "web"]);
+        assert_eq!(wiki.service().await?.status, "failed");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_commit_never_ends_with_a_server_that_ended_well(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    wiki.image("web");
+    let on_failure = SERVICES.replace("ports:", "restart: on-failure\n    ports:");
+    wiki.save_compose("one", &on_failure).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let old = standing(&wiki);
+    let web = wiki.image("web");
+    let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+    std::fs::write(wiki.path("next.web").join("state"), "stopped\n")?;
+    wiki.put("ends", &web);
+
+    let ended = tended(&app, &wiki, cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert!(
+        log(&ended).contains("ended by itself with code 0, but it publishes a port"),
+        "{}",
+        log(&ended)
+    );
+    assert!(
+        log(&ended)
+            .trim_end()
+            .ends_with("The old web runs again. Deploy it again."),
+        "{}",
+        log(&ended)
+    );
+    assert_eq!(standing(&wiki), old);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::on_an_old_podman)]
+async fn an_old_container_that_came_back_stops_before_the_new_one_starts_again(
+    app: Application,
+) -> laravel::Result<()> {
+    for falls in [false, true] {
+        let wiki = Wiki::on(&app, &wiki::old_podman()).await?;
+        wiki.image("web");
+        wiki.save_compose("one", SERVICES).await?;
+        assert_eq!(wiki.deploy().await?.status, "succeeded");
+        let old = standing(&wiki);
+        let db = wiki.image("db");
+        let cut = cut_off(&wiki, None, "rm --force --volumes APP-db", Command::NeverHappens).await?;
+        assert_eq!(phase(&cut), Phase::Commit);
+        // Its machine restarted, and the old one was faster.
+        std::fs::write(wiki.path("next.db").join("state"), "exited\n")?;
+        std::fs::write(wiki.path("db").join("state"), "running\n")?;
+        let new = wiki.about("next.db", "id").expect("it was made");
+        if falls {
+            wiki.put("crashes", &db);
+        }
+        let before = wiki.calls().len();
+
+        let ended = tended(&app, &wiki, cut.id).await?;
+
+        let calls = wiki.calls().split_off(before);
+        let place = |call: String| calls.iter().position(|made| *made == call);
+        let stop = place(format!("stop {}-db", wiki.service.app_name));
+        assert!(stop.is_some() && stop < place(format!("start {new}")), "{calls:#?}");
+        assert_eq!(wiki.containers(), ["db", "web"]);
+        if falls {
+            assert_eq!(ended.status, "failed", "{}", log(&ended));
+            assert_eq!(standing(&wiki), old);
+        } else {
+            assert_eq!(ended.status, "succeeded", "{}", log(&ended));
+            assert_eq!(wiki.runs("db"), Some(db));
+        }
+    }
+
+    Ok(())
+}
+
 fn on_an_old_podman() -> Application {
     app::testing::configure()
         .with_env("HUB_PODMAN", wiki::old_podman().to_string_lossy())

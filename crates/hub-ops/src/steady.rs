@@ -28,13 +28,34 @@ pub struct Fallen {
     pub reason: String,
 }
 
-/// A container from before a deploy that was started again.
+/// A container that was good once and was started again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Returned {
     pub service: String,
     pub container: String,
     /// Its restart policy.
     pub restart: String,
+    /// It is down when it ends with code 0, whatever its policy says.
+    pub stays: bool,
+}
+
+impl Returned {
+    fn watched(&self, alone: bool) -> Watched {
+        let ends_for_good = self.restart == "no" || self.restart.starts_with("on-failure");
+
+        Watched {
+            service: self.service.clone(),
+            container: self.container.clone(),
+            may_finish: ends_for_good && !self.stays,
+            ends_for_good,
+            has_ports: false,
+            tries: (self.restart == "no").then_some(0),
+            alone,
+            first_look: None,
+            run: None,
+            last_exit: None,
+        }
+    }
 }
 
 /// One service whose container is watched.
@@ -215,27 +236,11 @@ impl Containers {
         Ok(fallen.pop())
     }
 
-    /// `stay_up` for containers of `stack` that ran before a deploy and run again. Answers with every
-    /// one that doesn't get there.
+    /// `stay_up` for containers of `stack` that ran before and run again. Answers with every one that
+    /// doesn't get there.
     pub async fn stay_back(&self, stack: &str, returned: &[Returned], needs: Duration) -> Result<Vec<Fallen>> {
-        let watched = returned
-            .iter()
-            .map(|one| {
-                let ends_for_good = one.restart == "no" || one.restart.starts_with("on-failure");
-                Watched {
-                    service: one.service.clone(),
-                    container: one.container.clone(),
-                    may_finish: ends_for_good,
-                    ends_for_good,
-                    has_ports: false,
-                    tries: (one.restart == "no").then_some(0),
-                    alone: returned.len() == 1,
-                    first_look: None,
-                    run: None,
-                    last_exit: None,
-                }
-            })
-            .collect();
+        let alone = returned.len() == 1;
+        let watched = returned.iter().map(|one| one.watched(alone)).collect();
 
         self.watch(stack, watched, needs, false).await
     }
@@ -465,6 +470,26 @@ mod tests {
                     false => assert_eq!(verdict, Verdict::Steady, "{name}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn one_that_is_back_and_had_to_stay_is_down_with_code_0() {
+        for (restart, stays, is_down) in [
+            ("on-failure", true, true),
+            ("on-failure:3", true, true),
+            ("on-failure", false, false),
+            ("no", false, false),
+        ] {
+            let returned = Returned {
+                service: "web".into(),
+                container: "s-web".into(),
+                restart: restart.into(),
+                stays,
+            };
+            let ended = container("exited", 0, 0);
+            let verdict = returned.watched(true).look(Some(&ended), NEEDS, Instant::now());
+            assert_eq!(matches!(verdict, Verdict::Fallen(_)), is_down, "{restart}: {verdict:?}");
         }
     }
 

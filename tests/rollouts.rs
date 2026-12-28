@@ -709,6 +709,29 @@ async fn an_old_container_that_falls_once_it_is_back_is_told(app: Application) -
 }
 
 #[laravel::test(app = crate::hub)]
+async fn an_old_server_that_ends_once_it_is_back_is_told(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let before = wiki.image("web");
+    let server = "  web:\n    image: APP-web:latest\n    restart: on-failure\n    ports: ['8080:80']\n    volumes: \
+                  ['data:/d']\n";
+    wiki.save_compose("one", &format!("{server}{VOLUMES}")).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    let crashing = wiki.image("web");
+    wiki.put("crashes", &crashing);
+    wiki.put("ends", &before);
+
+    let failed = wiki.deploy().await?;
+
+    assert_eq!(failed.status, "failed");
+    let said = "The version before it is not back: web was started again and doesn't stay up: it ended by itself with \
+                code 0";
+    assert!(log(&failed).contains(said), "{}", log(&failed));
+    assert_eq!(wiki.service().await?.status, "failed");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_deploy_that_only_made_containers_ends_when_its_machine_goes_silent(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
     let old = Old::of(&wiki, &["db", "web"]);

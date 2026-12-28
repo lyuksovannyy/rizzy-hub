@@ -102,6 +102,9 @@ pub struct Old {
     #[serde(default)]
     pub paused: bool,
     pub restart: String,
+    /// It is down, and not done, when it ends with code 0.
+    #[serde(default)]
+    pub stays: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +115,17 @@ pub struct New {
     /// It has to run, and is no job that may have ended by now.
     #[serde(default)]
     pub stays: bool,
+    /// How often its engine had started it again when it was proven.
+    #[serde(default)]
+    pub restarts: i64,
+}
+
+impl New {
+    /// Whether it failed since its proof, though it may run at this moment. The count begins anew when
+    /// somebody starts it.
+    fn failed_since(&self, now: &Existing) -> bool {
+        now.restarts > 0 && now.restarts != self.restarts
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +334,7 @@ pub(crate) async fn roll_out(
                     .services
                     .iter()
                     .any(|service| service.name == change.service && rollout::is_to_stay(&rolling.stack, service)),
+                restarts: 0,
             })
             .collect();
         Box::pin(rolling.rehearse(&plan)).await?;
@@ -336,6 +351,7 @@ pub(crate) async fn roll_out(
         hold(deployment, &held).await?;
         let interruptions = Box::pin(rolling.switch(&plan, turns, can_change_restart)).await?;
         Box::pin(rolling.prove(&plan)).await?;
+        rolling.note_restarts(&mut held.new).await;
         for interruption in &interruptions {
             rolling.say(interruption);
         }
@@ -422,6 +438,7 @@ impl From<&Existing> for Old {
             up: container.up,
             paused: container.paused,
             restart: container.restart.clone(),
+            stays: container.has_to_stay(),
         }
     }
 }
@@ -925,6 +942,17 @@ impl Rolling<'_> {
         Ok(())
     }
 
+    /// A count that can't be read stays 0, and then the commit watches the container once more.
+    async fn note_restarts(&self, proven: &mut [New]) {
+        let listed = self.containers.stack_containers(&self.service.app_name).await;
+        let listed = listed.unwrap_or_default();
+        for new in proven {
+            if let Some(container) = listed.iter().find(|container| container.id == new.id) {
+                new.restarts = container.restarts;
+            }
+        }
+    }
+
     /// Fails a deploy whose containers don't stay up, and one that can't see whether they do: the old
     /// ones go only for new ones that are proven.
     async fn see_them_up(&mut self, started: &BTreeMap<String, String>) -> Result<(), Failure> {
@@ -1290,6 +1318,7 @@ async fn fallen_again(
             service: without_stack(service, &old.name).to_owned(),
             container: old.name.clone(),
             restart: old.restart.clone(),
+            stays: old.stays,
         })
         .collect();
     let watch = Duration::from_secs(hub.deploy_watch_seconds.into());
@@ -1442,8 +1471,8 @@ struct Lost {
 }
 
 /// Looks once more whether the new containers run, before anything they replace goes for good: a
-/// commit can go on long after it was cut off. One that is down is started again. If it falls, and there
-/// is something to go back to, it goes instead of the old one.
+/// commit can go on long after it was cut off. One that is down is started again, and one that keeps
+/// failing is watched. If it falls, and there is something to go back to, it goes instead of the old one.
 async fn look_again(
     hub: &Hub,
     containers: &Containers,
@@ -1464,9 +1493,10 @@ async fn look_again(
             lost.gone.push(new.service.clone());
             continue;
         };
-        if now.name == name || now.up || now.paused || !new.stays {
+        if now.name == name || now.up && !new.failed_since(now) || now.paused || !new.stays {
             continue;
         }
+        Box::pin(make_way(containers, service, deployment, held, now, log)).await?;
         let Some(why) = Box::pin(start_again(hub, containers, service, deployment, new, now, log)).await? else {
             continue;
         };
@@ -1499,7 +1529,65 @@ async fn look_again(
     Ok(lost)
 }
 
-/// Starts a proven container that is down. Answers with why it doesn't run after that.
+/// Stops the old containers that `new` can't run beside. A machine that restarted may have brought them
+/// back, where the engine can't keep them from it.
+async fn make_way(
+    containers: &Containers,
+    service: &Service,
+    deployment: &Deployment,
+    held: &Held,
+    new: &Existing,
+    log: &mut String,
+) -> Result<(), Stuck> {
+    let standing = insist(containers, service, deployment, || {
+        containers.stack_standing(&service.app_name)
+    })
+    .await?
+    .map_err(Stuck::Refused)?;
+    let is_old = |other: &&Existing| held.old.iter().any(|old| old.id == other.id);
+    let in_the_way: Vec<&Existing> = standing
+        .iter()
+        .filter(is_old)
+        .filter(|old| old.running && old.is_in_the_way_of(new))
+        .collect();
+    if in_the_way.is_empty() {
+        return Ok(());
+    }
+
+    let can_change_restart = insist(containers, service, deployment, || containers.can_change_restart())
+        .await?
+        .map_err(Stuck::Refused)?;
+    for old in &in_the_way {
+        log.push_str(&format!(
+            "▸ Stop the old {}, which runs again\n",
+            without_stack(service, &old.name)
+        ));
+        for step in rollout::hold_steps(old, &service.app_name, can_change_restart) {
+            // Whether it worked is what the next look tells.
+            let _ = insist(containers, service, deployment, || containers.step(&step)).await?;
+        }
+    }
+    let ids = in_the_way.iter().map(|old| old.id.clone()).collect();
+    let mut standstill = Standstill::of(containers, &service.app_name).among(ids);
+    loop {
+        let moving = match standstill.moving().await {
+            Ok(moving) => moving,
+            Err(error) => {
+                let look = machines::answer(containers.stack_containers(&service.app_name)).await;
+                return Err(look.map_or_else(Stuck::Machine, |_| Stuck::Refused(error)));
+            }
+        };
+        if moving.is_empty() {
+            return Ok(());
+        }
+        for name in moving {
+            let stop = rollout::stop_again(&name, &service.app_name);
+            let _ = insist(containers, service, deployment, || containers.step(&stop)).await?;
+        }
+    }
+}
+
+/// Starts a proven container that is down, and watches it. Answers with why it doesn't run after that.
 async fn start_again(
     hub: &Hub,
     containers: &Containers,
@@ -1509,7 +1597,13 @@ async fn start_again(
     now: &Existing,
     log: &mut String,
 ) -> Result<Option<String>, Stuck> {
-    log.push_str(&format!("▸ Start {} again, which is down\n", new.service));
+    log.push_str(&match now.up {
+        true => format!(
+            "▸ Check that {} stays up, which failed since it was proven\n",
+            new.service
+        ),
+        false => format!("▸ Start {} again, which is down\n", new.service),
+    });
     if now.stopping {
         // What refuses this refuses the start as well.
         let _ = insist(containers, service, deployment, || {
@@ -1517,10 +1611,12 @@ async fn start_again(
         })
         .await?;
     }
-    if let Err(error) = insist(containers, service, deployment, || {
-        containers.act(&new.id, ContainerAction::Start)
-    })
-    .await?
+    // Its engine starts one that keeps failing by itself.
+    if !now.up
+        && let Err(error) = insist(containers, service, deployment, || {
+            containers.act(&new.id, ContainerAction::Start)
+        })
+        .await?
     {
         return Ok(Some(format!("could not be started again: {error}")));
     }
@@ -1529,6 +1625,7 @@ async fn start_again(
         service: new.service.clone(),
         container: now.name.clone(),
         restart: now.restart.clone(),
+        stays: new.stays,
     }];
     let watch = Duration::from_secs(hub.deploy_watch_seconds.into());
     let fallen = insist(containers, service, deployment, || {
