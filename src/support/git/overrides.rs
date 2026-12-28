@@ -197,21 +197,32 @@ async fn find(service: &Service, path: &str) -> laravel::Result<Option<ServiceFi
         .await
 }
 
-/// A browser's text field turns every line ending into its own, and may leave out the last.
+/// A browser's text field turns every line ending into its own, and may leave out the last. Any other
+/// difference is an edit.
 fn same_lines(a: &[u8], b: &[u8]) -> bool {
     let lines = |text: &[u8]| {
-        String::from_utf8_lossy(text)
-            .replace("\r\n", "\n")
-            .trim_end()
-            .to_owned()
+        let text = str::from_utf8(text).ok()?.replace("\r\n", "\n");
+        Some(text.strip_suffix('\n').map(str::to_owned).unwrap_or(text))
     };
 
-    a == b || lines(a) == lines(b)
+    a == b || lines(a).zip(lines(b)).is_some_and(|(a, b)| a == b)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_line_endings_and_a_missing_last_one_are_no_edit() {
+        for same in ["a\nb", "a\nb\n", "a\r\nb\r\n"] {
+            assert!(same_lines(b"a\nb\n", same.as_bytes()), "{same:?}");
+        }
+        for other in ["a\nb ", "a\nb\n\n", "a\nb\t\n", "a \nb\n"] {
+            assert!(!same_lines(b"a\nb\n", other.as_bytes()), "{other:?}");
+        }
+        assert!(same_lines(b"\xff\n", b"\xff\n"));
+        assert!(!same_lines(b"\xff", b"\xfe"));
+    }
 
     /// GitHub and Forgejo name the folders too, `git` does not.
     #[test]

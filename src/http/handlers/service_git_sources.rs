@@ -57,16 +57,21 @@ pub async fn update(
     let path = source.path.clone();
 
     let overridden = in_force.overridden;
+    let is_elsewhere = service.source().is_some_and(|before| before.origin != source.origin);
     let before = container_icons::wanted(&service).await?;
     connect(&mut service, source, snapshot, in_force).await?;
     look_at_others(&hub, &service).await?;
     databases::adopt_detected(&service).await?;
     container_icons::refresh_changed(&hub, &before, &service).await?;
+    let webhook = match is_elsewhere {
+        true => "\nIts webhook has a new secret: set it up in this repository if pushes should deploy.",
+        false => "",
+    };
     if let Some(flaw) = flaw {
         inertia::flash(
             "error",
             format!(
-                "Connected, but {path} can't be deployed as it is. {flaw}\nChange it in the full text below and save it: your own version is used from then on."
+                "Connected, but {path} can't be deployed as it is. {flaw}\nChange it in the full text below and save it: your own version is used from then on.{webhook}"
             ),
         )?;
         return Ok(Redirect::back());
@@ -75,7 +80,7 @@ pub async fn update(
         true => "Connected. Your own version of its Compose file is used. Deploy to apply it.",
         false => "Connected. Deploy to apply it.",
     };
-    inertia::flash("toast", message)?;
+    inertia::flash("toast", format!("{message}{webhook}"))?;
 
     Ok(Redirect::back())
 }
@@ -157,7 +162,9 @@ fn flaw(compose: &str, env: Option<&str>) -> Option<String> {
 }
 
 async fn connect(service: &mut Service, source: Source, snapshot: Snapshot, in_force: InForce) -> laravel::Result<()> {
-    let secret = match service.webhook_secret.take() {
+    // Another repository gets a secret of its own, or pushes to the one before would deploy this one.
+    let is_same = service.source().is_some_and(|before| before.origin == source.origin);
+    let secret = match service.webhook_secret.take().filter(|_| is_same) {
         Some(secret) => String::clone(&secret),
         None => hub_ops::hex(24),
     };

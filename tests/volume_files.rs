@@ -882,3 +882,68 @@ async fn a_terminal_ends_with_its_connection_and_with_the_unlock(app: Applicatio
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_text_that_was_not_sent_empties_no_file(app: Application) -> laravel::Result<()> {
+    let engine = Engine::of(&app);
+    let session = unlocked(&app).await?;
+    let file = engine.volume("wiki-data", json!(null)).join("app.ini");
+    std::fs::write(&file, "port = 1\n")?;
+    let content = format!("{FILES}/content");
+    let shown: serde_json::Value = app
+        .get(format!("{content}?path=app.ini"))
+        .with_cookies_from(&session)
+        .await
+        .json();
+    let put = async |form: serde_json::Value| app.put(&content).with_cookies_from(&session).json(form).await;
+
+    put(json!({ "path": "app.ini", "checksum": shown["checksum"] }))
+        .await
+        .assert_invalid(&["content"]);
+    assert_eq!(std::fs::read_to_string(&file)?, "port = 1\n");
+    put(json!({ "path": "app.ini", "checksum": shown["checksum"], "content": "" }))
+        .await
+        .assert_redirect();
+    assert_eq!(std::fs::read_to_string(&file)?, "");
+
+    Ok(())
+}
+
+/// A helper that starts then would hold a volume the hub is replacing, or make a deleted one again.
+#[laravel::test(app = app)]
+async fn a_terminal_that_waited_for_its_image_looks_again(app: Application) -> laravel::Result<()> {
+    let engine = Engine::of(&app);
+    let session = unlocked(&app).await?;
+    let service = wiki().await?;
+    let volume = engine.volume("wiki-data", of_wiki());
+    let open = async || {
+        engine.set("no-image", true);
+        engine.set("slow-pull", true);
+        let mut socket = open_terminal(&app, &session, "wiki-data").await?;
+        read_until(&mut socket, "Fetching the helper image").await;
+        Ok::<_, laravel::Error>(socket)
+    };
+
+    // It is told at once, though the image may take minutes...
+    let mut socket = open().await?;
+    let backup = backing_up(&service).await?;
+    read_until(&mut socket, "The hub is backing up Wiki, so this terminal was closed.").await;
+    engine.set("slow-pull", false);
+    backup.delete().await?;
+
+    // ...and asked once more when the image is there before the next look.
+    let mut socket = open().await?;
+    let backup = backing_up(&service).await?;
+    engine.set("slow-pull", false);
+    read_until(&mut socket, "The hub is backing up Wiki, so this terminal was closed.").await;
+    backup.delete().await?;
+
+    let mut socket = open().await?;
+    std::fs::remove_dir_all(&volume)?;
+    engine.set("slow-pull", false);
+    read_until(&mut socket, "There is no volume wiki-data").await;
+    assert_eq!(engine.helpers_started(), 0);
+    assert!(!volume.exists());
+
+    Ok(())
+}

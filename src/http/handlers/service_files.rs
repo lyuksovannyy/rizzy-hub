@@ -1,7 +1,7 @@
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{Sometimes, invalid};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -12,7 +12,7 @@ use crate::models::{Service, ServiceFile};
 use crate::support::git::{self, Checkout, GitError, MAX_TEXT, Opened, Reader, Source};
 use crate::support::{container_icons, databases};
 
-/// Files one service may override.
+/// Files one service may override besides its Compose file, which the service's own form saves too.
 const MAX_FILES: usize = 50;
 
 #[laravel::input]
@@ -20,7 +20,7 @@ const MAX_FILES: usize = 50;
 pub struct FileText {
     /// Empty is a file with nothing in it.
     #[validate(max_length(200000))]
-    pub content: Option<String>,
+    pub content: Sometimes<Option<String>>,
     /// The `version` that `show` answered with. Without it nobody is taken to have looked.
     #[validate(max_length(64))]
     pub opened: Option<String>,
@@ -137,7 +137,10 @@ pub async fn update(
         Ok(path) => path,
         Err(message) => invalid!(path => message),
     };
-    let content = form.content.unwrap_or_default();
+    let Some(content) = form.content.present() else {
+        invalid!(content => "Not saved. No text was sent.");
+    };
+    let content = content.as_deref().unwrap_or_default();
     if content.len() > MAX_TEXT {
         invalid!(content => "The file is larger than 200 KB.");
     }
@@ -148,16 +151,17 @@ pub async fn update(
     };
     let earlier = git::overrides(&service).await?;
     let is_new = !earlier.iter().any(|file| file.path == path);
-    if is_new && earlier.len() >= MAX_FILES {
-        invalid!(content => "This service overrides 50 files already. Go back to the repository's version of one first.");
+    let others = earlier.iter().filter(|file| file.path != source.path).count();
+    if is_new && path != source.path && others >= MAX_FILES {
+        invalid!(content => "This service overrides 50 files already, besides its Compose file. Go back to the repository's version of one first.");
     }
 
     let overridden = if path == source.path {
-        if let Err(error) = Stack::parse("check", &content, &service.variables()) {
+        if let Err(error) = Stack::parse("check", content, &service.variables()) {
             invalid!(content => error.to_string());
         }
         let before = container_icons::wanted(&service).await?;
-        let overridden = git::save_compose(&mut service, &content, opened).await?;
+        let overridden = git::save_compose(&mut service, content, opened).await?;
         databases::adopt_detected(&service).await?;
         container_icons::refresh_changed(&hub, &before, &service).await?;
         overridden
@@ -172,7 +176,7 @@ pub async fn update(
         }
         .await;
         match read {
-            Ok(Ok(original)) => git::save_file(&service, &path, &content, original.as_deref(), opened).await?,
+            Ok(Ok(original)) => git::save_file(&service, &path, content, original.as_deref(), opened).await?,
             Ok(Err(obstacle)) => invalid!(path => obstacle),
             Err(error) => invalid!(content => format!("Not saved. {error}")),
         }

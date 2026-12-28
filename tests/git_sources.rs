@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use app::config::hub::Hub;
-use app::models::{Deployment, GitProvider, Project, Service, User};
+use app::models::{Deployment, GitProvider, Project, Service, ServiceFile, User};
 use app::support::deploys::{self, Action};
 use app::support::git::{self, Opened, Reader, overrides};
 use app::testing::{podman_calls, repositories, with_fake_podman};
@@ -724,4 +724,162 @@ async fn a_file_is_read_at_an_older_commit(app: Application) -> laravel::Result<
     assert!(Path::new(&hub.data_dir()).join("builds").read_dir()?.next().is_none());
 
     Ok(())
+}
+
+/// Whoever pushes to the repository before knows the secret it had.
+#[laravel::test(app = with_fake_podman)]
+async fn another_repository_gets_a_webhook_of_its_own(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    Blog::new(&app, &[("compose.yaml", COMPOSE), ("other.yaml", COMPOSE)]);
+    let service = connected(&app, &session).await?;
+    let secret = async || {
+        let service = Service::find_or_fail(service.id).await?;
+        Ok::<_, laravel::Error>(service.webhook_secret.as_deref().cloned().unwrap())
+    };
+    let before = secret().await?;
+    connect(
+        &app,
+        &session,
+        &service,
+        &[("git_url", URL), ("compose_path", "other.yaml")],
+    )
+    .await
+    .assert_redirect_back_without_errors();
+    assert_eq!(secret().await?, before);
+
+    let moved = repositories(&app).join("me/blog2");
+    std::fs::rename(repositories(&app).join("me/blog"), moved).unwrap();
+    connect(
+        &app,
+        &session,
+        &service,
+        &[
+            ("git_url", "https://git.example.test/me/blog2"),
+            ("compose_path", "compose.yaml"),
+        ],
+    )
+    .await
+    .assert_redirect_back_without_errors();
+    let body = r#"{"ref":"refs/heads/main"}"#;
+    let signed = |secret: &str| {
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(body.as_bytes());
+        format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+    };
+    for (secret, status) in [(before, 404), (secret().await?, 200)] {
+        app.post(format!("/api/git/webhooks/{}", service.uuid))
+            .header("content-type", "application/json")
+            .header("x-github-event", "ping")
+            .header("x-hub-signature-256", signed(&secret))
+            .body(body)
+            .await
+            .assert_status(status);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_text_that_was_not_sent_changes_no_file(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    Blog::new(&app, &[("compose.yaml", BUILT), ("web/x.conf", "x=1\n")]);
+    let service = connected(&app, &session).await?;
+
+    app.put(format!("/services/{}/files/web/x.conf", service.uuid))
+        .with_cookies_from(&session)
+        .form([("opened", "")])
+        .await
+        .assert_invalid(&["content"]);
+    assert!(overrides(&service).await?.is_empty());
+    put_file(&app, &session, &service, "web/x.conf", "")
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(overrides(&service).await?[0].content.as_str(), "");
+
+    // Only the end differs, and that is an edit too.
+    put_file(&app, &session, &service, "web/x.conf", "x=1\n\n").await;
+    assert_eq!(overrides(&service).await?[0].content.as_str(), "x=1\n\n");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn the_compose_file_has_room_beside_fifty_others(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    Blog::new(&app, &[("compose.yaml", COMPOSE)]);
+    let service = connected(&app, &session).await?;
+    let own = async |path: String| {
+        create!(ServiceFile {
+            service_id: service.id,
+            path,
+            content: "x",
+        })
+        .await
+    };
+    for number in 0..50 {
+        own(format!("conf/{number}")).await?;
+    }
+
+    put_file(&app, &session, &service, "conf/50", "x")
+        .await
+        .assert_redirect_back_with_errors(&["content"]);
+    put_file(&app, &session, &service, "compose.yaml", MINE)
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(overrides(&service).await?.len(), 51);
+
+    // It takes the place of none of them either.
+    put_file(&app, &session, &service, "conf/50", "x")
+        .await
+        .assert_redirect_back_with_errors(&["content"]);
+    app.delete(format!("/services/{}/files/conf/0", service.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    put_file(&app, &session, &service, "conf/50", "x")
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(overrides(&service).await?.len(), 51);
+
+    Ok(())
+}
+
+async fn told_apart_by_case() -> laravel::Result<()> {
+    let service = service().await?;
+    for (path, text) in [("web/Dockerfile", "one"), ("web/dockerfile", "two")] {
+        assert!(git::save_file(&service, path, text, None, Opened::Nothing).await?);
+    }
+    git::restore_file(&service, "web/dockerfile").await?;
+
+    let left = overrides(&service).await?;
+    let left: Vec<(&str, &str)> = left
+        .iter()
+        .map(|file| (file.path.as_str(), file.content.as_str()))
+        .collect();
+    assert_eq!(left, [("web/Dockerfile", "one")]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn paths_that_differ_only_in_case_are_two_files(_app: Application) -> laravel::Result<()> {
+    told_apart_by_case().await
+}
+
+fn app_on_mariadb() -> Application {
+    let url = std::env::var("RIZZY_TEST_MARIADB").expect("RIZZY_TEST_MARIADB is mariadb://user:password@host:port/db");
+
+    app::testing::without_refresh()
+        .with_envs([("DB_CONNECTION", "mariadb"), ("DATABASE_URL", &url)])
+        .create()
+}
+
+/// Needs an empty database: `RIZZY_TEST_MARIADB=mariadb://… cargo test --test git_sources -- --ignored`.
+#[laravel::test(app = app_on_mariadb)]
+#[ignore = "needs a MariaDB"]
+async fn paths_that_differ_only_in_case_are_two_files_on_mariadb(app: Application) -> laravel::Result<()> {
+    app.command("migrate --force").await.assert_successful();
+
+    told_apart_by_case().await
 }

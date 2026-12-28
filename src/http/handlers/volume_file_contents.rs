@@ -2,7 +2,7 @@ use hub_ops::FileError;
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{Sometimes, invalid};
 use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
@@ -20,7 +20,7 @@ pub struct FileText {
     #[validate(required)]
     pub path: String,
     /// Empty is a file with nothing in it.
-    pub content: Option<String>,
+    pub content: Sometimes<Option<String>>,
     /// Of the file it was made from, so a change made meanwhile is not lost.
     #[validate(required, max_length(64))]
     pub checksum: String,
@@ -61,7 +61,10 @@ pub async fn update(
     Params((server, volume)): Params<(String, String)>,
     Valid(form): Valid<FileText>,
 ) -> laravel::Result<Redirect> {
-    let content = form.content.unwrap_or_default();
+    let Some(content) = form.content.present() else {
+        invalid!(content => "Not saved. No text was sent.");
+    };
+    let content = content.as_deref().unwrap_or_default();
     if content.len() > MOST {
         invalid!(content => "Not saved. The text is larger than 1 MB.");
     }
