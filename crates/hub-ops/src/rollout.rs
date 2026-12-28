@@ -549,13 +549,22 @@ impl Rollout {
     }
 
     /// A deploy has succeeded only once every new service with a check of its own is healthy,
-    /// including one already waited for: it may have turned unhealthy since.
+    /// including one already waited for: it may have turned unhealthy since. And once every new job
+    /// is through that only services which stay as they are would wait for.
     pub fn last_waits(&self, stack: &Stack) -> Vec<Step> {
         stack
             .services
             .iter()
-            .filter(|service| has_check(service) && self.changes(&service.name))
-            .map(|service| self.wait(stack, &service.name, Until::Healthy))
+            .filter(|service| self.changes(&service.name))
+            .filter_map(|service| {
+                let mut dependents = finish_dependents(stack, &service.name).peekable();
+                if dependents.peek().is_none() {
+                    return has_check(service).then(|| self.wait(stack, &service.name, Until::Healthy));
+                }
+                let was_waited_for = dependents.any(|dependent| self.changes(&dependent.name));
+
+                (!was_waited_for).then(|| self.wait(stack, &service.name, Until::Finished))
+            })
             .collect()
     }
 

@@ -1885,6 +1885,7 @@ services:
             .filter(|title| title.starts_with("Start") || title.contains("waiting"))
             .collect();
 
+        // And no last one: a job that has finished is not healthy any more.
         assert_eq!(
             titles,
             [
@@ -1893,7 +1894,6 @@ services:
                 "Start a",
                 "job: waiting to finish",
                 "Start b",
-                "job: waiting to be healthy",
             ]
         );
     }
