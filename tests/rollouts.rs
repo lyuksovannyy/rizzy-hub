@@ -709,6 +709,44 @@ async fn an_old_container_that_falls_once_it_is_back_is_told(app: Application) -
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_deploy_that_only_made_containers_ends_when_its_machine_goes_silent(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let old = Old::of(&wiki, &["db", "web"]);
+    wiki.image("db");
+    wiki.image("web");
+    let before = wiki.calls().len();
+    wiki.put("hold", "^create .*-web");
+    let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    until(async || {
+        let made = |call: &String| call.starts_with("create --name next.") && call.contains("-web");
+        Ok(wiki.calls()[before..].iter().any(made))
+    })
+    .await?;
+    wiki.put("fail", ".");
+    wiki.take("hold");
+
+    let ended = wiki.ended(deployment.id).await?;
+
+    assert_eq!(ended.status, "failed");
+    assert!(ended.held.is_none());
+    let log = log(&ended);
+    assert!(
+        log.contains("! The next deploy removes the containers this one made: "),
+        "{log}"
+    );
+    assert!(log.trim_end().ends_with("what ran before still runs."), "{log}");
+    let service = wiki.service().await?;
+    assert_eq!(service.status, "running");
+    assert!(!deploys::busy(&service).await?);
+    wiki.take("fail");
+    assert_eq!(Old::of(&wiki, &["db", "web"]), old);
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    assert_eq!(wiki.containers(), ["db", "web"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn an_old_container_that_lost_its_restart_policy_is_told(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
     let sick = wiki.image("db");
