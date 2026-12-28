@@ -739,7 +739,7 @@ async fn a_restore_elsewhere_that_fails_leaves_the_deploy_to_its_machine(app: Ap
 
         app.post(format!("/backups/{}/restores", backup.uuid))
             .with_cookies_from(&session)
-            .form([("server", nas.uuid.to_string())])
+            .form([("server", nas.uuid.to_string()), ("accepts", "slight".to_owned())])
             .await
             .assert_redirect();
         let restore = restored(&wiki).await?;
@@ -789,7 +789,7 @@ async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> l
     let restore = async |server: String| {
         app.post(format!("/backups/{}/restores", backup.uuid))
             .with_cookies_from(&session)
-            .form([("server", server)])
+            .form([("server", server.as_str()), ("accepts", "major")])
             .await
             .assert_redirect();
         Deployment::query()
@@ -829,11 +829,11 @@ async fn a_replaced_machine_gets_everything_back_from_backups(app: Application) 
     })
     .await?;
 
-    assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?, 0);
+    assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?.started, 0);
     let row = Deployment::find_or_fail(stuck.id).await?;
     assert_eq!(row.status, "running", "without a backup it is not given up");
     backed_up(&wiki, STORAGE).await?;
-    assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?, 1);
+    assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?.started, 1);
     let done = restored(&wiki).await?;
     assert_eq!(done.status, "succeeded", "{}", log(&done));
 

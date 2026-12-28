@@ -1,4 +1,5 @@
 use app::models::{Backup, BackupCopy, Project, S3Destination, Server, Service, User};
+use app::support::backup_compare::Level;
 use app::support::s3::{Bucket, PART_SIZE};
 use app::support::{backups, restores};
 use laravel::http::Method;
@@ -447,7 +448,7 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
     assert!(backup.size_bytes > 40_000_000);
 
     exec("echo changed > /data/note && rm /data/big").await;
-    let deployment = restores::restore(&backup, None, hub).await?;
+    let deployment = restores::restore(&backup, None, Level::Slight, hub).await?;
     for _ in 0..240 {
         let restored = app::models::Deployment::find_or_fail(deployment.id).await?;
         assert_ne!(restored.status, "failed", "{:?}", restored.log);

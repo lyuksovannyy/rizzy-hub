@@ -356,8 +356,8 @@ fn shared_note(before: &[ComposeBlock], service: &str, volume: &str) -> Option<S
 /// Said when a database with data gets a version that keeps its data in another form.
 fn data_note(block: &ComposeBlock, version: &str) -> Option<String> {
     let engine = Engine::from_key(block.engine?)?;
-    let old = release_line(engine, block.version.as_deref()?)?;
-    let new = release_line(engine, version)?;
+    let old = engine.data_line(block.version.as_deref()?)?;
+    let new = engine.data_line(version)?;
     if old == new || block.volumes.is_empty() {
         return None;
     }
@@ -376,18 +376,6 @@ fn data_note(block: &ComposeBlock, version: &str) -> Option<String> {
     };
 
     Some(format!("{label} {new} can't read the data of {old}. {way_out}"))
-}
-
-/// The numbers of a tag within which an engine keeps the form of its data: `[17]` of `17.2-alpine`
-/// and of pgvector's `0.8.0-pg17`.
-fn release_line(engine: Engine, tag: &str) -> Option<Vec<u32>> {
-    let release = tag
-        .split('-')
-        .find_map(|part| part.strip_prefix("pg"))
-        .or_else(|| tag.split('-').next())?;
-    let parts = if engine == Engine::MariaDb { 2 } else { 1 };
-
-    release.split('.').take(parts).map(|part| part.parse().ok()).collect()
 }
 
 /// Said when a volume isn't in the file any more: taking it out deletes nothing.

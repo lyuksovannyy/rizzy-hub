@@ -15,6 +15,7 @@ use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
+use crate::support::backup_compare::{self, Level};
 use crate::support::backups::{archive_path, copies_in_order, human_size};
 use crate::support::database_backups;
 use crate::support::deploys::{self, End, Ending, Left, Trigger};
@@ -23,9 +24,15 @@ use crate::support::rollout_recovery;
 
 /// Restores a backup onto `server` (None = the hub's own machine) and deploys the service there.
 /// Restoring onto another server moves the service once all of it is there; whatever still runs on
-/// the old one stays.
-pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> laravel::Result<Deployment> {
-    restore_if_free(backup, server, hub)
+/// the old one stays. `accepts` is the worst difference between the two that was agreed to: somebody may
+/// save the service meanwhile, so it is compared again before anything is touched.
+pub async fn restore(
+    backup: &Backup,
+    server: Option<&Server>,
+    accepts: Level,
+    hub: Hub,
+) -> laravel::Result<Deployment> {
+    restore_if_free(backup, server, accepts, hub)
         .await?
         .ok_or_else(|| laravel::Error::msg("The service is busy with another operation"))
 }
@@ -35,13 +42,14 @@ pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> lara
 pub async fn restore_if_free(
     backup: &Backup,
     server: Option<&Server>,
+    accepts: Level,
     hub: Hub,
 ) -> laravel::Result<Option<Deployment>> {
     let service = Service::find_or_fail(backup.service_id).await?;
     let server_id = server.map(|server| server.id);
     let gives_up = (service.server_id != server_id).then_some("Given up: the service was restored on another machine.");
 
-    begin(&service, backup, server_id, gives_up, hub).await
+    begin(&service, backup, server_id, gives_up, accepts, hub).await
 }
 
 /// With `gives_up`, the service's deploy that waits for its machine is no obstacle, and ends with that
@@ -51,6 +59,7 @@ async fn begin(
     backup: &Backup,
     server_id: Option<u64>,
     gives_up: Option<&'static str>,
+    accepts: Level,
     hub: Hub,
 ) -> laravel::Result<Option<Deployment>> {
     let stuck = match gives_up {
@@ -68,7 +77,7 @@ async fn begin(
             started.runner.clone(),
             BEAT,
             || deploys::beat(&started),
-            run(started.clone(), backup_id, server_id, gives_up, hub),
+            run(started.clone(), backup_id, server_id, gives_up, accepts, hub),
         )
         .await
     }))?;
@@ -81,6 +90,7 @@ async fn run(
     backup_id: u64,
     server_id: Option<u64>,
     gives_up: Option<&'static str>,
+    accepts: Level,
     hub: Hub,
 ) -> laravel::Result<()> {
     let backup = Backup::find_or_fail(backup_id).await?;
@@ -98,6 +108,7 @@ async fn run(
         service: &service,
         deployment: &deployment,
         backup: &backup,
+        accepts,
         hub: &hub,
         log: String::new(),
         stopped: Vec::new(),
@@ -181,6 +192,7 @@ struct Restoring<'a> {
     service: &'a Service,
     deployment: &'a Deployment,
     backup: &'a Backup,
+    accepts: Level,
     hub: &'a Hub,
     log: String,
     /// The containers that ran, in the order they were stopped.
@@ -208,6 +220,7 @@ impl Restoring<'_> {
             .await
             .map_err(|error| format!("{} has no helper image to unpack with: {error}", self.machine))?;
 
+        self.compare().await?;
         // The machine answers and has what this needs, so from here on nobody else may work on it. One
         // that is left behind can still finish its deploy until the service moves.
         if let Some(reason) = self.gives_up.filter(|_| !self.moves) {
@@ -220,6 +233,7 @@ impl Restoring<'_> {
         for volume in &volumes {
             self.stage(volume, needed[volume]).await?;
         }
+        self.compare().await?;
         self.swap(&volumes).await?;
         for container in &existing {
             self.say(&format!("▸ Remove {container}")).await?;
@@ -258,6 +272,25 @@ impl Restoring<'_> {
         })
         .await
         .map_err(|e| e.to_string())?
+    }
+
+    /// Holds the backup against the service as it is saved at this moment.
+    async fn compare(&self) -> Result<(), String> {
+        let service = Service::find_or_fail(self.service.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let comparison = backup_compare::with_service(self.backup, &service)
+            .await
+            .map_err(|e| e.to_string())??;
+        if comparison.level > self.accepts {
+            return Err(format!(
+                "{} was changed since this restore was agreed to. {}",
+                service.name,
+                comparison.reasons()
+            ));
+        }
+
+        Ok(())
     }
 
     /// Stops what runs and answers with every container the service has there.
@@ -481,19 +514,32 @@ async fn download_from(
     Ok(total)
 }
 
+/// What a restore of a whole server did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ServerRestore {
+    pub started: usize,
+    /// The services whose newest backup doesn't fit them. Somebody has to look at those.
+    pub left_out: Vec<String>,
+}
+
 /// Restores the newest good backup of every service on `server`, for a machine that was
 /// replaced: the server row keeps its WireGuard address and only its real address changed.
-pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize> {
+pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<ServerRestore> {
     let services = Service::query().filter(Service::server_id.eq(server.id)).get().await?;
-    let mut started = 0;
+    let mut done = ServerRestore::default();
 
     for service in services {
         let Some(backup) = Backup::latest_restorable(service.id).await? else {
             continue;
         };
+        let comparison = backup_compare::with_service(&backup, &service).await?;
+        if comparison.is_err() || comparison.is_ok_and(|comparison| comparison.level == Level::Major) {
+            done.left_out.push(service.name);
+            continue;
+        }
         let gives_up = Some("Given up: its machine was replaced and restored from backups.");
-        let restore = begin(&service, &backup, Some(server.id), gives_up, hub.clone()).await?;
-        started += usize::from(restore.is_some());
+        let restore = begin(&service, &backup, Some(server.id), gives_up, Level::Slight, hub.clone()).await?;
+        done.started += usize::from(restore.is_some());
     }
 
     for mut database in Database::query()
@@ -507,9 +553,9 @@ pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize
         if let Some(backup) = DatabaseBackup::latest_restorable(database.id).await?
             && database_backups::restore(&mut database, &backup, hub.clone()).await?
         {
-            started += 1;
+            done.started += 1;
         }
     }
 
-    Ok(started)
+    Ok(done)
 }

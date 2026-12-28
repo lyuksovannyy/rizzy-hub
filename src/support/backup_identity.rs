@@ -13,8 +13,8 @@ use laravel::db::Json;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Deployment, GitProvider, Project, Service};
-use crate::support::databases;
+use crate::models::{Backup, Deployment, GitProvider, Project, Service};
+use crate::support::{databases, deploys};
 
 /// The version of the manifest's form.
 pub const FORMAT: u32 = 1;
@@ -33,6 +33,10 @@ pub struct Identity {
     /// The names of the service's variables, never their values.
     pub variables: Vec<String>,
     pub created_at: Timestamp,
+    /// Put together later from the row of a backup that was made without one: it knows the volumes,
+    /// and next to nothing of the rest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,8 +200,102 @@ impl Identity {
                 .collect(),
             variables: service.variables().into_keys().collect(),
             created_at,
+            legacy: false,
         })
     }
+
+    /// The service as it is saved, which is what the deploy after a restore runs. The inner error
+    /// says why its Compose file can't be read.
+    pub async fn of_saved(service: &Service) -> laravel::Result<Result<Self, String>> {
+        if service.is_blank() {
+            return Ok(Err(deploys::BLANK.into()));
+        }
+        let stack = match databases::links(service).await?.stack(service) {
+            Ok(stack) => stack,
+            Err(error) => return Ok(Err(format!("Could not read the Compose file: {error}"))),
+        };
+        let volumes: Vec<(String, u64)> = stack
+            .backed_up_volumes()
+            .into_iter()
+            .map(|volume| (volume, 0))
+            .collect();
+        let saved = Running {
+            repository: Repository::of(service).await?,
+            service: service.clone(),
+            stack,
+        };
+
+        Self::of(&saved, &volumes, Vec::new(), laravel::now().timestamp())
+            .await
+            .map(Ok)
+    }
+
+    /// What `backup` belongs to, as far as its row knows. The sizes are those of its files, in the
+    /// order of `volume_names` and `dump_names`.
+    pub async fn of_row(backup: &Backup, volumes: &[u64], dumps: &[u64]) -> laravel::Result<Self> {
+        if let Some(Json(identity)) = &backup.identity {
+            return Ok(identity.clone());
+        }
+        let service = Service::find_or_fail(backup.service_id).await?;
+        let project = Project::find_or_fail(service.project_id).await?;
+        let size = |sizes: &[u64], at: usize| sizes.get(at).copied().unwrap_or_default();
+
+        Ok(Self {
+            format: FORMAT,
+            service: Origin {
+                uuid: service.uuid.to_string(),
+                name: service.name.clone(),
+                app_name: service.app_name.clone(),
+                project: project.name,
+            },
+            compose: ComposeFile { sha256: String::new() },
+            git: None,
+            volumes: backup
+                .volume_names()
+                .into_iter()
+                .enumerate()
+                .map(|(at, volume)| {
+                    let name = logical_name(&service.app_name, volume);
+                    ArchivedVolume {
+                        name: name.to_owned(),
+                        file: volume_file(name),
+                        size: size(volumes, at),
+                        used_by: Vec::new(),
+                    }
+                })
+                .collect(),
+            databases: backup
+                .dump_names()
+                .into_iter()
+                .enumerate()
+                .map(|(at, file)| DumpedDatabase {
+                    service: String::new(),
+                    engine: String::new(),
+                    version: None,
+                    file: format!("dumps/{file}"),
+                    size: size(dumps, at),
+                })
+                .collect(),
+            images: BTreeMap::new(),
+            variables: Vec::new(),
+            created_at: backup.created_at,
+            legacy: true,
+        })
+    }
+}
+
+/// `data` of `wiki-ab12cd_data`, as `Stack::logical_name` has it.
+fn logical_name<'a>(app_name: &str, volume: &'a str) -> &'a str {
+    volume
+        .strip_prefix(app_name)
+        .and_then(|rest| rest.strip_prefix('_'))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(volume)
+}
+
+/// Where a downloaded backup keeps the archive of a volume, by the name its Compose file has for it.
+pub fn volume_file(name: &str) -> String {
+    format!("volumes/{name}.tar.gz")
 }
 
 fn archived(stack: &Stack, volume: &str, size: u64) -> ArchivedVolume {
@@ -205,7 +303,7 @@ fn archived(stack: &Stack, volume: &str, size: u64) -> ArchivedVolume {
 
     ArchivedVolume {
         name: name.to_owned(),
-        file: format!("volumes/{name}.tar.gz"),
+        file: volume_file(name),
         size,
         used_by: stack
             .volumes

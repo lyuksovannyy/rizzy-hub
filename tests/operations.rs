@@ -13,6 +13,7 @@ use app::models::{
     Backup, BackupCopy, Database, DatabaseBackup, Deployment, GitProvider, HubBackup, Project, Proxy, RecoveryKey,
     S3Destination, Server, Service, ServiceDomain, User,
 };
+use app::support::backup_compare::Level;
 use app::support::backup_identity::Identity;
 use app::support::{backups, database_backups, databases, deploys, hub_backups, operations, restores};
 use hub_ops::archive;
@@ -442,7 +443,7 @@ async fn a_page_opened_during_a_restore_does_not_fail_it(app: Application) -> la
     std::fs::write(machine.dir.join("hold"), "")?;
     let page = format!("/services/{}", service.uuid);
 
-    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(machine.was_asked(UNPACKS))).await?;
     let waiting = deploys::start_or_wait(service, machine.hub(&app)).await?;
     app.get(&page).with_cookies_from(&session).await.assert_ok();
@@ -480,7 +481,7 @@ async fn a_deploy_that_waited_for_a_failed_restore_does_not_start(app: Applicati
     std::fs::write(machine.dir.join("hold"), "")?;
     std::fs::write(machine.dir.join("refuse"), format!("{SWAPS}\n"))?;
 
-    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     let waiting = deploys::start_or_wait(service, machine.hub(&app)).await?;
     std::fs::remove_file(machine.dir.join("hold"))?;
     until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
@@ -1003,7 +1004,7 @@ async fn open_files_and_terminals_end_before_a_restore_touches_anything(app: App
     let backup = stored_backup(&machine.service).await?;
     machine.open_a_terminal();
 
-    restores::restore(&backup, None, machine.hub(&app)).await?;
+    restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(machine.calls().iter().any(|call| call.contains(" --extract ")))).await?;
     machine.assert_terminal_ended_first();
 
@@ -1171,7 +1172,7 @@ async fn a_restored_service_stays_busy_until_its_deploy_and_no_listener_holds_it
     destination().await?;
     let backup = stored_backup(&machine.service).await?;
 
-    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
     let follow_up = Deployment::query()
         .filter(Deployment::action.eq("deploy"))
@@ -1792,7 +1793,7 @@ async fn a_restore_given_up_while_it_downloads_removes_nothing(app: Application)
     destination_at("garage", &s3.url).await?;
     let backup = stored_backup(&machine.service).await?;
 
-    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     s3.until_asked_for(".tar.gz").await?;
     assert!(deploys::give_up(Deployment::find_or_fail(restore.id).await?).await?);
     s3.release();
@@ -1816,7 +1817,7 @@ async fn a_restore_given_up_between_two_volumes_leaves_the_second_alone(app: App
     assert_eq!(backup.volume_names().len(), 2);
     std::fs::write(machine.dir.join("hold"), "")?;
 
-    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(machine.was_asked(UNPACKS))).await?;
     assert!(deploys::give_up(Deployment::find_or_fail(restore.id).await?).await?);
     std::fs::remove_file(machine.dir.join("hold"))?;
@@ -1898,7 +1899,7 @@ async fn a_restore_that_fails_before_the_swap_changes_nothing(app: Application) 
             std::fs::write(machine.dir.join("room"), room)?;
         }
 
-        let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+        let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
         until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
 
         let restore = Deployment::find_or_fail(restore.id).await?;
@@ -1951,7 +1952,7 @@ async fn a_deploy_that_waited_starts_after_a_restore_that_changed_nothing(app: A
     std::fs::write(machine.dir.join("hold"), "")?;
     std::fs::write(machine.dir.join("refuse"), format!("{UNPACKS}\n"))?;
 
-    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     let waiting = deploys::start_or_wait(&machine.service, machine.hub(&app)).await?;
     std::fs::remove_file(machine.dir.join("hold"))?;
     until(async || Ok(Deployment::find_or_fail(waiting.id).await?.finished_at.is_some())).await?;
@@ -1975,7 +1976,7 @@ async fn a_restore_replaces_the_files_once_all_of_them_are_unpacked(app: Applica
     destination().await?;
     let backup = stored_backup(&machine.service).await?;
 
-    let restore = restores::restore(&backup, None, machine.hub(&app)).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
     until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
     let restore = Deployment::find_or_fail(restore.id).await?;
     assert_eq!(restore.status, "succeeded", "{:?}", restore.log);

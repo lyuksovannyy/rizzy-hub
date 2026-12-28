@@ -84,6 +84,7 @@ const BACKUPS: Area = Area {
     gets: &[
         "/backups",
         "/backups/restore-sheet",
+        "/backups/{backup}/comparison",
         "/backups/{backup}/log",
         "/database-backups/{database_backup}/log",
         "/hub-backups/{hub_backup}/log",

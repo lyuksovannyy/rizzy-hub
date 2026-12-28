@@ -118,6 +118,18 @@ impl Engine {
         }
     }
 
+    /// The numbers of a tag within which the engine keeps the form of its data: `[17]` of
+    /// `17.2-alpine` and of pgvector's `0.8.0-pg17`.
+    pub fn data_line(self, tag: &str) -> Option<Vec<u32>> {
+        let release = tag
+            .split('-')
+            .find_map(|part| part.strip_prefix("pg"))
+            .or_else(|| tag.split('-').next())?;
+        let parts = if self == Engine::MariaDb { 2 } else { 1 };
+
+        release.split('.').take(parts).map(|part| part.parse().ok()).collect()
+    }
+
     pub fn image(self, version: &str) -> String {
         format!("{}:{version}", self.repository())
     }

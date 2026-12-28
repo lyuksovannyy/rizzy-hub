@@ -5,6 +5,7 @@ use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, Server, Service};
+use crate::support::backup_compare::{self, Level};
 use crate::support::{deploys, restores};
 
 #[laravel::input]
@@ -13,6 +14,9 @@ pub struct Restore {
     /// `local`, or a server's UUID.
     #[validate(required, max_length(36))]
     pub server: String,
+    /// The worst difference between the backup and the service that was agreed to.
+    #[validate(one_of("none", "slight", "major"))]
+    pub accepts: Option<String>,
 }
 
 /// Replaces the service's volumes with the backup's and deploys it on the chosen machine.
@@ -32,7 +36,13 @@ pub async fn store(hub: Section<Hub>, backup: Backup, Valid(form): Valid<Restore
         inertia::flash("error", "Only a finished backup can be restored.")?;
         return Ok(Redirect::back());
     }
-    match restores::restore_if_free(&backup, server.as_ref(), Hub::clone(&hub)).await? {
+    let accepts = form.accepts.as_deref().and_then(Level::parse).unwrap_or(Level::None);
+    match backup_compare::with_service(&backup, &service).await? {
+        Ok(comparison) if comparison.level > accepts => invalid!(accepts => comparison.reasons()),
+        Ok(_) => {}
+        Err(error) => invalid!(accepts => error),
+    }
+    match restores::restore_if_free(&backup, server.as_ref(), accepts, Hub::clone(&hub)).await? {
         Some(_) => inertia::flash("toast", "Restoring…")?,
         None => inertia::flash("error", deploys::busy_message(&service).await?)?,
     }
