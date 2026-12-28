@@ -37,9 +37,10 @@ export function updateAction({
     const { image, version, detail, held_back, blocked, loses } = standing;
     const what = version ? `Version ${version}` : `The newest ${image ? shortImage(image) : 'image'}`;
     const question = [
-        `Update ${title}? ${what} is downloaded and replaces its container once the new one works. If it doesn't work, the old one goes on.`,
+        `Update ${title}?`,
         loses &&
-            `This deletes the data at ${loses}: its volume has no name, so it goes with the old container. Copy what you need first, under Volumes in Containers.`,
+            `This deletes the data at ${loses}: its volume has no name, so it goes with the old container. Copy what you need first: it is listed under Containers, Volumes.`,
+        `${what} is downloaded and replaces its container once the new one works. If it doesn't work, the old one goes on${loses ? ' with its data' : ''}.`,
         'Changes you saved without deploying stay saved and do not go live.',
         held_back && 'This one did not work here before, or was rolled back.',
         !blocked && !loses && detail,

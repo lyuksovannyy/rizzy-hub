@@ -273,7 +273,10 @@ export default function ServiceBlockDialog({
                                 disabled: block.update_reason !== null,
                             },
                         ]}
-                        hint={block.update_reason ?? 'Deployed at night. The old version stays when the new one fails.'}
+                        hint={
+                            block.update_reason ??
+                            'Deployed at night. The old version stays when the new one fails. Not for images that need a login.'
+                        }
                     />
                 </div>
                 {problem('details')}

@@ -90,11 +90,11 @@ function Cleanup({
         const also = [
             settings.cleanup_leftovers && 'what cut-off deploys, builds and uploads left',
             settings.cleanup_untagged &&
-                `untagged images older than ${many(settings.cleanup_untagged_days, 'day', 'days')}`,
+                `untagged images built more than ${many(settings.cleanup_untagged_days, 'day', 'days')} ago`,
         ].filter(Boolean);
         const yes = await confirm(
             [
-                `Clean up now? Deletes the images of old versions. Every service keeps ${settings.kept_versions === 1 ? 'only the one that runs' : `its last ${settings.kept_versions}`}.`,
+                `Clean up now? Deletes the images of old versions and of failed deploys. Every service keeps ${settings.kept_versions === 1 ? 'only the one that runs' : `its last ${settings.kept_versions}`}.`,
                 also.length > 0 && `Also deletes ${also.join(' and ')}.`,
                 'Volumes with data stay.',
             ]
@@ -110,7 +110,7 @@ function Cleanup({
             <SectionHeader
                 id="cleanup"
                 title="Cleanup"
-                description="Removes old images and what cut-off work left behind. Volumes with data are never touched."
+                description="Removes images of old versions and failed deploys, and what cut-off work left behind. Volumes with data are never touched."
                 actions={
                     <Button type="button" variant="ghost" icon="delete" disabled={running} onClick={cleanUp}>
                         {running ? 'Cleaning up…' : 'Clean up now'}
@@ -177,9 +177,9 @@ function Cleanup({
                                 onChange={setUntagged}
                             />
                             {untagged && (
-                                <div className="max-w-48 pl-8 pointer-coarse:pl-9">
+                                <div className="max-w-xs pl-8 pointer-coarse:pl-9">
                                     <Field
-                                        label="Older than, in days"
+                                        label="Built more than this many days ago"
                                         name="cleanup_untagged_days"
                                         type="number"
                                         inputMode="numeric"
@@ -189,6 +189,10 @@ function Cleanup({
                                         placeholder="7"
                                         error={errors.cleanup_untagged_days}
                                     />
+                                    <p className="mt-1.5 text-xs text-fg-muted">
+                                        Counted from the day it was built, not from the day it came to the server or
+                                        lost its tag.
+                                    </p>
                                 </div>
                             )}
                         </fieldset>
@@ -202,7 +206,17 @@ function Cleanup({
                 <LastCleanup at={cleaned_at} report={cleanup_report} />
             ) : (
                 <p role="status" className="text-sm text-fg-muted">
-                    {running ? <Status value="running" kind="job" /> : 'Never ran so far.'}
+                    {running ? (
+                        <Status value="running" kind="job" />
+                    ) : cleaned_at ? (
+                        <>
+                            Last cleanup <Time value={cleaned_at} />:{' '}
+                            <span className="text-warning">it was cut off before it finished.</span> The next one does
+                            the rest.
+                        </>
+                    ) : (
+                        'Never ran so far.'
+                    )}
                 </p>
             )}
         </section>
