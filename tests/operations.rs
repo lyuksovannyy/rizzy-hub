@@ -2032,6 +2032,159 @@ async fn a_restore_cut_off_before_it_stopped_anything_leaves_the_service_running
     Ok(())
 }
 
+/// Somebody saves another Compose file after the restore was agreed to.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_stops_when_the_service_no_longer_fits(app: Application) -> laravel::Result<()> {
+    let s3 = SlowServer::new(".tar.gz", |_| EMPTY_ARCHIVE.to_vec()).await?;
+    let mut machine = Machine::new().await?;
+    destination_at("garage", &s3.url).await?;
+    let backup = stored_backup(&machine.service).await?;
+
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    s3.until_asked_for(".tar.gz").await?;
+    let service = &mut machine.service;
+    update!(service {
+        compose: COMPOSE.replace("data:", "other:")
+    })
+    .await?;
+    s3.release();
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+    let restore = Deployment::find_or_fail(restore.id).await?;
+    let log = restore.log.unwrap_or_default();
+    assert_eq!((restore.status.as_str(), restore.changed), ("failed", Some(false)));
+    assert!(
+        log.contains(
+            "Nothing was changed: Wiki was changed since this restore was agreed to. The backup has the volume `data`"
+        ),
+        "{log}"
+    );
+    assert!(!machine.was_asked("stop ") && !machine.was_asked(UNPACKS), "{log}");
+
+    Ok(())
+}
+
+/// What a push brings may have other volumes than the file the backup was held against.
+#[laravel::test(app = crate::hub)]
+async fn the_deploy_after_a_restore_runs_the_saved_file(app: Application) -> laravel::Result<()> {
+    let git = SlowServer::new("nothing", git_answer).await?;
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let machine = Machine::new().await?;
+    destination().await?;
+    deploys_from(&git, &machine.service).await?;
+    let backup = stored_backup(&machine.service).await?;
+
+    restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    let mut follow_up = None;
+    until(async || {
+        follow_up = Deployment::query()
+            .filter(Deployment::action.eq("deploy"))
+            .filter(Deployment::finished_at.is_not_null())
+            .first()
+            .await?;
+        Ok(follow_up.is_some())
+    })
+    .await?;
+
+    let follow_up = follow_up.unwrap();
+    assert_eq!(follow_up.compose.as_deref(), Some(COMPOSE));
+    assert_eq!(git.asked(), [""; 0]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_that_does_not_fit_is_restored_only_when_that_was_agreed_to(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    let session = unlocked(&app).await?;
+    let mut machine = Machine::new().await?;
+    destination().await?;
+    let backup = stored_backup(&machine.service).await?;
+    let service = &mut machine.service;
+    update!(service {
+        compose: COMPOSE.replace("data:", "other:")
+    })
+    .await?;
+    let page = format!("/services/{}", machine.service.uuid);
+
+    app.get(format!("/backups/{}/comparison", backup.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_json_path("level", "major")
+        .assert_json_path("differences.0.level", "major");
+    for accepts in [None, Some("none"), Some("slight")] {
+        let answer = app
+            .post(format!("/backups/{}/restores", backup.uuid))
+            .with_cookies_from(&session)
+            .from(&page)
+            .json(json!({ "server": "local", "accepts": accepts }))
+            .await;
+        assert_eq!(answer.status(), 422, "{accepts:?}");
+        assert!(
+            answer.text().contains("which this service doesn't declare"),
+            "{}",
+            answer.text()
+        );
+    }
+    app.assert_database_count("deployments", 0).await;
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+
+    app.post(format!("/backups/{}/restores", backup.uuid))
+        .with_cookies_from(&session)
+        .from(&page)
+        .form([("server", "local"), ("accepts", "major")])
+        .await
+        .assert_redirect();
+    until(async || Ok(machine.was_asked(SWAPS))).await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_whole_server_is_restored_without_what_does_not_fit(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::failed_connection());
+    let session = unlocked(&app).await?;
+    let nas = create!(Server {
+        name: "nas",
+        host: "127.0.0.1",
+        public_key: "ssh-ed25519 test",
+        username: "egor",
+    })
+    .await?;
+    destination().await?;
+    for name in ["Wiki", "Shop"] {
+        let mut machine = Machine::new().await?;
+        stored_backup(&machine.service).await?;
+        let service = &mut machine.service;
+        update!(service {
+            name,
+            server_id: Some(nas.id),
+            compose: if name == "Shop" {
+                COMPOSE.replace("data:", "other:")
+            } else {
+                COMPOSE.to_owned()
+            },
+        })
+        .await?;
+    }
+
+    let page = format!("/servers/{}", nas.uuid);
+    app.post(format!("{page}/restores"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .await
+        .assert_redirect();
+    app.assert_database_count("deployments", 1).await;
+    app.get(&page)
+        .with_cookies_from(&session)
+        .await
+        .assert_see("Restoring 1 service(s)")
+        .assert_see("The newest backup of Shop doesn't fit");
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_database_restore_that_was_given_up_does_not_load_the_dump(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::response().body("select 1;"));
