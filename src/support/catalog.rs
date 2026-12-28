@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use hub_ops::Runtime;
 use hub_ops::garage;
 use hub_ops::setup::{Check, CheckStatus, OLD_NETWORKS_STAY};
 use laravel::model::update;
@@ -485,6 +486,33 @@ fn names_problem(app: &App, server: &Server) -> Option<Check> {
 
 fn has_several_containers(app: &App) -> bool {
     hub_ops::compose::images_by_service(app.compose).len() > 1
+}
+
+/// What to do before `app` goes on a machine that is fit for it as far as the hub knows. A check from
+/// before the hub looked at names says nothing about them, and the app may not work there.
+pub fn advice(app: &App, server: Option<&Server>) -> Option<String> {
+    let server = server.filter(|server| server.runtime_kind() == Runtime::Podman && has_several_containers(app))?;
+    let checks = server
+        .preflight_report()
+        .map(|report| report.checks)
+        .unwrap_or_default();
+    let knows = checks.iter().any(|check| check.key == "names");
+    // Podman before 4.6 never tells, so another check would change nothing.
+    let never_tells = checks.iter().filter(|check| check.key == "podman").any(|check| {
+        let mut numbers = check
+            .detail
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|part| part.parse::<u32>().ok());
+        numbers
+            .next()
+            .zip(numbers.next())
+            .is_some_and(|version| version < (4, 6))
+    });
+
+    (!knows && !never_tells).then(|| {
+        "Check it on its server page first: the hub doesn't know yet whether containers find each other by name there."
+            .to_owned()
+    })
 }
 
 /// Where an installed app is reached: the address its ports bind to, the ports it got, and

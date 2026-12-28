@@ -162,16 +162,8 @@ pub struct Overview {
     core_name: String,
     /// Why none can be added.
     blocked: Option<String>,
-    hosts: Vec<Choice>,
+    hosts: Vec<Host>,
     rows: Vec<Row>,
-}
-
-#[derive(Serialize)]
-struct Choice {
-    #[serde(flatten)]
-    host: Host,
-    /// What one there wouldn't do yet.
-    note: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -205,11 +197,9 @@ pub async fn overview() -> laravel::Result<Option<Overview>> {
             Some(server) if reason.is_none() => note_on(server).await?,
             _ => None,
         };
-        hosts.push(Choice {
-            host: Host {
-                machine: apps::machine(server.as_ref()),
-                reason,
-            },
+        hosts.push(Host {
+            machine: apps::machine(server.as_ref()),
+            reason,
             note,
         });
     }
@@ -227,6 +217,7 @@ pub async fn overview() -> laravel::Result<Option<Overview>> {
     }))
 }
 
+/// What an outpost there wouldn't do yet.
 async fn note_on(server: &Server) -> laravel::Result<Option<String>> {
     let has_proxy = Proxy::query().filter(Proxy::server_id.eq(server.id)).exists().await?;
 

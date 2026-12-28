@@ -325,14 +325,14 @@ function Where({
     );
 }
 
-/** One machine an app can go on, with the reason when it can't. */
+/** One machine an app can go on, with the reason when it can't, else what to know first. */
 export function HostChoice({
     host,
     several,
     checked,
     onPick,
 }: {
-    host: AppHost & { note?: string | null };
+    host: AppHost;
     several: boolean;
     checked: boolean;
     onPick: (on: boolean) => void;

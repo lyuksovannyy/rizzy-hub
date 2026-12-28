@@ -78,6 +78,8 @@ pub struct Host {
     pub machine: Machine,
     /// Why the app can't go here.
     pub reason: Option<String>,
+    /// What to know before it goes here.
+    pub note: Option<String>,
 }
 
 /// A coding agent T3 Code can carry.
@@ -175,7 +177,11 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
                     (app.topology == catalog::Topology::PerServer && installs.iter().any(|i| i.host.key == machine.key))
                         .then(|| format!("{} is already on it.", app.name))
                 });
-                Host { machine, reason }
+                let note = match reason {
+                    Some(_) => None,
+                    None => catalog::advice(app, server.as_ref()),
+                };
+                Host { machine, reason, note }
             })
             .collect();
         entries.push(Entry {

@@ -1005,6 +1005,64 @@ async fn an_app_of_several_containers_needs_a_server_where_they_find_each_other(
     Ok(())
 }
 
+#[laravel::test]
+async fn a_server_checked_before_names_were_is_offered_with_advice(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut vps = server("vps", Some("10.213.7.2")).await?;
+    let host_of = async |key: &str| {
+        let page = app.get("/apps").with_cookies_from(&session).await;
+        let page = json!(page.assert_inertia().page());
+        let catalog = page["props"]["catalog"].as_array().unwrap();
+        let app = catalog.iter().find(|app| app["key"] == key).unwrap();
+        let hosts = app["hosts"].as_array().unwrap();
+        hosts.iter().find(|host| host["name"] == "vps").unwrap().clone()
+    };
+    let checked = async |server: &mut Server, podman: &str, names: bool| {
+        let mut checks = vec![json!({ "key": "podman", "status": "ok", "detail": podman, "hint": null })];
+        if names {
+            checks.push(json!({ "key": "names", "status": "ok", "detail": "", "hint": null }));
+        }
+        let report = json!({ "hostname": null, "user": null, "uid": null, "os_id": null, "checks": checks });
+        update!(server {
+            status: "ready",
+            preflight: Some(report.to_string())
+        })
+        .await
+    };
+
+    checked(&mut vps, "podman version 4.9.3", false).await?;
+    let host = host_of("grafana").await;
+    assert_eq!(host["reason"], json!(null), "an old check refuses nothing");
+    assert!(
+        host["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("Check it on its server page first")
+    );
+    assert_eq!(host_of("t3code").await["note"], json!(null), "it is one container");
+    let page = app.get("/sso").with_cookies_from(&session).await;
+    let page = json!(page.assert_inertia().page());
+    assert_eq!(page["props"]["hosts"][1]["note"], host["note"]);
+
+    checked(&mut vps, "podman version 4.9.3", true).await?;
+    assert_eq!(host_of("grafana").await["note"], json!(null));
+
+    // It never answers, so another check would change nothing.
+    for silent in [
+        "podman version 3.4.4",
+        "Podman 4.3 can't change how a container restarts; 5.1 can.",
+    ] {
+        checked(&mut vps, silent, false).await?;
+        assert_eq!(host_of("grafana").await["note"], json!(null), "{silent}");
+    }
+
+    update!(vps { runtime: "docker" }).await?;
+    checked(&mut vps, "podman version 4.9.3", false).await?;
+    assert_eq!(host_of("grafana").await["note"], json!(null));
+
+    Ok(())
+}
+
 /// An outpost runs another image than its core, so only the hub's record tells it.
 #[laravel::test]
 async fn an_outpost_is_listed_by_its_record_and_takes_no_place(app: Application) -> laravel::Result<()> {

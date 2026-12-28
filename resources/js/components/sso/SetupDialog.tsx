@@ -77,6 +77,7 @@ function SetupForm({
                                     label: host.problem ? `${host.name} (not possible)` : host.name,
                                     disabled: !!host.problem,
                                 }))}
+                                hint={hosts.find((host) => host.key === server)?.note}
                                 error={errors.server}
                             />
                             {hasProxy && (

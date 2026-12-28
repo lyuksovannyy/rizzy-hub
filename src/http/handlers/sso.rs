@@ -55,6 +55,8 @@ struct Place {
     machine: apps::Machine,
     /// Why it can't, in words that fit every machine with the same problem.
     problem: Option<String>,
+    /// What to know before it goes there.
+    note: Option<String>,
 }
 
 /// Single sign-on: the Authentik everything signs in through, and how each connection to it stands.
@@ -87,6 +89,7 @@ pub async fn show(hub: Section<Hub>, Authenticated(user): Authenticated<User>) -
         .map(|server| Place {
             machine: apps::machine(server),
             problem: catalog::unfit_there(app, server),
+            note: catalog::advice(app, server),
         })
         .collect();
     let mut proxies = Vec::new();

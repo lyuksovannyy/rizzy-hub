@@ -63,6 +63,8 @@ export interface Connection extends Look {
 export interface SetupHost extends AppMachine {
     /** Why Authentik can't go here, in the same words for every machine with that problem. */
     problem: string | null;
+    /** What to know before it goes here. */
+    note: string | null;
 }
 
 export interface ProxyOption {

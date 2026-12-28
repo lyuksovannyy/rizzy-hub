@@ -27,17 +27,12 @@ export interface OutpostRow {
     created_at: string;
 }
 
-export interface OutpostHost extends AppHost {
-    /** What an outpost there wouldn't do yet. */
-    note: string | null;
-}
-
 export interface OutpostOverview {
     /** The Authentik they belong to. */
     core: string;
     core_name: string;
     /** Why none can be added. */
     blocked: string | null;
-    hosts: OutpostHost[];
+    hosts: AppHost[];
     rows: OutpostRow[];
 }

@@ -15,6 +15,8 @@ export interface Machine extends Look {
 export interface AppHost extends Machine {
     /** Why the app can't go here. */
     reason: string | null;
+    /** What to know before it goes here. */
+    note: string | null;
 }
 
 export type Topology = 'single' | 'per_server' | 'core_with_outposts';

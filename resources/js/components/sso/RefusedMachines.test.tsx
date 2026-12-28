@@ -13,6 +13,7 @@ const machine = (name: string, problem: string | null): SetupHost => ({
     icon: null,
     color: null,
     problem,
+    note: null,
 });
 
 describe('RefusedMachines', () => {
