@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::containers::{bare_id, check_name};
-use crate::labels::{HELPER_LABEL, SOURCE_LABEL};
+use crate::labels::{HELPER_LABEL, SOURCE_LABEL, STACK_LABEL};
 use crate::volume_files::{FileError, Input, helper_name};
 use crate::{Action, Containers, OpsError, Result, Runtime};
 
@@ -458,7 +458,17 @@ impl Containers {
     /// Copies a repository archive from GitHub or Forgejo into `volume`, without the single
     /// top folder those archives wrap everything in, and returns where the volume's files are
     /// on the machine, for `podman build` to use as its context.
+    ///
+    /// The volume is emptied first, so one of that name the hub didn't make is refused. Copies from
+    /// before `SOURCE_LABEL` have only the stack's.
     pub async fn import_source(&self, volume: &str, stack: &str, archive: &Path) -> Result<String> {
+        if let Some(found) = self.volume(volume).await? {
+            let is_ours = found.labels.contains_key(SOURCE_LABEL)
+                || found.labels.get(STACK_LABEL).is_some_and(|theirs| theirs == stack);
+            if !is_ours {
+                return Err(not_a_copy(volume));
+            }
+        }
         let stripped = archive.with_extension("stripped.tar.gz");
         let (from, to) = (archive.to_owned(), stripped.clone());
         tokio::task::spawn_blocking(move || strip_top_folder(&from, &to))
@@ -485,6 +495,16 @@ impl Containers {
     }
 }
 
+fn not_a_copy(volume: &str) -> OpsError {
+    OpsError::Invalid {
+        what: "volume",
+        value: format!(
+            "{volume} was not made by the hub, which needs that name for its copy of the repository while it \
+             builds. Move its data to a volume with another name and remove it"
+        ),
+    }
+}
+
 impl Containers {
     /// Gets a service's images built on its machine from the repository archive the hub
     /// downloaded, and returns what the builds printed. Podman builds later, as steps of the
@@ -492,7 +512,11 @@ impl Containers {
     /// streamed to its daemon.
     pub async fn prepare_builds(&self, stack: &mut crate::Stack, compose_dir: &str, archive: &Path) -> Result<String> {
         if self.runtime() == Runtime::Podman {
-            let root = self.import_source(&stack.source_volume(), &stack.name, archive).await?;
+            let source = stack.source_volume();
+            if stack.volumes.iter().any(|volume| volume.source == source) {
+                return Err(not_a_copy(&source));
+            }
+            let root = self.import_source(&source, &stack.name, archive).await?;
             stack.locate_builds(&root, compose_dir)?;
             return Ok(String::new());
         }
@@ -1312,6 +1336,65 @@ mod tests {
             let options = args.iter().position(|arg| arg == HELPER_IMAGE);
             assert!(options > args.iter().position(|arg| arg == "--label"), "{args:?}");
         }
+    }
+
+    /// An engine that has one volume, with these labels.
+    #[tokio::test]
+    async fn only_the_hubs_own_copy_of_a_repository_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const ENGINE: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >>"$here/calls"
+case "$*" in
+    "volume inspect --format"*) echo /volumes/source ;;
+    "volume inspect"*) cat "$here/volume" ;;
+    *--extract*) cat >/dev/null ;;
+esac
+"#;
+        let dir = std::env::temp_dir().join(format!("hub-ops-source-{}", crate::hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("podman");
+        std::fs::write(&program, ENGINE).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let archive = dir.join("repo.tar.gz");
+        std::fs::write(
+            &archive,
+            zipped(&tarball(&[("top/a", tar::EntryType::Regular, "", b"a")])),
+        )
+        .unwrap();
+        let podman = Containers::local_through(program);
+        let built = "services:\n  web:\n    build: .\n";
+        let mounted = "    volumes: ['mine:/data']\nvolumes:\n  mine: { external: true, name: wiki-1-source }\n";
+
+        for (labels, more, is_replaced) in [
+            ("{}", "", false),
+            (r#"{"rizzy.stack":"other-1"}"#, "", false),
+            (r#"{"rizzy.stack":"wiki-1"}"#, "", true),
+            (r#"{"rizzy.stack":"wiki-1","rizzy.source":"true"}"#, "", true),
+            (r#"{"rizzy.source":"true"}"#, mounted, false),
+        ] {
+            let volume = format!(r#"[{{"Name":"wiki-1-source","Driver":"local","Labels":{labels}}}]"#);
+            std::fs::write(dir.join("volume"), volume).unwrap();
+            std::fs::write(dir.join("calls"), "").unwrap();
+            let mut stack = crate::Stack::parse("wiki-1", &format!("{built}{more}"), &BTreeMap::new()).unwrap();
+
+            let prepared = podman.prepare_builds(&mut stack, "", &archive).await;
+
+            let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+            assert_eq!(calls.contains("volume rm"), is_replaced, "{labels}: {calls}");
+            match prepared {
+                Ok(_) => assert!(is_replaced, "{labels}"),
+                Err(error) => {
+                    assert!(!is_replaced, "{labels}: {error}");
+                    assert!(
+                        error.to_string().contains("wiki-1-source was not made by the hub"),
+                        "{error}"
+                    );
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Here with this machine's own tools, and an `rm` that can't delete the old files.
