@@ -451,20 +451,31 @@ async fn read(image: &Reference, response: StreamedResponse) -> Result<Vec<u8>, 
     Ok(body)
 }
 
-/// The parameters of `Bearer realm="…",service="…"`. A comma inside quotes is part of the value.
+/// The parts of a header between its commas. One inside quotes, or in an address between `<` and `>`,
+/// belongs to its part.
+fn listed(header: &str) -> impl Iterator<Item = &str> {
+    let (mut quoted, mut in_address) = (false, false);
+
+    header.split(move |c: char| {
+        match c {
+            '"' => quoted = !quoted,
+            '<' if !quoted => in_address = true,
+            '>' if !quoted => in_address = false,
+            _ => {}
+        }
+        c == ',' && !quoted && !in_address
+    })
+}
+
+/// The parameters of `Bearer realm="…",service="…"`.
 fn bearer(challenge: &str) -> Option<HashMap<String, String>> {
     let (scheme, rest) = challenge.trim().split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {
         return None;
     }
 
-    let mut quoted = false;
-    let parameters = rest.split(|c: char| {
-        quoted ^= c == '"';
-        c == ',' && !quoted
-    });
     Some(
-        parameters
+        listed(rest)
             .filter_map(|parameter| parameter.split_once('='))
             .map(|(name, value)| {
                 (
@@ -476,11 +487,19 @@ fn bearer(challenge: &str) -> Option<HashMap<String, String>> {
     )
 }
 
-/// The target of `<…>; rel="next"`.
-fn next_page(link: &str) -> Option<String> {
-    let (target, rest) = link.trim().strip_prefix('<')?.split_once('>')?;
+/// The target of `<…>; rel="next"`, wherever it stands among the links.
+fn next_page(links: &str) -> Option<String> {
+    listed(links).find_map(|link| {
+        let (target, parameters) = link.trim().strip_prefix('<')?.split_once('>')?;
+        let is_next = parameters
+            .split(';')
+            .filter_map(|parameter| parameter.split_once('='))
+            .filter(|(name, _)| name.trim().eq_ignore_ascii_case("rel"))
+            .flat_map(|(_, relations)| relations.trim().trim_matches('"').split_whitespace())
+            .any(|relation| relation.eq_ignore_ascii_case("next"));
 
-    rest.replace('"', "").contains("rel=next").then(|| target.to_owned())
+        is_next.then(|| target.to_owned())
+    })
 }
 
 fn wants_login(image: &Reference) -> String {
@@ -679,6 +698,20 @@ mod tests {
         assert_eq!(asked["scope"], "repository:x:pull,push");
         assert!(bearer(r#"Basic realm="a""#).is_none());
         assert!(bearer("").is_none());
+    }
+
+    #[test]
+    fn the_next_page_is_the_link_that_says_so() {
+        let prev = r#"</v2/x/tags/list?last=a,b>; rel="prev""#;
+        let next = r#"</v2/x/tags/list?last=y,z>; title="a, b"; rel="next""#;
+        let expected = Some("/v2/x/tags/list?last=y,z".to_owned());
+
+        assert_eq!(next_page(next), expected);
+        assert_eq!(next_page(&format!("{prev}, {next}")), expected);
+        assert_eq!(next_page(&format!("{next}, {prev}")), expected);
+        assert_eq!(next_page("<b>; rel=next").as_deref(), Some("b"));
+        assert_eq!(next_page(prev), None);
+        assert_eq!(next_page(""), None);
     }
 
     fn offered(engine: Engine, tags: &[&str]) -> (String, Vec<(String, bool)>) {
