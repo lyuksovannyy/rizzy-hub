@@ -11,7 +11,10 @@ use rusty_s3::{Bucket as Location, Credentials, S3Action, UrlStyle};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use url::Url;
 
+use crate::support::operations;
+
 const SIGNATURE_LIFETIME: Duration = Duration::from_secs(300);
+const UNREACHABLE: &str = "could not reach the endpoint";
 const CHECK_OBJECT: &str = ".rizzy-hub-check";
 
 /// Each part of a large upload is held in memory while it is sent. S3 allows 10,000 parts,
@@ -43,7 +46,7 @@ impl Object {
 pub enum S3Error {
     #[error("invalid endpoint: {0}")]
     Endpoint(String),
-    #[error("could not reach the endpoint: {0}")]
+    #[error("{UNREACHABLE}: {0}")]
     Unreachable(String),
     #[error("could not read or write the local file: {0}")]
     File(#[from] std::io::Error),
@@ -96,7 +99,7 @@ impl Bucket {
             .timeout(REQUEST_TIMEOUT)
             .body(body, "application/octet-stream")
             .await
-            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+            .map_err(|error| unreachable(&error))?;
 
         refused("Upload", response.status().as_u16(), &response.text())
     }
@@ -140,9 +143,7 @@ impl Bucket {
             .location
             .head_object(Some(&self.credentials), key)
             .sign(SIGNATURE_LIFETIME);
-        let response = client::head(url.as_str())
-            .await
-            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+        let response = client::head(url.as_str()).await.map_err(|error| unreachable(&error))?;
         refused("Download", response.status().as_u16(), "")?;
 
         response
@@ -162,7 +163,7 @@ impl Bucket {
             .timeout(REQUEST_TIMEOUT)
             .stream()
             .await
-            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+            .map_err(|error| unreachable(&error))?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             let body = response
@@ -176,7 +177,7 @@ impl Bucket {
         let chunks = response
             .chunks()
             .map_ok(|chunk| chunk.to_vec())
-            .map_err(|error| S3Error::Unreachable(error.to_string()));
+            .map_err(|error| unreachable(&error));
 
         Ok(Object {
             chunks: Box::pin(chunks),
@@ -202,9 +203,7 @@ impl Bucket {
             .location
             .create_multipart_upload(Some(&self.credentials), key)
             .sign(SIGNATURE_LIFETIME);
-        let response = client::post(url.as_str())
-            .await
-            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+        let response = client::post(url.as_str()).await.map_err(|error| unreachable(&error))?;
         refused("Upload", response.status().as_u16(), &response.text())?;
 
         let started = CreateMultipartUpload::parse_response(&response.text())
@@ -233,7 +232,7 @@ impl Bucket {
                 .timeout(REQUEST_TIMEOUT)
                 .body(part.clone(), "application/octet-stream")
                 .await
-                .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+                .map_err(|error| unreachable(&error))?;
             refused("Upload", response.status().as_u16(), &response.text())?;
 
             let etag = response
@@ -252,7 +251,7 @@ impl Bucket {
         let response = client::post(url.as_str())
             .body(complete.body().into_bytes(), "application/xml")
             .await
-            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+            .map_err(|error| unreachable(&error))?;
         let status = response.status().as_u16();
         refused("Upload", status, &response.text())?;
 
@@ -271,9 +270,50 @@ impl Bucket {
             .sign(SIGNATURE_LIFETIME);
         let response = client::delete(url.as_str())
             .await
-            .map_err(|error| S3Error::Unreachable(error.to_string()))?;
+            .map_err(|error| unreachable(&error))?;
 
         refused("Delete", response.status().as_u16(), &response.text())
+    }
+}
+
+fn unreachable(error: &client::Error) -> S3Error {
+    S3Error::Unreachable(without_address(&error.to_string()))
+}
+
+/// The client names the signed address before the cause. The page has the address already, and the
+/// signature is nobody's business.
+pub fn without_address(error: &str) -> String {
+    let split = error
+        .split_once("error sending request for url (")
+        .and_then(|(start, rest)| Some((start, rest.split_once("): ")?.1)));
+
+    operations::one_line(&match split {
+        Some((start, cause)) => format!("{start}{cause}"),
+        None => error.to_owned(),
+    })
+}
+
+/// Why a storage has no copy, in the few words that fit beside its name. The backup's own row has
+/// all of it.
+pub fn in_short(error: &str) -> String {
+    let error = without_address(error);
+    let error = error.trim_end_matches('.');
+    if !error.starts_with(UNREACHABLE) {
+        return error.to_owned();
+    }
+
+    let cause = error.to_ascii_lowercase();
+    let is = |words: &[&str]| words.iter().any(|word| cause.contains(word));
+    if is(&["dns error", "failed to lookup", "name or service not known"]) {
+        "its address does not resolve".into()
+    } else if is(&["connection refused"]) {
+        "it refuses connections".into()
+    } else if is(&["timed out", "timeout"]) {
+        "it did not answer in time".into()
+    } else if is(&["certificate"]) {
+        "its certificate was not accepted".into()
+    } else {
+        error.to_owned()
     }
 }
 
@@ -317,6 +357,37 @@ mod tests {
 
         assert_eq!(error_reason(body), "AccessDenied: Forbidden: no write");
         assert_eq!(error_reason(""), "no details");
+    }
+
+    #[test]
+    fn a_reason_leaves_the_signed_address_out() {
+        let sending =
+            "could not reach the endpoint: error sending request for url (http://s3.lan/a?X-Amz-Signature=1f)";
+        assert_eq!(
+            without_address(&format!("{sending}: connection refused")),
+            "could not reach the endpoint: connection refused"
+        );
+        assert!(!without_address(sending).contains("Signature"));
+        assert_eq!(without_address("Upload was refused"), "Upload was refused");
+
+        for (cause, short) in [
+            (
+                "client error (Connect): dns error: failed to lookup address information",
+                "its address does not resolve",
+            ),
+            (
+                "client error (Connect): tcp connect error: Connection refused (os error 111)",
+                "it refuses connections",
+            ),
+            ("operation timed out", "it did not answer in time"),
+            ("broken pipe", "could not reach the endpoint: broken pipe"),
+        ] {
+            assert_eq!(in_short(&format!("{sending}: {cause}")), short);
+        }
+        assert_eq!(
+            in_short("Upload was refused with HTTP 403: AccessDenied"),
+            "Upload was refused with HTTP 403: AccessDenied"
+        );
     }
 
     #[test]

@@ -12,8 +12,8 @@ use laravel::time::{Timestamp, ToSpan};
 use crate::config::hub::Hub;
 use crate::models::{HealthProblem, S3Destination};
 use crate::support::notifications::Kind;
-use crate::support::s3::S3Error;
-use crate::support::{health_watch, nightly, operations};
+use crate::support::s3::{self, S3Error};
+use crate::support::{health_watch, nightly};
 
 /// The hour, in the hub's time zone, from which the destinations are asked.
 const HOUR: i64 = 2;
@@ -61,21 +61,8 @@ pub async fn check(destination: &S3Destination) -> laravel::Result<Option<Result
 fn refusal(error: S3Error) -> Refusal {
     Refusal {
         answered: matches!(error, S3Error::Refused { .. }),
-        why: without_address(&error.to_string()),
+        why: s3::without_address(&error.to_string()),
     }
-}
-
-/// The client names the signed address before the cause. The page has the address already, and the
-/// signature is nobody's business.
-fn without_address(error: &str) -> String {
-    let split = error
-        .split_once("error sending request for url (")
-        .and_then(|(start, rest)| Some((start, rest.split_once("): ")?.1)));
-
-    operations::one_line(&match split {
-        Some((start, cause)) => format!("{start}{cause}"),
-        None => error.to_owned(),
-    })
 }
 
 /// Checks the destinations whose turn it is. For the scheduler.
@@ -106,21 +93,4 @@ pub async fn check_due(hub: &Hub) -> laravel::Result<()> {
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_reason_leaves_the_signed_address_out() {
-        let sending =
-            "could not reach the endpoint: error sending request for url (http://s3.lan/a?X-Amz-Signature=1f)";
-        assert_eq!(
-            without_address(&format!("{sending}: connection refused")),
-            "could not reach the endpoint: connection refused"
-        );
-        assert!(!without_address(sending).contains("Signature"));
-        assert_eq!(without_address("Upload was refused"), "Upload was refused");
-    }
 }

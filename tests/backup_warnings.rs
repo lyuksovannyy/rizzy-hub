@@ -257,7 +257,7 @@ async fn a_service_says_how_well_it_is_backed_up(app: Application) -> laravel::R
     let partial = report(&app, &wiki).await?;
     assert_eq!(partial["standing"], "partial");
     assert_eq!(partial["detail"], "1 of 2 copies");
-    assert_eq!(partial["reason"], "b2: no answer");
+    assert_eq!(partial["reason"], "b2: no answer.");
     assert_eq!(partial["notes"], json!([]));
     copy.delete().await?;
 

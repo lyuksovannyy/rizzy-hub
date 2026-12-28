@@ -20,7 +20,7 @@ use crate::models::{
 use crate::support::backup_identity::Running;
 use crate::support::backup_plans::{self, Plan, Settings, plan_of};
 use crate::support::operations::{failure, reason};
-use crate::support::{backups, databases, nightly};
+use crate::support::{backups, databases, nightly, s3};
 
 const DEPLOY_FAILED: &str = "Its last deploy failed, so the hub doesn't back it up. Deploy it again.";
 const DATABASE_FAILED: &str =
@@ -214,11 +214,13 @@ pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) 
         .filter(|window| since.is_some_and(|since| window.start >= since) || is_made(window));
     let Some(window) = closed else {
         report.standing = Standing::Scheduled;
-        report.reason = deploy_failed.or(failed).or_else(|| {
-            last_good
-                .and(since)
-                .map(|since| starts_afresh(plan, facts, since).to_owned())
-        });
+        report.reason = deploy_failed.or(failed);
+        // Nothing has to be done about it, so it is no reason.
+        if report.reason.is_none()
+            && let Some(since) = last_good.and(since)
+        {
+            report.notes.insert(0, starts_afresh(plan, facts, since).to_owned());
+        }
         return report;
     };
 
@@ -673,22 +675,22 @@ fn outcome(line: &BackupLine, copies: &[CopyLine], destinations: &[S3Destination
                 .find(|destination| destination.id == copy.s3_destination_id)
                 .map_or("a destination", |destination| &destination.name);
             match &copy.detail {
-                Some(detail) => format!("{name}: {detail}"),
-                None => format!("{name} has no copy"),
+                Some(detail) => format!("{name}: {}.", s3::in_short(detail)),
+                None => format!("{name} has no copy."),
             }
         })
         .collect();
-    reasons.extend(left.iter().map(|&left| left.to_owned()));
+    reasons.extend(left.iter().map(|left| format!("{}.", left.trim_end_matches('.'))));
 
     match (held < copies.len(), left.len()) {
         (false, 0) => Outcome::Good,
         (true, _) => Outcome::Partial {
             detail: format!("{held} of {} copies", copies.len()),
-            reason: Some(reasons.join("; ")),
+            reason: Some(reasons.join("\n")),
         },
         (false, down) => Outcome::Partial {
             detail: format!("{down} not started again"),
-            reason: Some(reasons.join("; ")),
+            reason: Some(reasons.join("\n")),
         },
     }
 }
@@ -1028,7 +1030,8 @@ mod tests {
             (since(long_ago, Some(long_ago), today), "The storage is new"),
         ] {
             assert_eq!(report.standing, Standing::Scheduled);
-            assert!(report.reason.unwrap().starts_with(why), "{why}");
+            assert_eq!(report.reason, None, "nothing has to be done");
+            assert!(report.notes[0].starts_with(why), "{why}");
         }
         let running = |up: &str| since(long_ago, Some(up), long_ago).standing;
         assert_eq!(running("2026-12-28T02:59:00Z"), Standing::Missed);

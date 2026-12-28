@@ -16,7 +16,7 @@ export default function BackupStanding({ report }: { report: BackupReport }) {
                 <p className="font-medium">
                     <Status value={report.standing} detail={report.detail ?? undefined} />
                 </p>
-                {why && <p className="max-w-prose wrap-anywhere text-fg-muted">{why}</p>}
+                {why && <p className="max-w-prose wrap-anywhere whitespace-pre-line text-fg-muted">{why}</p>}
             </div>
             <dl className="flex flex-wrap gap-x-10 gap-y-3 border-t border-line pt-3">
                 <Fact label="Last good backup">
