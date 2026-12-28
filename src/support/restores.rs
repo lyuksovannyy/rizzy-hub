@@ -135,8 +135,12 @@ async fn run(
     }
     let log = restoring.log;
 
-    if service.server_id != server_id {
-        move_to(&mut service, server_id, &deployment, gives_up).await?;
+    if service.server_id != server_id && !move_to(&mut service, server_id, &deployment, gives_up).await? {
+        tracing::warn!(
+            deployment = deployment.id,
+            "A restore did not move its service: it had been given up as cut off"
+        );
+        return Ok(());
     }
     // Recorded before the restore ends, so nobody finds the service free in between...
     let follow_up = deploys::record_queued(&service, deploys::Action::Deploy.name(), Trigger::Restore).await?;
@@ -152,26 +156,37 @@ async fn run(
     task::background(deploys::running(follow_up.id, deploys::Action::Deploy, hub))
 }
 
-/// The service moves and the deploy that waits for its old machine ends, or neither happens.
+/// The service moves and the deploy that waits for its old machine ends, or neither happens. That is
+/// so when the restore was given up meanwhile, and then the answer is false.
 async fn move_to(
     service: &mut Service,
     server_id: Option<u64>,
     deployment: &Deployment,
     gives_up: Option<&str>,
-) -> laravel::Result<()> {
-    db::transaction(async |_| {
+) -> laravel::Result<bool> {
+    let moved = db::transaction(async |_| {
+        // First, because it holds the row against whoever would give it up, and the sign of life
+        // keeps them from it until the restore has ended.
+        update!(deploys::owned(deployment) {
+            changed: Some(true),
+            heartbeat_at: laravel::now(),
+        })
+        .await?;
+        if !deploys::owned(deployment).exists().await? {
+            return Ok(false);
+        }
         if let Some(reason) = gives_up {
             rollout_recovery::abandon(service, reason).await?;
         }
-        update!(deploys::owned(deployment) { changed: Some(true) }).await?;
         let row = Service::query().filter(Service::id.eq(service.id));
         update!(row { server_id }).await?;
 
-        Ok(())
+        Ok(true)
     })
     .await?;
+    service.refresh().await?;
 
-    service.refresh().await
+    Ok(moved)
 }
 
 async fn machine_name(server_id: Option<u64>) -> laravel::Result<String> {
@@ -600,4 +615,57 @@ pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<Serve
     }
 
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::model::create;
+    use laravel::testing::prelude::*;
+
+    use super::*;
+    use crate::models::Project;
+
+    /// The hub was paused, say, and another of its processes took the restore for dead.
+    #[laravel::test(app = crate::testing::create)]
+    async fn a_restore_that_was_given_up_moves_nothing(_app: Application) -> laravel::Result<()> {
+        let project = create!(Project { name: "Lab" }).await?;
+        let nas = create!(Server {
+            name: "nas",
+            host: "nas.test",
+            username: "podman",
+            public_key: "ssh-ed25519 test",
+        })
+        .await?;
+        for is_lost in [true, false] {
+            let mut service = create!(Service {
+                project: &project,
+                name: "Wiki",
+                app_name: Service::app_name_for("Wiki"),
+                compose: "services: {}",
+            })
+            .await?;
+            let held = json!({ "phase": "switch", "status": "running", "since": "2026-12-28T03:00:00Z" });
+            let stuck = create!(Deployment {
+                service: &service,
+                action: "deploy",
+                status: "running",
+                held: Some(held.to_string()),
+            })
+            .await?;
+            let restore = deploys::record_queued(&service, "restore", Trigger::Manual).await?;
+            if is_lost {
+                assert!(deploys::give_up(restore.clone()).await?);
+            }
+
+            let moved = move_to(&mut service, Some(nas.id), &restore, Some("Given up.")).await?;
+
+            assert_eq!(moved, !is_lost);
+            assert_eq!(service.server_id, (!is_lost).then_some(nas.id));
+            let stuck = Deployment::find_or_fail(stuck.id).await?;
+            assert_eq!(stuck.held.is_some(), is_lost);
+            assert_eq!(stuck.status, if is_lost { "running" } else { "failed" });
+        }
+
+        Ok(())
+    }
 }
