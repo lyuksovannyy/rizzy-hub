@@ -16,7 +16,14 @@ import type { ProjectService } from '@/types';
  * Brings a backup that was downloaded from this hub or another. Once on the page: whoever opens it
  * calls `showUpload`, and it comes back by itself after an unlock.
  */
-export default function UploadBackupDialog({ service }: { service: ProjectService }) {
+export default function UploadBackupDialog({
+    service,
+    onRestore,
+}: {
+    service: ProjectService;
+    /** Opens the restore of the backup that was just stored. */
+    onRestore: (backup: string) => void;
+}) {
     const { upload, shown } = useBackupUpload();
     const close = () => showUpload(null);
 
@@ -54,7 +61,7 @@ export default function UploadBackupDialog({ service }: { service: ProjectServic
             ) : (
                 <UnderWay upload={upload} service={service} />
             )}
-            <Actions upload={upload} isMine={upload?.service === service.uuid} onClose={close} />
+            <Actions upload={upload} isMine={upload?.service === service.uuid} onRestore={onRestore} onClose={close} />
         </Dialog>
     );
 }
@@ -95,6 +102,9 @@ function ChooseFile({ onChoose }: { onChoose: (file: File) => void }) {
         </label>
     );
 }
+
+/** Of the notice that says why the upload waits. */
+const NOTICE = 'upload-differences';
 
 const words: Record<BackupUpload['phase'], string> = {
     sending: 'Sending it to the hub',
@@ -148,7 +158,7 @@ function UnderWay({ upload, service }: { upload: BackupUpload; service: ProjectS
                 </p>
             </div>
             {comparison && isAsking && (
-                <ComparisonNotice comparison={comparison}>
+                <ComparisonNotice id={NOTICE} comparison={comparison}>
                     {comparison.level === 'major'
                         ? `Restoring it later can leave ${service.name} without usable data.`
                         : `The backup differs from ${service.name} as it is saved now.`}
@@ -158,7 +168,18 @@ function UnderWay({ upload, service }: { upload: BackupUpload; service: ProjectS
     );
 }
 
-function Actions({ upload, isMine, onClose }: { upload: BackupUpload | null; isMine: boolean; onClose: () => void }) {
+function Actions({
+    upload,
+    isMine,
+    onRestore,
+    onClose,
+}: {
+    upload: BackupUpload | null;
+    isMine: boolean;
+    onRestore: (backup: string) => void;
+    onClose: () => void;
+}) {
+    const stored = upload?.phase === 'stored' ? upload.backup : null;
     const stop = async () => {
         const question = 'Stop the upload? What was sent so far is deleted from the hub.';
         if (await confirm(question, { action: 'Stop' })) stopUpload();
@@ -218,6 +239,17 @@ function Actions({ upload, isMine, onClose }: { upload: BackupUpload | null; isM
                     <Button type="button" variant="ghost" onClick={onClose}>
                         Close
                     </Button>
+                    {stored && (
+                        <Button
+                            type="button"
+                            onClick={() => {
+                                onClose();
+                                onRestore(stored);
+                            }}
+                        >
+                            Restore it…
+                        </Button>
+                    )}
                 </>
             )}
         </div>

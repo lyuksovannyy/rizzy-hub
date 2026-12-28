@@ -1,10 +1,10 @@
 import { router } from '@inertiajs/react';
-import { useState } from 'react';
 
 import { backupColumns, byDay, isRestorable, Moment } from '@/components/history/cells';
 import OperationLog from '@/components/history/OperationLog';
 import { notReady } from '@/components/servers/readiness';
 import BackupPlanForm from '@/components/services/BackupPlanForm';
+import type { PlanForm } from '@/components/services/BackupPlanForm';
 import BackupStanding from '@/components/services/BackupStanding';
 import RestoreDialog from '@/components/services/RestoreDialog';
 import Breakable from '@/components/ui/Breakable';
@@ -18,6 +18,7 @@ import Time from '@/components/ui/Time';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { isUnderWay, showUpload, useBackupUpload } from '@/lib/backupUpload';
 import type { BackupUpload } from '@/lib/backupUpload';
+import { shortAddress } from '@/lib/gitSource';
 import { usePending } from '@/lib/pending';
 import { formatTime } from '@/lib/time';
 import { download } from '@/lib/unsavedText';
@@ -44,19 +45,44 @@ const made = (backup: BackupRow) => (
         )}
     </Moment>
 );
+/** What a backup is tied to, in a few words; the open row has all of it. */
+const belongs: Column<BackupRow> = {
+    id: 'belongs',
+    label: 'Belongs to',
+    value: (row) => tiedTo(row),
+    cell: (row) => {
+        if (!row.belongs?.compose) return <span className="text-fg-muted">Unknown</span>;
+        const { repository, is_saved_file } = row.belongs;
+        return repository ? (
+            <span className="font-mono text-xs">
+                <Breakable>{`${shortAddress(repository.url)}, ${repository.path}`}</Breakable>
+            </span>
+        ) : (
+            <span>{is_saved_file ? 'The saved Compose file' : 'Another Compose file'}</span>
+        );
+    },
+};
+
 const doing: Partial<Record<BackupUpload['phase'], string>> = {
     checking: 'Checking',
     asking: 'Waiting for your decision on',
 };
-const columnsFor = (destinations: string[]): Column<BackupRow>[] =>
-    backupColumns(destinations, copies, ['missing'], ['schedule', 'manual', 'upload']).map((column) =>
-        column.id === 'created' ? { ...column, cell: made } : column,
+const columnsFor = (destinations: string[]): Column<BackupRow>[] => {
+    const [created, status, ...others] = backupColumns<BackupRow>(
+        destinations,
+        copies,
+        ['missing'],
+        ['schedule', 'manual', 'upload'],
     );
+
+    return [{ ...created, cell: made }, status, belongs, ...others];
+};
 
 export default function BackupsTab({
     service,
     project,
     plan,
+    form,
     backups,
     destinations,
     timezone,
@@ -65,10 +91,14 @@ export default function BackupsTab({
     busy,
     waitsFor,
     hasDraft,
+    restoring: asked,
+    onRestore,
 }: {
     service: ProjectService;
     project: Project;
     plan: BackupPlan;
+    /** What was changed on the form below and not saved, which outlives a look at another tab. */
+    form: PlanForm;
     backups: Paged<BackupRow>;
     /** The names of the S3 destinations. */
     destinations: string[];
@@ -80,8 +110,20 @@ export default function BackupsTab({
     waitsFor: WaitsFor | null;
     /** Its Compose file or environment has a draft, which a restore doesn't deploy. */
     hasDraft: boolean;
+    /** The backup whose restore is open, which an upload that ended can ask for from any tab. */
+    restoring: string | null;
+    onRestore: (backup: string | null) => void;
 }) {
-    const [restoring, setRestoring] = useState<BackupRow | null>(null);
+    // An uploaded one that a filter hides, or whose row isn't there yet, can still be restored.
+    const restoring =
+        asked === null
+            ? null
+            : (backups.rows.find(({ uuid }) => uuid === asked) ?? {
+                  uuid: asked,
+                  created_at: new Date().toISOString(),
+                  from: null,
+                  belongs: null,
+              });
     const [pending, during] = usePending();
     const { upload } = useBackupUpload();
     const uploading = upload?.service === service.uuid && isUnderWay(upload) ? upload : null;
@@ -110,7 +152,14 @@ export default function BackupsTab({
 
             <section className="space-y-3">
                 <SectionHeader title="Schedule" />
-                <BackupPlanForm service={service} project={project} plan={plan} timezone={timezone} noStorage={none} />
+                <BackupPlanForm
+                    service={service}
+                    project={project}
+                    plan={plan}
+                    form={form}
+                    timezone={timezone}
+                    noStorage={none}
+                />
             </section>
 
             <section className="space-y-3">
@@ -170,7 +219,7 @@ export default function BackupsTab({
                     source={{ kind: 'server', only: ['backups'], ...backups }}
                     actions={(backup) => ({
                         primary: isRestorable(backup.status)
-                            ? { label: 'Restore', reason: unrestorable, onSelect: () => setRestoring(backup) }
+                            ? { label: 'Restore', reason: unrestorable, onSelect: () => onRestore(backup.uuid) }
                             : backup.can_store_again
                               ? {
                                     label: 'Try again',
@@ -222,9 +271,60 @@ export default function BackupsTab({
                 start={start?.value}
                 reason={unrestorable}
                 hasDraft={hasDraft}
-                onClose={() => setRestoring(null)}
+                onClose={() => onRestore(null)}
             />
         </>
+    );
+}
+
+const tiedTo = ({ belongs }: BackupRow) =>
+    belongs?.repository
+        ? `${shortAddress(belongs.repository.url)}, ${belongs.repository.path}`
+        : (belongs?.compose ?? null);
+
+/** Which service, Compose file or repository it was made of: what a restore compares it by. */
+function BelongsTo({ backup: { belongs } }: { backup: BackupRow }) {
+    if (!belongs?.compose) {
+        return (
+            <p className="text-fg-muted">
+                It is from before the hub kept which Compose file or repository a backup belongs to.
+            </p>
+        );
+    }
+    const { service, project, repository, compose, is_saved_file } = belongs;
+
+    return (
+        <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
+            <dt className="text-fg-muted">Belongs to</dt>
+            <dd className="wrap-anywhere">
+                {service} in {project}
+            </dd>
+            {repository && (
+                <>
+                    <dt className="text-fg-muted max-sm:mt-1">Repository</dt>
+                    <dd className="font-mono text-xs/5">
+                        <Breakable>{shortAddress(repository.url)}</Breakable>
+                        <span className="font-sans text-fg-muted">
+                            , <span className="font-mono">{repository.path}</span> on{' '}
+                            <span className="font-mono">{repository.branch}</span>
+                            {repository.commit && (
+                                <>
+                                    {' '}
+                                    at <span className="font-mono">{repository.commit.slice(0, 12)}</span>
+                                </>
+                            )}
+                        </span>
+                    </dd>
+                </>
+            )}
+            <dt className="text-fg-muted max-sm:mt-1">Compose file</dt>
+            <dd>
+                {is_saved_file ? 'The one that is saved now' : 'Another version than the saved one'}
+                <span className="text-fg-muted">
+                    , mark <span className="font-mono text-xs">{compose}</span>
+                </span>
+            </dd>
+        </dl>
     );
 }
 
@@ -249,6 +349,7 @@ function BackupDetails({ backup }: { backup: BackupRow }) {
                     ))}
                 </ul>
             )}
+            <BelongsTo backup={backup} />
             {contents.length > 0 && (
                 <p className="font-mono text-xs text-fg-muted">
                     <Breakable>{contents.join(', ')}</Breakable>

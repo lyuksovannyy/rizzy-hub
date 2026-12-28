@@ -302,7 +302,9 @@ async fn a_downloaded_backup_becomes_one_of_another_service(app: Application) ->
         .await
         .assert_inertia()
         .equals("backups.rows.0.trigger", "upload")
-        .equals("backups.rows.0.from.service", "Shop");
+        .equals("backups.rows.0.from.service", "Shop")
+        .equals("backups.rows.0.belongs.service", "Shop")
+        .equals("backups.rows.0.belongs.is_saved_file", true);
 
     Ok(())
 }

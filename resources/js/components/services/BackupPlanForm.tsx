@@ -8,24 +8,43 @@ import Button from '@/components/ui/Button';
 import { inShort, pushedOut } from '@/lib/backups';
 import type { BackupPlan, BackupSettings } from '@/types/backups';
 
+type Choices = Pick<BackupPlan, 'enabled' | 'inherits' | 'own'>;
+
+/** What the form shows: the saved plan with what was changed since. The page holds it, so another tab loses nothing. */
+export function usePlanForm(plan: BackupPlan) {
+    const [changed, setChanged] = useState<Partial<Choices>>({});
+    const shown: Choices = { enabled: plan.enabled, inherits: plan.inherits, own: plan.own, ...changed };
+    const { schedule, hour, keep } = shown.own ?? {};
+    const isOwnChanged =
+        !shown.inherits && (schedule !== plan.own?.schedule || hour !== plan.own?.hour || keep !== plan.own?.keep);
+
+    return {
+        ...shown,
+        dirty: shown.enabled !== plan.enabled || shown.inherits !== plan.inherits || isOwnChanged,
+        change: (more: Partial<Choices>) => setChanged((before) => ({ ...before, ...more })),
+        saved: () => setChanged({}),
+    };
+}
+
+export type PlanForm = ReturnType<typeof usePlanForm>;
+
 /** Whether a service is backed up by itself, and with whose settings. */
 export default function BackupPlanForm({
     service,
     project,
     plan,
+    form: { enabled, inherits, own, dirty, change, saved },
     timezone,
     noStorage,
 }: {
     service: { uuid: string; name: string };
     project: { uuid: string; name: string };
     plan: BackupPlan;
+    form: PlanForm;
     timezone: string;
     /** There is no S3 destination, so nothing can be switched on. */
     noStorage: boolean;
 }) {
-    const [enabled, setEnabled] = useState(plan.enabled);
-    const [inherits, setInherits] = useState(plan.inherits);
-    const [own, setOwn] = useState(plan.own);
     const chosen = inherits ? plan.project : own;
     const gone = pushedOut([plan.kept], chosen.keep);
 
@@ -35,6 +54,7 @@ export default function BackupPlanForm({
             method="put"
             className="card space-y-4"
             options={{ preserveScroll: true }}
+            onSuccess={saved}
         >
             {({ errors, processing }) => (
                 <>
@@ -44,7 +64,7 @@ export default function BackupPlanForm({
                                 checked={enabled}
                                 disabled={noStorage && !plan.enabled}
                                 aria-describedby="backs-up-help"
-                                onCheckedChange={setEnabled}
+                                onCheckedChange={(enabled) => change({ enabled })}
                             />
                             <span className="font-medium">Back up this service</span>
                         </label>
@@ -69,7 +89,7 @@ export default function BackupPlanForm({
                         <Choice
                             value="1"
                             checked={inherits}
-                            onChoose={() => setInherits(true)}
+                            onChoose={() => change({ inherits: true })}
                             label="Use the project's settings"
                             help={
                                 <>
@@ -87,7 +107,7 @@ export default function BackupPlanForm({
                         <Choice
                             value="0"
                             checked={!inherits}
-                            onChoose={() => setInherits(false)}
+                            onChoose={() => change({ inherits: false })}
                             label="Own settings"
                         />
                     </fieldset>
@@ -96,7 +116,9 @@ export default function BackupPlanForm({
                             <BackupScheduleFields
                                 settings={own}
                                 errors={errors}
-                                onChange={(changed) => setOwn({ ...own, ...(changed as Partial<BackupSettings>) })}
+                                onChange={(changed) =>
+                                    change({ own: { ...own, ...(changed as Partial<BackupSettings>) } })
+                                }
                             />
                         </div>
                     )}
@@ -114,9 +136,14 @@ export default function BackupPlanForm({
                             'Off: only backups you make yourself. The number to keep counts for those too.'
                         )}
                     </p>
-                    <Button variant="ghost" disabled={processing}>
-                        {processing ? 'Saving…' : 'Save'}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <Button variant="ghost" disabled={processing}>
+                            {processing ? 'Saving…' : 'Save'}
+                        </Button>
+                        <p role="status" className="text-sm text-warning">
+                            {dirty && !processing && 'Not saved yet'}
+                        </p>
+                    </div>
                 </>
             )}
         </Form>

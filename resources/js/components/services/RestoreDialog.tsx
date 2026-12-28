@@ -1,6 +1,6 @@
 import type { FormComponentRef } from '@inertiajs/core';
 import { Form } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import ComparisonNotice from '@/components/services/ComparisonNotice';
 import Button from '@/components/ui/Button';
@@ -19,6 +19,13 @@ import type { BackupRow } from '@/types/history';
 /** What the hub answers: how the two differ, or why nothing can be restored. */
 type Answer = Comparison | { error: string };
 
+/** What the dialog has to know of a backup. */
+export type RestoredBackup = Pick<BackupRow, 'uuid' | 'created_at' | 'from' | 'belongs'>;
+
+/** Whether nothing is known to differ: the hub only never noted what this one belongs to. */
+export const isOnlyUntold = (backup: RestoredBackup, comparison: Comparison) =>
+    comparison.level === 'slight' && comparison.differences.length === 1 && !backup.belongs?.compose;
+
 /** Replaces the data of a service with a backup's, once the reader knows how well the two fit. */
 export default function RestoreDialog({
     service,
@@ -31,7 +38,7 @@ export default function RestoreDialog({
 }: {
     service: ProjectService;
     /** The one to restore; null closes the dialog. */
-    backup: BackupRow | null;
+    backup: RestoredBackup | null;
     /** The machines it can go to, and the one offered first. */
     places: SelectOption[];
     start: string | undefined;
@@ -87,7 +94,7 @@ function RestoreForm({
     onAnswer,
     onClose,
 }: Omit<Parameters<typeof RestoreDialog>[0], 'backup'> & {
-    backup: BackupRow;
+    backup: RestoredBackup;
     answer: Answer | null;
     onAnswer: (answer: Answer | null) => void;
 }) {
@@ -114,6 +121,8 @@ function RestoreForm({
     const refusal = answer && 'error' in answer ? answer.error : null;
     const level = comparison?.level ?? 'none';
     const blocked = reason ?? refusal;
+    const isUntold = comparison !== null && isOnlyUntold(backup, comparison);
+    const noticeId = useId();
 
     return (
         <Form
@@ -130,10 +139,12 @@ function RestoreForm({
                 <>
                     <input type="hidden" name="accepts" value={level} />
                     {comparison && (
-                        <ComparisonNotice comparison={comparison}>
+                        <ComparisonNotice id={noticeId} comparison={comparison}>
                             {level === 'major'
                                 ? `Restoring it can leave ${service.name} without usable data.`
-                                : `The backup differs from ${service.name} as it is saved now.`}
+                                : isUntold
+                                  ? 'Only its volumes could be compared, and they fit.'
+                                  : `The backup differs from ${service.name} as it is saved now.`}
                         </ComparisonNotice>
                     )}
                     {!answer && !unanswered && (
@@ -183,7 +194,11 @@ function RestoreForm({
                             </WaitButton>
                         ) : (
                             <Button variant="danger" disabled={processing || !comparison} reason={blocked}>
-                                {processing ? 'Restoring…' : level === 'slight' ? 'Restore at my own risk' : 'Restore'}
+                                {processing
+                                    ? 'Restoring…'
+                                    : level === 'slight' && !isUntold
+                                      ? 'Restore at my own risk'
+                                      : 'Restore'}
                             </Button>
                         )}
                     </div>

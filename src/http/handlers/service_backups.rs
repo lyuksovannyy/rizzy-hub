@@ -37,6 +37,7 @@ struct Row {
 /// One page of the service's backups, without their logs, each with where its copies went.
 pub async fn page(asked: &ListQuery, service: &Service, hub: &Hub) -> laravel::Result<Paged<Value>> {
     let tz = &hub.timezone();
+    let saved_file = service.compose_version();
     let destinations = S3Destination::by_priority().await?;
     let page = asked
         .list(
@@ -127,6 +128,7 @@ pub async fn page(asked: &ListQuery, service: &Service, hub: &Hub) -> laravel::R
             }
             status => (status, reason(row.failure.as_deref())),
         };
+        let belongs = row.identity.as_ref().map(|identity| belongs(&identity.0, &saved_file));
         // An uploaded one is as old as its data, not as its upload.
         let from = row
             .identity
@@ -142,6 +144,7 @@ pub async fn page(asked: &ListQuery, service: &Service, hub: &Hub) -> laravel::R
             "dumps": lines(row.dumps.as_deref()),
             "left": left,
             "from": from,
+            "belongs": belongs,
             "can_store_again": row.trigger == "upload"
                 && row.status == "failed"
                 && backup_uploads::is_kept(hub, row.uuid),
@@ -151,6 +154,20 @@ pub async fn page(asked: &ListQuery, service: &Service, hub: &Hub) -> laravel::R
             "copies": copies,
         })
     }))
+}
+
+/// What a backup is tied to: the repository or the hand-written Compose file it was made with, and
+/// whether that file is still the saved one. A backup from before the hub kept that says nothing.
+fn belongs(identity: &Identity, saved_file: &str) -> Value {
+    let compose = Some(identity.compose.sha256.as_str()).filter(|hash| !hash.is_empty());
+
+    json!({
+        "service": identity.service.name,
+        "project": identity.service.project,
+        "repository": identity.git,
+        "compose": compose.map(|hash| hash.chars().take(12).collect::<String>()),
+        "is_saved_file": compose == Some(saved_file),
+    })
 }
 
 fn lines(text: Option<&str>) -> Vec<&str> {

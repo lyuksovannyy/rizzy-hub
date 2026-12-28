@@ -213,6 +213,8 @@ export default function DatabaseShow({
                 </details>
             )}
 
+            {!service && report && <BackupStanding report={report} />}
+
             <section className="card space-y-3">
                 <h2 className="text-base font-medium">{service ? 'Backups' : 'Backup schedule'}</h2>
                 {dump_tool && (
@@ -279,7 +281,6 @@ export default function DatabaseShow({
                         }
                     />
                     {destinations.length > 0 && !busyReason && <Reason>{backupBlocked}</Reason>}
-                    {report && <BackupStanding report={report} />}
                     <DumpBackupList
                         id="database-backups"
                         logs="/database-backups"

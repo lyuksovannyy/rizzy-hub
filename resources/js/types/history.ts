@@ -105,6 +105,16 @@ export interface BackupRow extends BackupBase {
     left: string[];
     /** Of an uploaded one: the service its data is of, and since when. */
     from: { service: string; created_at: string } | null;
+    /** What it is tied to; null on one from before the hub kept that. */
+    belongs: {
+        service: string;
+        project: string;
+        repository: { url: string; branch: string; path: string; commit: string | null } | null;
+        /** The start of the Compose file's hash; null where only its volumes are known. */
+        compose: string | null;
+        /** Whether that file is still the saved one. */
+        is_saved_file: boolean;
+    } | null;
     /** An uploaded one no storage took, whose file the hub still has. */
     can_store_again: boolean;
     copies: { destination: string; status: JobStatus; detail: string | null }[];

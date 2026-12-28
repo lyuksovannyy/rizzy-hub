@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
 import type { BackupState, DetectedDatabase } from '@/components/services/DatabasesBlock';
+import { usePlanForm } from '@/components/services/BackupPlanForm';
 import DeploymentsTab from '@/components/services/DeploymentsTab';
 import MachineName from '@/components/servers/MachineName';
 import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
@@ -162,6 +163,8 @@ export default function ServiceShow({
     const texts = useServiceTexts({
         service: service.uuid,
         source: sourceOf(git),
+    /** The backup whose restore dialog is open. */
+    const [restoring, setRestoring] = useState<string | null>(null);
         saved: { compose: service.compose, compose_version, env, env_opened },
     });
     const hasDraft = texts.dirty.compose || texts.dirty.env || texts.opening;
@@ -172,6 +175,7 @@ export default function ServiceShow({
     // Mounted once it was opened: the editors are heavy, and their undo survives a look at another tab.
     const [composed, setComposed] = useState(false);
     if (tab === 'compose' && !composed) setComposed(true);
+    const planForm = usePlanForm(backup_plan);
 
     return (
         <AppLayout
@@ -252,7 +256,13 @@ export default function ServiceShow({
                 onClose={() => setEditing(false)}
             />
 
-            <UploadBackupDialog service={service} />
+            <UploadBackupDialog
+                service={service}
+                onRestore={(backup) => {
+                    setTab('backups', { push: true });
+                    setRestoring(backup);
+                }}
+            />
 
             <DeployDraftDialog
                 open={askingDeploy}
@@ -272,7 +282,7 @@ export default function ServiceShow({
                     { key: 'compose', label: 'Compose', note: hasDraft ? 'Draft' : undefined },
                     { key: 'deployments', label: 'Deployments' },
                     { key: 'domains', label: 'Domains', count: domains.length },
-                    { key: 'backups', label: 'Backups' },
+                    { key: 'backups', label: 'Backups', note: planForm.dirty ? 'Not saved' : undefined },
                 ]}
             >
                 {tab === 'overview' && (
@@ -372,6 +382,7 @@ export default function ServiceShow({
                                         containers and volumes stay on the machine.
                                     </p>
                                     {waitsFor.refusal && <Reason>{waitsFor.refusal}</Reason>}
+                            form={planForm}
                                 </>
                             ) : (
                                 <>
@@ -380,6 +391,8 @@ export default function ServiceShow({
                                     </p>
                                     <label className="flex items-center gap-2 text-sm">
                                         <Checkbox name="volumes" value="1" /> Also delete its named volumes (its data)
+                            restoring={restoring}
+                            onRestore={setRestoring}
                                     </label>
                                     <label className="flex items-center gap-2 text-sm">
                                         <Checkbox name="forget" value="1" /> Only remove it from the hub, touch nothing

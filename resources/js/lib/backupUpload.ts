@@ -25,6 +25,8 @@ export interface BackupUpload {
     phase: 'sending' | 'asking' | 'locked' | 'waiting' | 'checking' | 'storing' | 'stored' | 'unstored' | 'failed';
     error: string | null;
     comparison: Comparison | null;
+    /** The backup it became, once it is stored. */
+    backup: string | null;
 }
 
 interface Progress {
@@ -32,6 +34,7 @@ interface Progress {
     state: 'receiving' | 'checking' | 'refused' | 'storing' | 'stored' | 'unstored';
     error: string | null;
     comparison: Comparison | null;
+    backup: string | null;
 }
 
 const AGAIN = 3000;
@@ -81,6 +84,7 @@ export async function startUpload(service: string, file: File, pause = AGAIN) {
         phase: 'sending',
         error: null,
         comparison: null,
+        backup: null,
     };
     holdPage('backup-upload');
     emit();
@@ -138,11 +142,11 @@ export async function startUpload(service: string, file: File, pause = AGAIN) {
         if (isOver()) return;
 
         if (answer.ok || answer.status === 409) {
-            const { state, error, comparison } = answer.body;
+            const { state, error, comparison, backup } = answer.body;
             if (state === 'refused') return fail(error ?? 'The hub refused the file.');
             if (state === 'stored' || state === 'unstored') {
                 void ask('DELETE', url);
-                return end({ phase: state, error, received: file.size });
+                return end({ phase: state, error, received: file.size, backup: backup ?? null });
             }
             if (state === 'storing') {
                 if (!isStoring) releasePage('backup-upload');

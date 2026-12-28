@@ -77,6 +77,8 @@ pub struct Progress {
     /// `receiving`, `checking`, `refused`, `storing`, `stored`, or `unstored` when no storage took it.
     pub state: &'static str,
     pub error: Option<String>,
+    /// The backup it became.
+    pub backup: Option<Uuid>,
     /// How it differs from the service, once its manifest is there.
     pub comparison: Option<Comparison>,
 }
@@ -383,6 +385,7 @@ impl Upload {
             size: self.ticket.size,
             state,
             error,
+            backup: self.ticket.backup,
             comparison,
         }))
     }
