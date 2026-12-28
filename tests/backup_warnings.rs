@@ -622,7 +622,8 @@ async fn a_database_or_the_hub_itself_wants_a_storage_too(app: Application) -> l
 async fn a_database_of_its_own_is_judged_like_a_service(app: Application) -> laravel::Result<()> {
     app.travel_to(at("2026-12-19T12:00:00Z"));
     destination("garage", "10.213.7.2").await?;
-    let shop = database(&project().await?).await?;
+    let project = project().await?;
+    let shop = database(&project).await?;
     app.travel_to(at(NIGHT));
     dump(&shop, "succeeded", "garage").await?;
     look(&app).await?;
@@ -637,6 +638,12 @@ async fn a_database_of_its_own_is_judged_like_a_service(app: Application) -> lar
         let row = page.assert_ok().assert_inertia().prop("services.0").cloned().unwrap();
         assert_eq!((&row["kind"], &row["name"]), (&json!("database"), &json!("shop")));
         assert_eq!(row["report"], own);
+        let page = app
+            .get(format!("/projects/{}", project.uuid))
+            .with_cookies_from(&session)
+            .await;
+        let listed = page.assert_ok().assert_inertia().prop("databases.0.backup").cloned();
+        assert_eq!(listed.unwrap(), own);
 
         Ok((own["standing"].clone(), row["needs_attention"].clone()))
     };

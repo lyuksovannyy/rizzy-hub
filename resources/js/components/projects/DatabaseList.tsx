@@ -1,12 +1,14 @@
 import { useMemo } from 'react';
 
 import LiveStatus from '@/components/services/LiveStatus';
+import { StandingCell } from '@/components/services/BackupStanding';
 import MachineName, { machineName } from '@/components/servers/MachineName';
 import type { IconFallback } from '@/components/ui/EntityIcon';
 import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
+import { scheduleLabels, scheduleOptions, standingOptions, standings } from '@/lib/backups';
 import { engineLabel, engineOptions } from '@/lib/engines';
 import type { EngineChoice } from '@/lib/engines';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
@@ -59,15 +61,27 @@ const columnsFor = (known: EngineChoice[]): Column<DatabaseRow>[] => [
     {
         id: 'backups',
         label: 'Backups',
+        value: ({ backup }) => backup.standing,
+        cell: ({ backup, backup_schedule }) => (
+            <>
+                <StandingCell report={backup} />
+                {/* A reason is worth more than how often. */}
+                {!backup.reason && backup_schedule !== 'off' && (
+                    <span className="block text-xs text-fg-muted">{scheduleLabels[backup_schedule]}</span>
+                )}
+            </>
+        ),
+        filter: { kind: 'multi', options: standingOptions },
+        sortable: true,
+        sortValue: ({ backup }) => standings.indexOf(backup.standing),
+    },
+    {
+        id: 'schedule',
+        label: 'Backup schedule',
         value: ({ backup_schedule }) => backup_schedule,
-        filter: {
-            kind: 'multi',
-            options: [
-                { value: 'daily', label: 'Daily' },
-                { value: 'weekly', label: 'Weekly' },
-                { value: 'off', label: 'Off' },
-            ],
-        },
+        cell: ({ backup_schedule }) => scheduleLabels[backup_schedule],
+        filter: { kind: 'multi', options: scheduleOptions },
+        visibility: 'optIn',
     },
     {
         id: 'container',
@@ -103,6 +117,7 @@ const groupingsFor = (known: EngineChoice[]): ListGrouping<DatabaseRow>[] => [
 export default function DatabaseList({ databases, engines }: { databases: DatabaseRow[]; engines: EngineChoice[] }) {
     const columns = useMemo(() => columnsFor(engines), [engines]);
     const groupings = useMemo(() => groupingsFor(engines), [engines]);
+    const isMixed = new Set(databases.map(({ engine }) => engine)).size > 1;
 
     return (
         <section aria-labelledby="databases-title" className="space-y-3">
@@ -123,7 +138,7 @@ export default function DatabaseList({ databases, engines }: { databases: Databa
                 rowId={({ uuid }) => uuid}
                 columns={columns}
                 groupings={groupings}
-                initial={{ sort: [{ id: 'name', desc: false }] }}
+                initial={{ group: isMixed ? 'engine' : null, sort: [{ id: 'name', desc: false }] }}
                 source={{ kind: 'client', rows: databases }}
                 href={({ uuid }) => `/databases/${uuid}`}
                 empty={null}

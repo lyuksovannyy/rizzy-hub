@@ -79,6 +79,8 @@ export interface DatabaseRow {
     server: Machine;
     container: string;
     backup_schedule: 'daily' | 'weekly' | 'off';
+    /** How well it is backed up. */
+    backup: BackupReport;
     seen?: Seen | null;
     created_at: string;
 }

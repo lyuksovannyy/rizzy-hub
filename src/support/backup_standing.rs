@@ -874,6 +874,19 @@ pub async fn in_project(project: &Project, tz: &TimeZone) -> laravel::Result<Has
     Ok(reports)
 }
 
+/// The verdict on each of these databases, which the hub runs on their own, by its id.
+pub async fn of_databases(databases: &[&Database], tz: &TimeZone) -> laravel::Result<HashMap<u64, Report>> {
+    if databases.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let board = Board::gather(tz, Some(0), None).await?;
+
+    Ok(databases
+        .iter()
+        .map(|database| (database.id, board.judge_database(database)))
+        .collect())
+}
+
 /// How the backups of the hub itself stand. None until it has a recovery key.
 pub async fn of_hub(hub: &Hub) -> laravel::Result<Option<Report>> {
     let Some(key) = RecoveryKey::query().order_by(RecoveryKey::id.asc()).first().await? else {

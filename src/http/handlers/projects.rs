@@ -285,9 +285,10 @@ pub async fn show(hub: Section<Hub>, project: Project) -> laravel::Result<Page> 
             })
         })
         .collect();
-    let databases: Vec<_> = databases
-        .iter()
-        .filter(|database| database.is_managed())
+    let managed: Vec<_> = databases.iter().filter(|database| database.is_managed()).collect();
+    let mut verdicts = backup_standing::of_databases(&managed, &hub.timezone()).await?;
+    let databases: Vec<_> = managed
+        .into_iter()
         .map(|database| {
             let shown = live.of_database(database);
             json!({
@@ -300,6 +301,7 @@ pub async fn show(hub: Section<Hub>, project: Project) -> laravel::Result<Page> 
                 "server": database.server_id.and_then(|id| machines.get(&id)),
                 "container": database.container,
                 "backup_schedule": database.backup_schedule,
+                "backup": verdicts.remove(&database.id),
                 "created_at": database.created_at,
             })
         })
