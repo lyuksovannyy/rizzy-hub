@@ -22,6 +22,9 @@ const SHORTEST_PASSWORD: usize = 8;
 pub struct LoginInput {
     #[validate(max_length(60))]
     pub name: Option<String>,
+    /// The name the user had when the form was opened. A new one had none.
+    #[validate(max_length(60))]
+    pub was: Option<String>,
     /// Empty keeps the one this user has.
     #[validate(max_length(72))]
     pub password: Option<String>,
@@ -31,9 +34,15 @@ pub struct LoginInput {
 pub struct HeaderInput {
     #[validate(max_length(100))]
     pub name: Option<String>,
-    /// Empty takes the header away.
+    /// As in `LoginInput`.
+    #[validate(max_length(100))]
+    pub was: Option<String>,
+    /// Empty takes the header away. For a header of the request that has a value it means that it
+    /// stays, because the page never saw it, and `removed` takes that one away.
     #[validate(max_length(2000))]
     pub value: Option<String>,
+    #[serde(default)]
+    pub removed: bool,
 }
 
 /// The options of every kind; `kind` says which are read.
@@ -214,7 +223,8 @@ pub async fn destroy(middleware: Middleware) -> laravel::Result<Redirect> {
     Ok(Redirect::back())
 }
 
-/// Tells the proxies that serve `domains`. One line for each that didn't take it.
+/// Tells the proxies that serve `domains` and aren't known to have what stands in front of them, also
+/// when that is from an earlier change. One line for each that didn't take it.
 async fn push(hub: &Hub, domains: &[ServiceDomain]) -> laravel::Result<Vec<String>> {
     let mut ids: Vec<u64> = domains.iter().map(|domain| domain.proxy_id).collect();
     ids.sort_unstable();
@@ -259,7 +269,7 @@ async fn free_name(form: &MiddlewareForm, own: Option<&Middleware>) -> laravel::
     Ok(form.name.clone())
 }
 
-/// What the form describes. `stored` has the passwords that weren't typed again.
+/// What the form describes. `stored` has the passwords and header values that weren't typed again.
 async fn rule(form: MiddlewareForm, stored: Option<&proxy::Middleware>) -> laravel::Result<proxy::Middleware> {
     let lines = |lines: Option<Vec<String>>| -> Vec<String> {
         let mut kept: Vec<String> = Vec::new();
@@ -301,13 +311,24 @@ async fn rule(form: MiddlewareForm, stored: Option<&proxy::Middleware>) -> larav
             paths: lines(form.paths),
         },
         kind => {
-            let headers = form
-                .headers
-                .unwrap_or_default()
+            let typed = form.headers.unwrap_or_default();
+            let known = match stored {
+                Some(proxy::Middleware::RequestHeaders { headers }) => headers.as_slice(),
+                _ => &[],
+            };
+            let renamed: Vec<String> = typed.iter().filter_map(|header| header.was.clone()).collect();
+            let headers = typed
                 .into_iter()
-                .map(|header| Header {
-                    name: header.name.unwrap_or_default(),
-                    value: header.value.unwrap_or_default(),
+                .map(|header| {
+                    let name = header.name.unwrap_or_default();
+                    let before = former(&name, header.was.as_deref(), &renamed);
+                    let kept = known.iter().find(|known| Some(known.name.as_str()) == before);
+                    let value = match header.value {
+                        Some(value) => value,
+                        None if header.removed => String::new(),
+                        None => kept.map(|kept| kept.value.clone()).unwrap_or_default(),
+                    };
+                    Header { name, value }
                 })
                 .collect();
             match kind {
@@ -323,15 +344,23 @@ async fn rule(form: MiddlewareForm, stored: Option<&proxy::Middleware>) -> larav
     Ok(rule)
 }
 
+/// Under which name a row of a form was stored: the one it says it had, else its own, unless another
+/// row had that.
+fn former<'a>(name: &'a str, was: Option<&'a str>, renamed: &[String]) -> Option<&'a str> {
+    was.or_else(|| Some(name).filter(|name| !renamed.iter().any(|other| other == name)))
+}
+
 async fn logins(typed: Vec<LoginInput>, stored: Option<&proxy::Middleware>) -> laravel::Result<Vec<Login>> {
     let known = match stored {
         Some(proxy::Middleware::BasicAuth { users }) => users.as_slice(),
         _ => &[],
     };
+    let renamed: Vec<String> = typed.iter().filter_map(|user| user.was.clone()).collect();
     let mut logins = Vec::new();
     for (at, user) in typed.into_iter().enumerate() {
         let name = user.name.unwrap_or_default();
-        let kept = known.iter().find(|known| known.name == name);
+        let before = former(&name, user.was.as_deref(), &renamed);
+        let kept = known.iter().find(|known| Some(known.name.as_str()) == before);
         let hash = match (user.password, kept) {
             (Some(password), _) => {
                 if password.chars().count() < SHORTEST_PASSWORD {

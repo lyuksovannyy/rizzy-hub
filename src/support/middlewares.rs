@@ -364,14 +364,23 @@ pub fn rows(picks: &[Pick]) -> Vec<Value> {
     picks.iter().map(Pick::row).collect()
 }
 
-/// The options as a form shows them: of a login only its name.
+/// The options as a form shows them: of a login only its name, and of a header for the app, which is
+/// often a key, only whether it has a value.
 pub fn options(rule: &proxy::Middleware) -> Value {
-    if let proxy::Middleware::BasicAuth { users } = rule {
-        let users: Vec<Value> = users.iter().map(|user| json!({ "name": user.name })).collect();
-        return json!({ "users": users });
+    match rule {
+        proxy::Middleware::BasicAuth { users } => {
+            let users: Vec<Value> = users.iter().map(|user| json!({ "name": user.name })).collect();
+            json!({ "users": users })
+        }
+        proxy::Middleware::RequestHeaders { headers } => {
+            let headers: Vec<Value> = headers
+                .iter()
+                .map(|header| json!({ "name": header.name, "has_value": !header.value.is_empty() }))
+                .collect();
+            json!({ "headers": headers })
+        }
+        _ => serde_json::to_value(rule).unwrap_or_default(),
     }
-
-    serde_json::to_value(rule).unwrap_or_default()
 }
 
 /// What its options come to, in one line.

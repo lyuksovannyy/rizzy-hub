@@ -13,7 +13,7 @@ import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
 import { useFieldError } from '@/lib/fieldErrors';
 
-/** The options of a middleware as the hub sends them: of a login only its name. */
+/** The options of a middleware as the hub sends them: of a login only its name, and of a request header, which is often a key, not its value. */
 export interface MiddlewareOptions {
     sources?: string[];
     users?: { name: string }[];
@@ -24,7 +24,14 @@ export interface MiddlewareOptions {
     target?: string;
     permanent?: boolean;
     paths?: string[];
-    headers?: { name: string; value: string }[];
+    headers?: KnownHeader[];
+}
+
+interface KnownHeader {
+    name: string;
+    value?: string;
+    /** Instead of the value. */
+    has_value?: boolean;
 }
 
 /** A middleware somebody made. */
@@ -210,7 +217,7 @@ function Options({ kind, options, errors }: { kind: MiddlewareKind; options: Mid
                 />
             );
         default:
-            return <Headers known={options.headers ?? []} errors={errors} />;
+            return <Headers known={options.headers ?? []} secret={kind === 'request_headers'} errors={errors} />;
     }
 }
 
@@ -349,6 +356,7 @@ function Logins({ known, errors }: { known: { name: string }[]; errors: Errors }
         >
             {(index, user) => (
                 <>
+                    <Was field={`users[${index}]`} name={user?.name} />
                     <Field
                         label="User"
                         name={`users[${index}][name]`}
@@ -373,17 +381,26 @@ function Logins({ known, errors }: { known: { name: string }[]; errors: Errors }
     );
 }
 
-function Headers({ known, errors }: { known: { name: string; value: string }[]; errors: Errors }) {
+/** The name a line had before, so that what the page wasn't shown stays with it under another one. */
+const Was = ({ field, name }: { field: string; name?: string }) =>
+    name && <input type="hidden" name={`${field}[was]`} value={name} />;
+
+function Headers({ known, secret, errors }: { known: KnownHeader[]; secret: boolean; errors: Errors }) {
     return (
         <Pairs
             known={known}
             most={20}
             noun="header"
-            hint="An empty value takes the header away."
+            hint={
+                secret
+                    ? 'The hub doesn’t show a value again: it is often a key. A new header without one is taken off the request.'
+                    : 'An empty value takes the header away.'
+            }
             error={errors.headers}
         >
             {(index, header) => (
                 <>
+                    {secret && <Was field={`headers[${index}]`} name={header?.name} />}
                     <Field
                         label="Header"
                         name={`headers[${index}][name]`}
@@ -395,19 +412,43 @@ function Headers({ known, errors }: { known: { name: string; value: string }[]; 
                         defaultValue={header?.name}
                         error={errors[`headers.${index}.name`]}
                     />
-                    <Field
-                        label="Value"
-                        name={`headers[${index}][value]`}
-                        className="input font-mono"
-                        placeholder="noindex"
-                        autoCapitalize="none"
-                        autoComplete="off"
-                        spellCheck={false}
-                        defaultValue={header?.value}
-                        error={errors[`headers.${index}.value`]}
-                    />
+                    <HeaderValue index={index} header={header} error={errors[`headers.${index}.value`]} />
                 </>
             )}
         </Pairs>
+    );
+}
+
+/** One the hub has but doesn't show stays when it is left empty, so taking the header off is a tick of its own. */
+function HeaderValue({ index, header, error }: { index: number; header?: KnownHeader; error?: string }) {
+    const [removed, setRemoved] = useState(false);
+    const isKept = header?.has_value ?? false;
+
+    return (
+        <div className="space-y-2">
+            <Field
+                label={isKept ? 'Value (empty keeps it)' : 'Value'}
+                name={`headers[${index}][value]`}
+                className="input font-mono"
+                placeholder={isKept ? undefined : 'noindex'}
+                autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
+                defaultValue={header?.value}
+                disabled={removed}
+                error={error}
+            />
+            {isKept && (
+                <label className="tap-line flex items-center gap-2 text-sm">
+                    <Checkbox
+                        name={`headers[${index}][removed]`}
+                        value="1"
+                        checked={removed}
+                        onCheckedChange={(on) => setRemoved(on)}
+                    />
+                    Take it off the request
+                </label>
+            )}
+        </div>
     );
 }

@@ -520,6 +520,29 @@ async fn an_edit_reaches_every_proxy_that_uses_it(app: Application) -> laravel::
         .await
         .assert_invalid_messages(&[("users.1.password", "")]);
 
+    // Under another name it is the same user; a new one can't take over what that one had.
+    let hash = |of: &Middleware| {
+        let stored: Value = serde_json::from_str(&of.options.reveal().unwrap()).unwrap();
+        stored["users"][0].clone()
+    };
+    let old = hash(&family)["hash"].clone();
+    lab.put(
+        &app,
+        &path,
+        users(json!([{ "was": "egor", "name": "Egor", "password": "" }, { "name": "egor" }])),
+    )
+    .await
+    .assert_invalid_messages(&[("users.1.password", "")]);
+    lab.put(
+        &app,
+        &path,
+        users(json!([{ "was": "egor", "name": "Egor", "password": "" }])),
+    )
+    .await
+    .assert_redirect();
+    let renamed = hash(&Middleware::find_or_fail(family.id).await?);
+    assert_eq!(renamed, json!({ "name": "Egor", "hash": old }));
+
     app.delete(&path)
         .with_cookies_from(&lab.session)
         .from("/middlewares")
@@ -682,6 +705,54 @@ async fn a_rule_the_proxy_did_not_take_is_sent_again_by_itself(app: Application)
     let synced = Proxy::find_or_fail(lab.proxy.id).await?.synced_at;
     app.tick("reopen-guards").await?;
     assert_eq!(Proxy::find_or_fail(lab.proxy.id).await?.synced_at, synced);
+
+    Ok(())
+}
+
+/// The value of a header is often a key: it goes in and never comes out again.
+#[laravel::test]
+async fn header_values_never_come_back(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "keys").await?;
+    let keys = lab
+        .make(
+            &app,
+            json!({ "name": "Keys", "kind": "request_headers", "headers": [
+                { "name": "X-Api-Key", "value": "TOP-SECRET" }, { "name": "X-Debug" },
+            ] }),
+        )
+        .await?;
+    let page = app.get("/middlewares").with_cookies_from(&lab.session).await;
+    let page = page.assert_inertia();
+    page.equals("middlewares.2.name", "Keys").equals(
+        "middlewares.2.options.headers",
+        json!([{ "name": "X-Api-Key", "has_value": true }, { "name": "X-Debug", "has_value": false }]),
+    );
+    assert!(!json!(page.page()).to_string().contains("TOP-SECRET"));
+    let choices = app.get("/middleware-choices").with_cookies_from(&lab.session).await;
+    assert!(!choices.assert_ok().json().to_string().contains("TOP-SECRET"));
+
+    let path = format!("/middlewares/{}", keys.uuid);
+    let form = |headers: Value| json!({ "name": "Keys", "kind": "request_headers", "headers": headers });
+    for (headers, stored) in [
+        // Left empty it stays, under another name too.
+        (
+            json!([{ "was": "X-Api-Key", "name": "X-Api-Key" }, { "was": "X-Debug", "name": "X-Debug" }]),
+            json!([{ "name": "X-Api-Key", "value": "TOP-SECRET" }, { "name": "X-Debug", "value": "" }]),
+        ),
+        (
+            json!([{ "was": "X-Api-Key", "name": "X-Key" }, { "name": "X-Api-Key" }]),
+            json!([{ "name": "X-Key", "value": "TOP-SECRET" }, { "name": "X-Api-Key", "value": "" }]),
+        ),
+        // Taking the header off the request has to be said.
+        (
+            json!([{ "was": "X-Key", "name": "X-Key", "removed": true }]),
+            json!([{ "name": "X-Key", "value": "" }]),
+        ),
+    ] {
+        lab.put(&app, &path, form(headers)).await.assert_redirect();
+        let now = Middleware::find_or_fail(keys.id).await?.options.reveal().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&now)?["headers"], stored);
+    }
 
     Ok(())
 }
