@@ -1,5 +1,5 @@
 import { Fragment, useId } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 import Icon from '@/components/ui/Icon';
 import { ColumnFilter } from '@/components/ui/list/FilterPopover';
@@ -151,6 +151,7 @@ export default function TableView<T>({
                                                 )}
                                             >
                                                 <div
+                                                    className="cell-room"
                                                     style={roomFor(
                                                         column,
                                                         row,
@@ -206,14 +207,14 @@ export default function TableView<T>({
  * characters, or one long value would take the width that the names beside it need. When a table
  * can't give every column 20 characters, the least important one leaves.
  */
-function roomFor<T>(column: Column<T>, row: T, most: number) {
+function roomFor<T>(column: Column<T>, row: T, most: number): CSSProperties | undefined {
     const value = column.nowrap ? null : column.value(row);
     const text = Array.isArray(value) ? value.join(', ') : value;
     if (typeof text !== 'string') return undefined;
-    if (most <= 20) return { minWidth: `${Math.min(text.length, most)}ch` };
+    if (most <= 20) return { '--room': `${Math.min(text.length, most)}ch` } as CSSProperties;
     // A letter is narrower than the digit `ch` stands for, and a cell of the page's own may start with an icon.
     const length = Math.ceil(text.length * (column.mono ? 1 : 0.88)) + (column.cell ? 4 : 0);
-    return { minWidth: `${Math.min(length, most)}ch` };
+    return { '--room': `${Math.min(length, most)}ch` } as CSSProperties;
 }
 
 function HeaderCell<T>({
