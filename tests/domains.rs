@@ -489,3 +489,37 @@ async fn claimed_records_are_tracked_and_released(_app: Application) -> laravel:
 
     Ok(())
 }
+
+/// While a domain moves from one account to another both have it.
+#[laravel::test]
+async fn of_two_accounts_with_one_zone_the_active_one_keeps_the_records(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake()
+        .prevent_stray_requests()
+        .with("api.cloudflare.com/*", |request: &Request| {
+            let is_active = request.header("authorization") == Some("Bearer new");
+            let status = if is_active { "active" } else { "pending" };
+            json!({
+                "success": true, "errors": [],
+                "result": [{ "id": status, "name": "example.com", "status": status }],
+                "result_info": { "page": 1, "total_pages": 1 },
+            })
+        });
+
+    for names in [["Old", "Young"], ["Young", "Old"]] {
+        DnsProvider::query().delete().await?;
+        for (name, token) in names.into_iter().zip(["old", "new"]) {
+            create!(DnsProvider {
+                name,
+                kind: "cloudflare",
+                token
+            })
+            .await?;
+        }
+
+        let found = dns::find_zone("web.example.com").await?.ok().flatten();
+        assert_eq!(found.expect("a zone").1.id, "active", "{names:?}");
+        assert!(dns::added_domains().await?.domains[0].active);
+    }
+
+    Ok(())
+}

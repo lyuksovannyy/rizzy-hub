@@ -226,12 +226,13 @@ pub async fn added_domains() -> laravel::Result<AddedDomains> {
 /// the others holds it.
 pub type FoundZone = Result<Option<(DnsProvider, Zone)>, UnreadAccount>;
 
-/// The connected zone with the longest name the hostname falls under.
+/// The connected zone with the longest name the hostname falls under. Of two accounts that have it,
+/// the one `added_domains` shows: a record in a zone that isn't active answers nobody.
 pub async fn find_zone(hostname: &str) -> laravel::Result<FoundZone> {
     let mut best: Option<(DnsProvider, Zone)> = None;
     let mut silent = None;
 
-    for provider in DnsProvider::query().get().await? {
+    for provider in DnsProvider::query().order_by(DnsProvider::name.asc()).get().await? {
         if !provider.provider_kind().is_supported() {
             continue;
         }
@@ -243,8 +244,9 @@ pub async fn find_zone(hostname: &str) -> laravel::Result<FoundZone> {
             }
         };
         for zone in zones {
-            let longer = best.as_ref().is_none_or(|(_, b)| zone.name.len() > b.name.len());
-            if holds(&zone.name, hostname) && longer {
+            let rank = |zone: &Zone| (zone.name.len(), zone.status == "active");
+            let better = best.as_ref().is_none_or(|(_, b)| rank(&zone) > rank(b));
+            if holds(&zone.name, hostname) && better {
                 best = Some((provider.clone(), zone));
             }
         }
