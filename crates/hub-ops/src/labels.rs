@@ -22,22 +22,30 @@ pub const SOURCE_LABEL: &str = "rizzy.source";
 /// Written by the hub alone. In a Compose file they are ignored.
 pub const RESERVED: [&str; 4] = [STACK_LABEL, SERVICE_LABEL, DATABASE_LABEL, HELPER_LABEL];
 
-/// What the names of all the hub's helper containers begin with.
-const HELPERS: &str = "rizzy-hub-";
+/// The start of the name of a helper that works on a volume's files.
+pub(crate) const FILES_HELPER: &str = "rizzy-hub-files-";
+/// The start of the name of a helper with a volume's shell.
+pub(crate) const SHELL_HELPER: &str = "rizzy-hub-volume-";
 
-/// Whether a container is one of the hub's helpers. The label alone doesn't tell: see `is_workload`.
-pub fn is_helper(name: &str, labels: &BTreeMap<String, String>) -> bool {
-    labels.contains_key(HELPER_LABEL) && !is_workload(name, labels)
+/// A new name for a helper. `hubs_part` knows it by `rizzy-hub-`.
+pub(crate) fn helper_name(start: &str) -> String {
+    format!("{start}{}", crate::hex(HELPER_BYTES))
 }
 
-/// Whether a container runs a service or a database, whatever its helper label says: a container has
-/// the labels of its image too, and an image can be made from a helper. A helper can in turn run on an
-/// image made from a service's container, so then its name decides.
-pub(crate) fn is_workload(name: &str, labels: &BTreeMap<String, String>) -> bool {
-    [STACK_LABEL, SERVICE_LABEL, DATABASE_LABEL]
+const HELPER_BYTES: usize = 8;
+
+/// Whether a container is one of the hub's helpers. The label alone doesn't tell: a container has the
+/// labels of its image too, and an image can be made from a helper. So it needs a name that only
+/// `helper_name` makes; one of a service or a database never ends in such a number.
+pub fn is_helper(name: &str, labels: &BTreeMap<String, String>) -> bool {
+    let number = [FILES_HELPER, SHELL_HELPER]
         .iter()
-        .any(|label| labels.contains_key(*label))
-        && !name.starts_with(HELPERS)
+        .find_map(|start| name.strip_prefix(start));
+
+    labels.contains_key(HELPER_LABEL)
+        && number.is_some_and(|number| {
+            number.len() == 2 * HELPER_BYTES && number.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
 }
 
 pub const NAME_LABEL: &str = "rizzy.name";
@@ -265,16 +273,24 @@ services:
     fn a_container_is_no_helper_because_its_image_was_made_from_one() {
         let labels = |keys: &[&str]| keys.iter().map(|key| ((*key).to_owned(), "x".to_owned())).collect();
 
-        assert!(is_helper("rizzy-hub-files-1", &labels(&[HELPER_LABEL])));
-        // A terminal on an image that was made from a service's container.
-        assert!(is_helper(
-            "rizzy-hub-volume-1",
-            &labels(&[HELPER_LABEL, STACK_LABEL, SERVICE_LABEL])
-        ));
-        for owner in [STACK_LABEL, SERVICE_LABEL, DATABASE_LABEL] {
-            assert!(!is_helper("wiki-web", &labels(&[HELPER_LABEL, owner])), "{owner}");
+        for start in [FILES_HELPER, SHELL_HELPER] {
+            let name = helper_name(start);
+            assert!(is_helper(&name, &labels(&[HELPER_LABEL])), "{name}");
+            // On an image that was made from a service's container.
+            assert!(is_helper(&name, &labels(&[HELPER_LABEL, STACK_LABEL, SERVICE_LABEL])));
+            assert!(!is_helper(&name, &labels(&[])));
         }
-        assert!(!is_helper("rizzy-hub-files-1", &labels(&[])));
+        for name in [
+            "my-own",
+            "wiki-ab12cd-web",
+            "rizzy-hub-notes-ab12cd-web",
+            "rizzy-hub-files-ab12cd-web",
+            "rizzy-hub-volume-db-ab12cd",
+            "rizzy-hub-files-",
+        ] {
+            assert!(!is_helper(name, &labels(&[HELPER_LABEL])), "{name}");
+            assert!(!is_helper(name, &labels(&[HELPER_LABEL, STACK_LABEL])), "{name}");
+        }
     }
 
     #[test]

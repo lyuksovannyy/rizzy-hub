@@ -259,7 +259,7 @@ async fn a_folder_lists_what_is_in_it(app: Application) -> laravel::Result<()> {
         container("2", "wiki-ab12-db", "docker.io/library/postgres:18", json!({})),
         container(
             "3",
-            "rizzy-hub-volume-1",
+            "rizzy-hub-volume-0123456789abcdef",
             "debian",
             json!({ "rizzy.helper": "wiki-data" })
         ),

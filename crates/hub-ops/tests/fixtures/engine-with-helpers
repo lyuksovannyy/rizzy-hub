@@ -1,13 +1,18 @@
 #!/bin/sh
 # Stands in for podman, or for docker where it is called that. A file in `helpers/` beside it is a
 # helper container, named by its ID and holding its volume's name. `busy/<id>` holds how often one
-# refuses to go. One in `ending/` ends by itself right after it was listed.
+# refuses to go. `named/<id>` holds the name of a container that only has a helper's
+# label. One in `ending/` ends by itself right after it was listed.
 dir=$(dirname "$0")
 echo "$*" >>"$dir/calls"
 
 refuse() {
     echo "$1" >&2
     exit 1
+}
+
+name_of() {
+    cat "$dir/named/$1" 2>/dev/null || echo "rizzy-hub-files-00000000000000$1"
 }
 
 listed() {
@@ -27,8 +32,8 @@ case "$(basename "$0") $1" in
         separator=
         printf '['
         for id in $(listed "$@"); do
-            printf '%s{"Id":"%s","State":"running","Labels":{"rizzy.helper":"%s"}}' \
-                "$separator" "$id" "$(cat "$dir/helpers/$id")"
+            printf '%s{"Id":"%s","Names":["%s"],"State":"running","Labels":{"rizzy.helper":"%s"}}' \
+                "$separator" "$id" "$(name_of "$id")" "$(cat "$dir/helpers/$id")"
             separator=','
         done
         echo ']'
@@ -45,7 +50,7 @@ case "$(basename "$0") $1" in
         found=
         for id in "$@"; do
             [ -e "$dir/helpers/$id" ] || refuse "Error: No such container: $id"
-            found="$found$separator{\"Id\":\"$id\",\"Name\":\"/$id\",\"Image\":\"\",\"RestartCount\":0,
+            found="$found$separator{\"Id\":\"$id\",\"Name\":\"/$(name_of "$id")\",\"Image\":\"\",\"RestartCount\":0,
                 \"State\":{\"Status\":\"running\",\"ExitCode\":0,\"StartedAt\":\"\"},\"NetworkSettings\":{},
                 \"Config\":{\"Image\":\"\",\"Labels\":{\"rizzy.helper\":\"$(cat "$dir/helpers/$id")\"}}}"
             separator=','

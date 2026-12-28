@@ -7,7 +7,9 @@ use hub_ops::{Containers, Step};
 
 mod common;
 
-const KEPT: &str = "rizzy-helpers-test-kept";
+/// Every helper here begins like this, up to the last of its sixteen digits.
+const NAMED: &str = "rizzy-hub-files-7e57000000000";
+const KEPT: &str = "rizzy-hub-files-7e57000000000fff";
 
 async fn helper(engine: &Containers, name: &str, volume: &str, seconds: &str) {
     let label = format!("rizzy.helper={volume}");
@@ -42,10 +44,9 @@ async fn helpers_go_while_others_come_and_go() {
     let engine = common::engine();
     helper(&engine, KEPT, "rizzy-helpers-test-other", "300").await;
     for n in 0..3 {
-        let name = format!("rizzy-helpers-test-{n}");
-        helper(&engine, &name, "rizzy-helpers-test-data", "300").await;
+        helper(&engine, &format!("{NAMED}00{n}"), "rizzy-helpers-test-data", "300").await;
         // It ends by itself about when it is looked at.
-        helper(&engine, &format!("{name}-short"), "rizzy-helpers-test-data", "1").await;
+        helper(&engine, &format!("{NAMED}10{n}"), "rizzy-helpers-test-data", "1").await;
     }
 
     let result = engine.remove_helpers(&["rizzy-helpers-test-data".into()]).await;
@@ -56,7 +57,7 @@ async fn helpers_go_while_others_come_and_go() {
         .unwrap()
         .into_iter()
         .map(|container| container.name)
-        .filter(|name| name.starts_with("rizzy-helpers-test-"))
+        .filter(|name| name.starts_with(NAMED))
         .collect();
     engine
         .remove_helpers(&["rizzy-helpers-test-other".into()])

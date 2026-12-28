@@ -113,7 +113,7 @@ impl Night {
             ("state", "created"),
             ("restart", "no"),
             ("stack", stack),
-            ("service", "web"),
+            ("service", if stack.is_empty() { "" } else { "web" }),
             ("ports", ""),
             ("mounts", ""),
             ("created", &created),
@@ -437,16 +437,27 @@ async fn what_a_waiting_deploy_holds_stays(app: Application) -> laravel::Result<
 async fn helpers_that_outlived_their_work_go(app: Application) -> laravel::Result<()> {
     let night = Night::after(&app, 1).await?;
     let label = ",\"rizzy.helper\":\"wiki-data\"";
-    let old = night.container("rizzy-hub-files-old", "", 13, label);
-    night.container("rizzy-hub-files-new", "", 11, label);
+    let old = night.container("rizzy-hub-files-0123456789abcdef", "", 13, label);
+    let young = "rizzy-hub-volume-0123456789abcdef";
+    night.container(young, "", 11, label);
     night.container("somebodys", "", 500, "");
-    // Its image was made from a helper, so it has the label too.
+    // Their images were made from a helper, so they have the label too.
     let stack = night.wiki.service.app_name.clone();
-    night.container(&format!("{stack}-files"), &stack, 500, label);
+    let of_a_service = format!("{stack}-files");
+    night.container(&of_a_service, &stack, 500, label);
+    night.container("by-hand", "", 500, label);
+    night.container("rizzy-hub-files-ab12cd-web", "rizzy-hub-files-ab12cd", 500, label);
 
     assert_eq!(night.job().await?, [format!("rm --force --volumes {old}")]);
-    assert!(night.has("rizzy-hub-files-new") && night.has("somebodys"));
-    assert!(night.has(&format!("{stack}-files")), "a service's own container");
+    for kept in [
+        young,
+        "somebodys",
+        &of_a_service,
+        "by-hand",
+        "rizzy-hub-files-ab12cd-web",
+    ] {
+        assert!(night.has(kept), "{kept}");
+    }
 
     Ok(())
 }

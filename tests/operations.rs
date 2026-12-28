@@ -85,7 +85,7 @@ for dir in "$here"/*/; do
     esac
     case "$*" in
         *label=rizzy.helper=*)
-            [ ! -e "$dir/helper" ] || helper=$(printf '{"Id":"helper-of-%s","Names":["rizzy-hub-volume-1"],"State":"running"}' "$app")
+            [ ! -e "$dir/helper" ] || helper=$(printf '{"Id":"helper-of-%s","Names":["rizzy-hub-volume-0123456789abcdef"],"State":"running","Labels":{"rizzy.helper":"x"}}' "$app")
             echo "[$helper]"
             exit ;;
         "rm --force helper-of-"*) rm "$dir/helper" ;;

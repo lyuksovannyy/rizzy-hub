@@ -19,11 +19,8 @@ use tokio::task::JoinHandle;
 use crate::archive::HELPER_IMAGE;
 use crate::containers::{Action, check_name};
 use crate::inventory::{self, parse_volumes};
-use crate::labels::HELPER_LABEL;
-use crate::{Containers, OpsError, Runtime, hex};
-
-/// The start of a files helper's name. `hubs_part` knows it by `rizzy-hub-`.
-const NAME: &str = "rizzy-hub-files-";
+use crate::labels::{FILES_HELPER, HELPER_LABEL, helper_name};
+use crate::{Containers, OpsError, Runtime};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// Deleting a folder with a million files, or taking in a large upload over a slow link.
@@ -422,7 +419,7 @@ impl Containers {
     /// Starts sending a file, or a folder as a tar.
     pub async fn download_file(&self, volume: &str, path: &str) -> Result<Download> {
         let path = checked(path)?;
-        let name = helper_name();
+        let name = helper_name(FILES_HELPER);
         let args = helper(volume, false, &name, &[]);
         let script = format!("{REAL}{DOWNLOAD}");
         let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -485,7 +482,7 @@ impl Containers {
         timeout: Duration,
     ) -> Result<Vec<u8>> {
         self.exists(volume).await?;
-        let name = helper_name();
+        let name = helper_name(FILES_HELPER);
         let args = helper(volume, writes, &name, &[]);
         let script = format!("{REAL}{script}");
         let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -605,10 +602,6 @@ impl Download {
         let _ = self.child.kill().await;
         let _ = self.containers.act(&self.name, Action::Remove).await;
     }
-}
-
-pub(crate) fn helper_name() -> String {
-    format!("{NAME}{}", hex(8))
 }
 
 /// The start of a `run` for a helper on a volume, up to its image. Never with a label that would

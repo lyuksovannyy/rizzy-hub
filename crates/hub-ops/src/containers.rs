@@ -421,7 +421,7 @@ impl Containers {
             helpers.extend(
                 labelled
                     .into_iter()
-                    .filter(|container| !labels::is_workload(&container.name, &container.labels)),
+                    .filter(|container| labels::is_helper(&container.name, &container.labels)),
             );
         }
 
@@ -1135,7 +1135,7 @@ mod tests {
     fn engine_with_helpers(runtime: Runtime, name: &str, helpers: &[(&str, &str)]) -> (Containers, PathBuf) {
         let dir = std::env::temp_dir().join(format!("rizzy-helpers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for folder in ["helpers", "busy", "ending"] {
+        for folder in ["helpers", "named", "busy", "ending"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
         }
         for (id, volume) in helpers {
@@ -1188,6 +1188,21 @@ mod tests {
                     "rm --force a1"
                 ]
             );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_container_that_only_has_a_helpers_label_stays() {
+        for runtime in [Runtime::Podman, Runtime::Docker] {
+            let helpers = [("a1", "wiki_data"), ("b2", "wiki_data"), ("c3", "wiki_data")];
+            let (engine, dir) = engine_with_helpers(runtime, &format!("label-{}", runtime.program()), &helpers);
+            std::fs::write(dir.join("named/b2"), "by-hand").unwrap();
+            std::fs::write(dir.join("named/c3"), "rizzy-hub-files-ab12cd-web").unwrap();
+
+            engine.remove_helpers(&["wiki_data".into()]).await.unwrap();
+
+            assert_eq!(helpers_left(&dir), ["b2", "c3"]);
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

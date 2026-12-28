@@ -21,8 +21,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::containers::{bare_id, check_name};
-use crate::labels::{HELPER_LABEL, SOURCE_LABEL, STACK_LABEL};
-use crate::volume_files::{FileError, Input, helper_name};
+use crate::labels::{FILES_HELPER, HELPER_LABEL, SOURCE_LABEL, STACK_LABEL, helper_name};
+use crate::volume_files::{FileError, Input};
 use crate::{Action, Containers, OpsError, Result};
 
 const CHUNK: usize = 1024 * 1024;
@@ -245,7 +245,7 @@ impl Containers {
     /// was cut off left in the volume.
     pub async fn export_with_tar(&self, volume: &str, path: &Path) -> Result<u64> {
         check_name(volume)?;
-        let helper = helper_name();
+        let helper = helper_name(FILES_HELPER);
         let args = tar_in_a_helper(volume, true, &helper);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
@@ -302,7 +302,7 @@ impl Containers {
         self.run(&["volume", "create", "--label", &label, "--label", &source, volume])
             .await?;
 
-        let helper = helper_name();
+        let helper = helper_name(FILES_HELPER);
         let args = match self.exports_volumes() {
             true => ["volume", "import", volume, "-"].map(str::to_owned).to_vec(),
             false => tar_in_a_helper(volume, false, &helper),

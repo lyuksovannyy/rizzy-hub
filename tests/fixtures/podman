@@ -140,6 +140,12 @@ make_container() {
     echo "$mounts" >"$made/mounts"
     cat "$made/id"
 }
+# The labels of the container in this folder. One that belongs to nobody has none of the hub's.
+labels_of() {
+    stack=$(cat "$1/stack") service=$(cat "$1/service")
+    labels="${stack:+,\"rizzy.stack\":\"$stack\"}${service:+,\"rizzy.service\":\"$service\"}$(cat "$1/labels" 2>/dev/null)"
+    echo "{${labels#,}}"
+}
 describe() {
     box=$1
     name=$(basename "$box")
@@ -170,11 +176,11 @@ describe() {
     done
     created=$(cat "$box/created" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
     # A crash loop is not over: the engine would start it again.
-    printf '{"Id":"%s","Name":"%s","Created":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Image":"%s","Labels":{"rizzy.stack":"%s","rizzy.service":"%s"%s}}}' \
+    printf '{"Id":"%s","Name":"%s","Created":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Image":"%s","Labels":%s}}' \
         "$(cat "$box/id")" "$name" "$created" "$image" "$state" "$running" \
         "$([ "$state" = exited ] && echo 2 || echo 0)" "$(case "$state" in stop*) echo true ;; *) echo false ;; esac)" "$health" \
         "$(cat "$box/restart")" "$bindings" "$mounts" "$(cat "$box/reference" 2>/dev/null)" \
-        "$(cat "$box/stack")" "$(cat "$box/service")" "$(cat "$box/labels" 2>/dev/null)"
+        "$(labels_of "$box")"
 }
 is_gone() {
     grep -qxF -- "$1" "$here/gone" 2>/dev/null
@@ -205,9 +211,9 @@ case "$1" in
             exit=0 restarts=0
             [ "$state" = exited ] && exit=2 restarts=8
             [ "$state" = stopped ] && state=exited
-            printf '%s{"Id":"%s","Names":["%s"],"Image":"i","ImageID":"%s","State":"%s","ExitCode":%s,"Restarts":%s,"Labels":{"rizzy.stack":"%s","rizzy.service":"%s"}}' \
+            printf '%s{"Id":"%s","Names":["%s"],"Image":"i","ImageID":"%s","State":"%s","ExitCode":%s,"Restarts":%s,"Labels":%s}' \
                 "$separator" "$(cat "$container/id")" "$(basename "$container")" "$(cat "$container/image")" \
-                "$state" "$exit" "$restarts" "$stack" "$(cat "$container/service")"
+                "$state" "$exit" "$restarts" "$(labels_of "$container")"
             separator=,
         done
         echo ']' ;;

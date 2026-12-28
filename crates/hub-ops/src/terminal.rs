@@ -10,6 +10,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
 use crate::containers::{Action, check_name};
+use crate::labels::{SHELL_HELPER, helper_name};
 use crate::volume_files::helper_options;
 use crate::{Containers, OpsError, Result, SshTarget, hex};
 
@@ -38,10 +39,6 @@ const HANG_UP: &str = r#"for dir in /proc/[0-9]*; do grep -qs "RIZZY_SHELL=$1" "
 /// A log's lines end where they end, whatever the terminal's size says.
 const LOG_ROWS: u16 = 50;
 const LOG_COLS: u16 = 400;
-
-/// The start of the name of a container a volume's shell runs in. `hubs_part` knows it by
-/// `rizzy-hub-`.
-const VOLUME_SHELL: &str = "rizzy-hub-volume-";
 
 /// Looks for the container of a closed shell until there is none any more.
 const HANG_UP_ATTEMPTS: u32 = 4;
@@ -127,7 +124,7 @@ pub fn open_volume(
     }
     let shell = VolumeShell {
         containers: containers.clone(),
-        name: format!("{VOLUME_SHELL}{}", hex(8)),
+        name: helper_name(SHELL_HELPER),
     };
     let options = [
         "--tty",
