@@ -36,6 +36,9 @@ struct Watched {
     may_finish: bool,
     /// How often a failure is followed by another start; `None` when there is no end to it.
     tries: Option<i64>,
+    /// Nothing else started with it that it could still be waiting for, so a few crashes tell.
+    alone: bool,
+    first_look: Option<Instant>,
     run: Option<Run>,
     last_exit: Option<i64>,
 }
@@ -85,6 +88,8 @@ fn watched(stack: &Stack, containers: &BTreeMap<String, String>) -> Vec<Watched>
                     _ if is_trial => Some(TRIAL_RESTARTS),
                     _ => None,
                 },
+                alone: containers.len() == 1,
+                first_look: None,
                 run: None,
                 last_exit: None,
             })
@@ -99,6 +104,7 @@ impl Watched {
         let Some(container) = container else {
             return Verdict::Fallen(self.reason(None));
         };
+        let first_look = *self.first_look.get_or_insert(now);
         if container.is_running() {
             let started = (container.restarts, container.started_at.clone());
             if self.run.as_ref().is_none_or(|run| run.started != started) {
@@ -117,6 +123,13 @@ impl Watched {
         // Docker's word between two starts is `restarting`.
         if matches!(container.state.as_str(), "exited" | "restarting") {
             self.last_exit = Some(container.exit_code);
+        }
+        // The old one may be down for it, so nobody is made to wait for a hopeless one.
+        let is_hopeless = self.alone
+            && container.restarts >= TRIAL_RESTARTS
+            && now.duration_since(first_look) >= needs * AFTER_A_RESTART;
+        if is_hopeless && matches!(container.state.as_str(), "exited" | "restarting") {
+            return Verdict::Fallen(self.reason(Some(container)));
         }
         if container.state != "exited" {
             return Verdict::Waiting;
@@ -310,6 +323,29 @@ mod tests {
             web.reason(Some(&container("running", 0, 1))),
             "exited with code 1 and was started again 1 time"
         );
+    }
+
+    #[test]
+    fn a_crash_loop_of_the_only_new_one_is_given_up_early() {
+        let start = Instant::now();
+        for state in ["exited", "restarting"] {
+            let mut web = one("unless-stopped");
+            let down = |restarts| container(state, 1, restarts);
+            assert_eq!(web.look(Some(&down(5)), NEEDS, start), Verdict::Waiting);
+            assert_eq!(web.look(Some(&down(4)), NEEDS, start + NEEDS * 3), Verdict::Waiting);
+            assert_eq!(
+                web.look(Some(&down(9)), NEEDS, start + NEEDS * 3),
+                Verdict::Fallen("exited with code 1 and was started again 9 times".into())
+            );
+        }
+
+        // A database that starts beside it may take longer to answer.
+        let stack = stack("services: {web: {image: x, restart: always}, db: {image: x}}");
+        let both = ["web", "db"].map(|name| (name.to_owned(), format!("next.s-{name}")));
+        let mut web = watched(&stack, &BTreeMap::from(both)).remove(0);
+        let down = container("exited", 1, 9);
+        assert_eq!(web.look(Some(&down), NEEDS, start), Verdict::Waiting);
+        assert_eq!(web.look(Some(&down), NEEDS, start + NEEDS * 11), Verdict::Waiting);
     }
 
     #[test]

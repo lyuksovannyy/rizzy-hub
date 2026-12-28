@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_norway::Value;
 
+use crate::rollout::TRIAL_RESTARTS;
 use crate::{OpsError, Result, Runtime};
 
 /// What Docker and Podman use when a check leaves a number out.
@@ -261,6 +262,15 @@ impl Until {
             Self::Finished if state.running || starting => Verdict::Waiting,
             Self::Finished if state.exit_code == 0 => Verdict::Done,
             Self::Finished => stopped(),
+            // Docker goes on starting it for as long as nobody stops it.
+            Self::Healthy if state.status == "restarting" && state.restarts >= TRIAL_RESTARTS => {
+                Verdict::Failed(format!(
+                    "exited with code {} and was started again {} times{}",
+                    state.exit_code,
+                    state.restarts,
+                    state.last_check()
+                ))
+            }
             Self::Healthy if starting => Verdict::Waiting,
             Self::Healthy if !state.running => stopped(),
             Self::Healthy => match state.health() {
@@ -299,6 +309,9 @@ pub(crate) struct State {
     health: Option<HealthState>,
     #[serde(rename = "Healthcheck", default)]
     healthcheck: Option<HealthState>,
+    /// Stands beside `State` in what `inspect` prints.
+    #[serde(skip)]
+    restarts: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -321,6 +334,8 @@ struct Probe {
 struct Inspected {
     #[serde(rename = "State")]
     state: State,
+    #[serde(rename = "RestartCount", default)]
+    restarts: i64,
 }
 
 impl State {
@@ -331,7 +346,10 @@ impl State {
         inspected
             .into_iter()
             .next()
-            .map(|i| i.state)
+            .map(|found| State {
+                restarts: found.restarts,
+                ..found.state
+            })
             .ok_or_else(|| "no such container".to_owned())
     }
 
@@ -611,6 +629,11 @@ mod tests {
         assert_eq!(Until::Healthy.verdict(&created), Verdict::Waiting);
         assert_eq!(Until::Healthy.verdict(&restarting), Verdict::Waiting);
         assert_eq!(Until::Finished.verdict(&restarting), Verdict::Waiting);
+        let hopeless = r#"[{"RestartCount":6,"State":{"Status":"restarting","ExitCode":1}}]"#;
+        assert_eq!(
+            Until::Healthy.verdict(&State::parse(hopeless).unwrap()),
+            Verdict::Failed("exited with code 1 and was started again 6 times".into())
+        );
         for no_check in [&podman4, &disabled] {
             assert!(matches!(Until::Healthy.verdict(no_check), Verdict::Failed(m) if m.contains("no health check")));
         }
