@@ -66,7 +66,13 @@ export default function GitSourceFields({
                 label="Git account"
                 name="git_provider"
                 value={provider}
-                onChange={(event) => choose(() => setProvider(event.target.value))}
+                onChange={(event) =>
+                    choose(() => {
+                        setProvider(event.target.value);
+                        // Another account has other repositories.
+                        setRepository('');
+                    })
+                }
                 options={[
                     ...providers.map(({ uuid, name }) => ({ value: uuid, label: name })),
                     { value: '', label: 'No account (public link)' },
