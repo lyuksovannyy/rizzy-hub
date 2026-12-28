@@ -1455,7 +1455,7 @@ pub async fn attach(
             authentik.name
         ));
         let (hub, domain) = (Hub::clone(hub), domain.clone());
-        task::background(async move { guards::set_up(&hub, &domain, &authentik).await.map(drop) })?;
+        task::background(async move { Box::pin(guards::set_up(&hub, &domain, &authentik)).await.map(drop) })?;
     }
 
     Ok((report.join("\n"), failed))
@@ -1513,7 +1513,7 @@ pub async fn change(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Re
     let hub = hub.clone();
 
     // A task of its own, so someone leaving the page doesn't leave it halfway between two proxies.
-    task::spawn(async move { change_now(&hub, domain, to, OldProxy::GoesOn).await }).await?
+    task::spawn(async move { Box::pin(change_now(&hub, domain, to, OldProxy::GoesOn)).await }).await?
 }
 
 /// `change` for a domain whose proxy is about to be stopped or is gone: that one isn't told, and
@@ -1521,7 +1521,7 @@ pub async fn change(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Re
 pub async fn hand_over(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Result<Option<Changed>> {
     let hub = hub.clone();
 
-    task::spawn(async move { change_now(&hub, domain, to, OldProxy::Leaves).await }).await?
+    task::spawn(async move { Box::pin(change_now(&hub, domain, to, OldProxy::Leaves)).await }).await?
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1649,10 +1649,10 @@ async fn change_now(
     }
     write_with(&told, rules.as_deref()).await?;
 
-    let (mut report, mut failed) = (Vec::new(), false);
+    let (mut report, mut failed, mut keeps_port) = (Vec::new(), false, false);
     if moves {
         let mut proxy = to.proxy;
-        if let Err(error) = sync(hub, &mut proxy).await? {
+        if let Err(error) = sync_alone(hub, &mut proxy).await? {
             write_with(&before, before_that).await?;
             return Ok(Some(Changed::refused(refused(format!(
                 "The proxy on {}: {error}",
@@ -1697,9 +1697,10 @@ async fn change_now(
             }
         }
     } else {
+        let as_set = format!("{} routes {hostname} as you set it.", server.name);
         match sync_affected(hub, before.proxy_id).await? {
             Ok(synced) => {
-                report.push(format!("{} routes {hostname} as you set it.", server.name));
+                report.push(as_set.clone());
                 if !public {
                     failed |= !synced.missed.is_empty();
                     report.extend(synced.missed);
@@ -1730,7 +1731,7 @@ async fn change_now(
         if let Some(zone) = &zone {
             match repoint_dns(&domain, &server, zone).await? {
                 Ok(()) => {
-                    write(&domain).await?;
+                    write_what_dns_took(&told, &domain).await?;
                     if makes_record {
                         report.push(format!("DNS: created the record for {hostname}."));
                     }
@@ -1740,12 +1741,23 @@ async fn change_now(
                     report.push(format!("DNS: {error}"));
                     // The record goes on naming the port it had, so that one is served again.
                     if !makes_record && told.srv_service.is_some() && public_port != before.public_port {
-                        told.public_port = before.public_port;
-                        write(&told).await?;
-                        report.push(format!(
-                            "It stays on port {} until DNS takes the new one.",
-                            before.public_port
-                        ));
+                        keeps_port = true;
+                        report.retain(|line| *line != as_set);
+                        // Somebody may have picked another one meanwhile.
+                        let row = ServiceDomain::query()
+                            .filter(ServiceDomain::id.eq(domain.id))
+                            .filter(ServiceDomain::proxy_id.eq(before.proxy_id))
+                            .filter(ServiceDomain::public_port.eq(public_port));
+                        let taken_back = update!(row {
+                            public_port: before.public_port
+                        })
+                        .await?;
+                        if taken_back > 0 {
+                            report.push(format!(
+                                "It stays on port {} until DNS takes the new one.",
+                                before.public_port
+                            ));
+                        }
                         if let Err(error) = sync_affected(hub, before.proxy_id).await? {
                             report.push(format!("The proxy didn't take that back yet: {error}"));
                         }
@@ -1760,7 +1772,7 @@ async fn change_now(
             public_address(&server).unwrap_or_else(|| server.host.clone())
         ));
     }
-    if public && raw && (moves || public_port != before.public_port) {
+    if public && raw && !keeps_port && (moves || public_port != before.public_port) {
         report.push(open_firewall(protocol, public_port, &server));
     }
 
@@ -1800,6 +1812,32 @@ async fn write(domain: &ServiceDomain) -> laravel::Result<()> {
     })
     .await
     .map(drop)
+}
+
+/// Saves what waited for DNS, where the row still says what this request `told` it: by now another one
+/// may have changed the domain, also its port or its proxy.
+async fn write_what_dns_took(told: &ServiceDomain, domain: &ServiceDomain) -> laravel::Result<()> {
+    let row = || ServiceDomain::query().filter(ServiceDomain::id.eq(domain.id));
+
+    if domain.proxied != told.proxied {
+        let row = row().filter(ServiceDomain::proxied.eq(told.proxied));
+        update!(row {
+            proxied: domain.proxied
+        })
+        .await?;
+    }
+    if domain.srv_service != told.srv_service {
+        let row = match told.srv_service.as_deref() {
+            Some(name) => row().filter(ServiceDomain::srv_service.eq(name)),
+            None => row().filter(ServiceDomain::srv_service.is_null()),
+        };
+        update!(row {
+            srv_service: domain.srv_service.clone()
+        })
+        .await?;
+    }
+
+    Ok(())
 }
 
 /// Refuses a raw port that `proxy` can't open.

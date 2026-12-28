@@ -331,6 +331,14 @@ async fn what_dns_refused_is_sent_again_with_the_same_form(app: Application) -> 
     {
         let _refuses = fake_cloudflare(false);
         edit(&app, &session, &game, &proxy, &form).await.assert_redirect();
+        let page = app.get("/hosts").with_cookies_from(&session).await;
+        let page = json!(page.assert_inertia().page());
+        let said = page["flash"]["error"].as_str().unwrap();
+        assert!(
+            said.contains("It stays on port 8080 until DNS takes the new one."),
+            "{said}"
+        );
+        assert!(!said.contains("as you set it") && !said.contains("25565"), "{said}");
         let now = ServiceDomain::find_or_fail(game.id).await?;
         assert_eq!((now.public_port, now.srv_service.as_deref()), (8080, Some("minecraft")));
         assert!(server.routes().contains(":8080/tcp") && !server.routes().contains(":25565/tcp"));
@@ -339,6 +347,56 @@ async fn what_dns_refused_is_sent_again_with_the_same_form(app: Application) -> 
     edit(&app, &session, &game, &proxy, &form).await.assert_redirect();
     assert_eq!(ServiceDomain::find_or_fail(game.id).await?.public_port, 25565);
     assert!(server.routes().contains(":25565/tcp"));
+
+    Ok(())
+}
+
+/// A push takes its time, and the domain may be edited in another tab meanwhile.
+#[laravel::test]
+async fn what_dns_decides_leaves_a_newer_edit_alone(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    for (test, takes, address) in [("takes", true, "203.0.113.22"), ("refuses", false, "203.0.113.23")] {
+        ManagedDnsRecord::query().delete().await?;
+        DnsProvider::query().delete().await?;
+        let (proxy, server) = proxy_on(test, &format!("{test}.meanwhile.test"), address).await?;
+        let mut domain = host(
+            &proxy,
+            &format!("{test}.example.com"),
+            if takes { "http" } else { "tcp" },
+        )
+        .await?;
+        if !takes {
+            laravel::model::update!(domain {
+                srv_service: Some("minecraft")
+            })
+            .await?;
+        }
+        kept_record(&domain).await?;
+        let _http = fake_cloudflare(takes);
+        let form = match takes {
+            true => vec![("target", "127.0.0.1:8080"), ("proxied", "1")],
+            false => vec![
+                ("target", "127.0.0.1:8080"),
+                ("public_port", "25565"),
+                ("srv_service", "minecraft"),
+            ],
+        };
+        server.stall();
+        let meanwhile = async {
+            server.stalled().await;
+            let row = ServiceDomain::query().filter(ServiceDomain::id.eq(domain.id));
+            laravel::model::update!(row { port: 9090 }).await?;
+            server.go_on();
+            Ok::<_, laravel::Error>(())
+        };
+        let (answer, changed) = laravel::task::join!(edit(&app, &session, &domain, &proxy, &form), meanwhile);
+        answer.assert_redirect();
+        changed?;
+
+        let now = ServiceDomain::find_or_fail(domain.id).await?;
+        assert_eq!((now.port, now.proxied), (9090, takes), "{test}");
+        assert_eq!(now.public_port, if takes { 443 } else { 8080 }, "{test}");
+    }
 
     Ok(())
 }
