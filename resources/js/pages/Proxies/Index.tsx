@@ -6,6 +6,7 @@ import DialogActions from '@/components/network/DialogActions';
 import { hostsWhere } from '@/components/network/domains';
 import OutsideRouteDialog from '@/components/network/OutsideRouteDialog';
 import { usePending } from '@/components/network/usePending';
+import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog, { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
@@ -60,6 +61,9 @@ interface Machine {
     docker: boolean;
 }
 
+/** A dot inside an address or a file name ends nothing. */
+const firstSentence = (text: string) => text.split(/(?<=\.)\s+(?=\p{Lu})/u)[0] ?? text;
+
 const columns: Column<Proxy>[] = [
     {
         id: 'server',
@@ -78,9 +82,9 @@ const columns: Column<Proxy>[] = [
             <span className="block min-w-0">
                 <Status value={status} />
                 {reason && (
-                    // The opened row has all of it.
-                    <span className="block max-w-52 truncate text-xs text-fg-muted" title={reason}>
-                        {reason}
+                    // What went wrong; the opened row also says what to do about it.
+                    <span className="line-clamp-2 max-w-md min-w-[26ch] text-xs text-fg-muted" title={reason}>
+                        <Breakable>{firstSentence(reason)}</Breakable>
                     </span>
                 )}
             </span>
@@ -91,7 +95,6 @@ const columns: Column<Proxy>[] = [
         },
         sortable: true,
         mobile: 'secondary',
-        nowrap: true,
     },
     {
         id: 'pushed',
