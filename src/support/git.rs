@@ -13,6 +13,8 @@ use sha2::Sha256;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
+use crate::models::GitProvider;
+
 pub use overrides::{
     InForce, Opened, in_force, note_original, obstacle, overrides, restore_compose, restore_file, save_compose,
     save_file, version,
@@ -99,6 +101,34 @@ impl std::fmt::Display for Origin {
             Self::Url(url) => url,
         })
     }
+}
+
+/// Whether both lead to one repository, by whatever account or address.
+pub async fn is_same_repository(one: &Origin, other: &Origin) -> laravel::Result<bool> {
+    let (one, other) = (place(one).await?, place(other).await?);
+
+    Ok(one.is_some() && one == other)
+}
+
+/// The host and path of a repository. `None` once its account is gone: nobody can tell then.
+async fn place(origin: &Origin) -> laravel::Result<Option<(String, String)>> {
+    let address = match origin {
+        Origin::Url(url) => url.clone(),
+        Origin::Account {
+            provider_id: Some(id),
+            repository,
+        } => match GitProvider::find(*id).await? {
+            Some(provider) => format!("{}/{repository}", provider.base_url.trim_end_matches('/')),
+            None => return Ok(None),
+        },
+        Origin::Account { provider_id: None, .. } => return Ok(None),
+    };
+    let rest = address.split_once("://").map_or(address.as_str(), |(_, rest)| rest);
+    let path = rest.trim_end_matches('/').trim_end_matches(".git");
+
+    Ok(path
+        .split_once('/')
+        .map(|(host, path)| (host.to_lowercase(), path.to_owned())))
 }
 
 /// A repository's branch and the Compose file in it.

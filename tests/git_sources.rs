@@ -782,6 +782,46 @@ async fn a_file_is_read_at_an_older_commit(app: Application) -> laravel::Result<
     Ok(())
 }
 
+#[laravel::test]
+async fn a_repository_is_the_same_by_any_way_to_it(_app: Application) -> laravel::Result<()> {
+    let account = async |name: &str, base_url: &str| {
+        let provider = create!(GitProvider {
+            name,
+            kind: "forgejo",
+            base_url,
+            account: "egor",
+            token: "token",
+        })
+        .await?;
+        Ok::<_, laravel::Error>(git::Origin::Account {
+            provider_id: Some(provider.id),
+            repository: "me/blog".into(),
+        })
+    };
+    let (mine, other) = (
+        account("Mine", "https://git.example.test").await?,
+        account("Other", "https://Git.example.test/").await?,
+    );
+    let elsewhere = account("Elsewhere", "https://git.other.test").await?;
+    let link = |url: &str| git::Origin::Url(url.into());
+    for (one, two, same) in [
+        (&link(URL), &mine, true),
+        (&mine, &other, true),
+        (&link("https://git.example.test/me/blog.git"), &link(URL), true),
+        (&mine, &elsewhere, false),
+        (&mine, &link("https://git.example.test/me/blog2"), false),
+    ] {
+        assert_eq!(git::is_same_repository(one, two).await?, same, "{one} {two}");
+    }
+    let gone = git::Origin::Account {
+        provider_id: None,
+        repository: "me/blog".into(),
+    };
+    assert!(!git::is_same_repository(&gone, &mine).await?);
+
+    Ok(())
+}
+
 /// Whoever pushes to the repository before knows the secret it had.
 #[laravel::test(app = with_fake_podman)]
 async fn another_repository_gets_a_webhook_of_its_own(app: Application) -> laravel::Result<()> {
@@ -802,6 +842,20 @@ async fn another_repository_gets_a_webhook_of_its_own(app: Application) -> larav
     .await
     .assert_redirect_back_without_errors();
     assert_eq!(secret().await?, before);
+    let dotted = repositories(&app).join("me/blog.git");
+    std::os::unix::fs::symlink(repositories(&app).join("me/blog"), dotted).unwrap();
+    connect(
+        &app,
+        &session,
+        &service,
+        &[
+            ("git_url", "https://git.example.test/me/blog.git"),
+            ("compose_path", "compose.yaml"),
+        ],
+    )
+    .await
+    .assert_redirect_back_without_errors();
+    assert_eq!(secret().await?, before, "the same one, by another address");
 
     let moved = repositories(&app).join("me/blog2");
     std::fs::rename(repositories(&app).join("me/blog"), moved).unwrap();

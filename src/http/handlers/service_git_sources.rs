@@ -57,9 +57,15 @@ pub async fn update(
     let path = source.path.clone();
 
     let overridden = in_force.overridden;
-    let is_elsewhere = service.source().is_some_and(|before| before.origin != source.origin);
+    let is_same = match service.source() {
+        Some(before) => {
+            before.origin == source.origin || git::is_same_repository(&before.origin, &source.origin).await?
+        }
+        None => false,
+    };
+    let is_elsewhere = service.source().is_some() && !is_same;
     let before = container_icons::wanted(&service).await?;
-    connect(&mut service, source, snapshot, in_force).await?;
+    connect(&mut service, source, snapshot, in_force, is_same).await?;
     look_at_others(&hub, &service).await?;
     databases::adopt_detected(&service).await?;
     container_icons::refresh_changed(&hub, &before, &service).await?;
@@ -161,9 +167,14 @@ fn flaw(compose: &str, env: Option<&str>) -> Option<String> {
         .map(|error| explain(&error, compose))
 }
 
-async fn connect(service: &mut Service, source: Source, snapshot: Snapshot, in_force: InForce) -> laravel::Result<()> {
+async fn connect(
+    service: &mut Service,
+    source: Source,
+    snapshot: Snapshot,
+    in_force: InForce,
+    is_same: bool,
+) -> laravel::Result<()> {
     // Another repository gets a secret of its own, or pushes to the one before would deploy this one.
-    let is_same = service.source().is_some_and(|before| before.origin == source.origin);
     let secret = match service.webhook_secret.take().filter(|_| is_same) {
         Some(secret) => String::clone(&secret),
         None => hub_ops::hex(24),
