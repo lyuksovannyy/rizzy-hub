@@ -16,7 +16,7 @@ import Reason from '@/components/ui/Reason';
 import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import SectionHeader from '@/components/ui/SectionHeader';
-import { isUnderWay, showUpload, useBackupUpload } from '@/lib/backupUpload';
+import { isUnderWay, percentOf, showUpload, useBackupUpload } from '@/lib/backupUpload';
 import type { BackupUpload } from '@/lib/backupUpload';
 import { shortAddress } from '@/lib/gitSource';
 import { usePending } from '@/lib/pending';
@@ -197,10 +197,7 @@ export default function BackupsTab({
                             {doing[uploading.phase] ?? 'Uploading'}{' '}
                             <span className="font-mono text-xs">{uploading.name}</span>
                             {uploading.phase !== 'checking' && (
-                                <span className="text-fg-muted tabular-nums">
-                                    {' '}
-                                    {Math.floor((uploading.received / uploading.size) * 100)}%
-                                </span>
+                                <span className="text-fg-muted tabular-nums"> {percentOf(uploading)}%</span>
                             )}
                         </p>
                         <Button type="button" variant="ghost" size="sm" onClick={() => showUpload(service.uuid)}>

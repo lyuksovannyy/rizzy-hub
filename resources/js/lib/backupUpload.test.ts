@@ -2,7 +2,16 @@ import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import { hasUnsaved } from '@/lib/unsavedText';
 
-import { goOn, isUnderWay, nextUpload, showUpload, startUpload, stopUpload, uploadNow } from './backupUpload';
+import {
+    goOn,
+    isUnderWay,
+    nextUpload,
+    percentOf,
+    showUpload,
+    startUpload,
+    stopUpload,
+    uploadNow,
+} from './backupUpload';
 
 type Reply = [status: number, body?: object];
 
@@ -31,6 +40,11 @@ afterEach(() => {
 
 const file = () => new File(['0123456789'], 'wiki.tar');
 const parts = () => asked.filter(({ method }) => method === 'PUT').map(({ url }) => url.split('offset=')[1]);
+
+test('how far an upload is, also of an empty file', () => {
+    expect(percentOf({ received: 2, size: 3 })).toBe(66);
+    expect(percentOf({ received: 0, size: 0 })).toBe(0);
+});
 
 test('a file goes to the hub in parts and is stored', async () => {
     const comparison = { level: 'none', differences: [] };

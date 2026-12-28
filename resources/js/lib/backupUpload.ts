@@ -72,6 +72,10 @@ export const uploadNow = () => current;
 export const isUnderWay = (upload: BackupUpload | null) =>
     upload !== null && !['storing', 'stored', 'unstored', 'failed'].includes(upload.phase);
 
+/** How much of it the hub has, in whole percent. An empty file has none to send. */
+export const percentOf = ({ received, size }: Pick<BackupUpload, 'received' | 'size'>) =>
+    size > 0 ? Math.floor((received / size) * 100) : 0;
+
 /** Sends `file` to the hub for `service`. Goes on until it is stored, refused or stopped. */
 export async function startUpload(service: string, file: File, pause = AGAIN) {
     const mine = ++turn;
