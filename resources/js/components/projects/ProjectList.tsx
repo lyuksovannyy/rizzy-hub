@@ -116,7 +116,11 @@ function isSorted(projects: ProjectRow[]): boolean {
 
 const SEVERAL = 'several';
 
-const groupingsFor = (projects: ProjectRow[], machines = projects.flatMap(machinesOf)): ListGrouping<ProjectRow>[] => [
+const groupingsFor = (
+    projects: ProjectRow[],
+    machineOf = (key: string) =>
+        projects.flatMap(machinesOf).find((server) => `on:${server?.uuid ?? ''}` === key) ?? null,
+): ListGrouping<ProjectRow>[] => [
     {
         id: 'tag',
         label: 'First tag',
@@ -132,12 +136,10 @@ const groupingsFor = (projects: ProjectRow[], machines = projects.flatMap(machin
             return machines.length > 1 ? SEVERAL : machines.length === 1 ? `on:${machines[0]?.uuid ?? ''}` : '';
         },
         groups: [{ key: 'on:', label: THIS_MACHINE }],
+        title: ({ key, label }) =>
+            key.startsWith('on:') ? <MachineName server={machineOf(key)} linked={false} /> : label,
         format: (key) =>
-            key === SEVERAL
-                ? 'Several machines'
-                : key === ''
-                  ? 'No services'
-                  : machineName(machines.find((server) => `on:${server?.uuid}` === key) ?? null),
+            key === SEVERAL ? 'Several machines' : key === '' ? 'No services' : machineName(machineOf(key)),
     },
 ];
 
@@ -145,10 +147,12 @@ const groupingsFor = (projects: ProjectRow[], machines = projects.flatMap(machin
 export default function ProjectList({
     projects,
     onEdit,
+    onBackups,
     empty,
 }: {
     projects: ProjectRow[];
     onEdit: (project: ProjectRow) => void;
+    onBackups: (project: ProjectRow) => void;
     empty: ReactNode;
 }) {
     const [pending, during] = usePending();
@@ -172,6 +176,7 @@ export default function ProjectList({
             actions={(project) => ({
                 menu: [
                     { label: 'Edit details', icon: 'rename', onSelect: () => onEdit(project) },
+                    { label: 'Backup settings', icon: 'backups', onSelect: () => onBackups(project) },
                     {
                         label: 'Delete',
                         icon: 'delete',

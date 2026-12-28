@@ -1,4 +1,4 @@
-import type { BackupReport } from '@/types/backups';
+import type { BackupReport, ProjectBackups } from '@/types/backups';
 import type { Database } from '@/types';
 import type { Figures, Seen } from '@/types/health';
 import type { Look } from '@/types/look';
@@ -15,7 +15,7 @@ export interface KnownTag {
     count: number;
 }
 
-export interface ProjectRow extends Look {
+export interface ProjectRow extends Look, ProjectBackups {
     uuid: string;
     name: string;
     tags: string[];
@@ -31,6 +31,8 @@ export interface ProjectRow extends Look {
     } & Look)[];
     /** Databases the hub runs on their own, not those inside a Compose file. */
     databases: number;
+    /** How many good backups each service has that follows the project's backup settings. */
+    backup_followers: number[];
     created_at: string;
     updated_at: string;
 }

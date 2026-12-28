@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test, vi } from 'vite-plus/test';
 
 import ProjectCard, { machinesOf } from '@/components/projects/ProjectCard';
+import { linesIn } from '@/components/projects/ServiceChips';
 import type { ProjectRow } from '@/types/inventories';
 
 vi.mock('@inertiajs/react', () => ({
@@ -27,6 +28,11 @@ const project = (services: ProjectRow['services']): ProjectRow => ({
     summary: 'What runs at home',
     services,
     databases: 0,
+    backup_enabled: false,
+    backup_schedule: 'daily',
+    backup_hour: 3,
+    backup_keep: 3,
+    backup_followers: [],
     created_at: '2026-12-01T10:00:00Z',
     updated_at: '2026-12-01T10:00:00Z',
 });
@@ -63,4 +69,12 @@ test('a machine is named once, however many services it has', () => {
     ]);
     expect(machinesOf(row)).toEqual([null, nas]);
     expect(words(row).match(/ nas /g)).toHaveLength(1);
+});
+
+test('a card its neighbours make higher has room for more lines of services', () => {
+    expect(linesIn(54, 24, 6)).toBe(2);
+    expect(linesIn(83, 24, 6)).toBe(2);
+    expect(linesIn(84, 24, 6)).toBe(3);
+    expect(linesIn(20, 24, 6)).toBe(2);
+    expect(linesIn(200, 0, 0)).toBe(2);
 });

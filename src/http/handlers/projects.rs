@@ -149,6 +149,7 @@ pub async fn index() -> laravel::Result<Page> {
             "server": service.server_id.and_then(|id| machines.get(&id)),
         }));
     }
+    let mut followers = backup_plans::followers().await?;
     // Databases inside a Compose file go with their service...
     let standalone = Database::query()
         .filter(Database::service_id.is_null())
@@ -169,6 +170,11 @@ pub async fn index() -> laravel::Result<Page> {
                 "color": project.color,
                 "services": services.remove(&project.id).unwrap_or_default(),
                 "databases": standalone.iter().filter(|id| **id == project.id).count(),
+                "backup_enabled": project.backup_enabled,
+                "backup_schedule": project.backup_schedule,
+                "backup_hour": project.backup_hour,
+                "backup_keep": project.backup_keep,
+                "backup_followers": followers.remove(&project.id).unwrap_or_default(),
                 "created_at": project.created_at,
                 "updated_at": project.updated_at,
             })

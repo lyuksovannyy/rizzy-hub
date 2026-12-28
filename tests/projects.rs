@@ -294,6 +294,7 @@ async fn project_lists_say_what_runs_where_without_the_compose_files(app: Applic
         .assert_inertia()
         .component("Projects/Index")
         .has("projects.0.services.0.status")
+        .equals("projects.0.backup_followers", [0, 0])
         .missing("projects.0.services.0.compose")
         .missing("projects.0.services.0.server.uuid")
         .satisfies("projects.0.services.1.server.name", |name: String| name == "nas");

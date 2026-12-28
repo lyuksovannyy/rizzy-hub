@@ -150,6 +150,26 @@ pub async fn in_project(project: &Project) -> laravel::Result<HashMap<u64, Plan>
         .collect())
 }
 
+/// Of each project, how many of those backups every service has that follows its settings.
+pub async fn followers() -> laravel::Result<HashMap<u64, Vec<usize>>> {
+    let following: Vec<(u64, u64)> = db::table("services")
+        .filter(col("backup_inherits").eq(true))
+        .select(["id", "project_id"])
+        .get()
+        .await?;
+    let ids: Vec<u64> = following.iter().map(|(service, _)| *service).collect();
+    let kept = kept(&ids).await?;
+    let mut followers: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (service, project) in following {
+        followers
+            .entry(project)
+            .or_default()
+            .push(kept.get(&service).copied().unwrap_or_default());
+    }
+
+    Ok(followers)
+}
+
 /// How many backups count towards the number to keep, by service. One without any is missing.
 pub async fn kept(services: &[u64]) -> laravel::Result<HashMap<u64, usize>> {
     let owners: Vec<u64> = Backup::query()

@@ -64,9 +64,16 @@ export default function ServiceCard({
                 </div>
             )}
             {backup && needsAttention(backup.standing) && (
-                <p className="flex flex-wrap items-center gap-x-1.5 text-fg-muted" title={backup.reason ?? undefined}>
-                    Backups: <Status value={backup.standing} detail={backup.detail ?? undefined} />
-                </p>
+                <div>
+                    <p className="flex flex-wrap items-center gap-x-1.5 text-fg-muted">
+                        Backups: <Status value={backup.standing} detail={backup.detail ?? undefined} />
+                    </p>
+                    {backup.reason && (
+                        <p className="line-clamp-2 text-xs wrap-anywhere text-fg-muted" title={backup.reason}>
+                            {backup.reason}
+                        </p>
+                    )}
+                </div>
             )}
             {summary && (
                 <p className="line-clamp-2 wrap-anywhere text-fg-muted" title={summary}>
