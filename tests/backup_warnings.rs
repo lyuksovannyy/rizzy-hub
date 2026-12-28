@@ -1,6 +1,8 @@
 //! How well each service is backed up, as the pages say it, and what the hub tells when a backup
 //! that should be there is not. The clock is moved, the storage is faked, and no container runs.
 
+use std::time::Duration;
+
 use app::config::hub::Hub;
 use app::models::{
     Backup, BackupCopy, Database, Deployment, HubBackup, Notification, Project, RecoveryKey, S3Destination, Service,
@@ -22,6 +24,10 @@ const NIGHT: &str = "2026-12-20T03:05:00Z";
 
 fn hub() -> Application {
     app::testing::configure().with_env("HUB_TIMEZONE", "UTC").create()
+}
+
+fn hub_with_podman() -> Application {
+    app::testing::with_fake_podman()
 }
 
 fn section(app: &Application) -> Hub {
@@ -159,6 +165,17 @@ async fn told() -> laravel::Result<Vec<String>> {
     assert!(notifications.iter().all(|told| told.kind == Kind::Backups));
 
     Ok(notifications.into_iter().map(|told| told.title).collect())
+}
+
+async fn until(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel::Result<()> {
+    for _ in 0..400 {
+        if done().await? {
+            return Ok(());
+        }
+        laravel::task::sleep(Duration::from_millis(25)).await;
+    }
+
+    panic!("it never happened");
 }
 
 #[laravel::test(app = crate::hub)]
@@ -541,6 +558,99 @@ async fn the_backups_page_lists_every_service_with_data(app: Application) -> lar
     assert_eq!(of("Wiki")["standing"], "missed");
     assert_eq!(of("Bare")["standing"], "nothing");
     assert_eq!(of("Off"), Value::Null);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub_with_podman)]
+async fn a_removed_service_takes_its_backups_along_only_when_asked(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    destination("garage", "10.213.7.2").await?;
+    let project = project().await?;
+    let remove = async |service: &Service, form: &[(&str, &str)]| -> laravel::Result<()> {
+        app.delete(format!("/services/{}", service.uuid))
+            .with_cookies_from(&session)
+            .form(form.to_vec())
+            .await
+            .assert_redirect();
+        until(async || Ok(Service::find(service.id).await?.is_none())).await
+    };
+
+    let http = client::fake();
+    let kept = service(&project, "Kept").await?;
+    backup(&kept, "succeeded").await?;
+    let stored = app
+        .get(format!("/services/{}", kept.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .prop("backup_plan.stored")
+        .cloned()
+        .unwrap();
+    assert_eq!(stored, json!({ "count": 1, "on": ["garage"] }));
+    remove(&kept, &[]).await?;
+    http.assert_nothing_sent();
+
+    let gone = service(&project, "Gone").await?;
+    let prefix = backup(&gone, "succeeded").await?.prefix;
+    let other = service(&project, "Other").await?;
+    backup(&other, "succeeded").await?;
+    remove(&gone, &[("backups", "1")]).await?;
+    let object = format!("{prefix}/{}_data.tar.gz", gone.app_name);
+    let deleted = || {
+        http.recorded()
+            .iter()
+            .filter(|(request, _)| request.method().as_str() == "DELETE")
+            .map(|(request, _)| request.url().to_owned())
+            .collect::<Vec<_>>()
+    };
+    until(async || Ok(!deleted().is_empty())).await?;
+    assert_eq!(deleted().len(), 1);
+    assert!(deleted()[0].contains(&object), "{:?}", deleted());
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub_with_podman)]
+async fn backups_that_could_not_be_deleted_are_told_with_their_place(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    destination("garage", "10.213.7.2").await?;
+    let wiki = service(&project().await?, "Wiki").await?;
+    backup(&wiki, "succeeded").await?;
+    let _http = client::fake().with("10.213.7.2*", client::failed_connection());
+
+    app.delete(format!("/services/{}", wiki.uuid))
+        .with_cookies_from(&session)
+        .form([("forget", "1"), ("backups", "1")])
+        .await
+        .assert_redirect();
+    until(async || Ok(!told().await?.is_empty())).await?;
+    let notification = Notification::query().first().await?.expect("told");
+    assert_eq!(notification.title, "Backups of Wiki were not all deleted");
+    let body = notification.body.unwrap();
+    assert!(body.contains(&format!("rizzy-hub/{}", wiki.app_name)) && body.contains("garage: "));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_destination_says_how_many_backups_it_alone_holds(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let garage = destination("garage", "10.213.7.2").await?;
+    let wiki = service(&project().await?, "Wiki").await?;
+    backup(&wiki, "succeeded").await?;
+    let key = create!(RecoveryKey { recipient: "age1abc" }).await?;
+    hub_backup(&key).await?;
+    let mut b2 = destination("b2", "10.213.7.3").await?;
+    update!(b2 { priority: 1 }).await?;
+    backup(&wiki, "succeeded").await?;
+    assert_eq!(garage.priority, 0);
+
+    let page = app.get("/s3").with_cookies_from(&session).await;
+    page.assert_ok()
+        .assert_inertia()
+        .equals("destinations.0.only_copies", 2)
+        .equals("destinations.1.only_copies", 0);
 
     Ok(())
 }

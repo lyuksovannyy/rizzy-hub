@@ -78,6 +78,17 @@ impl Backup {
         format!("{}/manifest.json", self.prefix)
     }
 
+    /// Every object a storage may have of it.
+    pub fn keys(&self) -> Vec<String> {
+        let volumes = self.volume_names().into_iter().map(|volume| self.key(volume));
+        let dumps = self.dump_names().into_iter().map(|file| self.dump_key(file));
+
+        volumes
+            .chain(dumps)
+            .chain(self.identity.is_some().then(|| self.manifest_key()))
+            .collect()
+    }
+
     pub fn is_active(&self) -> bool {
         matches!(self.status.as_str(), "queued" | "running")
     }

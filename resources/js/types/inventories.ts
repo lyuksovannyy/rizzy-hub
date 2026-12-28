@@ -131,6 +131,8 @@ export interface DestinationRow {
     created_at: string;
     /** The managed server it runs on; `null` for anything else, this machine included. */
     server: Machine;
+    /** Good backups that no other destination has. */
+    only_copies: number;
     /** Set when a copy kept here is lost together with the machine it came from. */
     warning: string | null;
 }

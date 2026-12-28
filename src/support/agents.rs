@@ -193,7 +193,7 @@ pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel:
 }
 
 /// Waits for a removal to end. Its own row goes with the service it removed.
-async fn succeeds(removal: &Deployment) -> laravel::Result<bool> {
+pub(crate) async fn succeeds(removal: &Deployment) -> laravel::Result<bool> {
     let deadline = tokio::time::Instant::now() + REMOVAL_TIMEOUT;
     while tokio::time::Instant::now() < deadline {
         match Deployment::find(removal.id).await? {

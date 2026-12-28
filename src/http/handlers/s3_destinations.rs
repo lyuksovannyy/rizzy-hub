@@ -1,11 +1,14 @@
+use std::collections::HashMap;
+
 use hub_ops::garage;
+use laravel::db::{self, col};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::models::{S3Destination, Server, endpoint_host};
+use crate::models::{DatabaseBackup, HubBackup, S3Destination, Server, endpoint_host};
 use crate::support::looks;
 
 #[laravel::input]
@@ -41,16 +44,64 @@ pub struct DestinationForm {
 
 pub async fn index() -> laravel::Result<Page> {
     let servers = Server::query().order_by(Server::name.asc()).get().await?;
-    let destinations: Vec<_> = S3Destination::by_priority()
-        .await?
+    let destinations = S3Destination::by_priority().await?;
+    let only_copies = only_copies(&destinations).await?;
+    let destinations: Vec<_> = destinations
         .iter()
-        .map(|destination| row(destination, &servers))
+        .map(|destination| {
+            let mut row = row(destination, &servers);
+            row["only_copies"] = json!(only_copies.get(&destination.id).copied().unwrap_or_default());
+            row
+        })
         .collect();
 
     Ok(inertia::render(
         "S3/Index",
         props! { destinations, this_machine => looks::this_machine().await? },
     ))
+}
+
+/// How many good backups each destination alone holds, by its id: of services, databases and the hub.
+async fn only_copies(destinations: &[S3Destination]) -> laravel::Result<HashMap<u64, usize>> {
+    let copies: Vec<(u64, u64)> = db::table("backup_copies")
+        .select(["backup_id", "s3_destination_id"])
+        .filter(col("status").eq("succeeded"))
+        .get()
+        .await?;
+    let mut holders: HashMap<u64, Vec<u64>> = HashMap::new();
+    for (backup, destination) in copies {
+        holders.entry(backup).or_default().push(destination);
+    }
+
+    // These note the names of the destinations they are on.
+    let databases = DatabaseBackup::query()
+        .filter(DatabaseBackup::status.eq("succeeded"))
+        .pluck(DatabaseBackup::stored_on)
+        .await?;
+    let hub = HubBackup::query()
+        .filter(HubBackup::status.eq("succeeded"))
+        .pluck(HubBackup::stored_on)
+        .await?;
+    let named = databases.into_iter().chain(hub).map(|stored_on| {
+        destinations
+            .iter()
+            .filter(|destination| {
+                stored_on
+                    .as_deref()
+                    .is_some_and(|on| on.lines().any(|name| name == destination.name))
+            })
+            .map(|destination| destination.id)
+            .collect::<Vec<_>>()
+    });
+
+    let mut only = HashMap::new();
+    for holders in holders.into_values().chain(named) {
+        if let [destination] = holders[..] {
+            *only.entry(destination).or_default() += 1;
+        }
+    }
+
+    Ok(only)
 }
 
 /// A destination as the list shows it, with the machine out of `servers` it runs on.

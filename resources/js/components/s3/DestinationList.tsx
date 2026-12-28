@@ -113,6 +113,13 @@ const columns: Column<DestinationRow>[] = [
     },
 ];
 
+const lost = ({ only_copies: count }: DestinationRow) =>
+    count === 0
+        ? ''
+        : count === 1
+          ? " 1 backup is only there, and the hub can't restore it any more."
+          : ` ${count} backups are only there, and the hub can't restore them any more.`;
+
 /** Every destination, in the order backups are written. */
 export default function DestinationList({
     destinations,
@@ -152,8 +159,8 @@ export default function DestinationList({
                         icon: 'delete',
                         danger: true,
                         confirm: row.garage
-                            ? `Remove ${row.name} from the hub? No more backups go there, but Garage keeps running on ${row.server?.name} and the hub can't uninstall it afterwards. To take it off the server, use Uninstall on Garage's page under Apps.`
-                            : `Remove ${row.name} from the hub? No more backups go there. The bucket and what is in it stay where they are.`,
+                            ? `Remove ${row.name} from the hub? No more backups go there, but Garage keeps running on ${row.server?.name} and the hub can't uninstall it afterwards. To take it off the server, use Uninstall on Garage's page under Apps.${lost(row)}`
+                            : `Remove ${row.name} from the hub? No more backups go there. The bucket and what is in it stay where they are.${lost(row)}`,
                         onSelect: () => router.delete(`/s3/${row.uuid}`, during(row.uuid, 'removing')),
                     },
                 ],
