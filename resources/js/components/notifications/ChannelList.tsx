@@ -7,7 +7,7 @@ import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
-import type { Column } from '@/components/ui/list/DataList';
+import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
 import type { ChannelRow } from '@/types/notifications';
 
@@ -67,6 +67,7 @@ const columns: Column<ChannelRow>[] = [
                       .filter(({ value }) => channel.events.includes(value))
                       .map(({ label }) => label)
                       .join(', '),
+        filter: { kind: 'multi', options: notificationKinds.map(({ value, label }) => ({ value, label })) },
     },
     {
         id: 'sent',
@@ -74,6 +75,15 @@ const columns: Column<ChannelRow>[] = [
         value: ({ channel }) => channel.last_sent_at,
         sortable: true,
         nowrap: true,
+    },
+];
+
+const groupings: ListGrouping<ChannelRow>[] = [
+    {
+        id: 'service',
+        label: 'Service',
+        key: ({ channel }) => channel.kind,
+        groups: channelKinds.map(({ value, label }) => ({ key: value, label })),
     },
 ];
 
@@ -134,7 +144,11 @@ export default function ChannelList({
                 noun={['channel', 'channels']}
                 rowId={({ channel }) => channel.uuid}
                 columns={columns}
-                initial={{ sort: [{ id: 'name', desc: false }] }}
+                groupings={groupings}
+                initial={{
+                    group: new Set(channels.map(({ channel }) => channel.kind)).size > 1 ? 'service' : null,
+                    sort: [{ id: 'name', desc: false }],
+                }}
                 source={{ kind: 'client', rows: channels }}
                 pending={({ channel }) => (testing.includes(channel.uuid) ? 'checking' : null)}
                 actions={(row) => {
