@@ -1,9 +1,10 @@
-import { expect, test } from 'vite-plus/test';
+import { expect, test, vi } from 'vite-plus/test';
 
 import { addedNote } from '@/components/services/compose/AddDatabase';
 import { countVariables } from '@/components/services/compose/EnvironmentText';
-import { changedDetails, isAnotherMajor } from '@/components/services/compose/ServiceBlockDialog';
-import { readAfter } from '@/components/services/compose/useComposeBlocks';
+import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
+import { changedDetails, isAnotherMajor, isVersionMissing } from '@/components/services/compose/ServiceBlockDialog';
+import { readAfter, readCurrent } from '@/components/services/compose/useComposeBlocks';
 import type { ComposeAnswer, ComposeBlock } from '@/types/compose';
 
 const block: ComposeBlock = {
@@ -60,4 +61,52 @@ test('adding a database says what came and that nothing is stored', () => {
     expect(addedNote('PostgreSQL', [block], added, 'web')).toBe(
         'Added PostgreSQL as db. web gets its address in a variable. Its password is in the environment. Nothing is stored until you save.',
     );
+});
+
+test('a service is opened from the text as it is now, not from an answer typing has overtaken', async () => {
+    const read = (text: string) => ({ blocks: [{ ...block, text }], warnings: [], error: null });
+    let compose = 'old';
+    const ask = vi.fn(async ({ compose: asked }: { compose: string }) => {
+        if (asked === 'typed') compose = 'typed on';
+        return read(asked);
+    });
+    const known = ({ compose }: { compose: string }) => (compose === 'old' ? read('old') : null);
+    const current = () => readCurrent(() => ({ compose, env: '' }), known, ask);
+
+    expect((await current()).blocks[0].text).toBe('old');
+    expect(ask).not.toHaveBeenCalled();
+    compose = 'typed';
+    expect(await current()).toMatchObject({ compose: 'typed on', blocks: [{ text: 'typed on' }] });
+    ask.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(current()).rejects.toThrow();
+});
+
+test('a name typed in the dialog sends no text, and a typed text goes first', () => {
+    const name = { change: 'details', service: 'web', display_name: 'Shop' } as const;
+
+    expect(stepsOf('web', 'web:\r\n  image: x\r\n', 'web:\n  image: x\n', [name])).toEqual([name]);
+    expect(stepsOf('web', 'web:\n  image: y\n', 'web:\n  image: x\n', [name])).toEqual([
+        { change: 'block', service: 'web', block: 'web:\n  image: y\n' },
+        name,
+    ]);
+    expect(isRetyped('a', 'a')).toBe(false);
+});
+
+test('each step works on what the last one made, and a refused one stops the rest', async () => {
+    const detach = { change: 'detach_volume', service: 'web', target: '/a' } as const;
+    const ask = vi.fn(async (compose: string) =>
+        compose === 'xyy' ? { ...answer, error: 'No.' } : { ...answer, compose: `${compose}y`, note: 'Stays.' },
+    );
+    const done = vi.fn();
+
+    const result = await runSteps(ask, 'x', null, [detach, detach, detach, detach], done);
+    expect(ask.mock.calls.map(([compose]) => compose)).toEqual(['x', 'xy', 'xyy']);
+    expect(result).toMatchObject({ answer: { compose: 'xyy', note: 'Stays. Stays.' }, refused: { reason: 'No.' } });
+    expect(done).toHaveBeenCalledTimes(2);
+});
+
+test('an emptied version is refused, and one nobody touched is not', () => {
+    expect(isVersionMissing(changedDetails({ version: ' ' }, block))).toBe(true);
+    expect(isVersionMissing(changedDetails({ version: '' }, { ...block, version: null }))).toBe(false);
+    expect(isVersionMissing(changedDetails({ display_name: '' }, block))).toBe(false);
 });

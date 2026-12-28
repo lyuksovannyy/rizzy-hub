@@ -66,10 +66,26 @@ export default function ServiceBlocks({
     onNote: (note: string | null) => void;
 }) {
     const [adding, setAdding] = useState(false);
-    const [editing, setEditing] = useState<string | null>(null);
-    const block = read.blocks.find(({ service }) => service === editing);
+    const [asking, setAsking] = useState<string | null>(null);
+    const [editing, setEditing] = useState<{ block: ComposeBlock; blocks: ComposeBlock[]; compose: string } | null>(
+        null,
+    );
     const now = { compose: texts.compose, env: texts.env };
     const stale = read.stale ? 'The file below has a mistake. Fix it first.' : null;
+    const edit = async (name: string) => {
+        setAsking(name);
+        onNote(null);
+        try {
+            const { blocks, compose, stale } = await read.current();
+            const block = blocks.find(({ service }) => service === name);
+            // Otherwise its card is gone by now, or says why it can't be edited.
+            if (block && !stale && !block.reason) setEditing({ block, blocks, compose });
+        } catch {
+            onNote(`The hub did not answer, so ${name} can't be edited yet. Try again.`);
+        } finally {
+            setAsking(null);
+        }
+    };
     const addButton = (
         <Button
             type="button"
@@ -104,6 +120,7 @@ export default function ServiceBlocks({
                 rowId={({ service }) => service}
                 columns={columns}
                 source={{ kind: 'client', rows: read.blocks }}
+                pending={({ service }) => (service === asking ? 'Reading' : null)}
                 views={['cards']}
                 cardPrimary
                 actions={(block) => ({
@@ -111,7 +128,7 @@ export default function ServiceBlocks({
                         label: 'Edit',
                         icon: 'rename',
                         reason: stale ?? (block.reason && 'It can only be edited in the full text.'),
-                        onSelect: () => setEditing(block.service),
+                        onSelect: () => void edit(block.service),
                     },
                 })}
                 renderCard={(block, actions) => <BlockCard block={block} actions={actions} />}
@@ -136,11 +153,10 @@ export default function ServiceBlocks({
                     }}
                 />
             )}
-            {block && (
+            {editing && (
                 <ServiceBlockDialog
                     service={service}
-                    block={block}
-                    blocks={read.blocks}
+                    {...editing}
                     texts={now}
                     onClose={() => setEditing(null)}
                     onDone={(answer) => {

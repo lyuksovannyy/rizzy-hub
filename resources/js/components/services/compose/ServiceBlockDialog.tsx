@@ -3,6 +3,8 @@ import { useId, useState } from 'react';
 import Field from '@/components/Field';
 import { useEngineVersions } from '@/components/services/compose/AddDatabase';
 import LiveEditor from '@/components/services/compose/LiveEditor';
+import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
+import type { Step } from '@/components/services/compose/blockSteps';
 import { composeEdit } from '@/components/services/compose/useComposeBlocks';
 import { Autocomplete } from '@/components/ui/base/autocomplete';
 import { Checkbox } from '@/components/ui/base/checkbox';
@@ -14,8 +16,7 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
-import { plainBreaks } from '@/lib/editorLines';
-import type { ComposeAnswer, ComposeBlock, ComposeBlockVolume, ComposeChange, ComposeUpdate } from '@/types/compose';
+import type { ComposeAnswer, ComposeBlock, ComposeBlockVolume, ComposeUpdate } from '@/types/compose';
 
 /** The fields of the dialog, as they are sent. */
 export type Details = Record<'display_name' | 'icon' | 'version', string> & { update: ComposeUpdate };
@@ -35,13 +36,14 @@ export function changedDetails(typed: Partial<Details>, block: ComposeBlock): Pa
     return Object.fromEntries(entries);
 }
 
+/** Whether the tag was emptied. The hub leaves it as it is then, so the dialog must not look as if it went. */
+export const isVersionMissing = ({ version }: Partial<Details>) => version?.trim() === '';
+
 /** Whether another first number was chosen, which a database's data may not survive. */
 export const isAnotherMajor = (from: string | null, to: string) =>
     /^v?\d/.test(from ?? '') &&
     /^v?\d/.test(to) &&
     parseInt(from!.replace(/^v/, '')) !== parseInt(to.replace(/^v/, ''));
-
-type Change = Exclude<ComposeChange, { change: 'none' }>;
 
 const kindLabels = { named: 'Volume', external: 'Shared volume', bind: 'Path on the machine' } as const;
 
@@ -86,6 +88,7 @@ export default function ServiceBlockDialog({
     service,
     block: opened,
     blocks,
+    compose,
     texts,
     onClose,
     onDone,
@@ -93,6 +96,8 @@ export default function ServiceBlockDialog({
     service: string;
     block: ComposeBlock;
     blocks: ComposeBlock[];
+    /** The file the block and the blocks were read from. */
+    compose: string;
     /** The page's texts, saved or not. */
     texts: { compose: string; env: string };
     onClose: () => void;
@@ -103,16 +108,20 @@ export default function ServiceBlockDialog({
     /** The file with the changes made so far, once there are any. */
     const [work, setWork] = useState<ComposeAnswer | null>(null);
     const [text, setText] = useState(opened.text);
+    /** What the hub last read as its text. */
+    const [given, setGiven] = useState(opened.text);
     const [revision, setRevision] = useState(0);
     const [typed, setTyped] = useState<Partial<Details>>({});
-    const [error, setError] = useState<{ at: 'block' | 'details' | 'volume'; message: string } | null>(null);
+    const [error, setError] = useState<{ at: 'block' | 'details' | 'version' | 'volume'; message: string } | null>(
+        null,
+    );
     const [sending, setSending] = useState(false);
 
     const known = work?.blocks ?? blocks;
     const block = known.find(({ service }) => service === name) ?? opened;
     const shown = { ...detailsOf(block), ...typed };
     const details = changedDetails(typed, block);
-    const retyped = plainBreaks(text) !== plainBreaks(block.text);
+    const retyped = isRetyped(text, given);
     const dirty = work !== null || retyped || Object.keys(details).length > 0;
     const versions = useEngineVersions(block.engine);
 
@@ -122,29 +131,32 @@ export default function ServiceBlockDialog({
     };
 
     /** Runs the changes one after the other on the copy. What was typed into the text goes first. */
-    const run = async (at: 'details' | 'volume', changes: Change[]): Promise<ComposeAnswer | null> => {
-        const steps: Change[] = [
-            ...(retyped ? [{ change: 'block', service: name, block: text } as const] : []),
-            ...changes,
-        ];
+    const run = async (at: 'details' | 'volume', changes: Step[]): Promise<ComposeAnswer | null> => {
+        // The hub's own change of the saved file, which a copy of the older one would undo.
+        if (texts.compose !== compose) {
+            setError({ at, message: 'The Compose file changed while this was open. Close this and edit it again.' });
+            return null;
+        }
         setSending(true);
         setError(null);
-        let copy = work;
         try {
-            for (const step of steps) {
-                const from = { compose: copy?.compose ?? texts.compose, env: texts.env };
-                const answer = await composeEdit(service, from, step);
-                if (answer.error) {
-                    setError({ at: step.change === 'block' ? 'block' : at, message: answer.error });
-                    return null;
-                }
-                const note = [copy?.note, answer.note].filter(Boolean).join(' ') || null;
-                copy = { ...answer, note };
-                setWork(copy);
-                setText(answer.blocks.find(({ service }) => service === name)?.text ?? '');
-                setRevision((count) => count + 1);
-            }
-            return copy;
+            const { answer, refused } = await runSteps(
+                (compose, step) => composeEdit(service, { compose, env: texts.env }, step),
+                compose,
+                work,
+                stepsOf(name, text, given, changes),
+                (answer) => {
+                    const next = answer.blocks.find(({ service }) => service === name)?.text ?? '';
+                    setWork(answer);
+                    setText(next);
+                    setGiven(next);
+                    setRevision((count) => count + 1);
+                },
+            );
+            if (!refused) return answer;
+            setError({ at: refused.step.change === 'block' ? 'block' : at, message: refused.reason });
+
+            return null;
         } catch {
             setError({ at, message: 'The hub did not answer. Try again.' });
             return null;
@@ -155,6 +167,11 @@ export default function ServiceBlockDialog({
 
     const apply = async () => {
         if (!dirty) return onClose();
+        if (isVersionMissing(details)) {
+            setError({ at: 'version', message: `Type a version, like ${block.version}.` });
+            document.getElementById(versionId)?.focus();
+            return;
+        }
         const changes =
             Object.keys(details).length > 0 ? [{ change: 'details', service: name, ...details } as const] : [];
         const answer = await run('details', changes);
@@ -207,7 +224,8 @@ export default function ServiceBlockDialog({
                             id={versionId}
                             value={shown.version}
                             disabled={block.version_reason !== null}
-                            placeholder={block.version_reason ? '' : 'latest'}
+                            placeholder={block.version_reason ? '' : (block.version ?? 'latest')}
+                            aria-invalid={error?.at === 'version' ? true : undefined}
                             aria-describedby={`${versionId}-help`}
                             onChange={(version) => type({ version })}
                             listLabel="Versions"
@@ -223,7 +241,11 @@ export default function ServiceBlockDialog({
                             }))}
                         />
                         <div id={`${versionId}-help`} className="mt-1.5 text-xs">
-                            {block.version_reason ? (
+                            {error?.at === 'version' ? (
+                                <p role="alert" className="error">
+                                    {error.message}
+                                </p>
+                            ) : block.version_reason ? (
                                 <Reason>{block.version_reason}</Reason>
                             ) : block.engine && isAnotherMajor(block.version, shown.version) ? (
                                 <p className="text-warning">

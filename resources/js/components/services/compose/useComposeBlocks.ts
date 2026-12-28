@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import { postJson } from '@/lib/http';
 import { POLL_HEADER } from '@/lib/unlock';
 import type { ComposeAnswer, ComposeBlock, ComposeChange } from '@/types/compose';
 
-/** Typing stops this long before the hub reads the file again. */
+/** Typing stops this long before the hub reads the file again, and one that did not answer is asked again. */
 const PAUSE = 500;
+const AGAIN = 5000;
 
 /** What the hub reads in a Compose file. */
 export interface Read {
@@ -34,6 +35,23 @@ export function readAfter(before: Read, { compose, blocks, warnings, error }: Co
     return { blocks: unreadable ? before.blocks : blocks, warnings, error, stale: unreadable };
 }
 
+/**
+ * What the hub reads in the texts as they are now. An answer that typing has overtaken is no answer:
+ * a service opened from it would put the old text back.
+ */
+export async function readCurrent(
+    textsNow: () => Texts,
+    known: (texts: Texts) => Read | null,
+    ask: (texts: Texts) => Promise<Read>,
+): Promise<Read & { compose: string }> {
+    for (;;) {
+        const { compose, env } = textsNow();
+        const read = known({ compose, env }) ?? (await ask({ compose, env }));
+        const now = textsNow();
+        if (now.compose === compose && now.env === env) return { ...read, compose };
+    }
+}
+
 /** The services of the Compose file in the editor, read by the hub while it is typed. */
 export function useComposeBlocks({
     service,
@@ -51,29 +69,59 @@ export function useComposeBlocks({
     const [read, setRead] = useState<(Read & Texts) | null>(null);
     const edited = dirty.compose || dirty.env;
     const shown = edited && read ? read : saved;
-    const last = useRef(shown);
-    useEffect(() => {
-        last.current = shown;
+    const last = useRef({ shown, saved, read, edited, compose, env });
+    useLayoutEffect(() => {
+        last.current = { shown, saved, read, edited, compose, env };
     });
+    const [failures, setFailures] = useState(0);
+
+    const ask = useCallback(
+        async (texts: Texts, headers?: Record<string, string>): Promise<Read> => {
+            const answer = await composeEdit(service, texts, { change: 'none' }, headers);
+
+            return readAfter(last.current.shown, answer);
+        },
+        [service],
+    );
 
     const answered = read?.compose === compose && read.env === env;
     useEffect(() => {
         if (!active || !edited || answered) return;
         let current = true;
-        const wait = setTimeout(() => {
-            composeEdit(service, { compose, env }, { change: 'none' }, { [POLL_HEADER]: '1' })
-                .then((answer) => current && setRead({ ...readAfter(last.current, answer), compose, env }))
-                // The next change asks again, and so does a save.
-                .catch(() => undefined);
-        }, PAUSE);
+        const wait = setTimeout(
+            () => {
+                ask({ compose, env }, { [POLL_HEADER]: '1' })
+                    .then((read) => current && setRead({ ...read, compose, env }))
+                    .catch(() => current && setFailures((count) => count + 1));
+            },
+            failures > 0 ? AGAIN : PAUSE,
+        );
         return () => {
             current = false;
             clearTimeout(wait);
         };
-    }, [service, compose, env, edited, answered, active]);
+    }, [ask, compose, env, edited, answered, active, failures]);
+    useEffect(() => setFailures(0), [compose, env]);
 
     return {
         ...shown,
+        /** The services of the text as it is now, asked for where they aren't known yet. Throws without an answer. */
+        current: () =>
+            readCurrent(
+                () => last.current,
+                ({ compose, env }) => {
+                    const { edited, saved, read } = last.current;
+                    if (!edited) return saved;
+
+                    return read?.compose === compose && read.env === env ? read : null;
+                },
+                async (texts) => {
+                    const read = await ask(texts);
+                    setRead({ ...read, ...texts });
+
+                    return read;
+                },
+            ),
         /** Puts a changed file into the editor; only a new database changes the environment too. */
         apply: (answer: ComposeAnswer, withEnv = false) => {
             setCompose(answer.compose, 'edit');
