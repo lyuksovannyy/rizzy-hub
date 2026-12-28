@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import Field from '@/components/Field';
 import { useEngineVersions } from '@/components/services/compose/AddDatabase';
@@ -11,11 +11,13 @@ import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
+import type { IconFallback } from '@/components/ui/EntityIcon';
 import IconPicker from '@/components/ui/IconPicker';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
 import Reason from '@/components/ui/Reason';
 import SelectField from '@/components/ui/SelectField';
+import { POLL_HEADER } from '@/lib/unlock';
 import type { ComposeAnswer, ComposeBlock, ComposeBlockVolume, ComposeUpdate } from '@/types/compose';
 
 /** The fields of the dialog, as they are sent. */
@@ -28,10 +30,38 @@ export const detailsOf = ({ display, icon, version, update }: ComposeBlock): Det
     update,
 });
 
+/** What is drawn while no icon is chosen. Without a label of its own, a service's icon is its logo already. */
+export const logoOf = ({ icon, display }: ComposeBlock): IconFallback =>
+    display.logo ?? ((icon ? null : display.icon) as IconFallback | null) ?? 'containers';
+
+/** Typing stops this long before the fields and the text beside them are made to agree. */
+const PAUSE = 600;
+
 /** What was typed over the block's own details: only that is sent, so an edit of the text beside it counts too. */
 export function changedDetails(typed: Partial<Details>, block: ComposeBlock): Partial<Details> {
     const own = detailsOf(block);
     const entries = Object.entries(typed).filter(([name, value]) => value.trim() !== own[name as keyof Details]);
+
+    return Object.fromEntries(entries);
+}
+
+/**
+ * What of the typed details still stands over the block once the hub took `sent`: what was typed on since,
+ * and what reads the same as the block only because of a space. A field the text changed follows the text.
+ */
+export function stillTyped(
+    current: Partial<Details>,
+    before: Partial<Details>,
+    sent: Partial<Details>,
+    block: ComposeBlock,
+    isRetyped: boolean,
+): Partial<Details> {
+    const own = detailsOf(block);
+    const entries = Object.entries(current).filter(([key, value]) => {
+        const name = key as keyof Details;
+        if (value !== before[name]) return true;
+        return name in sent ? own[name] !== value : !isRetyped;
+    });
 
     return Object.fromEntries(entries);
 }
@@ -165,6 +195,52 @@ export default function ServiceBlockDialog({
         }
     };
 
+    const now = useRef(text);
+    useLayoutEffect(() => {
+        now.current = text;
+    });
+    const tried = useRef('');
+    // The fields and the text say the same once typing stops. What the hub can't take yet is left as it
+    // is, without a word: "Apply" says why.
+    const changes = JSON.stringify(details);
+    useEffect(() => {
+        const fields = JSON.parse(changes) as Partial<Details>;
+        const isChanged = Object.keys(fields).length > 0;
+        if (sending || texts.compose !== compose || isVersionMissing(fields) || (!retyped && !isChanged)) return;
+        let current = true;
+        const asked = `${changes}\n${text}`;
+        if (tried.current === asked) return;
+        const wait = setTimeout(() => {
+            tried.current = asked;
+            runSteps(
+                (compose, step) => composeEdit(service, { compose, env: texts.env }, step, { [POLL_HEADER]: '1' }),
+                compose,
+                work,
+                stepsOf(name, text, given, isChanged ? [{ change: 'details', service: name, ...fields }] : []),
+                () => {},
+            )
+                .then(({ answer, refused }) => {
+                    // Typed on meanwhile: the next pause asks again.
+                    if (!current || refused || !answer || now.current !== text) return;
+                    const read = answer.blocks.find(({ service }) => service === name);
+                    if (!read) return;
+                    const next = read.text;
+                    setWork(answer);
+                    setGiven(next);
+                    setTyped((current) => stillTyped(current, typed, fields, read, retyped));
+                    if (!isRetyped(next, text)) return;
+                    setText(next);
+                    setRevision((count) => count + 1);
+                })
+                .catch(() => {});
+        }, PAUSE);
+
+        return () => {
+            current = false;
+            clearTimeout(wait);
+        };
+    }, [changes, compose, given, name, retyped, sending, service, text, texts.compose, texts.env, typed, work]);
+
     const apply = async () => {
         if (!dirty) return onClose();
         if (isVersionMissing(details)) {
@@ -214,7 +290,7 @@ export default function ServiceBlockDialog({
                         files
                         value={shown.icon}
                         onChange={(icon) => type({ icon })}
-                        fallback={block.display.logo ?? 'containers'}
+                        fallback={logoOf(block)}
                     />
                     <div>
                         <label htmlFor={versionId} className="label">

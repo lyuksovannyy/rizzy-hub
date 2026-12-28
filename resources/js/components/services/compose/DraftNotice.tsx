@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { ServiceTexts } from '@/components/services/useServiceTexts';
@@ -13,10 +13,19 @@ import { timeAgo, useNow } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
 /**
- * How the two texts below stand, with the tab's one Save. It is always there and stays in view, so
- * nothing moves with the first letter typed.
+ * How the two texts stand, with the tab's one Save. It keeps its place, so nothing moves with the first
+ * letter typed, and stays in view only while there is something to save.
  */
-export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTexts; savedCompose: string }) {
+export default function DraftNotice({
+    texts,
+    savedCompose,
+    undeployed,
+}: {
+    texts: ServiceTexts;
+    savedCompose: string;
+    /** What is saved isn't what runs. */
+    undeployed: boolean;
+}) {
     const { dirty, draftAt, opening, unanswered, lost, trouble, conflict, saving, errors, other } = texts;
     const [comparing, setComparing] = useState(false);
     const [asking, setAsking] = useState(false);
@@ -24,10 +33,13 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
     const edited = dirty.compose || dirty.env;
     const refused = (errors.compose && !conflict) || errors.env;
 
+    const save = useRef<HTMLButtonElement>(null);
     const discard = async () => {
         const what = !dirty.env ? 'the Compose file' : !dirty.compose ? 'the environment' : 'both texts';
         if (await confirm(`Discard the draft? What you changed in ${what} is lost.`, { action: 'Discard draft' })) {
             texts.discard();
+            // The button that had the focus is gone; Save stands where it was.
+            requestAnimationFrame(() => save.current?.focus());
         }
     };
     const saveMine = () => {
@@ -43,7 +55,7 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
         setAsking(false);
     };
 
-    let state: ReactNode = 'No unsaved changes';
+    let state: ReactNode = undeployed ? 'Saved, not deployed yet' : 'No unsaved changes';
     if (opening) {
         state = unanswered ? 'The hub did not answer. Your draft opens as soon as it does.' : 'Opening your draft…';
     } else if (edited) {
@@ -59,14 +71,17 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
             aria-label="Draft"
             data-draft-bar
             className={cn(
-                'sticky top-16 z-4 space-y-3 rounded-2xl border bg-popover px-4 py-3 text-sm backdrop-blur-lg',
-                // Clear of a message, which sticks to the same place.
-                '[html:has([data-flash])_&]:top-28',
+                'space-y-3 rounded-2xl border bg-popover px-4 py-3 text-sm backdrop-blur-lg',
+                // With large text it would cover what is being edited. Clear of a message, which sticks to the same place.
+                edited &&
+                    'z-4 min-[22rem]:sticky min-[22rem]:top-16 min-[22rem]:bottom-4 [html:has([data-flash])_&]:top-28',
                 edited ? 'border-line-strong shadow-overlay' : 'border-line shadow-raised',
             )}
         >
-            <div className={cn('flex items-center gap-x-4 gap-y-3 sm:flex-wrap', conflict && 'flex-wrap')}>
-                <div className={cn('flex min-w-0 flex-1 items-start gap-2 sm:basis-56', conflict && 'basis-56')}>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+                <div
+                    className={cn('flex min-w-0 flex-1 basis-36 items-start gap-2 sm:basis-56', conflict && 'basis-56')}
+                >
                     <Icon
                         name={edited ? 'rename' : lost ? 'info' : 'done'}
                         className={cn('mt-0.5 max-sm:hidden', edited ? 'text-accent-ink' : 'text-fg-muted')}
@@ -94,7 +109,7 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
                     </div>
                 </div>
                 <div
-                    className={cn('flex items-center gap-2', conflict && 'flex-wrap max-sm:w-full max-sm:justify-end')}
+                    className={cn('ml-auto flex flex-wrap items-center justify-end gap-2', conflict && 'max-sm:w-full')}
                 >
                     {conflict && (
                         <Button type="button" variant="ghost" onClick={() => setComparing(true)}>
@@ -109,6 +124,7 @@ export default function DraftNotice({ texts, savedCompose }: { texts: ServiceTex
                         </Button>
                     )}
                     <Button
+                        ref={save}
                         type="button"
                         disabled={saving || !edited || opening}
                         onClick={conflict ? saveMine : () => void texts.save()}

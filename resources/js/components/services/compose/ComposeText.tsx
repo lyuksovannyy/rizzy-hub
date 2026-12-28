@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
+import { withVariables } from '@/components/services/compose/EnvironmentText';
 import LiveEditor from '@/components/services/compose/LiveEditor';
 import { restoreQuestion } from '@/components/services/compose/RepositoryFiles';
 import type { ComposeBlocks } from '@/components/services/compose/useComposeBlocks';
@@ -16,6 +17,16 @@ import { getJson } from '@/lib/http';
 import type { GitSource } from '@/types';
 
 const EXAMPLE = 'services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports:\n      - "8080:80"';
+
+/** The hub says so of each variable the file reads and nothing sets. */
+const UNSET = /^(\w+) is not set; using an empty string$/;
+
+/** Those variables apart from what else the hub warns of. */
+export function unsetIn(warnings: string[]): { unset: string[]; others: string[] } {
+    const unset = warnings.flatMap((warning) => UNSET.exec(warning)?.[1] ?? []);
+
+    return { unset: [...new Set(unset)], others: warnings.filter((warning) => !UNSET.test(warning)) };
+}
 
 /** The whole Compose file as text: the only place its content is held. */
 export default function ComposeText({
@@ -41,6 +52,13 @@ export default function ComposeText({
         if (refusal) error.current?.scrollIntoView({ block: 'center' });
     }, [refusal]);
 
+    const { unset, others } = unsetIn(read.warnings);
+    const addUnset = () => {
+        texts.setEnv(withVariables(texts.env, unset), 'edit');
+        requestAnimationFrame(() =>
+            document.getElementById('service-environment')?.scrollIntoView({ block: 'center' }),
+        );
+    };
     const own = git?.overrides.some(({ path }) => path === git.compose_path);
     const restore = async (path: string) => {
         if (await confirm(restoreQuestion(path, false), { action: "Use the repository's version" })) {
@@ -97,7 +115,17 @@ export default function ComposeText({
                     </p>
                 )
             )}
-            {read.warnings.map((warning) => (
+            {unset.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <p className="min-w-0 flex-1 basis-56 text-sm text-warning">
+                        Not set, so empty: <span className="font-mono text-xs wrap-anywhere">{unset.join(', ')}</span>
+                    </p>
+                    <Button type="button" variant="ghost" size="sm" disabled={opening} onClick={addUnset}>
+                        Add to the environment
+                    </Button>
+                </div>
+            )}
+            {others.map((warning) => (
                 <p key={warning} className="text-sm text-warning">
                     {warning}
                 </p>

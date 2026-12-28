@@ -92,6 +92,8 @@ export default function RepositoryFiles({ service, git }: { service: string; git
     /** The one in the dialog; `''` is a new one. */
     const [editing, setEditing] = useState<string | null>(null);
 
+    // Nothing but a build reads the other files, and a repository has hundreds of them.
+    const isIdle = !git.builds && git.overrides.every(({ path }) => path === git.compose_path);
     const own = git.overrides.length;
     const outdated = git.overrides.filter(({ changed }) => changed);
     const restore = (path: string) =>
@@ -103,14 +105,18 @@ export default function RepositoryFiles({ service, git }: { service: string; git
                 id={heading}
                 title="Repository files"
                 description={
-                    own === 0
-                        ? 'Use your own version of a file without changing the repository. It applies to every deploy.'
-                        : `${own === 1 ? '1 file is' : `${own} files are`} used in your own version, in every deploy.`
+                    isIdle
+                        ? 'Nothing is built from the repository, so the Compose file is the only one to change here. The others can be once a service in it has build:.'
+                        : own === 0
+                          ? 'Use your own version of a file without changing the repository. It applies to every deploy.'
+                          : `${own === 1 ? '1 file is' : `${own} files are`} used in your own version, in every deploy.`
                 }
                 actions={
-                    <Button type="button" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-                        {open ? 'Hide files' : 'Show files'}
-                    </Button>
+                    !isIdle && (
+                        <Button type="button" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+                            {open ? 'Hide files' : 'Show files'}
+                        </Button>
+                    )
                 }
             />
             {outdated.map(({ path, gone }) => (
@@ -125,7 +131,7 @@ export default function RepositoryFiles({ service, git }: { service: string; git
                     </Button>
                 </div>
             ))}
-            {open && (
+            {open && !isIdle && (
                 <div className="animate-fade space-y-3">
                     {listing && !listing.builds && (
                         <Reason>

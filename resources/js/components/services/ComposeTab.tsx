@@ -18,6 +18,7 @@ import type { ImageStandings } from '@/types/maintenance';
 export default function ComposeTab({
     service,
     texts,
+    undeployed,
     blocks,
     stack,
     updates,
@@ -30,6 +31,8 @@ export default function ComposeTab({
 }: {
     service: ProjectService;
     texts: ServiceTexts;
+    /** What is saved isn't what runs. */
+    undeployed: boolean;
     /** The services of the saved file. */
     blocks: ComposeBlock[];
     stack: StackInfo;
@@ -56,11 +59,29 @@ export default function ComposeTab({
         if (!edited) setNote(null);
     }, [edited]);
 
+    // A new service has one thing to do here, so its editor comes first and stays there while it is written.
+    const [isNew] = useState(service.compose.trim() === '' && !git);
+    const text = (
+        <ComposeText
+            key="text"
+            service={service.uuid}
+            deployed={service.status !== 'new'}
+            git={git}
+            texts={texts}
+            read={read}
+            variables={variables}
+        />
+    );
+    // Once it came it keeps its place, and with it the button that has the focus.
+    const [hasNotice, setHasNotice] = useState(!isNew);
+    if (!hasNotice && (edited || texts.opening || texts.lost || texts.other !== null)) setHasNotice(true);
+
     return (
         <>
             <SourceCard service={service} git={git} providers={providers} unsaved={() => texts.dirty.compose} />
             {git && <RepositoryFiles service={service.uuid} git={git} />}
-            <DraftNotice texts={texts} savedCompose={service.compose} />
+            {isNew && text}
+            {hasNotice && <DraftNotice texts={texts} savedCompose={service.compose} undeployed={undeployed} />}
             <ServiceBlocks
                 service={service.uuid}
                 texts={texts}
@@ -71,14 +92,7 @@ export default function ComposeTab({
                 note={note}
                 onNote={setNote}
             />
-            <ComposeText
-                service={service.uuid}
-                deployed={service.status !== 'new'}
-                git={git}
-                texts={texts}
-                read={read}
-                variables={variables}
-            />
+            {!isNew && text}
             <EnvironmentText texts={texts} />
         </>
     );

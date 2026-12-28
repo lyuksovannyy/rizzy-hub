@@ -1,10 +1,17 @@
 import { expect, test, vi } from 'vite-plus/test';
 
 import { addedNote } from '@/components/services/compose/AddDatabase';
-import { countVariables } from '@/components/services/compose/EnvironmentText';
+import { countVariables, withVariables } from '@/components/services/compose/EnvironmentText';
 import { isMixed } from '@/components/services/compose/ServiceBlocks';
 import { isRetyped, runSteps, stepsOf } from '@/components/services/compose/blockSteps';
-import { changedDetails, isAnotherMajor, isVersionMissing } from '@/components/services/compose/ServiceBlockDialog';
+import { unsetIn } from '@/components/services/compose/ComposeText';
+import {
+    changedDetails,
+    isAnotherMajor,
+    isVersionMissing,
+    logoOf,
+    stillTyped,
+} from '@/components/services/compose/ServiceBlockDialog';
 import { readAfter, readCurrent } from '@/components/services/compose/useComposeBlocks';
 import type { ComposeAnswer, ComposeBlock } from '@/types/compose';
 
@@ -42,6 +49,36 @@ test('a file that is broken while it is typed keeps the services it had', () => 
 test('only details that were changed are sent, and an emptied one is sent empty', () => {
     expect(changedDetails({ display_name: 'Front page ', version: '1.27', update: 'off' }, block)).toEqual({});
     expect(changedDetails({ display_name: '', version: '1.28' }, block)).toEqual({ display_name: '', version: '1.28' });
+});
+
+test('a service without an icon of its own shows its logo as the default', () => {
+    const forgejo = { ...block, display: { name: null, icon: 'brand:forgejo' } };
+    expect(logoOf(forgejo)).toBe('brand:forgejo');
+    expect(logoOf({ ...forgejo, icon: 'star', display: { name: null, icon: 'star' } })).toBe('containers');
+    expect(logoOf({ ...forgejo, icon: 'star', display: { name: null, icon: 'star', logo: 'brand:forgejo' } })).toBe(
+        'brand:forgejo',
+    );
+    expect(logoOf(block)).toBe('containers');
+});
+
+test('a detail the hub took follows the text from then on', () => {
+    const typed = { version: '1.28', display_name: 'Front ' };
+    const read = { ...block, version: '1.28', display: { name: 'Front', icon: null } };
+    expect(stillTyped(typed, typed, typed, read, false)).toEqual({ display_name: 'Front ' });
+    // Typed on while the hub answered.
+    expect(stillTyped({ version: '1.29' }, typed, typed, read, false)).toEqual({ version: '1.29' });
+    // The text beside it was edited, so it wins over what is in no request.
+    expect(stillTyped({ display_name: 'Front ' }, { display_name: 'Front ' }, {}, read, true)).toEqual({});
+});
+
+test('variables nothing sets are named together, once each, and added as empty lines', () => {
+    const unset = (name: string) => `${name} is not set; using an empty string`;
+    expect(unsetIn([unset('A'), '`web`: the label is ignored', unset('B_1'), unset('A')])).toEqual({
+        unset: ['A', 'B_1'],
+        others: ['`web`: the label is ignored'],
+    });
+    expect(withVariables('', ['A'])).toBe('A=\n');
+    expect(withVariables('TZ=UTC', ['A', 'B'])).toBe('TZ=UTC\nA=\nB=\n');
 });
 
 test('another first number is another major version', () => {

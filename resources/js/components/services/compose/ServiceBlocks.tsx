@@ -8,7 +8,6 @@ import Badge from '@/components/ui/Badge';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
 import { DialogFor } from '@/components/ui/Dialog';
-import EmptyState from '@/components/ui/EmptyState';
 import EntityIcon from '@/components/ui/EntityIcon';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
@@ -109,7 +108,7 @@ export default function ServiceBlocks({
         null,
     );
     const now = { compose: texts.compose, env: texts.env };
-    const stale = read.stale ? 'The file below has a mistake. Fix it first.' : null;
+    const stale = read.stale ? 'The Compose file has a mistake. Fix it first.' : null;
     const edit = async (name: string) => {
         setAsking(name);
         onNote(null);
@@ -144,9 +143,11 @@ export default function ServiceBlocks({
                 description={
                     read.stale
                         ? 'Fix the file to refresh the services.'
-                        : 'A change here is written into the Compose file below.'
+                        : read.blocks.length > 0
+                          ? 'A change here is written into the Compose file.'
+                          : 'None yet. Write the Compose file, or start with a database.'
                 }
-                actions={read.blocks.length > 0 && addButton}
+                actions={addButton}
             />
             <p role="status" className="text-sm text-fg-muted empty:hidden">
                 {note}
@@ -183,12 +184,8 @@ export default function ServiceBlocks({
                 renderCard={(block, actions) => (
                     <BlockCard block={block} standing={updates[block.service]} actions={actions} />
                 )}
-                empty={
-                    <EmptyState icon="services" title="No services yet">
-                        <p>Write the Compose file below, or start with a database.</p>
-                        <div className="mt-4">{addButton}</div>
-                    </EmptyState>
-                }
+                // The line above says it, beside the button.
+                empty={null}
             />
             <DialogFor value={adding || null}>
                 {() => (

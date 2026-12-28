@@ -164,12 +164,12 @@ export default function ServiceShow({
         requestAnimationFrame(() => document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
     };
     const [removing, setRemoving] = useState(false);
+    /** The backup whose restore dialog is open. */
+    const [restoring, setRestoring] = useState<string | null>(null);
     const [editing, setEditing] = useState(false);
     const texts = useServiceTexts({
         service: service.uuid,
         source: sourceOf(git),
-    /** The backup whose restore dialog is open. */
-    const [restoring, setRestoring] = useState<string | null>(null);
         saved: { compose: service.compose, compose_version, env, env_opened },
     });
     const hasDraft = texts.dirty.compose || texts.dirty.env || texts.opening;
@@ -184,7 +184,6 @@ export default function ServiceShow({
     // Mounted once it was opened: the editors are heavy, and their undo survives a look at another tab.
     const [composed, setComposed] = useState(false);
     if (tab === 'compose' && !composed) setComposed(true);
-    const planForm = usePlanForm(backup_plan);
 
     return (
         <AppLayout
@@ -218,7 +217,12 @@ export default function ServiceShow({
                 }
                 actions={
                     <>
-                        <Button reason={undeployable} onClick={() => (hasDraft ? setAskingDeploy(true) : deploy())}>
+                        <Button
+                            // While the Compose tab holds a draft, saving it comes first.
+                            variant={hasDraft && tab === 'compose' ? 'ghost' : 'primary'}
+                            reason={undeployable}
+                            onClick={() => (hasDraft ? setAskingDeploy(true) : deploy())}
+                        >
                             {service.status === 'new' ? 'Deploy' : 'Redeploy'}
                         </Button>
                         <Button
@@ -258,10 +262,6 @@ export default function ServiceShow({
                 }
             />
             <Reason>{undeployable}</Reason>
-            <ServiceDetailsDialog
-                service={service}
-                fallback={app_icon ?? 'services'}
-                open={editing}
             {isSettled && (
                 <DeployStanding
                     latest={latest_deployment}
@@ -269,6 +269,10 @@ export default function ServiceShow({
                     onDeployments={openDeployments}
                 />
             )}
+            <ServiceDetailsDialog
+                service={service}
+                fallback={app_icon ?? 'services'}
+                open={editing}
                 onClose={() => setEditing(false)}
             />
 
@@ -303,7 +307,16 @@ export default function ServiceShow({
             >
                 {tab === 'overview' && (
                     <TabPanel tab="overview">
-                        {blank ? (
+                        {blank && hasDraft ? (
+                            <EmptyState icon="services" title="Your draft is not saved yet">
+                                <p>Save it on the Compose tab, then deploy it.</p>
+                                <div className="mt-4">
+                                    <Button type="button" variant="ghost" onClick={() => setTab('compose')}>
+                                        Open the draft
+                                    </Button>
+                                </div>
+                            </EmptyState>
+                        ) : blank ? (
                             <EmptyState icon="services" title="Nothing to run yet">
                                 <p>Write a Compose file for it, or take one from a Git repository.</p>
                                 <div className="mt-4">
@@ -319,6 +332,7 @@ export default function ServiceShow({
                                 target={target}
                                 containers={answered.current}
                                 latest={latest_deployment}
+                                undeployed={waitsForDeploy ?? []}
                                 stack={stack}
                                 updates={updates}
                                 detected={detected}
@@ -332,7 +346,6 @@ export default function ServiceShow({
                                 onDeployments={openDeployments}
                             />
                         )}
-                                undeployed={waitsForDeploy ?? []}
                     </TabPanel>
                 )}
 
@@ -341,6 +354,7 @@ export default function ServiceShow({
                         <ComposeTab
                             service={service}
                             texts={texts}
+                            undeployed={waitsForDeploy !== null}
                             blocks={compose_services}
                             stack={stack}
                             updates={updates}
@@ -372,6 +386,7 @@ export default function ServiceShow({
                             service={service}
                             project={project}
                             plan={backup_plan}
+                            form={planForm}
                             backups={backups}
                             destinations={destinations}
                             timezone={timezone}
@@ -380,6 +395,8 @@ export default function ServiceShow({
                             busy={busyReason}
                             waitsFor={waitsFor}
                             hasDraft={hasDraft}
+                            restoring={restoring}
+                            onRestore={setRestoring}
                         />
                     </TabPanel>
                 )}
@@ -399,7 +416,6 @@ export default function ServiceShow({
                                         containers and volumes stay on the machine.
                                     </p>
                                     {waitsFor.refusal && <Reason>{waitsFor.refusal}</Reason>}
-                            form={planForm}
                                 </>
                             ) : (
                                 <>
@@ -408,8 +424,6 @@ export default function ServiceShow({
                                     </p>
                                     <label className="flex items-center gap-2 text-sm">
                                         <Checkbox name="volumes" value="1" /> Also delete its named volumes (its data)
-                            restoring={restoring}
-                            onRestore={setRestoring}
                                     </label>
                                     <label className="flex items-center gap-2 text-sm">
                                         <Checkbox name="forget" value="1" /> Only remove it from the hub, touch nothing
