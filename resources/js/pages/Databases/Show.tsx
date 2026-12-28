@@ -126,7 +126,7 @@ export default function DatabaseShow({
                 look={{ icon: display?.icon ?? null, color: null }}
                 title={title}
                 description={
-                    <>
+                    <span className="tap-links">
                         <LiveStatus status={database.status} seen={database.seen} /> ·{' '}
                         {engineLabel(engines, database.engine)} {database.version} ·{' '}
                         {service ? (
@@ -144,7 +144,7 @@ export default function DatabaseShow({
                                 on <MachineName server={server} />
                             </>
                         )}
-                    </>
+                    </span>
                 }
                 actions={
                     <>
