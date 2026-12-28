@@ -217,15 +217,6 @@ impl Runtime {
         }
     }
 
-    /// Frees Ctrl-P, which the engines otherwise hold back as the start of "detach". Docker
-    /// can't be told to have no such keys, so it gets two nobody types in a shell.
-    pub(crate) fn detach_keys(self) -> &'static str {
-        match self {
-            Self::Podman => "--detach-keys=",
-            Self::Docker => "--detach-keys=ctrl-@,ctrl-_",
-        }
-    }
-
     /// The start of a `cp` out of a container. Podman copies what a link leads to anyway; Docker
     /// copies the link itself unless it is told.
     pub(crate) fn copy_out(self) -> &'static [&'static str] {

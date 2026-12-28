@@ -23,6 +23,11 @@ const ATTACH: &str = r#"if command -v tmux >/dev/null 2>&1; then exec tmux new-s
 /// Runs in the container.
 const SHELL: &str = "if command -v bash >/dev/null 2>&1; then exec bash; fi; exec sh";
 
+/// Frees Ctrl-P, which the engines otherwise hold back as the start of "detach". Neither can be told
+/// everywhere to have no such keys (Docker never, Podman 5.4 not in a `run` through its remote
+/// client), so they get two nobody types in a shell.
+const DETACH_KEYS: &str = "--detach-keys=ctrl-@,ctrl-_";
+
 /// Marks the processes of one shell, so they can be found again.
 const MARK: &str = "RIZZY_SHELL";
 
@@ -73,7 +78,7 @@ pub fn open_container(containers: &Containers, name: &str, rows: u16, cols: u16)
         "exec",
         "--interactive",
         "--tty",
-        containers.runtime().detach_keys(),
+        DETACH_KEYS,
         "--env",
         "TERM=xterm-256color",
         "--env",
@@ -126,7 +131,7 @@ pub fn open_volume(
     };
     let options = [
         "--tty",
-        containers.runtime().detach_keys(),
+        DETACH_KEYS,
         "--env",
         "TERM=xterm-256color",
         // An app's own image may start as somebody who can't read what is in the volume.
@@ -253,6 +258,16 @@ mod tests {
     #[test]
     fn the_remote_script_names_the_shared_session() {
         assert!(ATTACH.contains(&format!("new-session -A -s {SESSION}")));
+    }
+
+    #[test]
+    fn a_shell_never_asks_for_no_detach_keys() {
+        // Podman 5.4 refuses that for a `run` through its remote client, as on the hub's own machine.
+        assert!(
+            DETACH_KEYS
+                .strip_prefix("--detach-keys=")
+                .is_some_and(|keys| !keys.is_empty())
+        );
     }
 
     #[test]
