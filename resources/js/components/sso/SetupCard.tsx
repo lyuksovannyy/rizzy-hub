@@ -56,7 +56,8 @@ export default function SetupCard({
                     <p className="tap-links flex flex-wrap items-center gap-x-2 text-xs text-fg-muted [--tap-down:-1.75rem] [--tap-up:0px]">
                         <Status value={provider.status} />
                         <span className="inline-flex max-w-full gap-1.5">
-                            on <MachineName server={provider.server} />
+                            <span className="shrink-0">on</span>
+                            <MachineName server={provider.server} />
                         </span>
                     </p>
                 </div>
