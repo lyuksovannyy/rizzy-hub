@@ -59,12 +59,21 @@ const columns: Column<Connection>[] = [
         id: 'state',
         label: 'State',
         value: shownState,
-        cell: (line) => <Status value={shownState(line)} />,
+        cell: (line) => {
+            const note = noteOf(line);
+            return (
+                <span className="block space-y-0.5">
+                    <Status value={shownState(line)} />
+                    {note && <span className="block max-w-prose text-xs text-fg-muted">{note}</span>}
+                </span>
+            );
+        },
         filter: { kind: 'multi', options: shownStates.map((value) => ({ value, label: statusLabel(value) })) },
         sortable: true,
         sortValue: (line) => shownStates.indexOf(shownState(line)),
+        searchable: (line) => noteOf(line) ?? '',
+        searchLabel: 'problem',
         mobile: 'secondary',
-        nowrap: true,
     },
     {
         id: 'group',
@@ -97,17 +106,6 @@ const columns: Column<Connection>[] = [
         filter: { kind: 'date' },
         sortable: true,
         nowrap: true,
-    },
-    {
-        id: 'problem',
-        label: 'Problem',
-        value: noteOf,
-        cell: (line) => {
-            const note = noteOf(line);
-            return note && <span className={line.state === 'failed' ? 'text-danger' : 'text-fg-muted'}>{note}</span>;
-        },
-        searchable: true,
-        mobile: 'secondary',
     },
 ];
 

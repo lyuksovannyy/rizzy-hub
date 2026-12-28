@@ -426,7 +426,7 @@ async fn served(domain: &ServiceDomain) -> laravel::Result<(State, Option<String
         Standing::Setup | Standing::Starting => (State::Wiring, None),
         Standing::Pending => (
             State::Failed,
-            Some("The proxy has not applied the sign-in yet. The hub tries again every minute.".into()),
+            Some("The proxy has not applied the sign-in yet. The hub retries.".into()),
         ),
         Standing::Closed => {
             let asked = match domain.guarded_by_id {
