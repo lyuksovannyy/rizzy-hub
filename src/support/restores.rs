@@ -429,7 +429,8 @@ impl Restoring<'_> {
 
         for volume in volumes {
             self.say(&format!("▸ Replace the files of {volume}")).await?;
-            if let Err(error) = self.containers.swap_staged(volume).await {
+            let swapped = self.containers.swap_staged(volume).await;
+            if let Err(error) = swapped {
                 let done = self.swapped.as_deref().unwrap_or_default();
                 let before = match done {
                     [] => String::new(),
@@ -440,6 +441,11 @@ impl Restoring<'_> {
                 ));
             }
             self.swapped.get_or_insert_default().push(volume.clone());
+            if let Ok(false) = swapped {
+                self.log.push_str(&format!(
+                    "! The files from before the restore could not be deleted. They are still in .rizzy-old of {volume}.\n"
+                ));
+            }
         }
 
         Ok(())

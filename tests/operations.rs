@@ -117,6 +117,7 @@ for dir in "$here"/*/; do
             [ "$2" != rm ] || [ ! -e "$dir/helper" ] || { echo "Error: volume is being used" >&2; exit 2; } ;;
         exec\ *) while [ -e "$dir/hold-exec" ]; do sleep 0.02; done ;;
         *\ --extract\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; cat > /dev/null ;;
+        *into_place*) [ ! -e "$dir/keeps-old" ] || echo left ;;
         *df\ --output*) cat "$dir/room" 2>/dev/null || echo 1000000000000 ;;
         *\ --create\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; echo archive ;;
     esac
@@ -1124,6 +1125,34 @@ async fn a_download_begun_while_a_restore_unpacks_ends_before_the_swap(app: Appl
         let log = Deployment::find_or_fail(restore.id).await?.log.unwrap_or_default();
         assert_eq!(log.contains("Nothing was changed"), fails, "{log}");
         assert!(!log.contains("The new, empty volume"), "{log}");
+    }
+
+    Ok(())
+}
+
+/// The restored files are in place, so the restore worked, but the old ones still take room.
+#[laravel::test(app = crate::hub)]
+async fn a_restore_says_when_the_files_from_before_it_stay(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    destination().await?;
+    for stays in [false, true] {
+        let machine = Machine::new().await?;
+        let backup = stored_backup(&machine.service).await?;
+        if stays {
+            std::fs::write(machine.dir.join("keeps-old"), "")?;
+        }
+
+        let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+        until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+        let restore = Deployment::find_or_fail(restore.id).await?;
+        let log = restore.log.unwrap_or_default();
+        assert_eq!(restore.status, "succeeded", "{log}");
+        assert_eq!(
+            log.contains(&format!("still in .rizzy-old of {}_data", machine.service.app_name)),
+            stays,
+            "{log}"
+        );
     }
 
     Ok(())

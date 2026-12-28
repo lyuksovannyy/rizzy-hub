@@ -59,7 +59,8 @@ exec tar --extract --gzip --numeric-owner --same-owner --same-permissions --anch
     --file=- --directory=.rizzy-restore
 "#;
 
-/// Renames within one disk. When one of them fails, everything goes back to where it was.
+/// Renames within one disk. When one of them fails, everything goes back to where it was. Says `left`
+/// when it is done and what was there before can't be deleted.
 const SWAP: &str = r#"cd /volume || exit 1
 [ -d .rizzy-restore ] && [ ! -L .rizzy-restore ] || exit 40
 rm -rf --one-file-system -- .rizzy-old && mkdir -- .rizzy-old || exit 1
@@ -79,7 +80,7 @@ if ! into_place .rizzy-restore; then
 fi
 chown --reference=.rizzy-restore -- . && chmod --reference=.rizzy-restore -- . || exit 1
 rm -rf --one-file-system -- .rizzy-restore .rizzy-old
-exit 0
+[ ! -e .rizzy-old ] || echo left
 "#;
 
 const UNSTAGE: &str = "rm -rf --one-file-system -- /volume/.rizzy-restore";
@@ -374,11 +375,12 @@ impl Containers {
             .map_err(first_complaints)
     }
 
-    /// Puts what was staged in the place of what is there. No container may be using the volume.
-    pub async fn swap_staged(&self, volume: &str) -> std::result::Result<(), FileError> {
+    /// Puts what was staged in the place of what is there, and answers whether that is gone: it can
+    /// be left in `.rizzy-old`. No container may be using the volume.
+    pub async fn swap_staged(&self, volume: &str) -> std::result::Result<bool, FileError> {
         self.help(volume, true, SWAP, &[], Input::Nothing, STEP_TIMEOUT)
             .await
-            .map(drop)
+            .map(|printed| printed.trim_ascii() != b"left")
             .map_err(first_complaints)
     }
 
@@ -1225,6 +1227,26 @@ mod tests {
         assert!(check_part(&path, 6, size - 1).is_err());
 
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Here with this machine's own tools, and an `rm` that can't delete the old files.
+    #[test]
+    fn a_swap_says_when_the_old_files_stay() {
+        for (rm, stays) in [("", false), ("rm() { [ $# = 4 ] && command rm \"$@\"; }\n", true)] {
+            let volume = std::env::temp_dir().join(format!("hub-ops-swap-{}", crate::hex(6)));
+            std::fs::create_dir_all(volume.join(".rizzy-restore")).unwrap();
+            std::fs::write(volume.join("a"), "before").unwrap();
+            std::fs::write(volume.join(".rizzy-restore/a"), "restored").unwrap();
+            let script = format!("{rm}{}", SWAP.replace("/volume", &volume.display().to_string()));
+
+            let output = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout.trim_ascii() == b"left", stays, "{output:?}");
+            assert_eq!(std::fs::read_to_string(volume.join("a")).unwrap(), "restored");
+            assert_eq!(volume.join(".rizzy-old/a").exists(), stays);
+            std::fs::remove_dir_all(volume).unwrap();
+        }
     }
 
     #[tokio::test]
