@@ -84,7 +84,10 @@ const details: Column<DeploymentRow>[] = [
         id: 'trigger',
         label: 'Started by',
         value: (row) => row.trigger,
-        filter: { kind: 'multi', options: optionsOf(triggerLabels, ['manual', 'push', 'update', 'hub', 'rollback']) },
+        filter: {
+            kind: 'multi',
+            options: optionsOf(triggerLabels, ['manual', 'push', 'update', 'hub', 'restore', 'rollback']),
+        },
         nowrap: true,
     },
     started,

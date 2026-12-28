@@ -5,6 +5,7 @@ import BackupsTab from '@/components/services/BackupsTab';
 import ComposeTab from '@/components/services/ComposeTab';
 import type { BackupState, DetectedDatabase } from '@/components/services/DatabasesBlock';
 import { usePlanForm } from '@/components/services/BackupPlanForm';
+import DeployStanding from '@/components/services/DeployStanding';
 import DeploymentsTab from '@/components/services/DeploymentsTab';
 import MachineName from '@/components/servers/MachineName';
 import ServiceDetailsDialog from '@/components/services/ServiceDetailsDialog';
@@ -62,6 +63,7 @@ export default function ServiceShow({
     variables,
     activity,
     latest_deployment,
+    undeployed,
     deployments,
     backup_plan,
     backups,
@@ -103,6 +105,8 @@ export default function ServiceShow({
         waits_for: WaitsFor | null;
     };
     latest_deployment: LatestDeployment | null;
+    /** The Compose services only the saved file has; null while what is saved is what runs. */
+    undeployed: string[] | null;
     deployments: Paged<DeploymentRow>;
     backup_plan: BackupPlan;
     backups: Paged<BackupRow>;
@@ -137,6 +141,7 @@ export default function ServiceShow({
         'git',
         'activity',
         'latest_deployment',
+        'undeployed',
         'deployments',
         'backup_plan',
         'backups',
@@ -171,6 +176,10 @@ export default function ServiceShow({
     // A file that was only typed so far can still be saved on the way.
     const undeployable = busyReason ?? (blank && !texts.dirty.compose ? BLANK : null);
     const deploy = () => post(`/services/${service.uuid}/deployments`);
+    const planForm = usePlanForm(backup_plan);
+    // A deploy changes both, so nothing is said of them while one runs.
+    const isSettled = !activity.deploying && !waitsFor;
+    const waitsForDeploy = isSettled && undeployed ? undeployed : null;
     const [askingDeploy, setAskingDeploy] = useState(false);
     // Mounted once it was opened: the editors are heavy, and their undo survives a look at another tab.
     const [composed, setComposed] = useState(false);
@@ -253,6 +262,13 @@ export default function ServiceShow({
                 service={service}
                 fallback={app_icon ?? 'services'}
                 open={editing}
+            {isSettled && (
+                <DeployStanding
+                    latest={latest_deployment}
+                    undeployed={undeployed !== null}
+                    onDeployments={openDeployments}
+                />
+            )}
                 onClose={() => setEditing(false)}
             />
 
@@ -316,6 +332,7 @@ export default function ServiceShow({
                                 onDeployments={openDeployments}
                             />
                         )}
+                                undeployed={waitsForDeploy ?? []}
                     </TabPanel>
                 )}
 

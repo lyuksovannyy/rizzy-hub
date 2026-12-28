@@ -18,22 +18,26 @@ export type ContainerRow = ServiceContainer & { waiting?: boolean };
 /** On its own service's page a container goes by its Compose service; the raw name stands under it. */
 export const titleOf = ({ name, service, display }: ContainerRow) => display.name || service || name;
 
+export const isUp = ({ status }: ContainerRow) => ['running', 'starting', 'unhealthy'].includes(status);
+
 /** One container: how it is, since when, and what it runs. The whole card opens its log. */
 export default function ContainerCard({
     container,
     standing,
+    pending,
     href,
     actions,
 }: {
     container: ContainerRow;
     /** How its image stands, when it asks for newer ones. */
     standing?: ImageStanding;
+    /** What was just asked of it, as a status. */
+    pending?: string | null;
     href: string;
     actions: ReactNode;
 }) {
     const { name, display, status, status_detail, reason, has_check, started, image, ports } = container;
     const title = titleOf(container);
-    const isUp = ['running', 'starting', 'unhealthy'].includes(status);
 
     return (
         <ListCard
@@ -60,11 +64,15 @@ export default function ContainerCard({
                 <Link href={href} tabIndex={-1} className="relative flex flex-1 flex-col gap-2">
                     <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                         <Status
-                            value={status}
-                            detail={status_detail ?? undefined}
+                            value={pending ?? status}
+                            detail={
+                                pending
+                                    ? undefined
+                                    : (status_detail ?? (status === 'running' && !has_check ? 'no check' : undefined))
+                            }
                             hint={status === 'running' && !has_check ? 'It runs; it has no health check' : undefined}
                         />
-                        {isUp && started && (
+                        {isUp(container) && started && (
                             <span className="text-xs text-fg-muted">
                                 Started <Time value={started} />
                             </span>

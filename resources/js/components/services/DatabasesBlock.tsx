@@ -87,12 +87,15 @@ const groupings: ListGrouping<DetectedDatabase>[] = [{ id: 'engine', label: 'Eng
 export default function DatabasesBlock({
     service,
     detected,
+    undeployed,
     backups,
     latest,
     hasStorage,
 }: {
     service: ProjectService;
     detected: DetectedDatabase[];
+    /** The Compose services only the saved file has. */
+    undeployed: string[];
     backups: BackupState;
     /** The newest backup of the whole service. */
     latest: BackupPlan['latest'];
@@ -136,8 +139,9 @@ export default function DatabasesBlock({
                 description={
                     latest && (
                         <>
-                            The latest backup is from <Time value={latest.created_at} form="full" />. Downloaded, it
-                            holds the service&apos;s data unencrypted, and not its variables.
+                            The latest backup of the whole service is from{' '}
+                            <Time value={latest.created_at} form="full" />. Downloaded, it holds the service&apos;s data
+                            unencrypted, and not its variables.
                         </>
                     )
                 }
@@ -179,7 +183,14 @@ export default function DatabasesBlock({
                 pending={(row) => pending[row.service] ?? null}
                 actions={actions}
                 cardPrimary
-                renderCard={(row, buttons) => <DatabaseCard row={row} backups={backups} actions={buttons} />}
+                renderCard={(row, buttons) => (
+                    <DatabaseCard
+                        row={row}
+                        isNew={undeployed.includes(row.service)}
+                        backups={backups}
+                        actions={buttons}
+                    />
+                )}
                 empty={null}
             />
         </section>
@@ -188,14 +199,17 @@ export default function DatabasesBlock({
 
 export function DatabaseCard({
     row,
+    isNew = false,
     backups,
     actions,
 }: {
     row: DetectedDatabase;
+    /** Only the saved file has it, so it doesn't exist yet. */
+    isNew?: boolean;
     backups: BackupState;
     actions: ReactNode;
 }) {
-    const { text, warns } = care(row, backups);
+    const { text, warns } = isNew ? { text: 'After the next deploy', warns: false } : care(row, backups);
 
     return (
         <ListCard

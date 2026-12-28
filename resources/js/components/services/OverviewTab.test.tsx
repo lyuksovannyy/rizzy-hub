@@ -129,6 +129,7 @@ const overview = (props: Partial<ComponentProps<typeof OverviewTab>>) =>
                 latest={null}
                 stack={{ volumes: [], warnings: [], error: null, apps: [], displays: {} }}
                 updates={{}}
+                undeployed={[]}
                 detected={[]}
                 backups="on"
                 latestBackup={null}

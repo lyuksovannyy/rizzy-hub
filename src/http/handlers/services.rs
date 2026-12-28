@@ -31,7 +31,7 @@ use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
     agents, authentik, backups, container_icons, databases, env_edits, guards, image_updates, machines, middlewares,
-    outposts, port_pairs, proxy_logs, rollout_recovery, sso_wiring,
+    outposts, port_pairs, proxy_logs, rollbacks, rollout_recovery, sso_wiring,
 };
 
 #[laravel::input]
@@ -241,8 +241,15 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         .map_or_else(|| "local".to_owned(), |server| server.uuid.to_string());
     let app_icon = AppIcons::load().await?.of(service.id).map(str::to_owned);
     let hub = Hub::clone(&hub);
-    let [lookup, on_domains, signing_in, deployed, backed_up, service_updates] =
-        std::array::from_fn(|_| service.clone());
+    let [
+        lookup,
+        on_domains,
+        signing_in,
+        deployed,
+        backed_up,
+        service_updates,
+        saved,
+    ] = std::array::from_fn(|_| service.clone());
     let (deployments_asked, days) = (asked.clone(), tz.clone());
     let service = live_status::row(&service, LiveStatuses::load().await?.of(&service));
 
@@ -267,6 +274,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             variables,
             activity,
             latest_deployment => latest_deployment(deployed.id).await?,
+            undeployed => rollbacks::undeployed(&saved).await?,
             deployments => inertia::lazy(async move || {
                 let rows = Deployment::query().filter(Deployment::service_id.eq(deployed.id));
                 deployments::page(&deployments_asked, "service-deployments", rows, Some("action"), &days).await

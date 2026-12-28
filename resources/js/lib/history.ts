@@ -42,10 +42,42 @@ export const triggerLabels: Record<string, string> = {
     upload: 'Uploaded',
 };
 
-/** A reason for a list: its start, which says what fell, and as much of the rest as fits. The open row has all of it. */
+/** A failed deploy's reason ends with what became of the version before it. */
+const OUTCOME = /\s*(The version before it .*)$/;
+
+/** Why it failed, and what runs now when the hub said so. */
+export function causeAndOutcome(reason: string): { cause: string; outcome: string | null } {
+    const outcome = OUTCOME.exec(reason)?.[1] ?? null;
+    const cause = outcome ? reason.replace(OUTCOME, '') : reason;
+
+    return cause ? { cause, outcome } : { cause: reason, outcome: null };
+}
+
+/** What an engine puts around every error, and the names it gives to containers. */
+const plainly = (text: string) =>
+    text
+        .replace(/`[\w.-]+` failed: /g, '')
+        .replace(/\b(Error( response from daemon)?|level=\w+|exit status \d+): /gi, '')
+        .replace(/ ?"?\b[0-9a-f]{12,64}\b"?/g, '');
+
+/**
+ * A reason for a list. It starts with what fell and ends with why, each part after a colon, so one that is
+ * too long loses its middle. The open row has all of it.
+ */
 export function shortCause(reason: string, longest = 120): string {
-    if (reason.length <= longest) return reason;
-    const start = reason.slice(0, longest);
+    const cause = plainly(causeAndOutcome(reason).cause);
+    if (cause.length <= longest) return cause;
+
+    const [first, ...others] = cause.split(': ');
+    let end = '';
+    for (const part of others.slice(1).reverse()) {
+        const more = end ? `${part}: ${end}` : part;
+        if (first.length + more.length + 3 > longest) break;
+        end = more;
+    }
+    if (end) return `${first} … ${end}`;
+
+    const start = cause.slice(0, longest);
     // Up to a whole word, unless that costs most of it: a long address has none.
     const space = start.lastIndexOf(' ');
     return `${(space > longest / 2 ? start.slice(0, space) : start).replace(/[\s:,;.]+$/, '')}…`;

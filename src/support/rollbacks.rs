@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use hub_ops::compose::is_image_id;
+use hub_ops::compose::{images_by_service, is_image_id};
 use hub_ops::containers::replaced_images;
 use hub_ops::{Container, Containers, ImageRemoval, Stack};
 use laravel::crypt::Encrypted;
@@ -81,6 +81,30 @@ pub async fn current(service: &Service) -> laravel::Result<Option<Deployment>> {
         .filter(is_current())
         .first()
         .await
+}
+
+/// The Compose services that only the saved file has, when what is saved isn't what runs. `None` while
+/// both are the same, and when nothing runs that it could be compared with.
+pub async fn undeployed(service: &Service) -> laravel::Result<Option<Vec<String>>> {
+    let Some(current) = current(service).await? else {
+        return Ok(None);
+    };
+    let Some(ran) = current.compose.as_deref() else {
+        return Ok(None);
+    };
+    if ran == service.compose && changed_names(&variables(&current), &service.variables(), &service.compose).is_empty()
+    {
+        return Ok(None);
+    }
+    let ran: BTreeSet<String> = images_by_service(ran).into_iter().map(|(name, _)| name).collect();
+
+    Ok(Some(
+        images_by_service(&service.compose)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| !ran.contains(name))
+            .collect(),
+    ))
 }
 
 /// Why the service can't return to this deployment, after asking its machine for the images.

@@ -49,7 +49,8 @@ export default function LastDeployment({ latest, onOpen }: { latest: LatestDeplo
                         {startedBy && ` · ${startedBy}`}
                     </span>
                 </div>
-                {latest.reason && (
+                {/* Why one failed stands above the tabs. */}
+                {latest.reason && latest.status !== 'failed' && (
                     <p className="line-clamp-3 max-w-prose wrap-anywhere text-fg-muted">{latest.reason}</p>
                 )}
             </div>

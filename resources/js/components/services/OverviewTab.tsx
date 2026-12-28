@@ -1,7 +1,7 @@
 import { router, usePoll } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
-import ContainerCard, { titleOf } from '@/components/services/ContainerCard';
+import ContainerCard, { isUp, titleOf } from '@/components/services/ContainerCard';
 import type { ContainerRow } from '@/components/services/ContainerCard';
 import DatabasesBlock from '@/components/services/DatabasesBlock';
 import type { BackupState, DetectedDatabase } from '@/components/services/DatabasesBlock';
@@ -15,6 +15,7 @@ import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { calledName, portNumbers, shortImage } from '@/lib/containers';
 import { updateAction } from '@/lib/imageUpdates';
+import { usePending } from '@/lib/pending';
 import { volumesOf } from '@/lib/serviceVolumes';
 import type { ServiceVolume } from '@/lib/serviceVolumes';
 import { volumePath } from '@/lib/volumeFiles';
@@ -149,6 +150,7 @@ export default function OverviewTab({
     target,
     containers,
     latest,
+    undeployed,
     stack,
     updates,
     detected,
@@ -168,6 +170,8 @@ export default function OverviewTab({
     /** Undefined until its machine has answered for the first time. */
     containers?: ContainersAnswer;
     latest: LatestDeployment | null;
+    /** The Compose services only the saved file has. */
+    undeployed: string[];
     stack: StackInfo;
     /** Of the containers that ask for newer images, how these stand. */
     updates: ImageStandings;
@@ -200,6 +204,13 @@ export default function OverviewTab({
     // Before the first deploy there is no volume, and a path on the machine isn't one.
     const filesOf = ({ kind, source }: ServiceVolume) =>
         kind === 'bind' || service.status === 'new' ? null : `${volumePath({ id: target }, source)}/files`;
+    const [pending, during] = usePending();
+    const restart = ({ name }: ContainerRow) =>
+        router.post(
+            `/containers/${target}/${encodeURIComponent(name)}/actions`,
+            { action: 'restart' },
+            { ...during(name, 'restarting'), only: ['containers', 'flash'] },
+        );
     const volumes = volumesOf(service.app_name, stack.volumes, stack.displays, containers?.list ?? []);
     const unread = unanswered ? 'The hub did not answer.' : containers?.error;
 
@@ -232,6 +243,7 @@ export default function OverviewTab({
                     loading={!containers && !unanswered}
                     views={['cards']}
                     href={(container) => pageOf(container.name, 'logs')}
+                    pending={(container) => pending[container.name] ?? null}
                     actions={(container) => ({
                         menu: [
                             updateAction({
@@ -242,12 +254,21 @@ export default function OverviewTab({
                                 busy,
                             }),
                             {
+                                label: 'Restart',
+                                icon: 'restart',
+                                confirm: `Restart ${titleOf(container)}? It doesn't answer until it is up again.`,
+                                reason: busy
+                                    ? 'Something is already running on it.'
+                                    : isUp(container)
+                                      ? null
+                                      : 'It is not running. Deploy to start it.',
+                                onSelect: () => restart(container),
+                            },
+                            {
                                 label: 'Shell',
                                 icon: 'code',
                                 href: pageOf(container.name, 'terminal'),
-                                reason: ['running', 'starting', 'unhealthy'].includes(container.status)
-                                    ? null
-                                    : 'It has to run first.',
+                                reason: isUp(container) ? null : 'It has to run first.',
                             },
                         ],
                     })}
@@ -255,6 +276,7 @@ export default function OverviewTab({
                         <ContainerCard
                             container={container}
                             standing={updates[container.service ?? '']}
+                            pending={pending[container.name] ?? null}
                             href={pageOf(container.name, 'logs')}
                             actions={actions}
                         />
@@ -273,6 +295,7 @@ export default function OverviewTab({
             <DatabasesBlock
                 service={service}
                 detected={detected}
+                undeployed={undeployed}
                 backups={backups}
                 latest={latestBackup}
                 hasStorage={hasStorage}

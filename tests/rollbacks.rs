@@ -56,6 +56,41 @@ async fn a_deploy_keeps_what_it_deployed(app: Application) -> laravel::Result<()
 }
 
 #[laravel::test(app = crate::hub)]
+async fn the_page_says_when_what_is_saved_does_not_run(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let wiki = Wiki::new(&app).await?;
+    let undeployed = async |expected: Option<Vec<&str>>| {
+        app.get(format!("/services/{}", wiki.service.uuid))
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .equals("undeployed", expected);
+    };
+    undeployed(None).await;
+    wiki.release("one").await?;
+    undeployed(None).await;
+
+    let mut service = Service::find_or_fail(wiki.service.id).await?;
+    let deployed = service.compose.clone();
+    let cache = deployed.replacen(
+        "services:\n",
+        "services:\n  cache:\n    image: docker.io/library/redis:8\n",
+        1,
+    );
+    update!(service { compose: cache }).await?;
+    undeployed(Some(vec!["cache"])).await;
+
+    update!(service {
+        compose: deployed,
+        env: Some("VERSION=two\n")
+    })
+    .await?;
+    undeployed(Some(vec![])).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_deploy_that_failed_keeps_what_ran_before_current(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let wiki = Wiki::new(&app).await?;

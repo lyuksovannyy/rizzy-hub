@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { dayLabel, duration, humanSize, operationLabel, secondsBetween, shortCause, versionOf } from '@/lib/history';
+import {
+    causeAndOutcome,
+    dayLabel,
+    duration,
+    humanSize,
+    operationLabel,
+    secondsBetween,
+    shortCause,
+    versionOf,
+} from '@/lib/history';
 
 describe('duration', () => {
     test('names the two largest units', () => {
@@ -30,8 +39,18 @@ describe('shortCause', () => {
         expect(long.length).toBeLessThanOrEqual(121);
     });
 
+    test('keeps the last cause and drops what the engine puts around it', () => {
+        const id = 'f3'.repeat(32);
+        const reason = `web could not be started: \`podman\` failed: Error: unable to start container "${id}": rootlessport cannot expose privileged port: listen tcp4 10.99.0.1:8080: bind: cannot assign requested address The version before it runs again.`;
+        expect(shortCause(reason)).toBe(
+            'web could not be started … listen tcp4 10.99.0.1:8080: bind: cannot assign requested address',
+        );
+        expect(causeAndOutcome(reason).outcome).toBe('The version before it runs again.');
+        expect(causeAndOutcome('no such image')).toEqual({ cause: 'no such image', outcome: null });
+    });
+
     test('leaves a short reason alone and cuts one without words', () => {
-        expect(shortCause('podman failed: no such image')).toBe('podman failed: no such image');
+        expect(shortCause('`podman` failed: no such image')).toBe('no such image');
         expect(shortCause('x'.repeat(200))).toBe(`${'x'.repeat(120)}…`);
     });
 });
