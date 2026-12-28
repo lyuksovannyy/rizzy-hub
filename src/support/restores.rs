@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hub_ops::{Action, Containers, archive};
+use laravel::db;
 use laravel::model::update;
 use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::models::{Backup, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
-use crate::support::backups::{archive_path, busy, copies_in_order, human_size};
+use crate::support::backups::{archive_path, copies_in_order, human_size};
 use crate::support::database_backups;
 use crate::support::deploys::{self, End, Ending, Left, Trigger};
 use crate::support::operations::{self, BEAT};
@@ -24,26 +25,64 @@ use crate::support::rollout_recovery;
 /// Restoring onto another server moves the service once all of it is there; whatever still runs on
 /// the old one stays.
 pub async fn restore(backup: &Backup, server: Option<&Server>, hub: Hub) -> laravel::Result<Deployment> {
-    let service = Service::find_or_fail(backup.service_id).await?;
-    let deployment = deploys::claim(&service, "restore", Trigger::Manual)
+    restore_if_free(backup, server, hub)
         .await?
-        .ok_or_else(|| laravel::Error::msg(format!("{} is busy with another operation", service.name)))?;
+        .ok_or_else(|| laravel::Error::msg("The service is busy with another operation"))
+}
 
-    let (started, backup_id, server_id) = (deployment.clone(), backup.id, server.map(|s| s.id));
+/// `restore`, or `None` when something else is going on. A deploy that waits for the service's old
+/// machine is no obstacle on another one: it is given up once the service moves.
+pub async fn restore_if_free(
+    backup: &Backup,
+    server: Option<&Server>,
+    hub: Hub,
+) -> laravel::Result<Option<Deployment>> {
+    let service = Service::find_or_fail(backup.service_id).await?;
+    let server_id = server.map(|server| server.id);
+    let gives_up = (service.server_id != server_id).then_some("Given up: the service was restored on another machine.");
+
+    begin(&service, backup, server_id, gives_up, hub).await
+}
+
+/// With `gives_up`, the service's deploy that waits for its machine is no obstacle, and ends with that
+/// reason once the restore is sure to work. Until then the hub may still finish it.
+async fn begin(
+    service: &Service,
+    backup: &Backup,
+    server_id: Option<u64>,
+    gives_up: Option<&'static str>,
+    hub: Hub,
+) -> laravel::Result<Option<Deployment>> {
+    let stuck = match gives_up {
+        Some(_) => rollout_recovery::stuck_id(service).await?,
+        None => None,
+    };
+    let claimed = deploys::claim_beside(stuck, service, "restore", Trigger::Manual).await?;
+    let Some(deployment) = claimed else {
+        return Ok(None);
+    };
+
+    let (started, backup_id) = (deployment.clone(), backup.id);
     task::background(Box::pin(async move {
         operations::alive(
             started.runner.clone(),
             BEAT,
             || deploys::beat(&started),
-            run(started.clone(), backup_id, server_id, hub),
+            run(started.clone(), backup_id, server_id, gives_up, hub),
         )
         .await
     }))?;
 
-    Ok(deployment)
+    Ok(Some(deployment))
 }
 
-async fn run(mut deployment: Deployment, backup_id: u64, server_id: Option<u64>, hub: Hub) -> laravel::Result<()> {
+async fn run(
+    mut deployment: Deployment,
+    backup_id: u64,
+    server_id: Option<u64>,
+    gives_up: Option<&'static str>,
+    hub: Hub,
+) -> laravel::Result<()> {
     let backup = Backup::find_or_fail(backup_id).await?;
     let mut service = Service::find_or_fail(backup.service_id).await?;
     if !deploys::begin(&deployment).await? {
@@ -53,6 +92,8 @@ async fn run(mut deployment: Deployment, backup_id: u64, server_id: Option<u64>,
     let mut restoring = Restoring {
         containers: Server::containers_for(server_id, &hub).await?,
         machine: machine_name(server_id).await?,
+        moves: service.server_id != server_id,
+        gives_up,
         workdir: hub.data_dir().join("restores").join(deployment.id.to_string()),
         service: &service,
         deployment: &deployment,
@@ -84,7 +125,7 @@ async fn run(mut deployment: Deployment, backup_id: u64, server_id: Option<u64>,
     let log = restoring.log;
 
     if service.server_id != server_id {
-        update!(service { server_id }).await?;
+        move_to(&mut service, server_id, &deployment, gives_up).await?;
     }
     // Recorded before the restore ends, so nobody finds the service free in between...
     let follow_up = deploys::record_queued(&service, deploys::Action::Deploy.name(), Trigger::Restore).await?;
@@ -100,6 +141,28 @@ async fn run(mut deployment: Deployment, backup_id: u64, server_id: Option<u64>,
     task::background(deploys::running(follow_up.id, deploys::Action::Deploy, hub))
 }
 
+/// The service moves and the deploy that waits for its old machine ends, or neither happens.
+async fn move_to(
+    service: &mut Service,
+    server_id: Option<u64>,
+    deployment: &Deployment,
+    gives_up: Option<&str>,
+) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        if let Some(reason) = gives_up {
+            rollout_recovery::abandon(service, reason).await?;
+        }
+        update!(deploys::owned(deployment) { changed: Some(true) }).await?;
+        let row = Service::query().filter(Service::id.eq(service.id));
+        update!(row { server_id }).await?;
+
+        Ok(())
+    })
+    .await?;
+
+    service.refresh().await
+}
+
 async fn machine_name(server_id: Option<u64>) -> laravel::Result<String> {
     let server = Server::machine(server_id).await?;
 
@@ -110,6 +173,10 @@ async fn machine_name(server_id: Option<u64>) -> laravel::Result<String> {
 struct Restoring<'a> {
     containers: Containers,
     machine: String,
+    /// That is another machine than the service's own, whose containers it leaves alone.
+    moves: bool,
+    /// Why a deploy that waits for the service's machine ends, once this can't fail any more.
+    gives_up: Option<&'static str>,
     workdir: PathBuf,
     service: &'a Service,
     deployment: &'a Deployment,
@@ -140,6 +207,14 @@ impl Restoring<'_> {
             .ensure_helper(&self.hub.containers())
             .await
             .map_err(|error| format!("{} has no helper image to unpack with: {error}", self.machine))?;
+
+        // The machine answers and has what this needs, so from here on nobody else may work on it. One
+        // that is left behind can still finish its deploy until the service moves.
+        if let Some(reason) = self.gives_up.filter(|_| !self.moves) {
+            rollout_recovery::abandon(self.service, reason)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
 
         let existing = self.stop(&volumes).await?;
         for volume in &volumes {
@@ -193,7 +268,7 @@ impl Restoring<'_> {
             .await
             .map_err(|e| e.to_string())?;
         // From here on, a hub that stops leaves containers down.
-        update!(deploys::owned(self.deployment) { changed: Some(true) })
+        update!(deploys::owned(self.deployment) { changed: Some(!self.moves) })
             .await
             .map_err(|e| e.to_string())?;
         deploys::keep(self.deployment).await?;
@@ -269,6 +344,9 @@ impl Restoring<'_> {
     /// Ends a restore that failed. Before the first file was replaced, everything goes back to how
     /// it was.
     async fn call_off(&mut self, error: String) -> laravel::Result<Ending> {
+        if self.moves && self.swapped.is_some() {
+            return Ok(self.stays(error));
+        }
         if self.swapped.is_some() {
             return Ok(Ending {
                 end: End::Failed {
@@ -315,6 +393,9 @@ impl Restoring<'_> {
                 changed: None,
             });
         }
+        if self.moves {
+            return Ok(self.stays(reason));
+        }
         let left = match self.stopped.is_empty() {
             true => deploys::left_by_the_last(self.deployment).await?,
             false => Left::Running,
@@ -332,6 +413,19 @@ impl Restoring<'_> {
             service_status: None,
             changed: Some(false),
         })
+    }
+
+    /// Ends a restore on another machine that failed: the service never got there.
+    fn stays(&self, reason: String) -> Ending {
+        Ending {
+            end: End::Failed {
+                reason,
+                left: "The service stays on its machine.".to_owned(),
+                still_runs: false,
+            },
+            service_status: None,
+            changed: Some(false),
+        }
     }
 }
 
@@ -397,15 +491,9 @@ pub async fn restore_server(server: &Server, hub: &Hub) -> laravel::Result<usize
         let Some(backup) = Backup::latest_restorable(service.id).await? else {
             continue;
         };
-        rollout_recovery::abandon(
-            &service,
-            "Given up: its machine was replaced and restored from backups.",
-        )
-        .await?;
-        if !busy(&service).await? {
-            restore(&backup, Some(server), hub.clone()).await?;
-            started += 1;
-        }
+        let gives_up = Some("Given up: its machine was replaced and restored from backups.");
+        let restore = begin(&service, &backup, Some(server.id), gives_up, hub.clone()).await?;
+        started += usize::from(restore.is_some());
     }
 
     for mut database in Database::query()

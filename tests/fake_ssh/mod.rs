@@ -11,6 +11,7 @@ use std::time::Duration;
 /// command it ran, `<host>.inspect` what its engine knows about any container but a deploy's new ones, and `<host>.ps` the
 /// containers it lists besides the new ones of a deploy, whose names are in `<host>.made`.
 /// `<host>.listens` has the sockets of its programs. A server with
+/// `<host>.fails` refuses every command that contains a line of it, one with
 /// `<host>.down` can't be reached, and one with `<host>.refuses` takes no proxy configuration. While `<host>.stall` exists, the first proxy push waits right
 /// before writing its routes, and says so with `<host>.stalled`. `<host>.hasty` lists the containers
 /// that went less than two seconds after new routes, which Traefik may not serve by then.
@@ -19,6 +20,7 @@ dir=$(dirname "$0")
 for command; do case "$command" in podman@*) host=${command#podman@} ;; esac; done
 [ -e "$dir/$host.down" ] && { echo "ssh: connect to host $host port 22: No route to host" >&2; exit 255; }
 input=$(cat)
+[ -e "$dir/$host.fails" ] && printf '%s' "$command" | grep -qFf "$dir/$host.fails" && { echo "refused by the test" >&2; exit 125; }
 case "$input" in *"ss -Hlntup"*) cat "$dir/$host.listens" 2> /dev/null; exit 0 ;; esac
 case "$command" in
     *traefik:v*) ;;
@@ -45,6 +47,10 @@ case "$command" in
                 done
                 echo ']' ;;
             *"'podman' 'version'"*) echo 5.4.2 ;;
+            *"'volume' 'inspect'"*)
+                name=${command%\'*}
+                printf '[{"Name":"%s","Driver":"local","Labels":{}}]\n' "${name##*\'}" ;;
+            *"df --output"*) echo 1000000000000 ;;
             *"'inspect'"*) cat "$dir/$host.inspect" 2> /dev/null ;;
             *"'podman' 'rm'"*|*"'podman' 'stop'"*)
                 [ -n "$(find "$dir/$host.routes" -newermt '2 seconds ago' 2> /dev/null)" ] && printf '%s\n' "$command" >> "$dir/$host.hasty" ;;
@@ -124,6 +130,11 @@ impl FakeServer {
 
     pub fn hasty(&self) -> String {
         self.read("hasty")
+    }
+
+    /// Refuses every command that contains this from now on.
+    pub fn fails_at(&self, part: &str) {
+        std::fs::write(self.file("fails"), part).unwrap();
     }
 
     pub fn goes_down(&self) {

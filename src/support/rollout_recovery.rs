@@ -296,9 +296,9 @@ pub(crate) async fn stuck_id(service: &Service) -> laravel::Result<Option<u64>> 
 }
 
 /// Ends a deploy that waits for its machine, and whatever waits behind it, without touching the
-/// machine: the way out when that is gone for good. For what gives the service another place, before
-/// it asks whether the service is free. Answers whether there was one. A deploy that gets on with
-/// its work is not given up.
+/// machine: the way out when that is gone for good. For what takes the service's containers over,
+/// at the moment that is sure to work. Answers whether there was one. A deploy that gets on with its
+/// work is not given up.
 pub async fn abandon(service: &Service, reason: &str) -> laravel::Result<bool> {
     let Some((mut deployment, held)) = stuck(service).await? else {
         return Ok(false);

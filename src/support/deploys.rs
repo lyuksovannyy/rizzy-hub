@@ -397,18 +397,36 @@ async fn deploy_or_wait(trigger: Trigger, service: &Service, hub: Hub) -> larave
 /// so each looks again once its own row is there. The older of two operations stays, and a
 /// backup always does: it waits for operations that were here first (see `backups::run`).
 pub(crate) async fn claim(service: &Service, action: &str, trigger: Trigger) -> laravel::Result<Option<Deployment>> {
+    claim_beside(None, service, action, trigger).await
+}
+
+/// `claim` for an operation that can begin while the deploy with the ID `stuck` waits for its machine,
+/// and others behind that one: a restore leaves them alone until it is sure to work.
+pub(crate) async fn claim_beside(
+    stuck: Option<u64>,
+    service: &Service,
+    action: &str,
+    trigger: Trigger,
+) -> laravel::Result<Option<Deployment>> {
+    let in_the_way = || {
+        let active = Deployment::query()
+            .filter(Deployment::service_id.eq(service.id))
+            .filter(Deployment::status.is_in(ACTIVE));
+        match stuck {
+            Some(id) => active
+                .filter(Deployment::id.ne(id))
+                .filter(Deployment::status.ne("waiting")),
+            None => active,
+        }
+    };
     let _handover = HANDOVER.lock().await;
-    if busy(service).await? {
+    recover().await?;
+    if in_the_way().exists().await? || backups::is_under_way(service.id).await? {
         return Ok(None);
     }
 
     let deployment = record_queued(service, action, trigger).await?;
-    let overtaken = Deployment::query()
-        .filter(Deployment::service_id.eq(service.id))
-        .filter(Deployment::status.is_in(ACTIVE))
-        .filter(Deployment::id.lt(deployment.id))
-        .exists()
-        .await?;
+    let overtaken = in_the_way().filter(Deployment::id.lt(deployment.id)).exists().await?;
     if overtaken || backups::is_under_way(service.id).await? {
         deployment.delete().await?;
         return Ok(None);

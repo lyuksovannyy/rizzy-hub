@@ -4,12 +4,15 @@ use app::models::{Backup, BackupCopy, Deployment, Notification, S3Destination, S
 use app::support::deploys::{self, Action, Cancellation};
 use app::support::rollouts::{self, Phase};
 use app::support::{operations, restores, rollbacks, rollout_recovery};
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::json;
 
+mod fake_ssh;
 mod wiki;
 
+use fake_ssh::FakeServer;
 use wiki::{Wiki, hub, unlocked, until};
 
 /// A database that keeps data, and a web server with a port and an icon that is read from it.
@@ -649,28 +652,18 @@ async fn waiting_for_its_machine(app: &Application, wiki: &Wiki) -> laravel::Res
     Ok((tried(app, cut.id).await?, push))
 }
 
-/// A storage nobody answers for, so a restore fails before it touches anything.
-async fn garage() -> laravel::Result<S3Destination> {
-    create!(S3Destination {
+/// An empty tar, gzipped.
+const ARCHIVE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x60\x18\x05\xa3\x60\x14\x8c\x54\x00\x00\x2e\xaf\xb5\xef\x00\x04\x00\x00";
+
+/// A good backup of the service in a storage at this address.
+async fn backed_up(wiki: &Wiki, endpoint: &str) -> laravel::Result<Backup> {
+    let garage = create!(S3Destination {
         name: "garage",
-        endpoint: "http://127.0.0.1:9",
+        endpoint,
         region: "garage",
         bucket: "backups",
         access_key: "a",
         secret_key: "b",
-    })
-    .await
-}
-
-#[laravel::test(app = crate::hub)]
-async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> laravel::Result<()> {
-    let session = unlocked(&app).await?;
-    garage().await?;
-    let nas = create!(Server {
-        name: "nas",
-        host: "127.0.0.1",
-        public_key: "ssh-ed25519 test",
-        username: "egor",
     })
     .await?;
     let backup = create!(Backup {
@@ -681,6 +674,118 @@ async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> l
         volumes: format!("{}_data", wiki.service.app_name),
     })
     .await?;
+    create!(BackupCopy {
+        backup: &backup,
+        s3_destination_id: garage.id,
+        status: "succeeded",
+    })
+    .await?;
+
+    Ok(backup)
+}
+
+/// Nobody answers there.
+const DEAD_STORAGE: &str = "http://127.0.0.1:9";
+const STORAGE: &str = "http://10.213.7.2:3900";
+
+async fn nas(host: &str) -> laravel::Result<(FakeServer, Server)> {
+    let row = create!(Server {
+        name: "nas",
+        host,
+        public_key: "ssh-ed25519 test",
+        username: "podman",
+    })
+    .await?;
+
+    Ok((FakeServer::new(host), row))
+}
+
+async fn restored(wiki: &Wiki) -> laravel::Result<Deployment> {
+    let restore = async || {
+        Deployment::query()
+            .filter(Deployment::service_id.eq(wiki.service.id))
+            .filter(Deployment::action.eq("restore"))
+            .first()
+            .await
+    };
+    let restore = restore().await?.expect("it began");
+    wiki.ended(restore.id).await
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_restore_elsewhere_that_fails_leaves_the_deploy_to_its_machine(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    for (case, endpoint, body) in [
+        ("dead storage", DEAD_STORAGE, ARCHIVE),
+        ("broken archive", STORAGE, &ARCHIVE[..20]),
+        ("dead machine", STORAGE, ARCHIVE),
+        ("failed swap", STORAGE, ARCHIVE),
+    ] {
+        let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(body));
+        let (machine, nas) = nas(&format!("nas-{}.test", case.replace(' ', "-"))).await?;
+        if case == "dead machine" {
+            machine.goes_down();
+        }
+        if case == "failed swap" {
+            machine.fails_at("into_place()");
+        }
+        let wiki = installed(&app).await?;
+        let backup = backed_up(&wiki, endpoint).await?;
+        let web = wiki.image("web");
+        let cut = cut_off(&wiki, None, "rm --force --volumes APP-web", Command::NeverHappens).await?;
+        let push = deploys::start_or_wait(&wiki.service().await?, wiki.hub()).await?;
+        wiki.put("fail", ".");
+        tried(&app, cut.id).await?;
+
+        app.post(format!("/backups/{}/restores", backup.uuid))
+            .with_cookies_from(&session)
+            .form([("server", nas.uuid.to_string())])
+            .await
+            .assert_redirect();
+        let restore = restored(&wiki).await?;
+
+        assert_eq!(restore.status, "failed", "{case}");
+        let says = log(&restore);
+        assert!(
+            says.trim_end().ends_with("The service stays on its machine."),
+            "{case}: {says}"
+        );
+        assert_eq!(
+            says.contains("Nothing was changed: "),
+            case != "failed swap",
+            "{case}: {says}"
+        );
+        assert_eq!(restore.changed, Some(false), "{case}");
+        assert_eq!(wiki.service().await?.server_id, None, "{case}");
+        let row = Deployment::find_or_fail(cut.id).await?;
+        assert!(row.status == "running" && row.held.is_some(), "{case}: {}", log(&row));
+
+        wiki.take("fail");
+        let ended = tended(&app, &wiki, cut.id).await?;
+        assert_eq!(ended.status, "succeeded", "{case}: {}", log(&ended));
+        assert_eq!(wiki.runs("web"), Some(web), "{case}");
+        assert_eq!(
+            wiki.ended(push.id).await?.status,
+            "succeeded",
+            "{case}: the push had to wait"
+        );
+        assert_eq!(wiki.containers(), ["db", "web"], "{case}");
+        let service = wiki.service().await?;
+        assert_eq!(service.status, "running", "{case}");
+        assert!(rollbacks::current(&service).await?.is_some(), "{case}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(ARCHIVE));
+    let session = unlocked(&app).await?;
+    let (_, nas) = nas("nas-gone.test").await?;
+    let wiki = installed(&app).await?;
+    let (stuck, push) = waiting_for_its_machine(&app, &wiki).await?;
+    let backup = backed_up(&wiki, STORAGE).await?;
     let restore = async |server: String| {
         app.post(format!("/backups/{}/restores", backup.uuid))
             .with_cookies_from(&session)
@@ -697,12 +802,15 @@ async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> l
     assert_eq!(Deployment::find_or_fail(stuck.id).await?.status, "running");
     let calls = wiki.calls().len();
     assert_eq!(restore(nas.uuid.to_string()).await?, 1);
+    let done = restored(&wiki).await?;
+    assert_eq!(done.status, "succeeded", "{}", log(&done));
 
     let given_up = Deployment::find_or_fail(stuck.id).await?;
     assert_eq!(given_up.status, "failed");
     assert!(given_up.held.is_none() && given_up.changed == Some(true));
     assert!(log(&given_up).contains("Given up: the service was restored on another machine."));
     assert_eq!(Deployment::find_or_fail(push.id).await?.status, "cancelled");
+    assert_eq!(wiki.service().await?.server_id, Some(nas.id));
     assert_eq!(wiki.calls().len(), calls, "the machine is not asked");
     assert_eq!(failures_told().await?, 0);
 
@@ -711,13 +819,8 @@ async fn a_service_leaves_a_machine_that_is_gone_for_good(app: Application) -> l
 
 #[laravel::test(app = crate::hub)]
 async fn a_replaced_machine_gets_everything_back_from_backups(app: Application) -> laravel::Result<()> {
-    let nas = create!(Server {
-        name: "nas",
-        host: "127.0.0.1",
-        public_key: "ssh-ed25519 test",
-        username: "egor",
-    })
-    .await?;
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(ARCHIVE));
+    let (_, nas) = nas("nas-replaced.test").await?;
     let wiki = installed(&app).await?;
     let (stuck, _) = waiting_for_its_machine(&app, &wiki).await?;
     let mut service = wiki.service().await?;
@@ -729,22 +832,10 @@ async fn a_replaced_machine_gets_everything_back_from_backups(app: Application) 
     assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?, 0);
     let row = Deployment::find_or_fail(stuck.id).await?;
     assert_eq!(row.status, "running", "without a backup it is not given up");
-    let garage = garage().await?;
-    let backup = create!(Backup {
-        service: &wiki.service,
-        prefix: "wiki",
-        trigger: "manual",
-        status: "succeeded",
-        volumes: "data",
-    })
-    .await?;
-    create!(BackupCopy {
-        backup: &backup,
-        s3_destination_id: garage.id,
-        status: "succeeded",
-    })
-    .await?;
+    backed_up(&wiki, STORAGE).await?;
     assert_eq!(restores::restore_server(&nas, &wiki.hub()).await?, 1);
+    let done = restored(&wiki).await?;
+    assert_eq!(done.status, "succeeded", "{}", log(&done));
 
     assert_eq!(Deployment::find_or_fail(stuck.id).await?.status, "failed");
 
