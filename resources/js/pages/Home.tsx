@@ -215,7 +215,7 @@ const catalog: Record<Kind, Meta> = {
         icon: 'backups',
         about: 'The latest deploys and how they went.',
         size: [24, 14],
-        limits: { min: [18, 8], max: [48, 18] },
+        limits: { min: [18, 9], max: [48, 18] },
     },
     clock: {
         title: 'Clock',
@@ -243,7 +243,7 @@ const catalog: Record<Kind, Meta> = {
         icon: 'servers',
         about: 'Your servers and whether the hub can reach them.',
         size: [16, 12],
-        limits: { min: [12, 6], max: [48, 24] },
+        limits: { min: [12, 7], max: [48, 24] },
     },
     notes: {
         title: 'Notes',
@@ -400,6 +400,12 @@ const opaque = 'linear-gradient(var(--surface), var(--surface)), var(--panel)';
 /** Padding around the grid, and how far a widget reaches past its cells, in pixels (the design's 12 and 3). */
 const PAD = 12;
 const BLEED = 3;
+
+/**
+ * The least height of a cell, in rem like the text in it: a list at its smallest size still shows a row and
+ * what is left out. A window too low for the whole board scrolls.
+ */
+const LEAST = 1.25;
 
 const cellsOf = ({ x, y, w, h }: Cells): Cells => ({ x, y, w, h });
 
@@ -1669,7 +1675,7 @@ function useGridMode(): boolean {
 
 /**
  * Cells fill the page's width and keep the height a square cell would have, so the grid spans the
- * same column as every other page and the whole board still shows without scrolling.
+ * same column as every other page and the whole board still shows without scrolling, down to `LEAST`.
  */
 function useCellSize(
     frame: React.RefObject<HTMLDivElement | null>,
@@ -1686,7 +1692,8 @@ function useCellSize(
             const top = box.getBoundingClientRect().top + window.scrollY;
             const byWidth = (box.clientWidth - 2 * PAD) / COLUMNS;
             const byHeight = (window.innerHeight - top - 24 - 2 * PAD) / ROWS;
-            const quarter = (n: number) => Math.max(12, Math.floor(n * 4) / 4);
+            const least = LEAST * parseFloat(getComputedStyle(document.documentElement).fontSize);
+            const quarter = (n: number) => Math.max(least, Math.floor(n * 4) / 4);
             const next = { w: Math.max(12, byWidth), h: quarter(Math.min(byWidth, byHeight)) };
             setCell((was) => (was.w === next.w && was.h === next.h ? was : next));
         };
