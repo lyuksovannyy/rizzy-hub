@@ -7,6 +7,7 @@ use std::time::Duration;
 use laravel::db::{Builder, Json};
 use laravel::model::{create, update};
 use laravel::task;
+use laravel::time::ToSpan;
 
 use crate::models::{Backup, BackupCopy, BackupRemoval, Deployment, Held, S3Destination, Service};
 use crate::support::notifications::{self, Kind, Message};
@@ -18,6 +19,10 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 /// How often a removal is asked whether it is done, and for how long. `resume` takes over then.
 const ASK_EVERY: Duration = Duration::from_secs(2);
 const ASK_FOR: Duration = Duration::from_secs(20 * 60);
+
+/// A removal has succeeded a moment before the service's row goes. One that is still there after
+/// this many minutes stays: the hub died in between.
+const ROW_GOES_WITHIN: i64 = 10;
 
 /// What the storages have of a service, read while its rows are there.
 pub struct Stored(Vec<Held>);
@@ -105,15 +110,17 @@ async fn settle(id: u64) -> laravel::Result<bool> {
     if Service::find(removal.service_id).await?.is_some() {
         let goes_on = match removal.deployment_id {
             Some(deployment) => {
+                let just_now = laravel::now().timestamp() - ROW_GOES_WITHIN.minutes();
+                let is_going = Deployment::status.eq("succeeded") & Deployment::finished_at.ge(just_now);
                 Deployment::query()
                     .filter(Deployment::id.eq(deployment))
-                    .filter(Deployment::is_unfinished())
+                    .filter(Deployment::is_unfinished() | is_going)
                     .exists()
                     .await?
             }
             None => false,
         };
-        // It failed, or ended just now: the next look finds the service gone.
+        // It failed, or its row went just now, with the service's: the next look finds that gone.
         if !goes_on && Service::find(removal.service_id).await?.is_some() {
             removal.delete().await?;
             return Ok(true);

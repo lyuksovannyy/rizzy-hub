@@ -965,12 +965,22 @@ async fn a_hub_that_restarts_still_deletes_the_backups_of_a_removed_service(_app
     let gone = service(&project, "Gone").await?;
     let failed = service(&project, "Failed").await?;
     let slow = service(&project, "Slow").await?;
+    // The row of a service goes a moment after its removal has succeeded.
+    let going = service(&project, "Going").await?;
+    let stays = service(&project, "Stays").await?;
     let http = client::fake();
-    for (service, status) in [(&gone, "running"), (&failed, "failed"), (&slow, "running")] {
+    for (service, status, finished_at) in [
+        (&gone, "running", None),
+        (&failed, "failed", Some(laravel::now().timestamp())),
+        (&slow, "running", None),
+        (&going, "succeeded", Some(laravel::now().timestamp())),
+        (&stays, "succeeded", Some(laravel::now().timestamp() - 11.minutes())),
+    ] {
         let removal = create!(Deployment {
             service: service,
             action: "remove",
-            status
+            status,
+            finished_at,
         })
         .await?;
         create!(BackupRemoval {
@@ -989,16 +999,21 @@ async fn a_hub_that_restarts_still_deletes_the_backups_of_a_removed_service(_app
     gone.delete().await?;
 
     backup_removals::resume().await?;
-    let deleted: Vec<_> = http
-        .recorded()
-        .iter()
-        .map(|(request, _)| request.url().to_owned())
-        .collect();
-    assert_eq!(deleted.len(), 1, "{deleted:?}");
-    assert!(deleted[0].contains("Gone/data.tar.gz"));
-    // The one whose removal failed keeps them, and the one that is still at it waits.
-    let left = BackupRemoval::query().pluck(BackupRemoval::service_name).await?;
-    assert_eq!(left, ["Slow"]);
+    let deleted = || -> Vec<String> {
+        let recorded = http.recorded();
+        recorded.iter().map(|(request, _)| request.url().to_owned()).collect()
+    };
+    assert_eq!(deleted().len(), 1, "{:?}", deleted());
+    assert!(deleted()[0].contains("Gone/data.tar.gz"));
+    // The one whose removal failed keeps them, and those still at it wait, though not for ever.
+    let left = async || BackupRemoval::query().pluck(BackupRemoval::service_name).await;
+    assert_eq!(left().await?, ["Slow", "Going"]);
+
+    going.delete().await?;
+    backup_removals::resume().await?;
+    assert_eq!(deleted().len(), 2, "{:?}", deleted());
+    assert!(deleted()[1].contains("Going/data.tar.gz"));
+    assert_eq!(left().await?, ["Slow"]);
     assert_eq!(told().await?, Vec::<String>::new());
 
     Ok(())
