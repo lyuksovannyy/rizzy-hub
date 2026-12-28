@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
+
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use hub_ops::Stack;
+use hub_ops::compose_errors::explain;
 use hub_ops::git::Address;
+use hub_ops::{Stack, compose_edit};
 
 use crate::config::hub::Hub;
 use crate::models::{GitProvider, Service, ServiceFile, parse_env};
@@ -31,7 +34,8 @@ pub struct GitSource {
 }
 
 /// Points the service at a repository. The Compose file is read now, so a wrong path or a
-/// refused token shows on the form instead of in the next deploy. Files the service overrides
+/// refused token shows on the form instead of in the next deploy. One the hub can't deploy is taken
+/// all the same: it can only be overridden once the service is connected. Files the service overrides
 /// stay, also for another repository: it may be the same one at a new address.
 pub async fn update(
     hub: Section<Hub>,
@@ -43,7 +47,14 @@ pub async fn update(
         Ok(in_force) => in_force,
         Err(error) => invalid!(compose_path => error.to_string()),
     };
-    check(&source, &in_force.compose, service.env.as_deref().map(String::as_str))?;
+    let flaw = flaw(&in_force.compose, service.env.as_deref().map(String::as_str));
+    // With services in it, the file can be put right here; without any it is the wrong file.
+    if let Some(flaw) = &flaw
+        && compose_edit::blocks(&in_force.compose, &BTreeMap::new()).is_empty()
+    {
+        invalid!(compose_path => format!("{}: {flaw}", source.path));
+    }
+    let path = source.path.clone();
 
     let overridden = in_force.overridden;
     let before = container_icons::wanted(&service).await?;
@@ -51,6 +62,15 @@ pub async fn update(
     look_at_others(&hub, &service).await?;
     databases::adopt_detected(&service).await?;
     container_icons::refresh_changed(&hub, &before, &service).await?;
+    if let Some(flaw) = flaw {
+        inertia::flash(
+            "error",
+            format!(
+                "Connected, but {path} can't be deployed as it is. {flaw}\nChange it in the full text below and save it: your own version is used from then on."
+            ),
+        )?;
+        return Ok(Redirect::back());
+    }
     let message = match overridden {
         true => "Connected. Your own version of its Compose file is used. Deploy to apply it.",
         false => "Connected. Deploy to apply it.",
@@ -129,13 +149,11 @@ async fn read(hub: &Hub, origin: Origin, form: &GitSource) -> Result<(Source, Sn
     Ok((source, snapshot))
 }
 
-/// Refuses a Compose file the deploy would refuse.
-fn check(source: &Source, compose: &str, env: Option<&str>) -> laravel::Result<()> {
-    if let Err(error) = Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
-        invalid!(compose_path => format!("{}: {error}", source.path));
-    }
-
-    Ok(())
+/// Why the deploy would refuse a Compose file.
+fn flaw(compose: &str, env: Option<&str>) -> Option<String> {
+    Stack::parse("check", compose, &parse_env(env.unwrap_or_default()))
+        .err()
+        .map(|error| explain(&error, compose))
 }
 
 async fn connect(service: &mut Service, source: Source, snapshot: Snapshot, in_force: InForce) -> laravel::Result<()> {

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use hub_ops::compose_errors::explain;
 use hub_ops::compose_ports::fill_ports;
 use hub_ops::inventory::is_anonymous;
 use hub_ops::labels::SERVICE_LABEL;
@@ -85,7 +86,7 @@ pub struct Removal {
 /// Refuses a Compose file the deploy would refuse, so the mistake shows on the form.
 fn check_repository_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
     if let Err(error) = Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
-        invalid!(compose => error.to_string());
+        invalid!(compose => explain(&error, compose));
     }
     Ok(())
 }
@@ -96,7 +97,7 @@ pub(super) const NOTHING_TO_BUILD_FROM: &str =
 /// A pasted file has no repository around it, so it can't build images.
 fn check_compose(compose: &str, env: Option<&str>) -> laravel::Result<()> {
     match Stack::parse("check", compose, &parse_env(env.unwrap_or_default())) {
-        Err(error) => invalid!(compose => error.to_string()),
+        Err(error) => invalid!(compose => explain(&error, compose)),
         Ok(stack) if stack.builds() => invalid!(compose => NOTHING_TO_BUILD_FROM),
         Ok(_) => Ok(()),
     }
@@ -225,7 +226,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             json!({
                 "volumes": [],
                 "warnings": [],
-                "error": (!blank).then(|| error.to_string()),
+                "error": (!blank).then(|| explain(&error, &service.compose)),
                 "apps": [],
                 "displays": {},
             }),
@@ -493,6 +494,9 @@ pub async fn update(
         (false, None) => invalid!(compose => "The Compose file can't be empty."),
     };
     match from_git {
+        // The repository's own file may be one the hub can't deploy, and no reason to lose what was
+        // typed beside it.
+        true if !differs => {}
         true => check_repository_compose(&compose, Some(&env))?,
         false => check_compose(&compose, Some(&env))?,
     }

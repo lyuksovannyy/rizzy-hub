@@ -282,8 +282,6 @@ async fn a_new_service_takes_its_variables_before_the_repository_that_needs_them
             ])
     };
 
-    connect().await.assert_redirect_back_with_errors(&["compose_path"]);
-
     app.put(&path)
         .with_cookies_from(&session)
         .from(&path)
@@ -339,24 +337,59 @@ async fn a_missing_branch_or_file_is_refused_on_the_form(app: Application) -> la
 }
 
 #[laravel::test]
-async fn a_repository_compose_file_the_deploy_would_refuse_is_refused(app: Application) -> laravel::Result<()> {
+async fn a_repository_compose_file_the_deploy_would_refuse_is_connected_to_be_changed(
+    app: Application,
+) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
     let provider = forgejo().await?;
     let service = blank_service().await?;
     let path = format!("/services/{}", service.uuid);
-    let _fake = fake_forgejo(FIRST, "services:\n  app:\n    build: /srv/app\n");
+    let connect = || {
+        app.put(format!("{path}/git-source"))
+            .with_cookies_from(&session)
+            .from(&path)
+            .form([
+                ("git_provider", provider.uuid.to_string().as_str()),
+                ("repository", "egor/blog"),
+                ("branch", "main"),
+                ("compose_path", "compose.yaml"),
+            ])
+    };
+    let theirs = "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    volumes: ['./conf:/etc/nginx']\n";
+    {
+        let _fake = fake_forgejo(FIRST, "name: not a Compose file\n");
+        connect().await.assert_redirect_back_with_errors(&["compose_path"]);
+        assert!(Service::find_or_fail(service.id).await?.source().is_none());
+    }
 
-    app.put(format!("{path}/git-source"))
-        .with_cookies_from(&session)
-        .from(&path)
-        .form([
-            ("git_provider", provider.uuid.to_string().as_str()),
-            ("repository", "egor/blog"),
-            ("branch", "main"),
-            ("compose_path", "compose.yaml"),
-        ])
-        .await
-        .assert_redirect_back_with_errors(&["compose_path"]);
+    let _fake = fake_forgejo(FIRST, theirs);
+    connect().await.assert_redirect_back_without_errors();
+    let page = app.get(&path).with_cookies_from(&session).await;
+    let said = page.assert_inertia().page().flash["error"].to_string();
+    assert!(
+        said.contains("Connected, but compose.yaml")
+            && said.contains("Line 4: web mounts `./conf` from beside the file"),
+        "{said}"
+    );
+    let connected = Service::find_or_fail(service.id).await?;
+    assert_eq!(connected.repository_compose.as_deref(), Some(theirs));
+
+    // What was typed beside it is kept, and a version of one's own puts it right.
+    let mine = theirs.replace("./conf", "conf");
+    for form in [vec![("env", "A=1")], vec![("compose", mine.as_str()), ("env", "A=1")]] {
+        app.put(&path)
+            .with_cookies_from(&session)
+            .from(&path)
+            .form(form)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    let changed = Service::find_or_fail(service.id).await?;
+    assert_eq!(
+        (changed.compose.as_str(), changed.repository_compose.as_deref()),
+        (mine.as_str(), Some(theirs))
+    );
+    assert_eq!(changed.variables().get("A").map(String::as_str), Some("1"));
 
     Ok(())
 }

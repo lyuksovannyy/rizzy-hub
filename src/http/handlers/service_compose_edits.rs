@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use hub_ops::compose_database::{Refusal, add_database};
 use hub_ops::compose_edit::{self, ComposeBlock};
+use hub_ops::compose_errors::explain;
 use hub_ops::compose_ports::fill_ports;
 use hub_ops::labels::{ICON_LABEL, NAME_LABEL, UPDATE_LABEL, Update, displays_in};
 use hub_ops::{Engine, Stack, VolumeKind};
@@ -167,7 +168,7 @@ impl Page<'_> {
         }
 
         match self.stack(texts) {
-            Err(error) => Some(error.to_string()),
+            Err(error) => Some(explain(&error, &texts.compose)),
             Ok(stack) if stack.builds() && self.service.source().is_none() => Some(NOTHING_TO_BUILD_FROM.to_owned()),
             Ok(_) => None,
         }
