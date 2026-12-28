@@ -276,19 +276,35 @@ fn used_differently(
         });
     }
 
-    let images = |users: &[User]| -> BTreeSet<String> { users.iter().map(|user| without_tag(user.image)).collect() };
+    let images = |identity: &Identity, users: &[User]| -> BTreeSet<String> {
+        users.iter().map(|user| image_name(identity, user.image)).collect()
+    };
     let targets = |users: &[User]| -> BTreeSet<String> { users.iter().map(|user| user.target.to_owned()).collect() };
-    let (their_images, our_images) = (images(&theirs), images(&ours));
+    let (their_images, our_images) = (images(backup, &theirs), images(service, &ours));
     let (their_targets, our_targets) = (targets(&theirs), targets(&ours));
     let (their_places, our_places) = (joined(&their_targets), joined(&our_targets));
-    if !their_targets.is_disjoint(&our_targets) {
-        return None;
-    }
+    let is_same_place = !their_targets.is_disjoint(&our_targets);
     if !their_images.is_disjoint(&our_images) {
+        if is_same_place {
+            return None;
+        }
         return Some((
             Level::Slight,
             format!("The volume `{name}` was mounted at {their_places}, and is at {our_places} in this service."),
         ));
+    }
+
+    if is_same_place {
+        let text = format!(
+            "The volume `{name}` was written by {}, and in this service it belongs to {}",
+            joined(&their_images),
+            joined(&our_images)
+        );
+        // Files of a database are of use to that database alone.
+        return Some(match database(&theirs).is_some() != database(&ours).is_some() {
+            true => (Level::Major, format!("{text}, which may not be able to read it.")),
+            false => (Level::Slight, format!("{text}.")),
+        });
     }
 
     Some((
@@ -299,6 +315,17 @@ fn used_differently(
             joined(&our_images)
         ),
     ))
+}
+
+/// An image without its tag. One built for a service carries the service's own name, which says nothing
+/// about what is in it.
+fn image_name(identity: &Identity, image: &str) -> String {
+    let name = without_tag(image);
+
+    match name.strip_prefix(&format!("localhost/{}-", identity.service.app_name)) {
+        Some(service) => format!("the image built for {service}"),
+        None => name,
+    }
 }
 
 fn without_tag(image: &str) -> String {
@@ -525,8 +552,27 @@ mod tests {
             &backup,
             &app("ghcr.io/me/app:2", "/html"),
             Level::Slight,
-            "The Compose file is not the one",
+            "was written by nginx, and in this service it belongs to ghcr.io/me/app.",
         );
+        let redis = app("redis:8", "/html");
+        let says = "`data` was written by redis, and in this service it belongs to nginx, which may not be able";
+        assert_held(&redis, &backup, Level::Major, says);
+        assert_held(&backup, &redis, Level::Major, "in this service it belongs to redis");
+    }
+
+    #[test]
+    fn an_image_built_for_each_of_two_services_is_the_same() {
+        let built = |uuid: &str, app_name: &str| {
+            let mut made = made_from(uuid, WIKI);
+            made.service.app_name = app_name.into();
+            made.images
+                .insert("db".into(), format!("localhost/{app_name}-db:latest"));
+            made
+        };
+        let (level, texts) = held(&built("Shop", "shop-1"), &built("Wiki", "wiki-2"));
+
+        assert_eq!(level, Level::Slight);
+        assert!(!texts.contains("volume"), "{texts}");
     }
 
     #[test]
