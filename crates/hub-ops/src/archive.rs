@@ -600,9 +600,11 @@ fn read_through(reader: impl Read) -> io::Result<Contents> {
         match entry.header().entry_type() {
             tar::EntryType::Regular | tar::EntryType::Continuous | tar::EntryType::GNUSparse => {
                 contents.files += 1;
-                contents.bytes += on_disk(entry.size());
+                contents.bytes = contents.bytes.saturating_add(on_disk(entry.size()));
             }
-            tar::EntryType::Directory | tar::EntryType::Symlink => contents.bytes += on_disk(1),
+            tar::EntryType::Directory | tar::EntryType::Symlink => {
+                contents.bytes = contents.bytes.saturating_add(on_disk(1));
+            }
             tar::EntryType::Link => {
                 let target = entry.link_name()?.unwrap_or_default().into_owned();
                 if leads_out(&target) {
@@ -1168,6 +1170,28 @@ mod tests {
                 Some("./odd")
             );
         }
+    }
+
+    /// Each is all hole, so it takes no room in the archive.
+    #[test]
+    fn files_that_claim_more_than_there_can_be_never_add_up_to_little() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for name in ["a", "b"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(name).unwrap();
+            header.set_entry_type(tar::EntryType::GNUSparse);
+            header.set_size(0);
+            let sparse = header.as_gnu_mut().unwrap();
+            sparse.set_real_size(1 << 63);
+            sparse.sparse[0].set_offset(1 << 63);
+            sparse.sparse[0].set_length(0);
+            header.set_cksum();
+            builder.append(&header, io::empty()).unwrap();
+        }
+        let archive = zipped(&builder.into_inner().unwrap());
+
+        let contents = check_reader(archive.as_slice()).unwrap();
+        assert_eq!((contents.files, contents.bytes), (2, u64::MAX));
     }
 
     #[test]
