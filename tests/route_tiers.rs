@@ -100,6 +100,7 @@ const BACKUPS: Area = Area {
         "/services/{service}/backup-uploads",
         "/backup-uploads/{upload}/completions",
         "/backups/{backup}/restores",
+        "/backups/{backup}/retries",
         "/databases/{database}/backups",
         "/database-backups/{database_backup}/restores",
         "/backups",

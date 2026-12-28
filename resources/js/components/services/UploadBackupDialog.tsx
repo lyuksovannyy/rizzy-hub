@@ -4,7 +4,8 @@ import ComparisonNotice from '@/components/services/ComparisonNotice';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
-import { isUnderWay, showUpload, startUpload, stopUpload, useBackupUpload } from '@/lib/backupUpload';
+import WaitButton from '@/components/ui/WaitButton';
+import { goOn, isUnderWay, nextUpload, showUpload, startUpload, stopUpload, useBackupUpload } from '@/lib/backupUpload';
 import type { BackupUpload } from '@/lib/backupUpload';
 import { confirm } from '@/lib/confirm';
 import { humanSize } from '@/lib/history';
@@ -20,10 +21,13 @@ export default function UploadBackupDialog({ service }: { service: ProjectServic
     const close = () => showUpload(null);
 
     // The list has the new backup, whether or not the dialog is open.
-    const isStored = upload?.phase === 'stored' && upload.service === service.uuid;
+    const inStorage =
+        upload?.service === service.uuid && ['storing', 'stored', 'unstored'].includes(upload.phase)
+            ? upload.phase
+            : null;
     useEffect(() => {
-        if (isStored) reloadUnattended();
-    }, [isStored]);
+        if (inStorage) reloadUnattended();
+    }, [inStorage]);
 
     // Another tab can lock full access before this page notices. Its next answer asks to unlock.
     const isLocked = upload?.phase === 'locked';
@@ -31,11 +35,14 @@ export default function UploadBackupDialog({ service }: { service: ProjectServic
         if (isLocked) reloadUnattended();
     }, [isLocked]);
 
+    const doesNotFit =
+        upload?.service === service.uuid && upload.phase === 'asking' && upload.comparison?.level === 'major';
+
     return (
         <Dialog
             open={shown === service.uuid}
             onClose={close}
-            title="Upload a backup"
+            title={doesNotFit ? "This backup doesn't fit this service" : 'Upload a backup'}
             description={`Kept with the backups of ${service.name}. Nothing is restored yet.`}
         >
             {upload === null ? (
@@ -91,10 +98,13 @@ function ChooseFile({ onChoose }: { onChoose: (file: File) => void }) {
 
 const words: Record<BackupUpload['phase'], string> = {
     sending: 'Sending it to the hub',
+    asking: 'Paused until you decide. Nothing is stored yet.',
     locked: 'Paused, because full access has locked. Unlock the hub to go on.',
     waiting: 'The hub does not answer. It goes on as soon as it does.',
     checking: 'All of it is there. The hub reads it through, which takes a while for a large one.',
-    stored: 'The hub has it and copies it to the storage. It stands in the list of backups, marked Uploaded.',
+    storing: 'The hub has it and copies it to the storage. Closing this page does not stop that.',
+    stored: 'It is in the storage, and in the list of backups, marked Uploaded.',
+    unstored: 'It was not stored.',
     failed: 'It was not uploaded.',
 };
 
@@ -103,8 +113,9 @@ function UnderWay({ upload, service }: { upload: BackupUpload; service: ProjectS
     const percent = size > 0 ? Math.floor((received / size) * 100) : 0;
     const status = useRef<HTMLDivElement>(null);
 
-    // What had the focus went away with the choice of a file.
-    useEffect(() => status.current?.focus(), []);
+    // What had the focus went away with the choice of a file, or with the decision.
+    const isAsking = phase === 'asking';
+    useEffect(() => status.current?.focus(), [isAsking]);
 
     return (
         <div ref={status} tabIndex={-1} className="space-y-4 outline-none">
@@ -129,15 +140,18 @@ function UnderWay({ upload, service }: { upload: BackupUpload; service: ProjectS
                         />
                     </div>
                 )}
-                <p role="status" className={phase === 'failed' ? 'text-danger' : 'text-fg-muted'}>
+                <p
+                    role="status"
+                    className={phase === 'failed' || phase === 'unstored' ? 'text-danger' : 'text-fg-muted'}
+                >
                     {words[phase]} {upload.error}
                 </p>
             </div>
-            {comparison && phase !== 'failed' && (
+            {comparison && isAsking && (
                 <ComparisonNotice comparison={comparison}>
                     {comparison.level === 'major'
-                        ? `This backup doesn't fit ${service.name}. It can be stored, and you are asked again before it is restored.`
-                        : `It differs from ${service.name} as it is saved now. It can be stored all the same.`}
+                        ? `Restoring it later can leave ${service.name} without usable data.`
+                        : `The backup differs from ${service.name} as it is saved now.`}
                 </ComparisonNotice>
             )}
         </div>
@@ -160,6 +174,27 @@ function Actions({ upload, isMine, onClose }: { upload: BackupUpload | null; isM
         );
     }
 
+    if (upload.phase === 'asking') {
+        const isMajor = upload.comparison?.level === 'major';
+
+        return (
+            <div className="flex flex-wrap justify-end gap-2">
+                <Button type="button" variant="ghost" onClick={stopUpload}>
+                    Don&apos;t upload it
+                </Button>
+                {isMajor ? (
+                    <WaitButton seconds={8} resetKey={JSON.stringify(upload.comparison)} onClick={goOn}>
+                        Upload anyway
+                    </WaitButton>
+                ) : (
+                    <Button type="button" onClick={goOn}>
+                        Upload at my own risk
+                    </Button>
+                )}
+            </div>
+        );
+    }
+
     return (
         <div className="flex flex-wrap justify-end gap-2">
             {isUnderWay(upload) ? (
@@ -175,8 +210,8 @@ function Actions({ upload, isMine, onClose }: { upload: BackupUpload | null; isM
                 </>
             ) : (
                 <>
-                    {upload.phase === 'failed' && (
-                        <Button type="button" variant="ghost" onClick={() => showUpload(upload.service)}>
+                    {upload.phase !== 'stored' && (
+                        <Button type="button" variant="ghost" onClick={nextUpload}>
                             Choose another file
                         </Button>
                     )}

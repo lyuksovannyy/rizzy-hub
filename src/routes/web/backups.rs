@@ -4,9 +4,10 @@ use laravel::http::middleware::{LimitBody, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    backup_comparisons, backup_downloads, backup_restores, backup_uploads, database_backup_schedules, database_backups,
-    database_restores, hub_backups, operation_logs, project_backup_settings, recovery_keys, recovery_sheets,
-    s3_destination_checks, s3_destination_priorities, s3_destinations, service_backup_schedules, service_backups,
+    backup_comparisons, backup_downloads, backup_restores, backup_retries, backup_uploads, database_backup_schedules,
+    database_backups, database_restores, hub_backups, operation_logs, project_backup_settings, recovery_keys,
+    recovery_sheets, s3_destination_checks, s3_destination_priorities, s3_destinations, service_backup_schedules,
+    service_backups,
 };
 
 pub fn routes(route: &mut Router) {
@@ -18,7 +19,11 @@ pub fn routes(route: &mut Router) {
     route.get("/backups/{backup}/download", backup_downloads::show);
     route.get("/backups/{backup}/dumps/{file}", backup_downloads::dump);
     route.post("/backups/{backup}/restores", backup_restores::store);
-    route.post("/services/{service}/backup-uploads", backup_uploads::store);
+    route.post("/backups/{backup}/retries", backup_retries::store);
+    // A storage that says nothing is given 30 seconds.
+    route
+        .post("/services/{service}/backup-uploads", backup_uploads::store)
+        .middleware(Timeout::after(1.minutes()));
     route.get("/backup-uploads/{upload}", backup_uploads::show);
     route
         .put("/backup-uploads/{upload}/parts", backup_uploads::update)

@@ -16,7 +16,7 @@ use crate::support::backup_identity::{Identity, Running};
 use crate::support::backup_plans::{self, Settings, plan_of};
 use crate::support::backup_standing::Board;
 use crate::support::lists::{ListQuery, Paged, day_of};
-use crate::support::{backups, deploys};
+use crate::support::{backup_uploads, backups, deploys};
 
 #[derive(db::FromRow)]
 struct Row {
@@ -35,7 +35,8 @@ struct Row {
 }
 
 /// One page of the service's backups, without their logs, each with where its copies went.
-pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> laravel::Result<Paged<Value>> {
+pub async fn page(asked: &ListQuery, service: &Service, hub: &Hub) -> laravel::Result<Paged<Value>> {
+    let tz = &hub.timezone();
     let destinations = S3Destination::by_priority().await?;
     let page = asked
         .list(
@@ -141,6 +142,9 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
             "dumps": lines(row.dumps.as_deref()),
             "left": left,
             "from": from,
+            "can_store_again": row.trigger == "upload"
+                && row.status == "failed"
+                && backup_uploads::is_kept(hub, row.uuid),
             "created_at": row.created_at,
             "finished_at": row.finished_at,
             "day": day_of(row.created_at, tz),
@@ -172,9 +176,12 @@ pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redir
 }
 
 /// Deletes a backup from every storage and from the list.
-pub async fn destroy(backup: Backup) -> laravel::Result<Redirect> {
+pub async fn destroy(hub: Section<Hub>, backup: Backup) -> laravel::Result<Redirect> {
     match backups::delete(&backup).await? {
-        Ok(()) => inertia::flash("toast", "Deleted the backup.")?,
+        Ok(()) => {
+            backup_uploads::let_go(&hub, backup.uuid).await;
+            inertia::flash("toast", "Deleted the backup.")?;
+        }
         Err(reason) => inertia::flash("error", format!("The backup was not deleted. {reason}"))?,
     }
 

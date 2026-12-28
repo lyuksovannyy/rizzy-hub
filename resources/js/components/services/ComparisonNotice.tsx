@@ -19,7 +19,7 @@ export default function ComparisonNotice({ comparison, children }: { comparison:
             <Icon name="caution" className={cn('mt-0.5 shrink-0', major ? 'text-danger' : 'text-warning')} />
             <div className="min-w-0 space-y-2">
                 {children && <p className="font-medium">{children}</p>}
-                <ul className="max-h-60 space-y-1.5 overflow-y-auto">
+                <ul className="max-h-80 space-y-1.5 overflow-y-auto">
                     {comparison.differences.map(({ level, text }) => (
                         <li key={text} className="wrap-anywhere">
                             {major && level === 'major' && <span className="sr-only">Major: </span>}

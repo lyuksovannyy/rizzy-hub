@@ -15,6 +15,7 @@ pub mod apps;
 pub mod backup_comparisons;
 pub mod backup_downloads;
 pub mod backup_restores;
+pub mod backup_retries;
 pub mod backup_uploads;
 pub mod bookmark_groups;
 pub mod bookmarks;

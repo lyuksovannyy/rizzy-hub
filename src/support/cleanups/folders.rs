@@ -20,6 +20,8 @@ enum Work {
     Backup(u64),
     DatabaseBackup(u64),
     HubBackup(u64),
+    /// The file of an uploaded backup, on its way to the storages or kept to try again.
+    Upload(Uuid),
     /// No row says whether it still runs: its age alone does.
     Unnamed,
 }
@@ -54,6 +56,13 @@ impl Work {
                 HubBackup::query()
                     .filter(HubBackup::id.eq(id))
                     .filter(HubBackup::status.is_in(ACTIVE))
+                    .exists()
+                    .await
+            }
+            Self::Upload(uuid) => {
+                Backup::query()
+                    .filter(Backup::uuid.eq(uuid))
+                    .filter(Backup::status.is_in(ACTIVE))
                     .exists()
                     .await
             }
@@ -96,7 +105,7 @@ fn backup(name: &str) -> Option<Work> {
         return id.parse().ok().map(Work::HubBackup);
     }
     if let Some(uuid) = name.strip_prefix("upload-") {
-        return Uuid::parse_str(uuid).is_ok().then_some(Work::Unnamed);
+        return Uuid::parse_str(uuid).ok().map(Work::Upload);
     }
 
     name.parse().ok().map(Work::Backup)

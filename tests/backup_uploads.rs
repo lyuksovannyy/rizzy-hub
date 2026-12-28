@@ -172,7 +172,7 @@ impl Browser<'_> {
         self.app
             .post(format!("/backup-uploads/{upload}/completions"))
             .with_cookies_from(&self.session)
-            .json(json!({}))
+            .json(json!({ "accepts": "major" }))
             .await
     }
 
@@ -251,6 +251,18 @@ async fn a_downloaded_backup_becomes_one_of_another_service(app: Application) ->
     assert_eq!(body(&browser.progress(&upload).await)["received"], half);
     assert_eq!(browser.complete(&upload).await.status(), 422, "it is not all there");
     assert_eq!(browser.put(&upload, half, &file[half..]).await.status(), 200);
+
+    // Nothing that differs is stored before somebody agreed to it.
+    for accepts in [json!({}), json!({ "accepts": "none" })] {
+        let answer = app
+            .post(format!("/backup-uploads/{upload}/completions"))
+            .with_cookies_from(&browser.session)
+            .json(accepts)
+            .await;
+        assert_eq!(answer.status(), 409);
+        assert_eq!(body(&answer)["comparison"]["level"], "slight");
+    }
+    app.assert_database_count("backups", 0).await;
     assert_eq!(browser.complete(&upload).await.status(), 202);
 
     let mut backup = None;
@@ -278,7 +290,7 @@ async fn a_downloaded_backup_becomes_one_of_another_service(app: Application) ->
         Some(b"select 1;".as_slice())
     );
     assert_eq!(storage.keys().len(), 3);
-    assert!(!DATA.join("backups").join(format!("upload-{upload}")).exists());
+    assert!(!DATA.join("backups").join(format!("upload-{}", backup.uuid)).exists());
 
     app.get(format!("/backups/{}/comparison", backup.uuid))
         .with_cookies_from(&browser.session)
@@ -455,6 +467,125 @@ async fn an_upload_takes_only_what_was_announced(app: Application) -> laravel::R
     Ok(())
 }
 
+/// Each counts on the same free space, which the hub's database needs too.
+#[laravel::test(app = crate::hub)]
+async fn uploads_leave_room_for_each_other(app: Application) -> laravel::Result<()> {
+    let browser = Browser {
+        app: &app,
+        session: unlocked(&app).await?,
+    };
+    let wiki = service("Wiki", COMPOSE).await?;
+    let (_storage, _http) = Storage::new().await?;
+    let uploads = DATA.join("uploads");
+    std::fs::create_dir_all(&uploads)?;
+    let most = hub_ops::archive::room_at(&uploads)? as usize / 5 * 3;
+
+    let first = browser.begin(&wiki, most).await;
+    let answer = app
+        .post(format!("/services/{}/backup-uploads", wiki.uuid))
+        .with_cookies_from(&browser.session)
+        .json(json!({ "size": most }))
+        .await;
+    assert_eq!(answer.status(), 422, "{}", answer.text());
+    assert!(answer.text().contains("left for uploads"), "{}", answer.text());
+
+    // One nobody goes on with holds no room.
+    let part = std::fs::File::options()
+        .append(true)
+        .open(uploads.join(format!("{first}.part")))?;
+    part.set_modified(std::time::SystemTime::now() - Duration::from_secs(16 * 60))?;
+    let second = browser.begin(&wiki, most).await;
+
+    // The disk filled up since.
+    let part = uploads.join(format!("{second}.part"));
+    std::fs::remove_file(&part)?;
+    std::os::unix::fs::symlink("/dev/full", &part)?;
+    let answer = browser.put(&second, 0, b"hello").await;
+    assert_eq!(answer.status(), 422);
+    assert!(answer.text().contains("The hub's disk is full"), "{}", answer.text());
+    assert_eq!(browser.progress(&second).await.status(), 404, "it was let go");
+    std::fs::remove_file(uploads.join(format!("{first}.part")))?;
+    std::fs::remove_file(uploads.join(format!("{first}.json")))?;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn an_upload_no_storage_takes_is_kept_to_try_again(app: Application) -> laravel::Result<()> {
+    let (storage, _http) = Storage::new().await?;
+    let browser = Browser {
+        app: &app,
+        session: unlocked(&app).await?,
+    };
+    let wiki = service("Wiki", COMPOSE).await?;
+    let file = Bundle::of(&wiki).await?.tar();
+    let upload = browser.begin(&wiki, file.len()).await;
+    browser.put(&upload, 0, &file).await;
+
+    let kept = {
+        storage.is_down(true);
+        assert_eq!(browser.complete(&upload).await.status(), 202);
+        let mut progress = json!(null);
+        for _ in 0..400 {
+            progress = body(&browser.progress(&upload).await);
+            if progress["state"] == "unstored" {
+                break;
+            }
+            laravel::task::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(progress["state"], "unstored", "{progress}");
+        assert!(progress["error"].as_str().unwrap().contains("The hub keeps the file"));
+
+        // Nobody sends gigabytes for nothing.
+        let answer = app
+            .post(format!("/services/{}/backup-uploads", wiki.uuid))
+            .with_cookies_from(&browser.session)
+            .json(json!({ "size": 10 }))
+            .await;
+        assert_eq!(answer.status(), 422);
+        assert!(
+            answer.text().contains("No storage takes a backup now"),
+            "{}",
+            answer.text()
+        );
+
+        Backup::query().first().await?.unwrap()
+    };
+    let folder = DATA.join("backups").join(format!("upload-{}", kept.uuid));
+    assert!(folder.exists());
+    let page = format!("/services/{}", wiki.uuid);
+    app.get(&page)
+        .with_cookies_from(&browser.session)
+        .await
+        .assert_inertia()
+        .equals("backups.rows.0.can_store_again", true);
+
+    storage.is_down(false);
+    let again = async || {
+        app.post(format!("/backups/{}/retries", kept.uuid))
+            .with_cookies_from(&browser.session)
+            .from(&page)
+            .await
+            .assert_redirect();
+    };
+    again().await;
+    for _ in 0..400 {
+        if Backup::find_or_fail(kept.id).await?.status == "succeeded" {
+            break;
+        }
+        laravel::task::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(Backup::find_or_fail(kept.id).await?.status, "succeeded");
+    assert_eq!(storage.keys().len(), 3);
+    assert!(!folder.exists());
+
+    again().await;
+    let answer = app.get(&page).with_cookies_from(&browser.session).await;
+    assert!(answer.text().contains("The hub no longer has the file"));
+
+    Ok(())
+}
+
 /// It only goes to the storage, and stays until somebody deletes it.
 #[laravel::test(app = crate::hub)]
 async fn an_upload_is_in_nobodys_way_and_never_one_of_the_schedules(app: Application) -> laravel::Result<()> {
@@ -496,7 +627,7 @@ async fn an_upload_is_in_nobodys_way_and_never_one_of_the_schedules(app: Applica
     app.travel(3.minutes());
     backups::recover().await?;
     let cut = Backup::find_or_fail(cut.id).await?;
-    assert!(cut.log.unwrap_or_default().contains("Upload it again."));
+    assert!(cut.log.unwrap_or_default().contains("try again"));
 
     Ok(())
 }
@@ -513,6 +644,8 @@ async fn a_backup_is_deleted_with_its_files_or_stays(app: Application) -> larave
     })
     .await?;
     storage.put(&backup.key("wiki_data"), b"x");
+    let kept = DATA.join("backups").join(format!("upload-{}", backup.uuid));
+    std::fs::create_dir_all(&kept)?;
     let page = format!("/services/{}", wiki.uuid);
     let delete = async || {
         app.delete(format!("/backups/{}", backup.uuid))
@@ -555,6 +688,7 @@ async fn a_backup_is_deleted_with_its_files_or_stays(app: Application) -> larave
     .await?;
     let _http = http.with("*s3.example.com/*", laravel::http::client::failed_connection());
     assert!(delete().await.contains("far still has a copy"));
+    assert!(kept.exists());
     assert_eq!(storage.keys(), [""; 0]);
     let left = BackupCopy::query().pluck(BackupCopy::s3_destination_id).await?;
     assert_eq!(left, [far.id], "the copy that is gone is not listed any more");
@@ -562,6 +696,7 @@ async fn a_backup_is_deleted_with_its_files_or_stays(app: Application) -> larave
     far.delete().await?;
     assert!(delete().await.contains("Deleted the backup."));
     app.assert_database_count("backups", 0).await;
+    assert!(!kept.exists());
 
     Ok(())
 }

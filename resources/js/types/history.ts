@@ -105,6 +105,8 @@ export interface BackupRow extends BackupBase {
     left: string[];
     /** Of an uploaded one: the service its data is of, and since when. */
     from: { service: string; created_at: string } | null;
+    /** An uploaded one no storage took, whose file the hub still has. */
+    can_store_again: boolean;
     copies: { destination: string; status: JobStatus; detail: string | null }[];
 }
 

@@ -17,6 +17,7 @@ import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { isUnderWay, showUpload, useBackupUpload } from '@/lib/backupUpload';
+import type { BackupUpload } from '@/lib/backupUpload';
 import { usePending } from '@/lib/pending';
 import { formatTime } from '@/lib/time';
 import { download } from '@/lib/unsavedText';
@@ -43,6 +44,10 @@ const made = (backup: BackupRow) => (
         )}
     </Moment>
 );
+const doing: Partial<Record<BackupUpload['phase'], string>> = {
+    checking: 'Checking',
+    asking: 'Waiting for your decision on',
+};
 const columnsFor = (destinations: string[]): Column<BackupRow>[] =>
     backupColumns(destinations, copies, ['missing'], ['schedule', 'manual', 'upload']).map((column) =>
         column.id === 'created' ? { ...column, cell: made } : column,
@@ -140,7 +145,7 @@ export default function BackupsTab({
                 {uploading && (
                     <div className="card flex flex-wrap items-center gap-x-4 gap-y-2 py-3 text-sm">
                         <p className="min-w-0 flex-1 basis-56 wrap-anywhere">
-                            {uploading.phase === 'checking' ? 'Checking' : 'Uploading'}{' '}
+                            {doing[uploading.phase] ?? 'Uploading'}{' '}
                             <span className="font-mono text-xs">{uploading.name}</span>
                             {uploading.phase !== 'checking' && (
                                 <span className="text-fg-muted tabular-nums">
@@ -150,7 +155,7 @@ export default function BackupsTab({
                             )}
                         </p>
                         <Button type="button" variant="ghost" size="sm" onClick={() => showUpload(service.uuid)}>
-                            Show the upload
+                            {uploading.phase === 'asking' ? 'Decide' : 'Show the upload'}
                         </Button>
                     </div>
                 )}
@@ -166,7 +171,13 @@ export default function BackupsTab({
                     actions={(backup) => ({
                         primary: isRestorable(backup.status)
                             ? { label: 'Restore', reason: unrestorable, onSelect: () => setRestoring(backup) }
-                            : null,
+                            : backup.can_store_again
+                              ? {
+                                    label: 'Try again',
+                                    onSelect: () =>
+                                        router.post(`/backups/${backup.uuid}/retries`, {}, { preserveScroll: true }),
+                                }
+                              : null,
                         menu: [
                             isRestorable(backup.status) && {
                                 label: 'Download',

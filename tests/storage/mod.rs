@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use app::models::S3Destination;
@@ -16,6 +17,7 @@ type Objects = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
 #[derive(Clone, Default)]
 pub struct Storage {
     objects: Objects,
+    is_down: Arc<AtomicBool>,
 }
 
 impl Storage {
@@ -31,8 +33,11 @@ impl Storage {
             path_style: true,
         })
         .await?;
-        let objects = storage.objects.clone();
+        let (objects, is_down) = (storage.objects.clone(), storage.is_down.clone());
         let http = client::fake().with("10.213.7.2:3900/*", move |request: &Request| {
+            if is_down.load(Ordering::Relaxed) {
+                return client::response().status(503);
+            }
             let url = url::Url::parse(request.url()).unwrap();
             let key = url.path().trim_start_matches("/backups/").to_owned();
             let mut objects = objects.lock().unwrap();
@@ -55,6 +60,11 @@ impl Storage {
         });
 
         Ok((storage, http))
+    }
+
+    /// Refuses everything from now on, or takes it again.
+    pub fn is_down(&self, is_down: bool) {
+        self.is_down.store(is_down, Ordering::Relaxed);
     }
 
     pub fn put(&self, key: &str, bytes: &[u8]) {

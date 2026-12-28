@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::models::Service;
-use crate::support::backup_uploads::{self, PART_SIZE, Refusal, Upload};
+use crate::support::backup_compare::Level;
+use crate::support::backup_uploads::{self, Incomplete, PART_SIZE, Refusal, Upload};
 
 type Answer = laravel::Result<(StatusCode, Json<Value>)>;
 
@@ -58,11 +59,23 @@ pub async fn update(
     }
 }
 
-/// Everything was sent. The hub reads it through and stores it, which `show` tells about.
-pub async fn complete(hub: Section<Hub>, Params(upload): Params<String>) -> Answer {
-    match find(&hub, &upload).await?.complete(&hub).await? {
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Completion {
+    /// The worst difference between the backup and the service that was agreed to.
+    #[validate(one_of("none", "slight", "major"))]
+    pub accepts: Option<String>,
+}
+
+/// Everything was sent. The hub reads it through and stores it, which `show` tells about. One that
+/// differs more than was agreed to waits, and is answered with how.
+pub async fn complete(hub: Section<Hub>, Params(upload): Params<String>, Valid(form): Valid<Completion>) -> Answer {
+    let accepts = form.accepts.as_deref().and_then(Level::parse).unwrap_or(Level::None);
+
+    match find(&hub, &upload).await?.complete(&hub, accepts).await? {
         Ok(()) => Ok((StatusCode::ACCEPTED, Json(json!({})))),
-        Err(error) => refused(&error),
+        Err(Incomplete::Differs(comparison)) => Ok((StatusCode::CONFLICT, Json(json!({ "comparison": comparison })))),
+        Err(Incomplete::Refused(error)) => refused(&error),
     }
 }
 

@@ -185,7 +185,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
     };
     let backup_plan = service_backups::plan(&service, &project, &hub.timezone()).await?;
     let destinations = dump_backups::destination_names().await?;
-    let tz = hub.timezone();
+    let (tz, kept_on) = (hub.timezone(), Hub::clone(&hub));
     let timezone = tz.iana_name().unwrap_or("UTC").to_owned();
     let servers = Server::placeable().await?;
     let env = authentik::hide_secrets(service.env.as_deref().map(String::as_str).unwrap_or_default());
@@ -272,7 +272,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
                 deployments::page(&deployments_asked, "service-deployments", rows, Some("action"), &days).await
             }),
             backup_plan,
-            backups => inertia::lazy(async move || service_backups::page(&asked, &backed_up, &tz).await),
+            backups => inertia::lazy(async move || service_backups::page(&asked, &backed_up, &kept_on).await),
             destinations,
             timezone,
             servers,

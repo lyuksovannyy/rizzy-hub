@@ -36,7 +36,8 @@ const ACTIVE: [&str; 2] = ["queued", "running"];
 /// The backup's `Identity`, in the folder it is made in.
 const MANIFEST: &str = "manifest.json";
 
-const UPLOAD_CUT_OFF: &str = "The hub restarted before this upload was stored. Upload it again.";
+const UPLOAD_CUT_OFF: &str =
+    "The hub restarted before this upload was stored. It keeps the file for a day: try again in the list of backups.";
 
 const CUT_OFF: &str = "The hub restarted before this backup finished. Containers it had stopped may still be down: \
                        deploy the service to start them.";
@@ -315,16 +316,22 @@ pub async fn create(service: &Service, trigger: &str) -> laravel::Result<Backup>
     })
     .await?;
 
+    plan_copies(&backup).await?;
+
+    Ok(backup)
+}
+
+async fn plan_copies(backup: &Backup) -> laravel::Result<()> {
     for destination in S3Destination::by_priority().await? {
         create!(BackupCopy {
-            backup: &backup,
+            backup: backup,
             s3_destination: &destination,
             status: "queued",
         })
         .await?;
     }
 
-    Ok(backup)
+    Ok(())
 }
 
 /// Records a backup if nothing else is going on with the service. The web server and the
@@ -851,14 +858,8 @@ pub(crate) fn volume_of(app_name: &str, name: &str) -> String {
     format!("{app_name}_{name}")
 }
 
-/// Records a backup somebody uploaded and stores it without waiting for that. `files` answers with
-/// its files by the keys the new row has for them, and `folder` goes once they are stored.
-pub(crate) async fn keep_uploaded(
-    service: &Service,
-    identity: Identity,
-    files: impl FnOnce(&Backup) -> Files,
-    folder: PathBuf,
-) -> laravel::Result<Backup> {
+/// Records a backup somebody uploaded, for `store_uploaded` to go on with.
+pub(crate) async fn record_uploaded(service: &Service, identity: Identity) -> laravel::Result<Backup> {
     let mut backup = create(service, "upload").await?;
     let names = |names: Vec<String>| Some(names.join("\n")).filter(|names| !names.is_empty());
     let volumes = identity
@@ -882,25 +883,62 @@ pub(crate) async fn keep_uploaded(
     })
     .await?;
 
-    let (row, files, mut stored) = (owned(&backup), files(&backup), backup.clone());
+    Ok(backup)
+}
+
+/// Takes up an uploaded backup that failed once more, for every destination there is now. `None` when
+/// somebody else did.
+pub(crate) async fn claim_uploaded(backup: &Backup) -> laravel::Result<Option<Backup>> {
+    let failed = Backup::query()
+        .filter(Backup::id.eq(backup.id))
+        .filter(!Backup::was_made_here())
+        .filter(Backup::status.eq("failed"));
+    let claimed = update!(failed {
+        status: "running",
+        runner: Some(operations::runner()),
+        heartbeat_at: laravel::now(),
+        finished_at: None::<Timestamp>,
+        log: None::<String>,
+    })
+    .await?;
+    if claimed == 0 {
+        return Ok(None);
+    }
+
+    BackupCopy::query()
+        .filter(BackupCopy::backup_id.eq(backup.id))
+        .delete()
+        .await?;
+    let backup = Backup::find_or_fail(backup.id).await?;
+    plan_copies(&backup).await?;
+
+    Ok(Some(backup))
+}
+
+/// Copies an uploaded backup to the storages without waiting for that. Its files lie in `folder`,
+/// which stays when no storage takes them, so they needn't be uploaded again.
+pub(crate) fn store_uploaded(mut backup: Backup, files: Files, folder: PathBuf) -> laravel::Result<()> {
+    let (row, runner) = (owned(&backup), backup.runner.clone());
     let work = async move {
         let mut log = String::new();
-        let outcome = upload(&stored, &files, &mut log).await;
-        let _ = tokio::fs::remove_dir_all(&folder).await;
-        if !finish(owned(&stored), &mut stored, outcome, log).await? {
+        let outcome = upload(&backup, &files, &mut log)
+            .await
+            .map_err(|error| format!("{error} The hub keeps the file for a day: try again in the list of backups."));
+        if outcome.is_ok() || Backup::find(backup.id).await?.is_none() {
+            let _ = tokio::fs::remove_dir_all(&folder).await;
+        }
+        if !finish(owned(&backup), &mut backup, outcome, log).await? {
             tracing::warn!(
-                backup = stored.id,
+                backup = backup.id,
                 "An upload ended after it had been given up as cut off"
             );
         }
         Ok(())
     };
-    let runner = backup.runner.clone();
+
     task::background(Box::pin(async move {
         operations::alive(runner, BEAT, || beat(&row), work).await
-    }))?;
-
-    Ok(backup)
+    }))
 }
 
 /// Deletes a backup and its files. The error says why it stays on the list.
