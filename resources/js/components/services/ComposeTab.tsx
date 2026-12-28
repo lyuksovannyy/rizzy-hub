@@ -53,6 +53,7 @@ export default function ComposeTab({
         active,
     });
     const [note, setNote] = useState<string | null>(null);
+    const [showsEnvironment, setShowsEnvironment] = useState(false);
     const edited = texts.dirty.compose || texts.dirty.env;
     // Saved or discarded, what was said about the draft is no longer true.
     useEffect(() => {
@@ -70,6 +71,7 @@ export default function ComposeTab({
             texts={texts}
             read={read}
             variables={variables}
+            onOpenEnvironment={() => setShowsEnvironment(true)}
         />
     );
     // Once it came it keeps its place, and with it the button that has the focus.
@@ -93,7 +95,7 @@ export default function ComposeTab({
                 onNote={setNote}
             />
             {!isNew && text}
-            <EnvironmentText texts={texts} />
+            <EnvironmentText texts={texts} open={showsEnvironment} onOpenChange={setShowsEnvironment} />
         </>
     );
 }

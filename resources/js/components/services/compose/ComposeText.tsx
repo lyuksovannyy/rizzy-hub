@@ -36,6 +36,7 @@ export default function ComposeText({
     texts,
     read,
     variables,
+    onOpenEnvironment,
 }: {
     service: string;
     deployed: boolean;
@@ -44,6 +45,8 @@ export default function ComposeText({
     read: ComposeBlocks;
     /** Names the project's shared databases give to every file. */
     variables: string[];
+    /** Shows the environment, where variables were added to be filled in. */
+    onOpenEnvironment: () => void;
 }) {
     const { compose, revisions, setCompose, errors, conflict, opening } = texts;
     const refusal = conflict ? undefined : errors.compose;
@@ -55,6 +58,7 @@ export default function ComposeText({
     const { unset, others } = unsetIn(read.warnings);
     const addUnset = () => {
         texts.setEnv(withVariables(texts.env, unset), 'edit');
+        onOpenEnvironment();
         requestAnimationFrame(() =>
             document.getElementById('service-environment')?.scrollIntoView({ block: 'center' }),
         );
