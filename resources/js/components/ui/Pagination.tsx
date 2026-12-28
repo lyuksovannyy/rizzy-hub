@@ -66,6 +66,9 @@ function pageNumbers(page: number, pages: number): (number | 'gap')[] {
     return out;
 }
 
+/** A pill with the edge of the buttons around it, like the search field: its word stands beside it. */
+const pill = 'input rounded-full py-1 not-focus:ring-line-strong';
+
 /**
  * The controls under a paginated list: where you are, page buttons, rows per page and a
  * page number to jump to. Hidden while everything fits on the smallest page.
@@ -147,7 +150,7 @@ export default function Pagination<T>({
                 <label className="flex items-center gap-2">
                     Rows
                     <select
-                        className="input w-auto py-1"
+                        className={cn(pill, 'w-auto')}
                         value={state.size}
                         onChange={(event) => state.setSize(Number(event.target.value))}
                     >
@@ -170,7 +173,7 @@ export default function Pagination<T>({
                             placeholder={String(state.page)}
                             value={jump}
                             onChange={(event) => setJump(event.target.value)}
-                            className="input w-20 py-1"
+                            className={cn(pill, 'w-20')}
                         />
                         <span className="text-fg-subtle">of {state.pages}</span>
                     </form>

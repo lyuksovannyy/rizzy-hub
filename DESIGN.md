@@ -38,14 +38,14 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 - **Between sections:** 24px, from `AppLayout`'s `space-y-6`. **Between items in a card:** 12px (`space-y-3`). **Label to control:** 6px, from `.label`. A gap between groups is at least twice the gap inside them.
 - **One card padding: 16px**, from `.card`. Never override it. The only exception is a card whose content is a list, which has none (`DataList` handles that). A titled card uses `.card-head`.
 - **No card inside a card.** Separate with space first, then a hairline (`border-line`).
-- **Radius:** cards, dialogs and lists `rounded-2xl`; alerts and logs `rounded-lg`; buttons, badges, tabs and the switch between a few choices (`ui/Segmented`) `rounded-full`; fields `calc(var(--radius) * 1.25)`. The search field is a pill like the buttons beside it.
+- **Radius:** cards, dialogs and lists `rounded-2xl`; alerts and logs `rounded-lg`; buttons, badges, tabs and the switch between a few choices (`ui/Segmented`) `rounded-full`; fields `calc(var(--radius) * 1.25)`. The search field is a pill like the buttons beside it, and so are the fields of a list's pager; on Home, where it is a widget among cards, it has their corners.
 - **Density:** one. Table rows are about 44px, controls 36px (`size="sm"` 28px, mouse only). On `pointer: coarse` every control is at least 44px.
 
 ## 4. Colour and status
 
 - Colours only through tokens (`text-fg-muted`, `bg-surface-2`, `text-danger`). Never a Tailwind palette colour or a hex value.
 - Accent as text or border is `accent-ink`. Primary buttons are `inverse`, never the accent. `privilege` belongs to the unlocked tier alone.
-- Text is at least 4.5:1 and control edges 3:1, in both themes. The outline of a field or an unticked checkbox is `control-edge`; `line-strong` is for cards and ghost buttons, whose words already show where they are, and for the search field, whose icon and words do the same.
+- Text is at least 4.5:1 and control edges 3:1, in both themes. The outline of a field or an unticked checkbox is `control-edge`; `line-strong` is for cards and ghost buttons, whose words already show where they are, and for the search field and a pager's fields, whose icon and words do the same.
 - **A person's own colour** for a project, service or server is one of the seven hues (`--hue-*`: slate, lime, green, teal, blue, violet, pink), never red, amber or orange: a name in those reads as an alarm. It always stands behind the thing's own icon and never says how something is. Each theme has its own seven values; `types/look.test.ts` holds them readable and apart from each other.
 - A status icon in the `warning` tone is `warning-icon`, which stays orange in the light theme; text in that tone is `warning`.
 - `--cloudflare` is the orange of the Cloudflare mark and of nothing else.
@@ -72,7 +72,7 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 | Backing up | `info`, live | `backups` |
 | Queued, Waiting | `info`, live | `clock` |
 | In progress (a running job), Checking, Verifying, Being set up, Saving, Connecting | `info`, live | `progress` |
-| Removing, Deleting | `info`, live | `delete` |
+| Removing, Deleting, Forgetting | `info`, live | `delete` |
 | Stopping, Cancelling | `info`, live | `stop` |
 | Update available | `info` | `update` |
 | Ready, Succeeded, Connected, Active, Valid, OK, On, Protected, Up to date | `success` | `done` |
@@ -81,7 +81,7 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 | Scheduled | `neutral` | `clock` |
 | Not deployed yet, Not started, Not set up, Not connected, Not supported, Nothing to back up, anything unknown | `neutral` | `unknown` |
 
-- **Healthy** is the word for a workload that is fine: a service, container, server, proxy, outpost or app. One without a health check is healthy as long as it runs, and its hover text says that it has no check.
+- **Healthy** is the word for a workload that is fine: a service, container, proxy, outpost or app. A server is Ready: the hub can use it. One without a health check is healthy as long as it runs, and its hover text says that it has no check.
 - **What the tones mean:** `success` works or finished well, `info` happens now, `warning` works in part or needs a look, `danger` is broken, `neutral` is off or nothing yet. Down is the one exception: it is broken, and orange because the owner wants it told apart from Unhealthy at a glance. Lists sort by urgency, never by tone.
 - **Partial** is any result where some parts succeeded and some failed. It is never green, and it says how many: "Partial: 2 of 3 copies".
 - A failure shows its reason next to the status, not only in the log.
