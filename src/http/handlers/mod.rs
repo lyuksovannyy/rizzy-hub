@@ -52,6 +52,8 @@ pub mod images;
 pub mod local_dns;
 pub mod local_servers;
 pub mod lost_proxies;
+pub mod middleware_choices;
+pub mod middlewares;
 pub mod network_syncs;
 pub mod notification_channel_tests;
 pub mod notification_channels;

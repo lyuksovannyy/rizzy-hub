@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::looks::{self, AppIcons};
-use crate::support::{authentik, authentik_setup, dns, guards, port_pairs, proxies};
+use crate::support::{authentik, authentik_setup, dns, guards, middlewares, port_pairs, proxies};
 
 /// Every hostname of every proxy in one flat list. The DNS zones they are sorted under are read
 /// live, so they follow once the page is there.
@@ -34,6 +34,7 @@ pub async fn index() -> laravel::Result<Page> {
         on_lan.insert(proxy.id, proxies::is_on_lan(proxy).await?);
     }
 
+    let rules = middlewares::by_domain().await?;
     let app_icons = AppIcons::load().await?;
     let mut published = HashMap::new();
     let mut hosts = Vec::new();
@@ -70,6 +71,7 @@ pub async fn index() -> laravel::Result<Page> {
             "proxied": domain.proxied,
             "managed": domain.managed,
             "created_at": domain.created_at,
+            "middlewares": middlewares::rows(rules.get(&domain.id).map_or(&[], Vec::as_slice)),
             "guard": guards::standing(&domain, proxy).await?,
             "authentik": domain.authentik_id.and_then(|id| services.get(&id)).map(|s| s.uuid),
             "certificate": certificate(&domain, &certificates),

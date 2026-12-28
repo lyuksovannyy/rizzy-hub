@@ -25,10 +25,12 @@ pub const SECRET_FIELDS: &[&str] = &[
     "content",
     "credential",
     "env",
+    "headers",
     "recovery_key",
     "secret",
     "secret_key",
     "token",
+    "users",
     "webhook_secret",
     "webhook_url",
 ];
@@ -54,7 +56,7 @@ pub fn configure() -> ApplicationBuilder {
             trust_proxies(middleware, config.section::<Hub>());
             // Files are saved to the byte: a line break less at the end would be an edit. And "a " is
             // another file than "a"...
-            middleware.replace(TrimStrings::except([
+            let exact = [
                 "block",
                 "compose",
                 "content",
@@ -62,7 +64,11 @@ pub fn configure() -> ApplicationBuilder {
                 "content.env",
                 "file_name",
                 "path",
-            ]));
+            ]
+            .map(String::from);
+            // The passwords of a middleware, as many as its form takes.
+            let passwords = (0..20).map(|user| format!("users.{user}.password"));
+            middleware.replace(TrimStrings::except(exact.into_iter().chain(passwords)));
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(forget_expired_unlock);

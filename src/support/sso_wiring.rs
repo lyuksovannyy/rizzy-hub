@@ -423,7 +423,7 @@ async fn served(domain: &ServiceDomain) -> laravel::Result<(State, Option<String
 
     Ok(match guards::standing(domain, &proxy).await? {
         Standing::Guarded | Standing::Open => (State::Wired, None),
-        Standing::Setup => (State::Wiring, None),
+        Standing::Setup | Standing::Starting => (State::Wiring, None),
         Standing::Pending => (
             State::Failed,
             Some("The proxy has not applied the sign-in yet. The hub tries again every minute.".into()),

@@ -29,8 +29,8 @@ use crate::support::live_status::{self, LiveStatuses};
 use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
-    agents, authentik, authentik_setup, backups, container_icons, databases, env_edits, guards, machines, outposts,
-    port_pairs, proxy_logs, rollout_recovery, sso_wiring,
+    agents, authentik, authentik_setup, backups, container_icons, databases, env_edits, guards, machines, middlewares,
+    outposts, port_pairs, proxy_logs, rollout_recovery, sso_wiring,
 };
 
 #[laravel::input]
@@ -584,6 +584,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<Value>> {
         rows.push(json!({
             "domain": domain,
             "on_lan": on_lan,
+            "middlewares": middlewares::rows(&middlewares::of(domain.id).await?),
             "guard": guards::standing(&domain, &proxy).await?,
             "server": server.name,
             "proxy": proxy.uuid,

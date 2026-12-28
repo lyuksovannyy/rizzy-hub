@@ -29,6 +29,7 @@ pub mod lists;
 pub mod live_status;
 pub mod looks;
 pub mod machines;
+pub mod middlewares;
 pub mod network;
 pub mod nightly;
 pub mod notifications;

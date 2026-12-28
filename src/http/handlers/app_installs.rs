@@ -253,6 +253,8 @@ async fn furnish(
             srv_service: None,
             proxied: false,
             managed: false,
+            middlewares: &[],
+            guard: None,
         };
         report.push(
             proxies::attach(hub, proxies::Target::Service(&service), proxy, route)

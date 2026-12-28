@@ -5,7 +5,7 @@ import type { Host } from './hosts';
 
 describe('hostColumns', () => {
     test('finds a host by the machine its proxy runs on, whose id nobody types', () => {
-        const host = { server: { uuid: '0198-aa', name: 'vps-fra' } } as Host;
+        const host = { server: { uuid: '0198-aa', name: 'vps-fra' }, middlewares: [] } as unknown as Host;
         const proxy = hostColumns([host], []).find(({ id }) => id === 'proxy');
         const { searchable } = proxy ?? {};
 
@@ -19,6 +19,7 @@ describe('hostColumns', () => {
             'Reach',
             'Protocol',
             'Sign-in',
+            'Middlewares',
             'Certificate',
             'Proxy',
             'Domain',

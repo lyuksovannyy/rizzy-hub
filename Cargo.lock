@@ -4221,6 +4221,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "bcrypt",
  "hex",
  "hmac 0.13.0",
  "hub-ops",

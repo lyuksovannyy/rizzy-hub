@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use hub_ops::proxy::{self, Bind, Dns, Protocol, Relay, Route, Scope, SignIn, Upstream};
 use hub_ops::wireguard::{self, Install};
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -20,11 +21,13 @@ use crate::models::{
     DnsProvider, HeldPorts, ManagedDnsRecord, Outpost, Project, Proxy, Server, Service, ServiceDomain, ToldGuard,
     ToldGuards,
 };
+use crate::support::authentik_setup::ReadyAuthentik;
 use crate::support::dns::{self, ProviderKind, RecordInput, Srv, Zone};
 use crate::support::guards::NoAnswer;
+use crate::support::middlewares::{ForRoute, Pick};
 use crate::support::operations::{self, BEAT};
 use crate::support::routing::{self, Claim};
-use crate::support::{authentik, catalog, certificates, guards, port_pairs, proxy_logs, proxy_ports};
+use crate::support::{authentik, catalog, certificates, guards, middlewares, port_pairs, proxy_logs, proxy_ports};
 
 /// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
 /// take turns, and each reads the routes once it has its turn: an older push that took long can
@@ -482,7 +485,8 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
 struct Told {
     config: proxy::Proxy,
     guards: Vec<ToldGuard>,
-    /// One line for each name of another proxy that this one can't pass on.
+    /// One line for each middleware that can't be built, and each name of another proxy that this one
+    /// can't pass on.
     notes: String,
 }
 
@@ -497,6 +501,7 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
     let mut certified = Vec::new();
     let mut certificates = Vec::new();
     let mut guards = Vec::new();
+    let mut rule_notes = String::new();
     for domain in domains {
         let (upstream, upstream_https) = match domain.service_id {
             Some(id) => {
@@ -521,6 +526,14 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
             None => SignIn::Unavailable,
         });
         guards.extend(guard);
+        let rules = match protocol {
+            Protocol::Http => {
+                let picks = middlewares::of(domain.id).await?;
+                middlewares::for_route(&domain.hostname, &picks)
+            }
+            _ => ForRoute::default(),
+        };
+        rule_notes.push_str(&rules.notes);
         let scope = domain.scope_kind();
         let mut hub_certificate = false;
         if protocol == Protocol::Http {
@@ -536,8 +549,6 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
             }
         }
         routes.push(Route {
-            middlewares: Vec::new(),
-            closed: false,
             id: domain.id,
             hostname: domain.hostname.clone(),
             protocol,
@@ -548,6 +559,8 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
             hub_certificate,
             upstream_https,
             sign_in,
+            middlewares: rules.middlewares,
+            closed: rules.closed,
         });
     }
 
@@ -561,7 +574,7 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
         upstreams: proxy.upstreams(),
         ..answers_with(proxy, &names, &passed_on)
     });
-    let notes = passed_on
+    let left_out: String = passed_on
         .left_out
         .iter()
         .filter_map(|(id, reason)| {
@@ -586,7 +599,11 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
         ..proxy::Proxy::default()
     };
 
-    Ok(Ok(Told { config, guards, notes }))
+    Ok(Ok(Told {
+        config,
+        guards,
+        notes: rule_notes + &left_out,
+    }))
 }
 
 /// A raw port a proxy listens on, and the name it is for.
@@ -667,8 +684,6 @@ async fn raw_route(domain: &ServiceDomain) -> laravel::Result<Option<Route>> {
     let protocol = Protocol::parse(&domain.protocol);
 
     Ok(upstream.zip(protocol).map(|(upstream, protocol)| Route {
-        middlewares: Vec::new(),
-        closed: false,
         id: domain.id,
         hostname: domain.hostname.clone(),
         protocol,
@@ -679,6 +694,8 @@ async fn raw_route(domain: &ServiceDomain) -> laravel::Result<Option<Route>> {
         hub_certificate: false,
         upstream_https: false,
         sign_in: None,
+        middlewares: Vec::new(),
+        closed: false,
     }))
 }
 
@@ -978,6 +995,11 @@ pub struct Attachment<'a> {
     pub proxied: bool,
     /// Attached by the hub itself, so the person can't remove it.
     pub managed: bool,
+    /// HTTPS only, and checked already.
+    pub middlewares: &'a [Pick],
+    /// The Authentik that lets people in. The name answers 503 until that knows it, so what it leads
+    /// to is never open.
+    pub guard: Option<ReadyAuthentik>,
 }
 
 /// The only suffixes that make a name LAN-only. Fixed on purpose: everything else is an
@@ -1203,22 +1225,36 @@ pub async fn attach(
     if let Some(refusal) = why_closed(&[proxy.id]).await? {
         invalid!(hostname => format!("{hostname} was not added: {refusal}"));
     }
-    let domain = create!(ServiceDomain {
-        service_id: service_id,
-        target_host: target_host,
-        target_https: target_https,
-        proxy: &proxy,
-        hostname: &hostname,
-        protocol: protocol.slug(),
-        scope: scope.slug(),
-        port: route.port,
-        container_port: route.container_port.map(i64::from),
-        public_port,
-        srv_service: route
-            .srv_service
-            .filter(|s| public && !s.is_empty() && protocol != Protocol::Http),
-        proxied: on_cloudflare && route.proxied && protocol == Protocol::Http,
-        managed: route.managed && scope == Scope::Internal,
+    let guard = route.guard.filter(|_| protocol == Protocol::Http);
+    // In one step with what decides who gets in: another push of this proxy may read the name before
+    // this one does.
+    let domain = db::transaction(async |_| {
+        let domain = create!(ServiceDomain {
+            service_id: service_id,
+            target_host: target_host,
+            target_https: target_https,
+            proxy: &proxy,
+            hostname: &hostname,
+            protocol: protocol.slug(),
+            scope: scope.slug(),
+            port: route.port,
+            container_port: route.container_port.map(i64::from),
+            public_port,
+            srv_service: route
+                .srv_service
+                .filter(|s| public && !s.is_empty() && protocol != Protocol::Http),
+            proxied: on_cloudflare && route.proxied && protocol == Protocol::Http,
+            managed: route.managed && scope == Scope::Internal,
+            guarded: guard.is_some(),
+            authentik_id: guard.as_ref().map(|authentik| authentik.id),
+            guard_slug: guard.as_ref().map(|_| authentik::guard_slug(&hostname)),
+            open_until: None::<Timestamp>,
+        })
+        .await?;
+        if protocol == Protocol::Http {
+            middlewares::write(domain.id, route.middlewares).await?;
+        }
+        Ok(domain)
     })
     .await?;
 
@@ -1263,6 +1299,14 @@ pub async fn attach(
     if public && protocol != Protocol::Http {
         report.push(open_firewall(protocol, public_port, &proxy_server));
     }
+    if let Some(authentik) = guard {
+        report.push(format!(
+            "Setting up its sign-in. It answers 503 until {} knows the name, usually within 20 seconds.",
+            authentik.name
+        ));
+        let (hub, domain) = (Hub::clone(hub), domain.clone());
+        task::background(async move { guards::set_up(&hub, &domain, &authentik).await.map(drop) })?;
+    }
 
     Ok((report.join("\n"), failed))
 }
@@ -1287,12 +1331,35 @@ pub struct Change {
     pub public_port: Option<i64>,
     pub srv_service: Option<String>,
     pub proxied: bool,
+    /// Checked already; `None` leaves them as they are.
+    pub middlewares: Option<Vec<Pick>>,
+}
+
+/// What came of a change.
+#[derive(Debug)]
+pub struct Changed {
+    /// What happened, one line each.
+    pub report: String,
+    /// Whether any of it failed.
+    pub failed: bool,
+    /// Without it nothing was changed, and the report says why.
+    pub saved: bool,
+}
+
+impl Changed {
+    fn refused(report: String) -> Self {
+        Self {
+            report,
+            failed: true,
+            saved: false,
+        }
+    }
 }
 
 /// Changes a domain in place. One that moves to another proxy is served there before its DNS
 /// follows, and only then taken off the old one; if the new one or the DNS doesn't take it, it
 /// stays where it was. Returns what happened like `attach`, or `None` when nothing is different.
-pub async fn change(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Result<Option<(String, bool)>> {
+pub async fn change(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Result<Option<Changed>> {
     let hub = hub.clone();
 
     // A task of its own, so someone leaving the page doesn't leave it halfway between two proxies.
@@ -1301,7 +1368,7 @@ pub async fn change(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Re
 
 /// `change` for a domain whose proxy is about to be stopped or is gone: that one isn't told, and
 /// its other names follow.
-pub async fn hand_over(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Result<Option<(String, bool)>> {
+pub async fn hand_over(hub: &Hub, domain: ServiceDomain, to: Change) -> laravel::Result<Option<Changed>> {
     let hub = hub.clone();
 
     task::spawn(async move { change_now(&hub, domain, to, OldProxy::Leaves).await }).await?
@@ -1318,7 +1385,7 @@ async fn change_now(
     mut domain: ServiceDomain,
     to: Change,
     old: OldProxy,
-) -> laravel::Result<Option<(String, bool)>> {
+) -> laravel::Result<Option<Changed>> {
     let before = domain.clone();
     let protocol = Protocol::parse(&domain.protocol).unwrap_or(Protocol::Http);
     let scope = domain.scope_kind();
@@ -1330,7 +1397,7 @@ async fn change_now(
     if old == OldProxy::GoesOn
         && let Some(refusal) = why_closed(&[before.proxy_id, to.proxy.id]).await?
     {
-        return Ok(Some((format!("Nothing was changed: {refusal}"), true)));
+        return Ok(Some(Changed::refused(format!("Nothing was changed: {refusal}"))));
     }
 
     // The proxy that serves it has checked its name already, and holds its port itself.
@@ -1377,6 +1444,11 @@ async fn change_now(
         domain.target_host = Some(address.host());
         domain.target_https = https && !raw;
     }
+    let rules_before = middlewares::of(domain.id).await?;
+    let same = |rules: &Vec<Pick>| rules.len() == rules_before.len() && rules.iter().all(|r| rules_before.contains(r));
+    // Only new ones are written: what somebody else puts there meanwhile stays.
+    let rules = to.middlewares.filter(|rules| !raw && !same(rules));
+    let before_that = rules.as_ref().map(|_| rules_before.as_slice());
     let settings = |domain: &ServiceDomain| {
         (
             (domain.proxy_id, domain.port, domain.public_port),
@@ -1384,15 +1456,16 @@ async fn change_now(
             (domain.target_host.clone(), domain.target_https),
         )
     };
-    if settings(&domain) == settings(&before) && lacking.is_none() {
+    if settings(&domain) == settings(&before) && rules.is_none() && lacking.is_none() {
         // The proxy never learns of the container's port...
         if domain.container_port != before.container_port {
             write(&domain).await?;
             if let (Some(_), Some(port)) = (before.container_port, domain.container_port) {
-                return Ok(Some((
-                    format!("{} leads to {}:{port}.", domain.hostname, domain.port),
-                    false,
-                )));
+                return Ok(Some(Changed {
+                    report: format!("{} leads to {}:{port}.", domain.hostname, domain.port),
+                    failed: false,
+                    saved: true,
+                }));
             }
         }
         return Ok(None);
@@ -1412,25 +1485,28 @@ async fn change_now(
     };
     let zone = match zone {
         Ok(zone) => zone,
-        Err(error) => return Ok(Some((refused(format!("DNS: {error}")), true))),
+        Err(error) => return Ok(Some(Changed::refused(refused(format!("DNS: {error}"))))),
     };
-    write(&domain).await?;
+    write_with(&domain, rules.as_deref()).await?;
 
     let (mut report, mut failed) = (Vec::new(), false);
     if moves {
         let mut proxy = to.proxy;
         if let Err(error) = sync(hub, &mut proxy).await? {
-            write(&before).await?;
-            return Ok(Some((refused(format!("The proxy on {}: {error}", server.name)), true)));
+            write_with(&before, before_that).await?;
+            return Ok(Some(Changed::refused(refused(format!(
+                "The proxy on {}: {error}",
+                server.name
+            )))));
         }
         if let Some(zone) = &zone
             && let Err(error) = repoint_dns(&domain, &server, zone).await?
         {
-            write(&before).await?;
+            write_with(&before, before_that).await?;
             let old_server = Server::find_or_fail(Proxy::find_or_fail(before.proxy_id).await?.server_id).await?;
             let _ = repoint_dns(&before, &old_server, zone).await?;
             let _ = sync_affected(hub, proxy.id).await?;
-            return Ok(Some((refused(format!("DNS: {error}")), true)));
+            return Ok(Some(Changed::refused(refused(format!("DNS: {error}")))));
         }
         report.push(format!("{} now routes {hostname}.", server.name));
         if makes_record {
@@ -1471,7 +1547,13 @@ async fn change_now(
             }
             Err(error) => {
                 failed = true;
-                report.push(format!("Saved, but the proxy didn't take it: {error}"));
+                let was_open = !before.is_guarded() && !rules_before.iter().any(Pick::is_access);
+                let asks_now = rules.iter().flatten().any(Pick::is_access);
+                report.push(if was_open && asks_now {
+                    format!("Saved, but the proxy didn't take it: anyone can still reach it.\n{error}")
+                } else {
+                    format!("Saved, but the proxy didn't take it: {error}")
+                });
             }
         }
         if let Some(zone) = &zone {
@@ -1500,7 +1582,24 @@ async fn change_now(
         report.push(open_firewall(protocol, public_port, &server));
     }
 
-    Ok(Some((report.join("\n"), failed)))
+    Ok(Some(Changed {
+        report: report.join("\n"),
+        failed,
+        saved: true,
+    }))
+}
+
+/// `write`, in one step with what stands in front of the domain: no push may read one without the
+/// other.
+async fn write_with(domain: &ServiceDomain, rules: Option<&[Pick]>) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        write(domain).await?;
+        match rules {
+            Some(rules) => middlewares::write(domain.id, rules).await,
+            None => Ok(()),
+        }
+    })
+    .await
 }
 
 /// Saves what `change` may touch and nothing else: a guard may be set up meanwhile.
@@ -1561,8 +1660,6 @@ async fn ensure_port_free(
 ) -> laravel::Result<()> {
     let mut probe = proxy::Proxy {
         routes: vec![Route {
-            middlewares: Vec::new(),
-            closed: false,
             id: 0,
             hostname: String::new(),
             protocol,
@@ -1573,6 +1670,8 @@ async fn ensure_port_free(
             hub_certificate: false,
             upstream_https: false,
             sign_in: None,
+            middlewares: Vec::new(),
+            closed: false,
         }],
         wg_address: server.wireguard_ip(),
         lan_address: proxy.lan_ip(),
@@ -1786,6 +1885,8 @@ pub async fn ensure_internal(hub: &Hub, service: &Service) -> laravel::Result<Op
         srv_service: None,
         proxied: false,
         managed: true,
+        middlewares: &[],
+        guard: None,
     };
     let (report, _) = attach(hub, Target::Service(service), proxy, route).await?;
 

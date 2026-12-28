@@ -32,7 +32,7 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
         .await;
     let project = create!(Project { name: "Lab" }).await?;
     let new_service = format!("/projects/{}/services", project.uuid);
-    let forms: [(&str, &[(&str, &str)]); 6] = [
+    let forms: [(&str, &[(&str, &str)]); 8] = [
         ("/domains/providers", &[("name", ""), ("token", "TOP-SECRET")]),
         ("/git", &[("name", "typed-name"), ("kind", ""), ("token", "TOP-SECRET")]),
         (
@@ -50,6 +50,24 @@ async fn a_refused_form_leaves_no_secret_in_the_session(app: Application) -> lar
             ],
         ),
         ("/unlock", &[("to", "/"), ("code", "TOP-SECRET")]),
+        (
+            "/middlewares",
+            &[
+                ("name", ""),
+                ("kind", "basic_auth"),
+                ("users[0][name]", "anna"),
+                ("users[0][password]", "TOP-SECRET"),
+            ],
+        ),
+        (
+            "/middlewares",
+            &[
+                ("name", ""),
+                ("kind", "request_headers"),
+                ("headers[0][name]", "X-Api-Key"),
+                ("headers[0][value]", "TOP-SECRET"),
+            ],
+        ),
     ];
 
     for (path, fields) in forms {

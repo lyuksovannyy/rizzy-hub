@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::config::hub::Hub;
+use crate::http::handlers::service_domains::Rules;
 use crate::models::Proxy;
 use crate::support::proxies::{self, Attachment, NameFor, Target};
 
@@ -26,6 +27,12 @@ pub struct NewRoute {
     pub target_https: bool,
     #[serde(default)]
     pub proxied: bool,
+    /// As in `service_domains::NewDomain`.
+    #[serde(default)]
+    #[validate(max_items(20), each(max_length(64)))]
+    pub middlewares: Vec<String>,
+    #[validate(max_length(36))]
+    pub authentik: Option<String>,
 }
 
 /// Routes a domain to something already running that the hub doesn't manage, such as a
@@ -34,6 +41,13 @@ pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
     let (address, port) = parse_target(&form.target, protocol, form.target_https)?;
     let hostname = proxies::check_new_name(&form.hostname, NameFor::OutsideRoute(&proxy)).await?;
+    let (picks, guard) = Rules {
+        middlewares: &form.middlewares,
+        authentik: form.authentik.as_deref(),
+        proxied: form.proxied,
+    }
+    .of_new(&hub, &proxy, &hostname, protocol)
+    .await?;
     let route = Attachment {
         hostname: &hostname,
         protocol,
@@ -44,12 +58,15 @@ pub async fn store(hub: Section<Hub>, proxy: Proxy, Valid(form): Valid<NewRoute>
         srv_service: None,
         proxied: form.proxied,
         managed: false,
+        middlewares: &picks,
+        guard,
     };
     let target = Target::Outside {
         address: &address,
         https: form.target_https,
     };
-    let (report, failed) = proxies::attach(&hub, target, proxy, route).await?;
+    // Boxed: the whole way to a proxy and back fills a stack.
+    let (report, failed) = Box::pin(proxies::attach(&hub, target, proxy, route)).await?;
     inertia::flash(if failed { "error" } else { "toast" }, report)?;
 
     Ok(Redirect::back())

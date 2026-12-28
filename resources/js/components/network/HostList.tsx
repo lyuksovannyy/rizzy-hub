@@ -108,7 +108,7 @@ export default function HostList({
     );
     const { list, dialog } = useHostActions(installs, proxies);
     useFollow(
-        hosts.some((host) => host.guard === 'setup'),
+        hosts.some((host) => host.guard === 'setup' || host.guard === 'starting'),
         ['hosts'],
     );
     // A link to one domain's hosts would say "No hosts match" until the zones are in.

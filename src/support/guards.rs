@@ -25,10 +25,12 @@ use hub_ops::compose::STACK_LABEL;
 use hub_ops::outpost::{self, Kind};
 use hub_ops::proxy::{self, Protocol};
 use hub_ops::{ContainerDetails, Stack};
+use laravel::db;
 use laravel::model::update;
 use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::{Timestamp, ToSpan};
+use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::config::hub::Hub;
@@ -39,6 +41,7 @@ use crate::support::authentik_setup::{self, ReadyAuthentik};
 use crate::support::authentik_shell::{outpost_container, shell};
 use crate::support::deploys::{self, Action};
 use crate::support::machines::Machine;
+use crate::support::middlewares::{self, Pick};
 use crate::support::sso_wiring::{self, Subject};
 use crate::support::{authentik, outposts, proxies};
 
@@ -185,11 +188,16 @@ pub async fn outpost_address(service: &Service) -> laravel::Result<Option<Socket
 /// The service that is to guard a domain: the outpost of its Authentik on the proxy's own
 /// server, else that Authentik.
 pub async fn keeper_of(domain: &ServiceDomain) -> laravel::Result<Option<u64>> {
-    let Some(authentik) = domain.authentik_id else {
-        return Ok(None);
-    };
-    let Some(proxy) = Proxy::find(domain.proxy_id).await? else {
-        return Ok(Some(authentik));
+    match domain.authentik_id {
+        Some(authentik) => keeper_on(domain.proxy_id, authentik).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// `keeper_of` for a domain of `authentik` on that proxy.
+async fn keeper_on(proxy_id: u64, authentik: u64) -> laravel::Result<u64> {
+    let Some(proxy) = Proxy::find(proxy_id).await? else {
+        return Ok(authentik);
     };
     let beside = Outpost::query()
         .filter(Outpost::server_id.eq(proxy.server_id))
@@ -198,7 +206,7 @@ pub async fn keeper_of(domain: &ServiceDomain) -> laravel::Result<Option<u64>> {
         .await?
         .filter(Outpost::is_in_use);
 
-    Ok(Some(beside.map_or(authentik, |outpost| outpost.service_id)))
+    Ok(beside.map_or(authentik, |outpost| outpost.service_id))
 }
 
 /// What a machine that can't be asked means for the address known so far.
@@ -389,6 +397,8 @@ pub enum Standing {
     Open,
     /// A new guard its Authentik doesn't know yet: still open.
     Setup,
+    /// The same for a domain that never was open: it answers 503 until then.
+    Starting,
     Guarded,
     /// Nothing can answer for the sign-in, which the proxy turns into a 503.
     Closed,
@@ -413,24 +423,40 @@ pub async fn standing(domain: &ServiceDomain, proxy: &Proxy) -> laravel::Result<
 
     Ok(match guard.map(|guard| &guard.asks) {
         Some(Some(_)) => Standing::Guarded,
+        Some(None) if domain.open_until.is_none() && being_set_up().contains(&domain.uuid) => Standing::Starting,
         Some(None) => Standing::Closed,
         None => Standing::Pending,
     })
 }
 
-/// Why nobody could sign in to `domain` if `authentik` guarded it now: the hub doesn't see that
-/// one, or the outpost that its proxy would ask.
+/// Why `authentik` can't guard `domain` as it is: nobody would answer there, or it asks for a password
+/// of its own already.
 pub async fn unanswered(hub: &Hub, domain: &ServiceDomain, authentik: &Service) -> laravel::Result<Option<String>> {
+    if let Some(password) = middlewares::of(domain.id)
+        .await?
+        .iter()
+        .find(|pick| pick.asks_password())
+    {
+        return Ok(Some(format!(
+            "{} asks for the password of {} already. Take that middleware off it first.",
+            domain.hostname, password.name
+        )));
+    }
+
+    unanswered_on(hub, domain.proxy_id, authentik).await
+}
+
+/// Why nobody could sign in to a domain on that proxy if `authentik` guarded it now: the hub doesn't
+/// see that one, or the outpost that the proxy would ask.
+pub async fn unanswered_on(hub: &Hub, proxy_id: u64, authentik: &Service) -> laravel::Result<Option<String>> {
     if verify(hub, authentik).await?.is_none() {
         return Ok(Some(format!(
             "The hub doesn't see {}'s web server on its machine's WireGuard address, so the proxy can't ask it. Deploy it again.",
             authentik.name
         )));
     }
-    let mut guarded = domain.clone();
-    guarded.authentik_id = Some(authentik.id);
-    let keeper = match keeper_of(&guarded).await? {
-        Some(id) if id != authentik.id => Service::find(id).await?,
+    let keeper = match keeper_on(proxy_id, authentik.id).await? {
+        id if id != authentik.id => Service::find(id).await?,
         _ => None,
     };
     let Some(outpost) = keeper else {
@@ -443,6 +469,126 @@ pub async fn unanswered(hub: &Hub, domain: &ServiceDomain, authentik: &Service) 
             "{} doesn't answer, and the proxy of this domain would ask it. Start it, or remove it on the Single sign-on page, then try again.",
             outpost.name
         )),
+    })
+}
+
+/// The sign-in a form asks for, once it is certain that it can be had.
+pub struct Choice(Option<ReadyAuthentik>);
+
+impl Choice {
+    pub fn signs_in(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn authentik(self) -> Option<ReadyAuthentik> {
+        self.0
+    }
+}
+
+/// What a form's `authentik` means for a domain on that proxy: an install's service UUID, or empty for
+/// no sign-in. `now` is the domain when it exists already. `None` when it stays as it is.
+pub async fn asked_for(
+    hub: &Hub,
+    proxy_id: u64,
+    protocol: Protocol,
+    now: Option<&ServiceDomain>,
+    authentik: Option<&str>,
+) -> laravel::Result<Option<Choice>> {
+    let chosen = match authentik.map(str::trim).filter(|value| !value.is_empty()) {
+        None => None,
+        Some(_) if protocol != Protocol::Http => {
+            invalid!(authentik => "Only HTTPS domains can ask for a sign-in.");
+        }
+        Some(uuid) => match Service::by_uuid(uuid).await? {
+            Some(service) => Some(service),
+            None => invalid!(authentik => "Pick an Authentik install."),
+        },
+    };
+    let is_guarded = now.is_some_and(ServiceDomain::is_guarded);
+    let next = chosen.as_ref().map(|authentik| authentik.id);
+    if now.and_then(|domain| domain.authentik_id) == next && is_guarded == next.is_some() {
+        return Ok(None);
+    }
+    let Some(chosen) = chosen else {
+        return Ok(Some(Choice(None)));
+    };
+    let ready = match authentik_setup::ready(&chosen).await? {
+        Ok(ready) => ready,
+        Err(reason) => invalid!(authentik => reason),
+    };
+    if let Some(reason) = unanswered_on(hub, proxy_id, &ready).await? {
+        invalid!(authentik => reason);
+    }
+
+    Ok(Some(Choice(Some(ready))))
+}
+
+/// Puts Authentik's sign-in in front of a domain that exists, or takes it away. Authentik learns the
+/// domain in the background, and its proxy starts to ask once the outpost guards it. The rules in
+/// `replaced`, about who gets in, go with the same step: the sign-in takes their place, so the domain
+/// was never open and isn't meanwhile. Answers with what happened and whether that failed.
+pub async fn choose(
+    hub: &Hub,
+    mut domain: ServiceDomain,
+    choice: Choice,
+    replaced: &[Pick],
+) -> laravel::Result<(String, bool)> {
+    let authentik = choice.authentik();
+    let previous = domain.authentik_id;
+    let old_slug = authentik::slug_of_guard(&domain);
+    let next = authentik.as_ref().map(|authentik| authentik.id);
+
+    if next.is_none() {
+        // First: a run that waits to wire it looks at this right before it guards the domain.
+        sso_wiring::turned_off(&Subject::Guard(Box::new(domain.clone()))).await?;
+    }
+    db::transaction(async |_| {
+        update!(domain {
+            authentik_id: next,
+            guarded: next.is_some(),
+            guard_slug: next.map(|_| authentik::guard_slug(&domain.hostname)),
+            // What guarded it goes on until the new one does.
+            guarded_by_id: domain.guarded_by_id.filter(|_| next.is_some()),
+            open_until: next.filter(|_| replaced.is_empty()).and_then(|_| open_until(&domain)),
+        })
+        .await?;
+        for rule in replaced {
+            middlewares::remove(domain.id, rule).await?;
+        }
+        Ok(())
+    })
+    .await?;
+    let taken_away = match next {
+        None => Some(proxies::sync_affected(hub, domain.proxy_id).await?),
+        Some(_) => None,
+    };
+
+    let hostname = domain.hostname.clone();
+    let hub = Hub::clone(hub);
+    task::background(async move {
+        let guarded = match &authentik {
+            Some(authentik) => set_up(&hub, &domain, authentik).await?,
+            None => true,
+        };
+        if guarded
+            && let Some(old) = previous.filter(|id| Some(*id) != next)
+            && let Some(old) = Service::find(old).await?
+            && let Err(error) = authentik::forget_guard(&hub, &old_slug, &old).await
+        {
+            tracing::warn!(%error, domain = %domain.hostname, "couldn't remove the domain from Authentik");
+        }
+        Ok(())
+    })?;
+
+    Ok(match taken_away {
+        Some(Err(error)) => (format!("Saved, but the proxy didn't take it: {error}"), true),
+        Some(Ok(_)) => (format!("{hostname} no longer asks for a sign-in."), false),
+        None => (
+            format!(
+                "Setting up the sign-in of {hostname}. Visitors are asked for it as soon as Authentik knows the domain, usually within 20 seconds."
+            ),
+            false,
+        ),
     })
 }
 

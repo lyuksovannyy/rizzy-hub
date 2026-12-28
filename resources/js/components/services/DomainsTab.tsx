@@ -99,7 +99,7 @@ function Domains({
     const { list, dialog } = useHostActions(installs, [], true);
     const hosts = domains.map((row) => hostOf(row, service));
     useFollow(
-        domains.some((row) => row.guard === 'setup'),
+        domains.some((row) => row.guard === 'setup' || row.guard === 'starting'),
         ['domains'],
     );
     const add = (

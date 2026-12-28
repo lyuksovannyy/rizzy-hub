@@ -38,6 +38,6 @@ export function fullName(typed: string, zone: string): string {
     return name.endsWith(`.${zone}`) ? name : `${name}.${zone}`;
 }
 
-/** A link to the hosts list with one column filtered; a proxy goes by its server's UUID. A comma separates choices, so one in a name is escaped. */
-export const hostsWhere = (column: 'proxy' | 'domain', value: string) =>
+/** A link to the hosts list with one column filtered; a proxy goes by its server's UUID, a middleware by its value. A comma separates choices, so one in a name is escaped. */
+export const hostsWhere = (column: 'proxy' | 'domain' | 'middlewares', value: string) =>
     `/hosts?hosts.f.${column}=${encodeURIComponent(value.replaceAll(',', '%2C'))}`;

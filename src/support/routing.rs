@@ -296,9 +296,10 @@ pub async fn rehome(hub: &Hub, leaving: &Proxy, owned: &Builder<Proxy>) -> larav
             public_port: Some(domain.public_port),
             srv_service: domain.srv_service.clone(),
             proxied: domain.proxied,
+            middlewares: None,
         };
         let said = match proxies::hand_over(hub, domain, change).await {
-            Ok(done) => done.map(|(said, _)| said).unwrap_or_default(),
+            Ok(done) => done.map(|done| done.report).unwrap_or_default(),
             Err(error) => match error.downcast_ref::<InvalidInput>() {
                 Some(refused) => refused.to_string(),
                 None => return Err(error),

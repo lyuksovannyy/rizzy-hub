@@ -2,15 +2,17 @@ use hub_ops::proxy::{Protocol, Scope};
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{Sometimes, invalid};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::proxy_routes::parse_target;
 use crate::models::{Proxy, Service, ServiceDomain};
-use crate::support::authentik;
+use crate::support::authentik_setup::ReadyAuthentik;
+use crate::support::guards::{self, Choice};
+use crate::support::middlewares::{self, Pick, Setting};
 use crate::support::port_pairs::{self, ServicePort};
 use crate::support::proxies::{self, Attachment, Change, NameFor, Target};
-use crate::support::{dns, routing};
+use crate::support::{authentik, dns, routing};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -31,6 +33,46 @@ pub struct NewDomain {
     pub srv_service: Option<String>,
     #[serde(default)]
     pub proxied: bool,
+    /// UUIDs, or `builtin:` and the key of a built-in one.
+    #[serde(default)]
+    #[validate(max_items(20), each(max_length(64)))]
+    pub middlewares: Vec<String>,
+    /// An Authentik install's service UUID, or empty for no sign-in in front.
+    #[validate(max_length(36))]
+    pub authentik: Option<String>,
+}
+
+/// What a form for a new name asks of its visitors.
+pub(super) struct Rules<'a> {
+    pub middlewares: &'a [String],
+    pub authentik: Option<&'a str>,
+    pub proxied: bool,
+}
+
+impl Rules<'_> {
+    /// The middlewares and the sign-in, once all of it is certain to work.
+    pub async fn of_new(
+        self,
+        hub: &Hub,
+        proxy: &Proxy,
+        hostname: &str,
+        protocol: Protocol,
+    ) -> laravel::Result<(Vec<Pick>, Option<ReadyAuthentik>)> {
+        let picks = middlewares::picked(self.middlewares).await?;
+        let guard = guards::asked_for(hub, proxy.id, protocol, None, self.authentik)
+            .await?
+            .and_then(Choice::authentik);
+        let setting = Setting {
+            hostname,
+            protocol,
+            managed: false,
+            signs_in: guard.is_some(),
+            proxied: self.proxied,
+        };
+        middlewares::check(&picks, &setting)?;
+
+        Ok((picks, guard))
+    }
 }
 
 /// Attaches a domain: a proxy routes it to the service over WireGuard. Public names get DNS
@@ -47,6 +89,13 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     };
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
     let port = service_port(&service, &form.port, protocol).await?;
+    let (picks, guard) = Rules {
+        middlewares: &form.middlewares,
+        authentik: form.authentik.as_deref(),
+        proxied: form.proxied,
+    }
+    .of_new(&hub, &proxy, &hostname, protocol)
+    .await?;
     let route = Attachment {
         hostname: &hostname,
         protocol,
@@ -57,8 +106,11 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
         srv_service: form.srv_service.as_deref(),
         proxied: form.proxied,
         managed: false,
+        middlewares: &picks,
+        guard,
     };
-    let (report, failed) = proxies::attach(&hub, Target::Service(&service), proxy, route).await?;
+    // Boxed: the whole way to a proxy and back fills a stack.
+    let (report, failed) = Box::pin(proxies::attach(&hub, Target::Service(&service), proxy, route)).await?;
     inertia::flash(if failed { "error" } else { "toast" }, with_note(report, port.missing))?;
 
     Ok(Redirect::back())
@@ -115,10 +167,20 @@ pub struct DomainEdit {
     pub srv_service: Option<String>,
     #[serde(default)]
     pub proxied: bool,
+    /// As in `NewDomain`, all of them. Left out, they stay: a form that doesn't know of them may not
+    /// open a name.
+    #[validate(max_items(20), each(max_length(64)))]
+    pub middlewares: Sometimes<Vec<String>>,
+    /// As in `NewDomain`. Left out, the sign-in stays as it is.
+    #[validate(max_length(36))]
+    pub authentik: Sometimes<Option<String>>,
 }
 
-/// Changes where a domain leads and which proxy serves it, without taking it down. Its name and
-/// protocol stay.
+/// Changes where a domain leads, which proxy serves it and who gets in, without taking it down. Its
+/// name and protocol stay.
+///
+/// A name is at no moment more open than before and after: what limits it goes on first and comes
+/// off last.
 pub async fn update(
     hub: Section<Hub>,
     service_domain: ServiceDomain,
@@ -144,6 +206,36 @@ pub async fn update(
         let (address, port) = parse_target(target, protocol, form.target_https)?;
         (Some(address), port)
     };
+    let choice = match form.authentik.present() {
+        Some(authentik) => {
+            guards::asked_for(&hub, proxy.id, protocol, Some(&service_domain), authentik.as_deref()).await?
+        }
+        None => None,
+    };
+    let before = middlewares::of(service_domain.id).await?;
+    let picks = match form.middlewares.present() {
+        Some(values) => middlewares::picked(values).await?,
+        None => before.clone(),
+    };
+    let setting = Setting {
+        hostname: &hostname,
+        protocol,
+        managed: service_domain.managed,
+        signs_in: choice
+            .as_ref()
+            .map_or_else(|| service_domain.is_guarded(), Choice::signs_in),
+        proxied: form.proxied,
+    };
+    middlewares::check(&picks, &setting)?;
+    // Rules about who gets in that a new sign-in takes the place of stay until that is written down.
+    let replaced: Vec<Pick> = match &choice {
+        Some(choice) if choice.signs_in() => {
+            let gone = before.iter().filter(|rule| rule.is_access() && !picks.contains(rule));
+            gone.cloned().collect()
+        }
+        _ => Vec::new(),
+    };
+    let id = service_domain.id;
     let change = Change {
         proxy,
         outside: address.map(|address| (address, form.target_https)),
@@ -152,14 +244,28 @@ pub async fn update(
         public_port: form.public_port,
         srv_service: form.srv_service,
         proxied: form.proxied,
+        middlewares: Some(picks.into_iter().chain(replaced.iter().cloned()).collect()),
     };
-    match proxies::change(&hub, service_domain, change).await? {
-        Some((report, failed)) => inertia::flash(if failed { "error" } else { "toast" }, with_note(report, note))?,
-        None => inertia::flash(
-            "toast",
-            with_note(format!("{hostname} already was as you set it."), note),
-        )?,
+    let changed = proxies::change(&hub, service_domain, change).await?;
+    let is_saved = changed.as_ref().is_none_or(|changed| changed.saved);
+    let (mut report, mut failed) = changed
+        .map(|changed| (changed.report, changed.failed))
+        .unwrap_or_default();
+    if let Some(choice) = choice.filter(|_| is_saved)
+        && let Some(domain) = ServiceDomain::find(id).await?
+    {
+        let (said, missed) = Box::pin(guards::choose(&hub, domain, choice, &replaced)).await?;
+        report = if report.is_empty() {
+            said
+        } else {
+            format!("{report}\n{said}")
+        };
+        failed |= missed;
     }
+    if report.is_empty() {
+        report = format!("{hostname} already was as you set it.");
+    }
+    inertia::flash(if failed { "error" } else { "toast" }, with_note(report, note))?;
 
     Ok(Redirect::back())
 }

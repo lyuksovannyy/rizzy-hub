@@ -1,4 +1,6 @@
 import { domainOf, OTHER } from '@/components/network/domains';
+import { kindLabel } from '@/components/network/middlewares';
+import type { PickedMiddleware } from '@/components/network/middlewares';
 import { pairOf } from '@/components/network/ports';
 import Breakable from '@/components/ui/Breakable';
 import EntityName from '@/components/ui/EntityName';
@@ -15,8 +17,9 @@ export type Protocol = 'http' | 'tcp' | 'udp';
  * `closed`: it should ask for a sign-in, but its Authentik can't answer, so it answers 503.
  * `pending`: its proxy hasn't confirmed the latest change, so the hub can't tell what visitors meet.
  * `setup`: its sign-in was just asked for, and it stays open until Authentik knows the host.
+ * `starting`: the same for a host that started closed, and it stays closed until then.
  */
-export type Guard = 'open' | 'guarded' | 'closed' | 'pending' | 'setup';
+export type Guard = 'open' | 'guarded' | 'closed' | 'pending' | 'setup' | 'starting';
 
 type Named = { uuid: string; name: string } & Partial<Look>;
 
@@ -42,6 +45,8 @@ export interface Host {
     guard: Guard;
     /** The Authentik install that asks. */
     authentik: string | null;
+    /** What else a request goes through first. */
+    middlewares: PickedMiddleware[];
     /** `proxy`: the proxy fetched it itself, so the hub can't tell how it is. Raw ports have none. */
     certificate?: { state: string; expires_at: string | null } | null;
     /** The DNS records the hub made for it. */
@@ -73,12 +78,13 @@ const guardLabel: Record<Guard, string> = {
     closed: 'Closed, no Authentik',
     pending: 'Waits for the proxy',
     setup: 'Being set up',
+    starting: 'Being set up, closed until then',
 };
 
 const OUTSIDE = 'outside';
 const reaches: Reach[] = ['public', 'lan', 'internal'];
 const protocols: Protocol[] = ['http', 'tcp', 'udp'];
-const guards: Guard[] = ['pending', 'setup', 'closed', 'guarded', 'open'];
+const guards: Guard[] = ['pending', 'setup', 'starting', 'closed', 'guarded', 'open'];
 const certificateStates = ['expired', 'expiring', 'waiting', 'valid', 'proxy'];
 const certificateLabel = (state: string) => (state === 'proxy' ? 'Kept by the proxy' : statusLabel(state));
 
@@ -165,6 +171,8 @@ const columns = {
                 <Status value="pending" detail="waits for the proxy" />
             ) : guard === 'setup' ? (
                 <Status value="setting_up" detail="still open" />
+            ) : guard === 'starting' ? (
+                <Status value="setting_up" detail="closed until then" />
             ) : (
                 <span className={guard === 'open' ? 'text-fg-muted' : undefined}>{guardLabel[guard]}</span>
             ),
@@ -172,6 +180,30 @@ const columns = {
         sortable: true,
         sortValue: (host) => guards.indexOf(host.guard),
         mobile: 'secondary',
+    },
+    middlewares: {
+        id: 'middlewares',
+        label: 'Middlewares',
+        value: (host) => host.middlewares.map(({ value }) => value),
+        cell: ({ middlewares }) =>
+            middlewares.length === 0 ? (
+                <span className="text-fg-muted">None</span>
+            ) : (
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {middlewares.map(({ value, name, kind, readable }) => (
+                        <span
+                            key={value}
+                            title={kindLabel[kind]}
+                            className="inline-flex flex-wrap gap-x-2 wrap-anywhere"
+                        >
+                            {name}
+                            {!readable && <Status value="unreadable" />}
+                        </span>
+                    ))}
+                </span>
+            ),
+        searchable: ({ middlewares }) => middlewares.map(({ name }) => name).join(' '),
+        visibility: 'optIn',
     },
     certificate: {
         id: 'certificate',
@@ -287,7 +319,7 @@ const columns = {
 
 /** The hosts of every proxy. `zones` are the DNS zones names are filed under, once they are known. */
 export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<Host>[] {
-    const { host, target, protocol, guard, certificate, proxy, reach, project } = columns;
+    const { host, target, protocol, guard, middlewares, certificate, proxy, reach, project } = columns;
     const { dns, managed, cloudflare, publicPort, srv, added } = columns;
     const domain: Column<Host> = {
         id: 'domain',
@@ -297,10 +329,10 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
         sortable: true,
         visibility: 'optIn',
     };
+    const picked = new Map(hosts.flatMap((row) => row.middlewares.map(({ value, name }) => [value, name] as const)));
     const servers = new Map(hosts.map(({ server }) => [server.uuid ?? server.name, server.name]));
-    const options = [...servers]
-        .map(([value, label]) => ({ value, label }))
-        .sort((a, b) => a.label.localeCompare(b.label));
+    const byLabel = (names: Map<string, string>) =>
+        [...names].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
 
     return [
         host,
@@ -308,8 +340,9 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
         reach,
         protocol,
         guard,
+        { ...middlewares, filter: { kind: 'multi', options: byLabel(picked) } },
         certificate,
-        { ...proxy, filter: { kind: 'multi', options } },
+        { ...proxy, filter: { kind: 'multi', options: byLabel(servers) } },
         domain,
         project,
         dns,
@@ -339,6 +372,7 @@ export const serviceHostColumns: Column<Host>[] = [
     columns.port,
     columns.protocol,
     { ...columns.guard, nowrap: true },
+    columns.middlewares,
     columns.proxy,
     columns.dns,
     { ...columns.reach, visibility: 'optIn' },

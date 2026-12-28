@@ -16,6 +16,7 @@ export const sections = {
     network: [
         { href: '/hosts', label: 'Hosts', icon: 'hosts' },
         { href: '/proxies', label: 'Proxies', icon: 'proxy' },
+        { href: '/middlewares', label: 'Middlewares', icon: 'middlewares' },
         { href: '/domains', label: 'Public DNS', icon: 'domains' },
         { href: '/local-dns', label: 'Local DNS', icon: 'localDns' },
     ],
