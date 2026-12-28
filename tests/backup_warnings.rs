@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::models::{
-    Backup, BackupCopy, Database, DatabaseBackup, Deployment, HubBackup, Notification, Project, RecoveryKey,
-    S3Destination, Service, User,
+    Backup, BackupCopy, BackupRemoval, Database, DatabaseBackup, Deployment, Held, HubBackup, Notification, Project,
+    RecoveryKey, S3Destination, Service, User,
 };
 use app::support::notifications::Kind;
-use app::support::{backups, health_watch, rollbacks, s3_checks};
+use app::support::{backup_removals, backups, health_watch, rollbacks, s3_checks};
+use laravel::db::Json;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -953,6 +954,52 @@ async fn backups_that_could_not_be_deleted_are_told_with_their_place(app: Applic
     assert_eq!(notification.title, "Backups of Wiki were not all deleted");
     let body = notification.body.unwrap();
     assert!(body.contains(&format!("rizzy-hub/{}", wiki.app_name)) && body.contains("garage: "));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_hub_that_restarts_still_deletes_the_backups_of_a_removed_service(_app: Application) -> laravel::Result<()> {
+    let garage = destination("garage", "10.213.7.2").await?;
+    let project = project().await?;
+    let gone = service(&project, "Gone").await?;
+    let failed = service(&project, "Failed").await?;
+    let slow = service(&project, "Slow").await?;
+    let http = client::fake();
+    for (service, status) in [(&gone, "running"), (&failed, "failed"), (&slow, "running")] {
+        let removal = create!(Deployment {
+            service: service,
+            action: "remove",
+            status
+        })
+        .await?;
+        create!(BackupRemoval {
+            service_id: service.id,
+            deployment_id: Some(removal.id),
+            service_name: &service.name,
+            folder: "rizzy-hub/x",
+            objects: Json(vec![Held {
+                destination_id: garage.id,
+                destination: "garage".to_owned(),
+                keys: vec![format!("rizzy-hub/{}/data.tar.gz", service.name)],
+            }]),
+        })
+        .await?;
+    }
+    gone.delete().await?;
+
+    backup_removals::resume().await?;
+    let deleted: Vec<_> = http
+        .recorded()
+        .iter()
+        .map(|(request, _)| request.url().to_owned())
+        .collect();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert!(deleted[0].contains("Gone/data.tar.gz"));
+    // The one whose removal failed keeps them, and the one that is still at it waits.
+    let left = BackupRemoval::query().pluck(BackupRemoval::service_name).await?;
+    assert_eq!(left, ["Slow"]);
+    assert_eq!(told().await?, Vec::<String>::new());
 
     Ok(())
 }

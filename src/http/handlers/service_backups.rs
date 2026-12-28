@@ -221,7 +221,7 @@ pub async fn plan(service: &Service, project: &Project, tz: &TimeZone) -> larave
 }
 
 /// How many backups there are to lose sight of, uploaded ones too, and on which destinations.
-async fn stored(service: &Service) -> laravel::Result<Value> {
+pub(super) async fn stored(service: &Service) -> laravel::Result<Value> {
     let copies = BackupCopy::query()
         .filter(BackupCopy::status.eq("succeeded"))
         .filter(

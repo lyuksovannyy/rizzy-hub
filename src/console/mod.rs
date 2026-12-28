@@ -10,8 +10,8 @@ use laravel::time::ToSpan;
 use crate::config::hub::Hub;
 use crate::models::{Database, Notification};
 use crate::support::{
-    agents, authentik_setup, backups, database_backups, databases, deploys, health_watch, hub_backups, notifications,
-    proxies, s3_checks, sso_wiring,
+    agents, authentik_setup, backup_removals, backups, database_backups, databases, deploys, health_watch, hub_backups,
+    notifications, proxies, s3_checks, sso_wiring,
 };
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
@@ -30,6 +30,12 @@ fn schedule(schedule: &mut Schedule) {
         .call(check_backup_storage)
         .name("backup-storage")
         .every_fifteen_minutes()
+        .without_overlapping_for(1.hours());
+
+    schedule
+        .call(delete_removed_backups)
+        .name("backup-removals")
+        .every_five_minutes()
         .without_overlapping_for(1.hours());
 
     schedule
@@ -114,6 +120,11 @@ pub async fn send_undelivered() -> laravel::Result<()> {
 /// Asks the S3 destinations once a night whether they take backups, and a silent one every hour.
 pub async fn check_backup_storage(hub: Section<Hub>) -> laravel::Result<()> {
     s3_checks::check_due(&hub).await
+}
+
+/// Deletes the backups of services that were removed with them, where a stopped hub process left off.
+pub async fn delete_removed_backups() -> laravel::Result<()> {
+    backup_removals::resume().await
 }
 
 /// Links T3 Code instances that came up since, and keeps idle links from expiring.

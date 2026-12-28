@@ -23,6 +23,7 @@ use tokio::sync::Mutex;
 use crate::models::{
     AgentInstance, AppInstall, Deployment, InstallRole, Project, Proxy, Server, Service, ServiceDomain,
 };
+use crate::support::backup_removals::{self, Stored};
 use crate::support::catalog::{self, T3_CODE as APP};
 use crate::support::deploys::{self, Action};
 use crate::support::{certificates, harnesses, proxies};
@@ -151,7 +152,12 @@ pub async fn install(hub: &Hub, server: &Server) -> laravel::Result<Result<Agent
 /// Takes T3 Code off a server. When it was the main instance, the oldest one left takes over once
 /// it is gone; a removal that fails leaves the main one, with everybody's sessions, in place.
 /// `Err` says why it can't be done now.
-pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel::Result<Result<(), String>> {
+pub async fn uninstall(
+    hub: &Hub,
+    server: &Server,
+    removal: Removal,
+    with_backups: bool,
+) -> laravel::Result<Result<(), String>> {
     let Some(instance) = AgentInstance::for_server(server).await? else {
         return Ok(Err(format!("{} has no T3 Code.", server.name)));
     };
@@ -164,6 +170,12 @@ pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel:
     }
 
     let address = link_address(&service).await?;
+    // Read now, because their rows go with the service.
+    let stored = match with_backups {
+        true => Some(Stored::of(&service).await?),
+        false => None,
+    };
+    let gone = service.clone();
     let removing = match removal {
         Removal::Forget => {
             proxies::detach(hub, &service).await?;
@@ -175,6 +187,8 @@ pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel:
             Some(deploys::start(&service, Action::Remove { volumes }, hub.clone()).await?)
         }
     };
+
+    backup_removals::follow(&gone, removing.as_ref(), stored).await?;
 
     let hub = hub.clone();
     task::background(async move {
@@ -193,7 +207,7 @@ pub async fn uninstall(hub: &Hub, server: &Server, removal: Removal) -> laravel:
 }
 
 /// Waits for a removal to end. Its own row goes with the service it removed.
-pub(crate) async fn succeeds(removal: &Deployment) -> laravel::Result<bool> {
+async fn succeeds(removal: &Deployment) -> laravel::Result<bool> {
     let deadline = tokio::time::Instant::now() + REMOVAL_TIMEOUT;
     while tokio::time::Instant::now() < deadline {
         match Deployment::find(removal.id).await? {

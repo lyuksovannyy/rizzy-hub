@@ -15,6 +15,9 @@ pub struct Uninstall {
     /// Drop it from the hub without touching the server.
     #[serde(default)]
     pub forget: bool,
+    /// Also delete its backups from every destination.
+    #[serde(default)]
+    pub backups: bool,
 }
 
 /// Installs T3 Code on a server. Once it answers, the main instance is linked to it.
@@ -38,7 +41,7 @@ pub async fn destroy(hub: Section<Hub>, server: Server, Valid(form): Valid<Unins
         true => Removal::Forget,
         false => Removal::Containers { volumes: form.volumes },
     };
-    match agents::uninstall(&hub, &server, removal).await? {
+    match agents::uninstall(&hub, &server, removal, form.backups).await? {
         Ok(()) if form.forget => {
             inertia::flash(
                 "toast",

@@ -62,7 +62,7 @@ pub async fn index() -> laravel::Result<Page> {
 }
 
 /// How many good backups each destination alone holds, by its id: of services, databases and the hub.
-async fn only_copies(destinations: &[S3Destination]) -> laravel::Result<HashMap<u64, usize>> {
+pub(super) async fn only_copies(destinations: &[S3Destination]) -> laravel::Result<HashMap<u64, usize>> {
     let copies: Vec<(u64, u64)> = db::table("backup_copies")
         .select(["backup_id", "s3_destination_id"])
         .filter(col("status").eq("succeeded"))

@@ -2,6 +2,7 @@ use laravel::db::{self, Condition, Json};
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::models::{Database, S3Destination, Service};
 use crate::support::backup_identity::Identity;
@@ -196,6 +197,34 @@ impl DatabaseBackup {
             .first()
             .await
     }
+}
+
+/// The backups of a service that was removed together with them, until they are deleted
+/// (`support::backup_removals`).
+#[model]
+pub struct BackupRemoval {
+    pub id: u64,
+    /// The service, which may be gone.
+    pub service_id: u64,
+    /// The operation that removes it. None when only the hub forgot it.
+    pub deployment_id: Option<u64>,
+    pub service_name: String,
+    /// Where each storage has them.
+    pub folder: String,
+    pub objects: Json<Vec<Held>>,
+    /// The hub process deleting them, and when it last said so. See `Deployment`.
+    pub runner: Option<String>,
+    pub heartbeat_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// What one destination has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub destination_id: u64,
+    pub destination: String,
+    pub keys: Vec<String>,
 }
 
 /// The public half of a recovery key. The newest one seals new hub backups.

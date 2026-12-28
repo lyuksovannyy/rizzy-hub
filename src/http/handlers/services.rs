@@ -21,7 +21,7 @@ use crate::models::{
     Database, Deployment, GitProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain, parse_env,
 };
 use crate::support::backup_plans;
-use crate::support::backup_removals::Stored;
+use crate::support::backup_removals::{self, Stored};
 use crate::support::deploys::{self, Action};
 use crate::support::displays::Displays;
 use crate::support::git::{self, Opened};
@@ -542,9 +542,7 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
         let removed = service.clone();
         sso_wiring::removing(&removed).await?;
         outposts::delete_service(&hub, service).await?;
-        if let Some(stored) = stored {
-            stored.delete_after(None)?;
-        }
+        backup_removals::follow(&removed, None, stored).await?;
         // Another T3 Code takes over when that was the main one...
         agents::main_or_oldest().await?;
         authentik::forget_removed_later(&hub, &removed)?;
@@ -557,9 +555,7 @@ pub async fn destroy(hub: Section<Hub>, service: Service, Valid(form): Valid<Rem
         inertia::flash("error", deploys::busy_message(&service).await?)?;
         return Ok(Redirect::back());
     };
-    if let Some(stored) = stored {
-        stored.delete_after(Some(removing))?;
-    }
+    backup_removals::follow(&service, Some(&removing), stored).await?;
     inertia::flash("toast", format!("Removing {}…", service.name))?;
 
     Ok(redirect!(super::projects::show, &project))

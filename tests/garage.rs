@@ -2,7 +2,7 @@
 
 mod fake_ssh;
 
-use app::models::{S3Destination, Server, User};
+use app::models::{HubBackup, RecoveryKey, S3Destination, Server, User};
 use fake_ssh::FakeServer;
 use laravel::model::create;
 use laravel::testing::TestResponse;
@@ -80,6 +80,18 @@ async fn a_garage_is_uninstalled_with_its_destination(app: Application) -> larav
     assert!(S3Destination::find(other.id).await?.is_some());
 
     let garage = destination(&server, "garage").await?;
+    create!(HubBackup {
+        recovery_key: &create!(RecoveryKey { recipient: "age1abc" }).await?,
+        status: "succeeded",
+        key: "rizzy-hub-self/one",
+        stored_on: Some(garage.name.clone()),
+    })
+    .await?;
+    S3Destination::find_or_fail(other.id).await?.delete().await?;
+    let page = app.get("/apps/garage").with_cookies_from(&session).await;
+    page.assert_ok()
+        .assert_inertia()
+        .equals("app.installs.0.only_copies", 1);
     uninstall(garage.uuid.to_string(), "1")
         .await
         .assert_redirect_to("/apps/garage");

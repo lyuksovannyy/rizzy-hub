@@ -37,7 +37,7 @@ pub use agent_instance::AgentInstance;
 pub use app_install::{AppInstall, InstallRole};
 pub use appearance::Appearance;
 pub use authentik_setup::{AuthentikSetup, PendingAdmin, SetupState};
-pub use backup::{Backup, BackupCopy, DatabaseBackup, HubBackup, RecoveryKey};
+pub use backup::{Backup, BackupCopy, BackupRemoval, DatabaseBackup, Held, HubBackup, RecoveryKey};
 pub use bookmark::Bookmark;
 pub use certificate::Certificate;
 pub use database::{Database, Endpoint};

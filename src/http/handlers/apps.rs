@@ -3,6 +3,8 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::http::handlers::s3_destinations::only_copies;
+use crate::http::handlers::service_backups::stored;
 use crate::models::{
     AgentInstance, AppInstall, Deployment, InstallRole, Outpost, Project, Proxy, S3Destination, Server, Service,
     ServiceDomain, User,
@@ -50,6 +52,10 @@ struct Install {
     /// `None` while there is nothing to connect, such as a T3 Code without a public name.
     sign_in: Option<SignIn>,
     open_registration: Option<forgejo::OpenRegistration>,
+    /// The backups of a T3 Code, for the question whether they go with it.
+    stored: Option<Value>,
+    /// Good backups that only this Garage has.
+    only_copies: Option<usize>,
     created_at: laravel::time::Timestamp,
 }
 
@@ -155,7 +161,11 @@ async fn entries(apps: &[&'static App]) -> laravel::Result<Vec<Entry>> {
             installs.push(install_row(install, &servers, &connections).await?);
         }
         if app.key == GARAGE.key {
-            installs.extend(catalog::garages().await?.into_iter().map(garage_row));
+            let only_copies = only_copies(&S3Destination::by_priority().await?).await?;
+            installs.extend(catalog::garages().await?.into_iter().map(|(garage, server)| {
+                let alone = only_copies.get(&garage.id).copied().unwrap_or_default();
+                garage_row(garage, server, alone)
+            }));
         }
         let hosts = servers
             .iter()
@@ -271,6 +281,11 @@ async fn install_row(
         role: install.role(),
         managed: install.record.is_some(),
         main: agent.as_ref().map(|agent| agent.main),
+        stored: match agent {
+            Some(_) => Some(stored(service).await?),
+            None => None,
+        },
+        only_copies: None,
         link: agent.and_then(|agent| agent.pairing),
         project: Some(project.name),
         host: machine(host.and_then(Option::as_ref)),
@@ -284,7 +299,7 @@ async fn install_row(
 }
 
 /// A Garage, as the destination the hub added for it stands: its test writes a file and deletes it.
-fn garage_row((destination, server): (S3Destination, Server)) -> Install {
+fn garage_row(destination: S3Destination, server: Server, only_copies: usize) -> Install {
     let status = match destination.status.as_str() {
         "ok" => "running",
         "failed" => "failed",
@@ -308,6 +323,8 @@ fn garage_row((destination, server): (S3Destination, Server)) -> Install {
         url: Some(destination.endpoint),
         sign_in: None,
         open_registration: None,
+        stored: None,
+        only_copies: Some(only_copies),
         created_at: destination.created_at,
     }
 }

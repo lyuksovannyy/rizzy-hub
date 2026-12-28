@@ -1,4 +1,5 @@
-use app::models::{AgentInstance, Project, Server, Service, User};
+use app::models::{AgentInstance, BackupCopy, BackupRemoval, Project, S3Destination, Server, Service, User};
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -342,6 +343,61 @@ async fn uninstalling_the_main_instance_leaves_another_one_to_open(app: Applicat
     assert!(AgentInstance::for_server(&home).await?.expect("left").main);
     app.assert_database_count("services", 1).await;
     app.assert_database_count("app_installs", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_uninstall_takes_the_backups_along_only_when_asked(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", Some("10.213.7.1")).await?;
+    create!(S3Destination {
+        name: "garage",
+        endpoint: "http://10.213.7.9:3900",
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK1",
+        secret_key: "secret",
+    })
+    .await?;
+    let http = client::fake();
+    let deletions = || {
+        let is_delete = |url: &str, method: &str| method == "DELETE" && url.contains("home.tar.gz");
+        http.recorded()
+            .iter()
+            .filter(|(request, _)| is_delete(request.url(), request.method().as_str()))
+            .count()
+    };
+    for (form, deleted) in [(vec![("forget", "1")], 0), (vec![("forget", "1"), ("backups", "1")], 1)] {
+        install(&app, &session, &vps).await;
+        idle().await?;
+        let instance = AgentInstance::for_server(&vps).await?.expect("installed");
+        let service = Service::find_or_fail(instance.service_id).await?;
+        let mut backup = app::support::backups::create(&service, "manual").await?;
+        update!(backup {
+            status: "succeeded",
+            volumes: Some("home".to_owned())
+        })
+        .await?;
+        update!(BackupCopy::query() { status: "succeeded" }).await?;
+        let page = app.get("/apps/t3code").with_cookies_from(&session).await;
+        page.assert_ok()
+            .assert_inertia()
+            .equals("app.installs.0.stored", json!({ "count": 1, "on": ["garage"] }));
+
+        app.delete(format!("/ai/servers/{}/instance", vps.uuid))
+            .with_cookies_from(&session)
+            .form(form)
+            .await
+            .assert_redirect();
+        for _ in 0..50 {
+            if BackupRemoval::query().count().await? == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(deletions(), deleted);
+    }
 
     Ok(())
 }
