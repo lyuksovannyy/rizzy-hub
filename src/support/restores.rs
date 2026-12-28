@@ -254,12 +254,6 @@ impl Restoring<'_> {
         self.compare().await?;
         // Unpacking takes long enough for somebody to start one by hand.
         self.rest().await?;
-        deploys::keep(self.deployment).await?;
-        // Whoever reads there would get old and restored files mixed.
-        self.containers
-            .remove_helpers(&volumes)
-            .await
-            .map_err(|e| e.to_string())?;
         self.swap(&volumes).await?;
         for container in &existing {
             self.say(&format!("▸ Remove {container}")).await?;
@@ -429,10 +423,22 @@ impl Restoring<'_> {
     /// first one on.
     async fn swap(&mut self, volumes: &[String]) -> Result<(), String> {
         deploys::keep(self.deployment).await?;
-        self.swapped = Some(Vec::new());
 
         for volume in volumes {
             self.say(&format!("▸ Replace the files of {volume}")).await?;
+            // Whoever reads there would get old and restored files mixed. Only now, because the swap
+            // before this one can take minutes.
+            self.containers
+                .remove_helpers(std::slice::from_ref(volume))
+                .await
+                .map_err(|error| match self.swapped.as_deref() {
+                    None => error.to_string(),
+                    Some(done) => format!(
+                        "The files of {volume} were not replaced: {error}. The backup is in place in {}. Restore again.",
+                        done.join(", ")
+                    ),
+                })?;
+            self.swapped.get_or_insert_default();
             let swapped = self.containers.swap_staged(volume).await;
             if let Err(error) = swapped {
                 let done = self.swapped.as_deref().unwrap_or_default();

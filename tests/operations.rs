@@ -62,7 +62,7 @@ static FULL_ARCHIVE: LazyLock<Vec<u8>> = LazyLock::new(|| {
 /// Answers like `podman`. Each service has a directory named after its `app_name`: `ps` holds
 /// its containers and `made` the names of those a deploy has just made, `calls` collects every command about it, a line in `fail` makes that command
 /// fail and one in `refuse` every command it is part of, `room` holds how much fits on its disk, and while `hold` exists its volume commands and archives don't return. `hold-exec` does
-/// the same for what runs inside a container. While `helper` exists somebody has its volumes open. `missing` holds the volumes
+/// the same for what runs inside a container, and `hold-swap` for the swap of a restore. While `helper` exists somebody has its volumes open. `missing` holds the volumes
 /// it has yet to make, and while `keeps-old` exists the files from before a restore can't be deleted.
 const PODMAN: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -117,7 +117,9 @@ for dir in "$here"/*/; do
             [ "$2" != rm ] || [ ! -e "$dir/helper" ] || { echo "Error: volume is being used" >&2; exit 2; } ;;
         exec\ *) while [ -e "$dir/hold-exec" ]; do sleep 0.02; done ;;
         *\ --extract\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; cat > /dev/null ;;
-        *into_place*) [ ! -e "$dir/keeps-old" ] || echo left ;;
+        *into_place*)
+            while [ -e "$dir/hold-swap" ]; do sleep 0.02; done
+            [ ! -e "$dir/keeps-old" ] || echo left ;;
         *df\ --output*) cat "$dir/room" 2>/dev/null || echo 1000000000000 ;;
         *\ --create\ *) while [ -e "$dir/hold" ]; do sleep 0.02; done; echo archive ;;
     esac
@@ -1126,6 +1128,39 @@ async fn a_download_begun_while_a_restore_unpacks_ends_before_the_swap(app: Appl
         assert_eq!(log.contains("Nothing was changed"), fails, "{log}");
         assert!(!log.contains("The new, empty volume"), "{log}");
     }
+
+    Ok(())
+}
+
+/// The swap of a large volume takes its time, and the next one can be read until its own.
+#[laravel::test(app = crate::hub)]
+async fn a_download_begun_during_the_first_swap_ends_before_the_second(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    destination().await?;
+    let mut machine = Machine::new().await?;
+    let compose = COMPOSE.replace(
+        "volumes:\n  data:",
+        "    volumes: ['cache:/c']\nvolumes:\n  cache:\n  data:",
+    );
+    update!(machine.service { compose }).await?;
+    let backup = stored_backup(&machine.service).await?;
+    assert_eq!(backup.volume_names().len(), 2);
+    std::fs::write(machine.dir.join("hold-swap"), "")?;
+
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    until(async || Ok(machine.was_asked(SWAPS))).await?;
+    machine.open_a_terminal();
+    std::fs::remove_file(machine.dir.join("hold-swap"))?;
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+    let calls = machine.calls();
+    let places = |part: &str| -> Vec<usize> {
+        let found = calls.iter().enumerate().filter(|(_, call)| call.contains(part));
+        found.map(|(at, _)| at).collect()
+    };
+    let (swaps, ended) = (places(SWAPS), places("rm --force helper-of-"));
+    assert_eq!((swaps.len(), ended.len()), (2, 1), "{calls:?}");
+    assert!(swaps[0] < ended[0] && ended[0] < swaps[1], "{calls:?}");
 
     Ok(())
 }
