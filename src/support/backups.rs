@@ -499,12 +499,13 @@ async fn archive_and_upload(
 
     let containers = deploys::containers(service, hub).await.map_err(|e| e.to_string())?;
     all_there(&containers, &volumes).await?;
+    let export = prepare_export(&containers, service, &volumes, hub, log).await?;
 
     tokio::fs::create_dir_all(workdir.join("dumps"))
         .await
         .map_err(|e| e.to_string())?;
     let dumps = dump_databases(&running, service, hub, workdir, log).await?;
-    let (archived, mut left) = archive(&containers, service, backup, &volumes, workdir, log).await?;
+    let (archived, mut left) = archive(&containers, service, backup, &export, workdir, log).await?;
 
     let uploaded = async {
         let files: Vec<&str> = dumps
@@ -575,6 +576,47 @@ async fn made_in(backup: &Backup, workdir: &Path) -> std::io::Result<Files> {
     }
 
     Ok(files)
+}
+
+/// The volumes to copy, and how.
+struct Export<'a> {
+    volumes: &'a [String],
+    /// A restore that was cut off may have left files in them. `tar` in a helper leaves those out, and
+    /// a Podman server's own export doesn't.
+    has_leftovers: bool,
+}
+
+/// Gets what the export runs on onto the machine, before anything is stopped for it: a registry can
+/// take its time, or refuse.
+async fn prepare_export<'a>(
+    containers: &Containers,
+    service: &Service,
+    volumes: &'a [String],
+    hub: &Hub,
+    log: &mut String,
+) -> Result<Export<'a>, String> {
+    let mut export = Export {
+        volumes,
+        has_leftovers: restores::left_something(service.id).await.map_err(|e| e.to_string())?,
+    };
+    if containers.exports_volumes() && !export.has_leftovers {
+        return Ok(export);
+    }
+
+    if let Err(error) = containers.ensure_helper(&hub.containers()).await {
+        if !containers.exports_volumes() {
+            let machine = restores::machine_name(service.server_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Err(format!("{machine} has no helper image to copy volumes with: {error}"));
+        }
+        log.push_str(&format!(
+            "! The archives may hold files an earlier restore left: the machine has no helper image to leave them out with. {error}\n"
+        ));
+        export.has_leftovers = false;
+    }
+
+    Ok(export)
 }
 
 /// Refuses a volume the machine doesn't have. Some engines would make it on the way to its export,
@@ -668,13 +710,13 @@ async fn archive(
     containers: &Containers,
     service: &Service,
     backup: &Backup,
-    volumes: &[String],
+    export: &Export<'_>,
     workdir: &Path,
     log: &mut String,
 ) -> Result<(Vec<(String, u64)>, Vec<String>), String> {
     let mut stopped = Vec::new();
     let since = laravel::now().timestamp();
-    let exported = stop_and_export(containers, service, backup, &mut stopped, volumes, workdir, log).await;
+    let exported = stop_and_export(containers, service, backup, &mut stopped, export, workdir, log).await;
 
     // All of them, also one whose stop failed: it may still go down later, and starting a
     // container that runs changes nothing. Also for a backup that was given up, because nobody
@@ -734,17 +776,15 @@ async fn stop_and_export(
     service: &Service,
     backup: &Backup,
     stopped: &mut Vec<String>,
-    volumes: &[String],
+    export: &Export<'_>,
     workdir: &Path,
     log: &mut String,
 ) -> Result<Vec<(String, u64)>, String> {
+    let volumes = export.volumes;
     // Files and terminals somebody has open there would write into what is copied.
     keep(backup).await?;
     containers.remove_helpers(volumes).await.map_err(|e| e.to_string())?;
-    if restores::left_something(backup.service_id)
-        .await
-        .map_err(|e| e.to_string())?
-    {
+    if export.has_leftovers {
         for volume in volumes {
             if let Err(error) = containers.unstage(volume).await {
                 log.push_str(&format!(
@@ -776,10 +816,12 @@ async fn stop_and_export(
     for volume in volumes {
         keep(backup).await?;
         log.push_str(&format!("▸ Archive {volume}\n"));
-        let size = containers
-            .export_volume(volume, &archive_path(workdir, volume))
-            .await
-            .map_err(|e| e.to_string())?;
+        let path = archive_path(workdir, volume);
+        let size = match export.has_leftovers {
+            true => containers.export_with_tar(volume, &path).await,
+            false => containers.export_volume(volume, &path).await,
+        }
+        .map_err(|e| e.to_string())?;
         log.push_str(&format!("  {}\n", human_size(size)));
         archived.push((volume.clone(), size));
     }

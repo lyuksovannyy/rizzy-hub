@@ -607,7 +607,7 @@ impl Download {
     }
 }
 
-fn helper_name() -> String {
+pub(crate) fn helper_name() -> String {
     format!("{NAME}{}", hex(8))
 }
 

@@ -193,7 +193,7 @@ async fn move_to(
     Ok(moved)
 }
 
-async fn machine_name(server_id: Option<u64>) -> laravel::Result<String> {
+pub(crate) async fn machine_name(server_id: Option<u64>) -> laravel::Result<String> {
     let server = Server::machine(server_id).await?;
 
     Ok(server.map_or_else(|| "This machine".to_owned(), |server| server.name))

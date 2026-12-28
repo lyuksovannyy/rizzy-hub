@@ -21,8 +21,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::containers::{bare_id, check_name};
-use crate::volume_files::{FileError, Input};
-use crate::{Containers, OpsError, Result, Runtime};
+use crate::labels::{HELPER_LABEL, SOURCE_LABEL};
+use crate::volume_files::{FileError, Input, helper_name};
+use crate::{Action, Containers, OpsError, Result, Runtime};
 
 const CHUNK: usize = 1024 * 1024;
 
@@ -222,52 +223,43 @@ impl Containers {
         })
     }
 
-    /// `podman volume export|import` on a Podman server; a throwaway `tar` container with
-    /// Docker and on the hub's own machine. Either way the tar streams over stdout or stdin.
-    fn volume_tar(&self, volume: &str, export: bool) -> Result<tokio::process::Command> {
-        if !self.is_local() && self.runtime() == Runtime::Podman {
-            return match export {
-                true => self.command(&["volume", "export", volume]),
-                false => self.command(&["volume", "import", volume, "-"]),
-            };
-        }
-        let mount = format!("{volume}:/volume{}", if export { ":ro" } else { "" });
-        let mut args = vec![
-            "run",
-            "--rm",
-            "--interactive",
-            "--quiet",
-            "--network=none",
-            "--entrypoint",
-            "tar",
-            "--volume",
-            &mount,
-            HELPER_IMAGE,
-            "--numeric-owner",
-            "--directory",
-            "/volume",
-        ];
-        args.extend(if export {
-            [
-                "--create",
-                "--anchored",
-                "--exclude=./.rizzy-restore",
-                "--exclude=./.rizzy-old",
-                "--file",
-                "-",
-                ".",
-            ]
-            .as_slice()
-        } else {
-            ["--extract", "--file", "-"].as_slice()
-        });
-        self.command(&args)
+    /// Whether the engine has a `volume export` and `volume import` of its own, which is so on a Podman
+    /// server. With Docker and on the hub's own machine a helper container runs `tar`.
+    pub fn exports_volumes(&self) -> bool {
+        !self.is_local() && self.runtime() == Runtime::Podman
     }
 
-    /// Writes the volume's contents to `path` as a gzipped tar and returns the archive's size.
+    /// Writes the volume's contents to `path` as a gzipped tar and returns the archive's size. Where
+    /// the engine has no export of its own, the helper image should be there (`ensure_helper`), or the
+    /// engine fetches it now.
     pub async fn export_volume(&self, volume: &str, path: &Path) -> Result<u64> {
+        if !self.exports_volumes() {
+            return self.export_with_tar(volume, path).await;
+        }
         check_name(volume)?;
-        let mut command = self.volume_tar(volume, true)?;
+
+        self.export_with(&["volume", "export", volume], path).await
+    }
+
+    /// `export_volume` through a helper container on every machine. It leaves out what a restore that
+    /// was cut off left in the volume.
+    pub async fn export_with_tar(&self, volume: &str, path: &Path) -> Result<u64> {
+        check_name(volume)?;
+        let helper = helper_name();
+        let args = tar_in_a_helper(volume, true, &helper);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+
+        let exported = self.export_with(&args, path).await;
+        if exported.is_err() {
+            // Its client is gone, which doesn't end the container.
+            let _ = self.act(&helper, Action::Remove).await;
+        }
+
+        exported
+    }
+
+    async fn export_with(&self, args: &[&str], path: &Path) -> Result<u64> {
+        let mut command = self.command(args)?;
         command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -304,13 +296,28 @@ impl Containers {
         check_name(stack)?;
         let label = format!("{}={stack}", crate::compose::STACK_LABEL);
 
-        let source = format!("{}=true", crate::labels::SOURCE_LABEL);
+        let source = format!("{SOURCE_LABEL}=true");
 
         self.run(&["volume", "rm", "--force", volume]).await?;
         self.run(&["volume", "create", "--label", &label, "--label", &source, volume])
             .await?;
 
-        let mut command = self.volume_tar(volume, false)?;
+        let helper = helper_name();
+        let args = match self.exports_volumes() {
+            true => ["volume", "import", volume, "-"].map(str::to_owned).to_vec(),
+            false => tar_in_a_helper(volume, false, &helper),
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let filled = self.fill_with(&args, path).await;
+        if filled.is_err() && !self.exports_volumes() {
+            let _ = self.act(&helper, Action::Remove).await;
+        }
+
+        filled
+    }
+
+    async fn fill_with(&self, args: &[&str], path: &Path) -> Result<()> {
+        let mut command = self.command(args)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -335,6 +342,48 @@ impl Containers {
 
         copied.map(drop).map_err(OpsError::from)
     }
+}
+
+/// A `run` of `tar` in a helper on the volume, which streams over stdout or stdin.
+fn tar_in_a_helper(volume: &str, export: bool, name: &str) -> Vec<String> {
+    let label = format!("{HELPER_LABEL}={volume}");
+    let mount = format!("{volume}:/volume{}", if export { ":ro" } else { "" });
+    let mut args = vec![
+        "run",
+        "--rm",
+        "--interactive",
+        "--quiet",
+        "--network=none",
+        "--stop-signal=SIGKILL",
+        "--name",
+        name,
+        "--label",
+        &label,
+        "--entrypoint",
+        "tar",
+        "--volume",
+        &mount,
+        HELPER_IMAGE,
+        "--numeric-owner",
+        "--directory",
+        "/volume",
+    ];
+    args.extend(if export {
+        [
+            "--create",
+            "--anchored",
+            "--exclude=./.rizzy-restore",
+            "--exclude=./.rizzy-old",
+            "--file",
+            "-",
+            ".",
+        ]
+        .as_slice()
+    } else {
+        ["--extract", "--file", "-"].as_slice()
+    });
+
+    args.into_iter().map(str::to_owned).collect()
 }
 
 /// A restore, in the order its parts are called. `stage_volume` touches no file that is in use, and
@@ -1251,6 +1300,18 @@ mod tests {
         assert!(check_part(&path, 6, size - 1).is_err());
 
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_tar_on_a_volume_is_found_by_its_label() {
+        for export in [true, false] {
+            let args = tar_in_a_helper("wiki_data", export, "rizzy-hub-files-1");
+            let has = |pair: [&str; 2]| args.windows(2).any(|two| two == pair);
+            assert!(has(["--label", "rizzy.helper=wiki_data"]), "{args:?}");
+            assert!(has(["--name", "rizzy-hub-files-1"]), "{args:?}");
+            let options = args.iter().position(|arg| arg == HELPER_IMAGE);
+            assert!(options > args.iter().position(|arg| arg == "--label"), "{args:?}");
+        }
     }
 
     /// Here with this machine's own tools, and an `rm` that can't delete the old files.

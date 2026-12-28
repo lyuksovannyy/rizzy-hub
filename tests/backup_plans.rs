@@ -24,6 +24,10 @@ use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
 use serde_json::Value;
 
+mod fake_ssh;
+
+use fake_ssh::FakeServer;
+
 const COMPOSE: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    volumes: ['data:/var/lib/mysql']\nvolumes:\n  data:\n";
 
 /// `ps`, `volume-names` and `volumes` beside it are its answers, a volume named in `gone` isn't
@@ -985,6 +989,101 @@ async fn a_database_that_left_the_compose_file_is_not_mentioned(app: Application
     let log = back_up(&app, &wiki).await?.log.unwrap_or_default();
     assert!(!log.contains("▸ db"), "{log}");
     assert_eq!(Database::query().count().await?, 1);
+
+    Ok(())
+}
+
+const PULL: &str = "pull --quiet docker.io/library/debian:trixie-slim";
+
+/// Fetching it takes as long as the registry likes, and the service is down from the first stop on.
+#[laravel::test(app = crate::hub)]
+async fn the_helper_image_is_there_before_a_backup_stops_anything(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    destination("garage").await?;
+    let wiki = service(&project().await?, "Wiki").await?;
+    let db = format!("{}-db", wiki.app_name);
+    let ps = json!([{ "Id": "1", "Names": [db], "Image": "mariadb", "State": "running" }]);
+    std::fs::write(machine(&app).join("ps"), ps.to_string())?;
+
+    std::fs::write(machine(&app).join("fail"), format!("{PULL}\n"))?;
+    let backup = backups::create(&wiki, "schedule").await?;
+    backups::run(backup.id, section(&app)).await?;
+    let backup = Backup::find_or_fail(backup.id).await?;
+    let log = backup.log.unwrap_or_default();
+    assert_eq!(backup.status, "failed");
+    assert!(
+        log.contains("This machine has no helper image to copy volumes with"),
+        "{log}"
+    );
+    assert!(
+        !calls(&app).iter().any(|call| call.starts_with("stop ")),
+        "{:?}",
+        calls(&app)
+    );
+
+    std::fs::remove_file(machine(&app).join("fail"))?;
+    std::fs::remove_file(machine(&app).join("calls"))?;
+    back_up(&app, &wiki).await?;
+    let calls = calls(&app);
+    let place = |start: &str| calls.iter().position(|call| call.starts_with(start));
+    assert!(place(PULL).is_some() && place(PULL) < place("stop "), "{calls:?}");
+
+    Ok(())
+}
+
+/// `podman volume export` takes the folders of a restore that was cut off along, and `.rizzy-old` may
+/// hold the only copy of the files from before it.
+#[laravel::test(app = crate::hub)]
+async fn a_podman_server_leaves_out_what_a_restore_left(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    destination("garage").await?;
+    let project = project().await?;
+    for (host, runtime, was_cut_off, has_image, by_tar) in [
+        ("plain.test", "podman", false, false, false),
+        ("left.test", "podman", true, true, true),
+        ("offline.test", "podman", true, false, false),
+        ("docker.test", "docker", false, true, true),
+    ] {
+        let ssh = FakeServer::new(host);
+        let server = create!(Server {
+            name: host,
+            host,
+            runtime,
+            username: "podman",
+            public_key: "ssh-ed25519 test",
+        })
+        .await?;
+        let mut wiki = service(&project, "Wiki").await?;
+        update!(wiki {
+            server_id: Some(server.id)
+        })
+        .await?;
+        if was_cut_off {
+            create!(Deployment {
+                service: &wiki,
+                action: "restore",
+                status: "failed"
+            })
+            .await?;
+        }
+        if !has_image {
+            ssh.fails_at("'pull'");
+        }
+
+        let backup = back_up(&app, &wiki).await?;
+
+        let commands = ssh.commands();
+        assert_eq!(commands.contains("'volume' 'export'"), !by_tar, "{host}: {commands}");
+        assert_eq!(
+            commands.contains("'--exclude=./.rizzy-old'"),
+            by_tar,
+            "{host}: {commands}"
+        );
+        assert_eq!(commands.contains("'pull'"), by_tar, "{host}: {commands}");
+        let log = backup.log.unwrap_or_default();
+        let warns = log.contains("! The archives may hold files an earlier restore left");
+        assert_eq!(warns, was_cut_off && !has_image, "{host}: {log}");
+    }
 
     Ok(())
 }
