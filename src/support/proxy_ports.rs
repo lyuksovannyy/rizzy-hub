@@ -55,6 +55,8 @@ pub async fn taken_by_proxy(server_id: Option<u64>) -> laravel::Result<Vec<u16>>
 /// Ports a service or database of a machine published when it was last deployed.
 pub struct Published {
     pub by: String,
+    /// `None` for a database that stands alone.
+    pub service: Option<u64>,
     protocol: Protocol,
     first: u16,
     last: u16,
@@ -100,6 +102,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
             if let Some(protocol) = Protocol::parse(mapping.protocol).filter(|_| there) {
                 published.push(Published {
                     by: service.name.clone(),
+                    service: Some(service.id),
                     protocol,
                     first: mapping.first,
                     last: mapping.last,
@@ -111,6 +114,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
         if let Some(port) = u16::try_from(database.port).ok().filter(|port| *port > 0) {
             published.push(Published {
                 by: database.name,
+                service: None,
                 protocol: Protocol::Tcp,
                 first: port,
                 last: port,

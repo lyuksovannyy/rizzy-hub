@@ -6,13 +6,13 @@ use laravel::validation::{Sometimes, invalid};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::proxy_routes::parse_target;
-use crate::models::{Proxy, Service, ServiceDomain};
+use crate::models::{Proxy, Server, Service, ServiceDomain};
 use crate::support::authentik_setup::ReadyAuthentik;
 use crate::support::guards::{self, Choice};
 use crate::support::middlewares::{self, Pick, Setting};
 use crate::support::port_pairs::{self, ServicePort};
 use crate::support::proxies::{self, Attachment, Change, NameFor, Target};
-use crate::support::{authentik, dns, routing};
+use crate::support::{authentik, dns, proxy_ports, routing};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -89,6 +89,7 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     };
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
     let port = service_port(&service, &form.port, protocol).await?;
+    check_whose(&service, &port, protocol).await?;
     let (picks, guard) = Rules {
         middlewares: &form.middlewares,
         authentik: form.authentik.as_deref(),
@@ -127,6 +128,30 @@ async fn service_port(service: &Service, typed: &str, protocol: Protocol) -> lar
         Ok(port) => Ok(port),
         Err(problem) => invalid!(port => problem),
     }
+}
+
+/// Refuses a port that leads to something else of the service's machine: that would answer under this
+/// name, without whatever stands in front of its own.
+async fn check_whose(service: &Service, port: &ServicePort, protocol: Protocol) -> laravel::Result<()> {
+    if port.published {
+        return Ok(());
+    }
+    let Some(machine) = Server::machine(service.server_id).await? else {
+        return Ok(());
+    };
+    let protocol = match protocol {
+        Protocol::Http => Protocol::Tcp,
+        raw => raw,
+    };
+    let others = proxy_ports::published_on_wireguard(&machine).await?;
+    if let Some(theirs) = others
+        .iter()
+        .find(|other| other.service != Some(service.id) && other.holds(protocol, port.host))
+    {
+        invalid!(port => format!("Port {} on {} belongs to {}.", port.host, machine.name, theirs.by));
+    }
+
+    Ok(())
 }
 
 fn with_note(report: String, note: Option<String>) -> String {
@@ -198,7 +223,12 @@ pub async fn update(
         let Some(typed) = form.port.as_deref() else {
             invalid!(port => "Enter the port the service publishes on its server.");
         };
-        let port = service_port(&Service::find_or_fail(service_id).await?, typed, protocol).await?;
+        let service = Service::find_or_fail(service_id).await?;
+        let port = service_port(&service, typed, protocol).await?;
+        // Where it leads already is no reason to refuse a sign-in in front of it.
+        if i64::from(port.host) != service_domain.port {
+            check_whose(&service, &port, protocol).await?;
+        }
         (container_port, note) = (port.container, port.missing);
         (None, i64::from(port.host))
     } else {
