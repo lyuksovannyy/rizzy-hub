@@ -1,16 +1,17 @@
 //! Newer images, looked for and installed at night: what the job does by itself, and everything
 //! it leaves alone.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
 use app::config::hub::Hub;
-use app::models::{Backup, Deployment, ImageUpdate, Maintenance, Notification, S3Destination};
+use app::models::{Backup, Deployment, ImageChange, ImageUpdate, Maintenance, Notification, S3Destination};
 use app::support::deploys;
 use app::support::image_updates;
 use app::support::notifications::Kind;
 use app::support::{operations, rollbacks};
-use app::testing::{repositories, with_fake_podman};
+use app::testing::{podman_calls, repositories, with_fake_podman};
 use laravel::db::{self, col};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -305,6 +306,192 @@ async fn a_version_changed_by_hand_meanwhile_stays(app: Application) -> laravel:
         "{}",
         log(&update)
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_update_is_not_claimed_for_a_version_that_no_longer_runs(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let checked = night.wiki.latest().await?.id;
+    let running = night.wiki.deploy().await?;
+    let service = night.wiki.service().await?;
+    let images = BTreeMap::from([(
+        "web".to_owned(),
+        ImageChange {
+            image: "web:latest".into(),
+            from: None,
+            to: digest(&night.wiki.image("web")),
+            version: None,
+        },
+    )]);
+
+    assert!(
+        deploys::claim_update(&service, checked, images.clone())
+            .await?
+            .is_none()
+    );
+    assert_eq!(night.wiki.latest().await?.id, running.id, "no row is left");
+    assert!(!deploys::busy(&service).await?);
+
+    let claimed = deploys::claim_update(&service, running.id, images).await?;
+    assert!(claimed.is_some_and(|claimed| claimed.updated_images.is_some()));
+
+    Ok(())
+}
+
+/// The file whose patterns hold commands that name no service.
+fn hold(night: &Night, pattern: &str) {
+    let file = Path::new(&night.hub().podman).with_file_name("hold");
+    // In one piece: an empty file would hold nothing.
+    std::fs::write(file.with_extension("new"), format!("{pattern}\n")).unwrap();
+    std::fs::rename(file.with_extension("new"), file).unwrap();
+}
+
+fn let_go(night: &Night) {
+    std::fs::remove_file(Path::new(&night.hub().podman).with_file_name("hold")).unwrap();
+}
+
+/// Begins a check and holds it where it asks the machine about its images. Nothing else is held, as
+/// long as there is another image by the time somebody asks.
+async fn a_check_that_waits(
+    night: &Night,
+    check: impl Future<Output = laravel::Result<()>> + Send + 'static,
+) -> laravel::Result<tokio::task::JoinHandle<laravel::Result<()>>> {
+    const QUESTION: &str = "image inspect sha256:";
+    let question = |call: &String| call.starts_with("image inspect") && !call.contains("--format");
+    let before = podman_calls(&night.app).len();
+    hold(night, "^image inspect [0-9a-f]");
+    let check = laravel::task::spawn(check);
+    let asked = async || -> laravel::Result<Option<String>> {
+        Ok(podman_calls(&night.app).split_off(before).into_iter().find(question))
+    };
+    until(async || Ok(asked().await?.is_some())).await?;
+    hold(night, &format!("^{}$", asked().await?.unwrap_or(QUESTION.into())));
+    std::fs::create_dir_all(
+        Path::new(&night.hub().podman)
+            .with_file_name("images")
+            .join(hub_ops::hex(32)),
+    )?;
+
+    Ok(check)
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn switching_updates_off_during_the_check_counts(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let old = night.wiki.runs("web");
+    night.publish("web");
+    let before = night.wiki.latest().await?.id;
+    // The other containers of the machine were looked at already.
+    let mut maintenance = Maintenance::current().await?;
+    update!(maintenance {
+        updates_checked_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    let hub = night.hub();
+    let check = a_check_that_waits(&night, async move { Box::pin(image_updates::run_due(&hub)).await }).await?;
+
+    let off = format!("{DB}{WEB}{VOLUMES}").replace("rizzy.update: 'true'", "rizzy.update: 'false'");
+    night.wiki.save_compose("off", &off).await?;
+    let_go(&night);
+    check.await??;
+
+    assert_eq!(night.wiki.latest().await?.id, before);
+    assert_eq!(night.wiki.runs("web"), old);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_check_does_not_undo_what_a_rollback_noted_meanwhile(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let good = night.wiki.latest().await?;
+    let unwanted = night.publish("web");
+    night.updates().await?;
+    app.travel(8.hours());
+    roll_back(&night, &good).await?;
+    // He gives it a second try, and a check begins just then.
+    assert_eq!(night.wiki.deploy().await?.status, "succeeded");
+    assert_eq!(night.wiki.runs("web").as_ref(), Some(&unwanted));
+    let (hub, service) = (night.hub(), night.wiki.service().await?);
+    let check = a_check_that_waits(&night, async move {
+        Box::pin(image_updates::check_now(&hub, &service)).await.map(drop)
+    })
+    .await?;
+
+    roll_back(&night, &good).await?;
+    let_go(&night);
+    check.await??;
+
+    let row = night.row("web").await?;
+    let rejected = row.rolled_back.clone().expect("he went back from it twice").0;
+    assert!(rejected.digests.contains(&digest(&unwanted)));
+    assert_eq!((row.state.as_str(), row.checked_at), ("unknown", None));
+    app.travel(16.hours());
+    assert!(night.works().await?.is_none());
+    assert!(night.row("web").await?.is_held_back());
+
+    Ok(())
+}
+
+/// Runs the job, and moves the tag of the web server to another image while the hub pulls it.
+async fn updates_while_the_tag_moves(night: &Night, to: &str) -> laravel::Result<Deployment> {
+    night.wiki.put("hold", "^pull");
+    let before = night.wiki.calls().len();
+    let hub = night.hub();
+    let job = laravel::task::spawn(async move { Box::pin(image_updates::run_due(&hub)).await });
+    until(async || Ok(night.wiki.calls()[before..].iter().any(|call| call.starts_with("pull")))).await?;
+    night.wiki.put("image-web", to);
+    night
+        .shelf
+        .publish(&format!("{}-web:latest", night.wiki.service.app_name), to);
+    night.wiki.take("hold");
+    job.await??;
+
+    night.wiki.latest().await
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_image_the_tag_moved_to_meanwhile_is_the_one_to_blame(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let old = night.wiki.runs("web");
+    night.publish("web");
+    let bad = hub_ops::hex(32);
+    night.wiki.put("crashes", &bad);
+
+    let update = updates_while_the_tag_moves(&night, &bad).await?;
+
+    assert_eq!(update.status, "failed", "{}", log(&update));
+    assert_eq!(update.updated_images.unwrap().0["web"].to, digest(&bad));
+    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    assert_eq!(night.wiki.runs("web"), old);
+    night.next();
+    assert!(night.works().await?.is_none(), "it isn't tried a second time");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_tag_that_moves_back_to_what_somebody_left_is_not_installed(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let good = night.wiki.latest().await?;
+    let unwanted = night.publish("web");
+    night.updates().await?;
+    app.travel(8.hours());
+    roll_back(&night, &good).await?;
+    let runs = night.wiki.runs("web");
+    app.travel(16.hours());
+    night.publish("web");
+
+    let update = updates_while_the_tag_moves(&night, &unwanted).await?;
+
+    assert_eq!(update.trigger.as_deref(), Some("update"));
+    assert_eq!(update.status, "failed");
+    assert!(log(&update).contains("somebody went back from"), "{}", log(&update));
+    assert_eq!(night.wiki.runs("web"), runs);
+    assert_eq!(night.wiki.service().await?.status, "running");
+    assert_eq!(night.row("web").await?.failed_digest, None);
 
     Ok(())
 }

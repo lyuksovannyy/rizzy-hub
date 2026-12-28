@@ -72,6 +72,16 @@ impl ImageUpdate {
         self.state == "available"
     }
 
+    /// Whether one of these digests is of an image that did not work, or that somebody went back from.
+    pub fn holds_back(&self, digests: &[String]) -> bool {
+        let is_rejected = |back: &RolledBack| digests.iter().any(|digest| back.digests.contains(digest));
+
+        self.failed_digest
+            .as_ref()
+            .is_some_and(|failed| digests.contains(failed))
+            || self.rolled_back.as_ref().is_some_and(|back| is_rejected(&back.0))
+    }
+
     /// Whether what was found is what did not work, or what somebody went back from.
     pub fn is_held_back(&self) -> bool {
         let (version, digest) = (self.found_version.as_ref(), self.found_digest.as_ref());

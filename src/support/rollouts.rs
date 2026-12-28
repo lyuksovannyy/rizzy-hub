@@ -283,6 +283,11 @@ pub(crate) async fn roll_out(
             None => versions(deployment),
         },
     };
+    // Before the row says that there is anything to undo, because it can still be refused.
+    let digests = Box::pin(rolling.digests_of_updated(&images)).await;
+    let pulled = Box::pin(image_updates::as_pulled(deployment, &digests))
+        .await
+        .map_err(|e| e.to_string())??;
     let mut made = Vec::new();
     if !plan.is_empty() {
         let can_change_restart = rolling
@@ -296,7 +301,7 @@ pub(crate) async fn roll_out(
             rolling.warn_of_a_reboot(&plan).await;
         }
         hold(deployment, &held).await?;
-        image_updates::suspect(deployment).await.map_err(|e| e.to_string())?;
+        image_updates::suspect(&pulled).await.map_err(|e| e.to_string())?;
         made = Box::pin(rolling.create(&plan, can_change_restart)).await?;
         held.new = made
             .iter()
@@ -530,6 +535,28 @@ impl Rolling<'_> {
                 .map(|images| images.0.keys().cloned().collect())
                 .unwrap_or_default(),
         )
+    }
+
+    /// The digests of the image that each service an update names is about to run, given the `images`
+    /// their names lead to now. A service is left out where the engine doesn't tell.
+    async fn digests_of_updated(&self, images: &BTreeMap<String, String>) -> BTreeMap<String, Vec<String>> {
+        let Some(only) = self.only_these() else {
+            return BTreeMap::new();
+        };
+        let there = machines::answer(self.containers.images()).await.unwrap_or_default();
+        let updated = self
+            .stack
+            .services
+            .iter()
+            .filter(|service| only.contains(&service.name));
+
+        updated
+            .filter_map(|service| {
+                let id = images.get(service.image_to_run())?;
+                let image = there.iter().find(|image| image.id == *id)?;
+                Some((service.name.clone(), image.digests.clone()))
+            })
+            .collect()
     }
 
     /// Keeps every service an update doesn't name on the image its container runs.

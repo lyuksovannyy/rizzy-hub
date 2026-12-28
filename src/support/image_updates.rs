@@ -18,7 +18,7 @@ use hub_ops::labels::Update;
 use hub_ops::rollout::is_one_shot;
 use hub_ops::{ContainerDetails, Engine, Image, Stack};
 use laravel::cache;
-use laravel::db::Json;
+use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::tz::TimeZone;
@@ -41,7 +41,13 @@ const GONE: &str = "It isn't in the Compose file that runs. Deploy it, then the 
 const PINNED: &str = "Its image is pinned to one digest.";
 const NO_BACKUP: &str = "The last backup of this service failed, and an update may change its data. The hub waits for a good \
                          backup, or for you to update it.";
+const MEANWHILE: &str = "The service was deployed while the hub asked. Ask again.";
+const MOVED_TO_A_BAD_ONE: &str = "Its tag moved while the hub updated it, to an image that did not work here or that \
+                                  somebody went back from. Nothing was updated.";
 const NOT_RUNNING: &str = "It doesn't run.";
+
+/// How often the answers of a check are written when the database can't give it its turn.
+const WRITE_ATTEMPTS: u32 = 3;
 
 /// What the hub found out about one image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +83,7 @@ impl Answer {
 }
 
 /// The answer about a Compose service, and what it is about.
+#[derive(Clone)]
 struct Seen {
     image: String,
     /// The digests that run.
@@ -84,6 +91,14 @@ struct Seen {
     /// As in `ImageUpdate`.
     loses: Option<String>,
     answer: Answer,
+}
+
+/// The answers about a service.
+#[derive(Default)]
+struct Check {
+    /// The ID of the deployment whose containers they speak of.
+    runs: Option<u64>,
+    parts: Vec<Checked>,
 }
 
 /// A checked Compose service.
@@ -151,12 +166,13 @@ fn is_fresh(row: &ImageUpdate, current: Option<&Deployment>) -> bool {
 /// Asks the registries about every image of the service that wants to be updated, and keeps the
 /// answers. The rows say that it was asked before the first question goes out, so a hub that dies
 /// here doesn't start over all night.
-async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Result<Vec<Checked>> {
+async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Result<Check> {
     let wishes = wishes(service).await?;
     if wishes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Check::default());
     }
     let current = rollbacks::current(service).await?;
+    let runs = current.as_ref().map(|current| current.id);
     let mut rows = rows(service).await?;
     let mut begun = Vec::new();
     for name in wishes.keys() {
@@ -165,14 +181,9 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
 
     let mut seen = Box::pin(look(hub, service, &wishes, current.as_ref(), registry)).await?;
     let lacks_backup = lacks_backup(service).await?;
-    let mut checked = Vec::new();
-    for mut row in begun {
-        let Seen {
-            image,
-            digests,
-            loses,
-            mut answer,
-        } = match &mut seen {
+    let mut answers = BTreeMap::new();
+    for row in &begun {
+        let mut seen = match &mut seen {
             Ok(seen) => seen.remove(&row.compose_service).unwrap_or_else(|| Seen {
                 image: String::new(),
                 digests: Vec::new(),
@@ -186,41 +197,100 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
                 answer: Answer::unknown(why.as_str()),
             },
         };
-        if answer.state == "available" && lacks_backup {
-            answer.detail.get_or_insert_with(|| NO_BACKUP.to_owned());
+        if seen.answer.state == "available" && lacks_backup {
+            seen.answer.detail.get_or_insert_with(|| NO_BACKUP.to_owned());
         }
-        let (mut failed_digest, mut failed_version) = (row.failed_digest.clone(), row.failed_version.clone());
-        if answer.state == "current" {
-            (failed_digest, failed_version) = (None, None);
-        }
-        let mut rolled_back = row.rolled_back.clone().map(|back| back.0).unwrap_or_default();
-        rolled_back.forgive(&digests, version_in(&image).as_deref());
-        if answer
-            .platforms
-            .iter()
-            .any(|digest| rolled_back.digests.contains(digest))
-        {
-            rolled_back.add(answer.digest.clone(), None);
-        }
-        update!(row {
-            image: image.chars().take(500).collect::<String>(),
-            state: answer.state,
-            found_digest: answer.digest,
-            found_version: answer.version,
-            detail: answer.detail.as_deref().map(operations::one_line),
-            loses: loses.as_deref().map(operations::one_line),
-            failed_digest,
-            failed_version,
-            rolled_back: Some(Json(rolled_back)).filter(|back| !back.0.is_empty()),
-        })
+        answers.insert(row.id, seen);
+    }
+
+    let parts = db::transaction_with_attempts(WRITE_ATTEMPTS, async |_| keep_answers(service, runs, &answers).await);
+    Ok(Check {
+        runs,
+        parts: parts.await?,
+    })
+}
+
+/// Writes the answers, by the ID of their rows. The registries took their time: what a rollback or
+/// an update noted meanwhile counts, and answers about containers that are no longer there don't.
+async fn keep_answers(
+    service: &Service,
+    runs: Option<u64>,
+    answers: &BTreeMap<u64, Seen>,
+) -> laravel::Result<Vec<Checked>> {
+    let asked = || ImageUpdate::query().filter(ImageUpdate::id.is_in(answers.keys().copied().collect::<Vec<_>>()));
+    // The write comes first, so what is read after it stays true until the end.
+    update!(asked() { state: "unknown" }).await?;
+    let is_busy = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::is_unfinished())
+        .exists()
         .await?;
+    let current = rollbacks::current(service).await?.map(|current| current.id);
+    let is_overtaken = is_busy || current != runs;
+
+    let mut checked = Vec::new();
+    for mut row in asked().order_by(ImageUpdate::compose_service.asc()).get().await? {
+        let seen = answers[&row.id].clone();
+        if is_overtaken {
+            // As if nobody had asked, so its turn comes again.
+            update!(row {
+                detail: Some(MEANWHILE.to_owned()),
+                checked_at: None::<Timestamp>,
+            })
+            .await?;
+        } else {
+            keep_answer(&mut row, &seen).await?;
+        }
         checked.push(Checked {
             row,
-            from: digests.into_iter().next(),
+            from: seen.digests.into_iter().next(),
         });
     }
 
     Ok(checked)
+}
+
+async fn keep_answer(row: &mut ImageUpdate, seen: &Seen) -> laravel::Result<()> {
+    let Seen {
+        image,
+        digests,
+        loses,
+        answer,
+    } = seen;
+    let (mut failed_digest, mut failed_version) = (row.failed_digest.clone(), row.failed_version.clone());
+    if answer.state == "current" {
+        (failed_digest, failed_version) = (None, None);
+    }
+    // Both may have been noted by what the engine calls the image, and are compared by what the tag
+    // leads to.
+    if failed_digest
+        .as_ref()
+        .is_some_and(|failed| answer.platforms.contains(failed))
+    {
+        failed_digest.clone_from(&answer.digest);
+    }
+    let mut rolled_back = row.rolled_back.clone().map(|back| back.0).unwrap_or_default();
+    rolled_back.forgive(digests, version_in(image).as_deref());
+    if answer
+        .platforms
+        .iter()
+        .any(|digest| rolled_back.digests.contains(digest))
+    {
+        rolled_back.add(answer.digest.clone(), None);
+    }
+
+    update!(row {
+        image: image.chars().take(500).collect::<String>(),
+        state: answer.state,
+        found_digest: answer.digest.clone(),
+        found_version: answer.version.clone(),
+        detail: answer.detail.as_deref().map(operations::one_line),
+        loses: loses.as_deref().map(operations::one_line),
+        failed_digest,
+        failed_version,
+        rolled_back: Some(Json(rolled_back)).filter(|back| !back.0.is_empty()),
+    })
+    .await
 }
 
 async fn note_asked(service: &Service, name: &str, row: Option<ImageUpdate>) -> laravel::Result<ImageUpdate> {
@@ -653,17 +723,17 @@ async fn tonight(
         return Ok(());
     }
 
-    let checked = check(hub, &service, registry).await?;
+    let Check { runs, parts } = check(hub, &service, registry).await?;
     if is_tried {
         return Ok(());
     }
-    let wanted: Vec<Checked> = checked.into_iter().filter(Checked::is_wanted).collect();
+    let wanted: Vec<Checked> = parts.into_iter().filter(Checked::is_wanted).collect();
     let changes = changes(&wanted);
     if changes.is_empty() {
         return Ok(());
     }
     // Somebody was faster. Nothing is noted, so its turn comes again.
-    let Some(deployment) = deploys::claim_update(&service, changes).await? else {
+    let Some(deployment) = claim(&service, runs, changes).await? else {
         return Ok(());
     };
     for Checked { mut row, .. } in wanted {
@@ -674,6 +744,29 @@ async fn tonight(
     }
 
     deploys::running(deployment.id, Action::Deploy, hub.clone()).await
+}
+
+/// Claims an update for what a check of the deployment `runs` came to. `None` when it no longer holds:
+/// something else runs or is going on, or somebody switched updates off meanwhile.
+async fn claim(
+    service: &Service,
+    runs: Option<u64>,
+    changes: BTreeMap<String, ImageChange>,
+) -> laravel::Result<Option<Deployment>> {
+    let (Some(runs), Some(saved)) = (runs, Service::find(service.id).await?) else {
+        return Ok(None);
+    };
+    let wishes = wishes(&saved).await?;
+    let is_wished = |(name, change): (&String, &ImageChange)| match wishes.get(name) {
+        Some(Update::Patch) => true,
+        Some(Update::SameTag) => change.version.is_none(),
+        Some(Update::Off) | None => false,
+    };
+    if !changes.iter().all(is_wished) {
+        return Ok(None);
+    }
+
+    deploys::claim_update(service, runs, changes).await
 }
 
 fn changes(checked: &[Checked]) -> BTreeMap<String, ImageChange> {
@@ -738,7 +831,7 @@ async fn lacks_backup(service: &Service) -> laravel::Result<bool> {
 pub async fn check_now(hub: &Hub, service: &Service) -> laravel::Result<bool> {
     let checked = Box::pin(check(hub, service, &Registry::new())).await?;
 
-    Ok(!checked.is_empty())
+    Ok(!checked.parts.is_empty())
 }
 
 /// Says that every service is being checked. Written again before each, so it outlives a hub that
@@ -795,8 +888,8 @@ pub async fn start(
         return Ok(Err(deploys::busy_message(service).await?.to_owned()));
     }
 
-    let checked: Vec<Checked> = Box::pin(check(hub, service, &Registry::new()))
-        .await?
+    let Check { runs, parts } = Box::pin(check(hub, service, &Registry::new())).await?;
+    let checked: Vec<Checked> = parts
         .into_iter()
         .filter(|checked| names.contains(&checked.row.compose_service))
         .collect();
@@ -827,8 +920,11 @@ pub async fn start(
             "Nothing was updated: automatic updates are off for it.".into()
         })));
     }
-    let Some(deployment) = deploys::claim_update(service, changes).await? else {
-        return Ok(Err(deploys::busy_message(service).await?.to_owned()));
+    let Some(deployment) = claim(service, runs, changes).await? else {
+        return Ok(Err(match deploys::busy(service).await? {
+            true => deploys::busy_message(service).await?.to_owned(),
+            false => "Nothing was updated: the service was changed while the hub asked. Try again.".to_owned(),
+        }));
     };
     task::background(deploys::running(deployment.id, Action::Deploy, hub.clone()))?;
 
@@ -857,6 +953,46 @@ pub(crate) fn with_versions(compose: &str, images: &BTreeMap<String, ImageChange
     }
 
     Ok(text)
+}
+
+/// Holds the images an update fetched, by their `digests`, against what its check found: a tag can move
+/// in between. The deployment comes back with what it really runs, so a failure and a rollback are
+/// noted against that. The inner error says why it must not run.
+pub(crate) async fn as_pulled(
+    deployment: &Deployment,
+    digests: &BTreeMap<String, Vec<String>>,
+) -> laravel::Result<Result<Deployment, String>> {
+    let mut images: BTreeMap<String, ImageChange> = updated(deployment)
+        .map(|(name, change)| (name.clone(), change.clone()))
+        .collect();
+    let mut has_moved = false;
+    for (name, change) in &mut images {
+        let Some(digests) = digests.get(name).filter(|digests| !digests.contains(&change.to)) else {
+            continue;
+        };
+        let Some(digest) = digests.first() else {
+            continue;
+        };
+        let row = row_of(deployment, name).first().await?;
+        // One that was found to be bad is here because somebody asked for it.
+        let was_known = |row: &ImageUpdate| row.holds_back(std::slice::from_ref(&change.to));
+        if row.is_some_and(|row| row.holds_back(digests) && !was_known(&row)) {
+            return Ok(Err(format!("{name}: {MOVED_TO_A_BAD_ONE}")));
+        }
+        change.to.clone_from(digest);
+        has_moved = true;
+    }
+
+    let mut deployment = deployment.clone();
+    if has_moved {
+        update!(deploys::owned(&deployment) {
+            updated_images: Some(Json(images.clone()))
+        })
+        .await?;
+        deployment.updated_images = Some(Json(images));
+    }
+
+    Ok(Ok(deployment))
 }
 
 /// Notes the images an update is about to run as bad, until they have shown that they aren't: a

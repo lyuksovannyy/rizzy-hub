@@ -1188,7 +1188,8 @@ async fn an_update_starts_from_what_runs_and_touches_nothing_else(app: Applicati
     let service = wiki.service().await?;
 
     let images = BTreeMap::from([("web".to_owned(), change("web:latest"))]);
-    let update = deploys::claim_update(&service, images)
+    let runs = rollbacks::current(&service).await?.unwrap().id;
+    let update = deploys::claim_update(&service, runs, images)
         .await?
         .expect("nothing else is going on");
     assert_eq!(update.trigger.as_deref(), Some(Trigger::Update.name()));
@@ -1232,7 +1233,9 @@ async fn an_update_needs_to_know_what_runs(app: Application) -> laravel::Result<
     let web = wiki.runs("web");
     let refused = async |why: &str| -> laravel::Result<()> {
         let images = BTreeMap::from([("web".to_owned(), change("web:latest"))]);
-        let update = deploys::claim_update(&wiki.service().await?, images).await?.unwrap();
+        let service = wiki.service().await?;
+        let runs = rollbacks::current(&service).await?.unwrap().id;
+        let update = deploys::claim_update(&service, runs, images).await?.unwrap();
         deploys::running(update.id, Action::Deploy, wiki.hub()).await?;
         let update = Deployment::find_or_fail(update.id).await?;
         assert_eq!(update.status, "failed");

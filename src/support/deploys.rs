@@ -237,19 +237,31 @@ pub async fn claim_rollback(service: &Service, to: &Deployment) -> laravel::Resu
 
 /// Records an automatic update of the services in `images`, for the caller to do with `running`. It
 /// starts from what runs, not from what is saved. `None` when something else is going on with the
-/// service.
+/// service, or when the deployment with the ID `checked`, which the images were compared with, is no
+/// longer the one that runs.
 pub async fn claim_update(
     service: &Service,
+    checked: u64,
     images: BTreeMap<String, ImageChange>,
 ) -> laravel::Result<Option<Deployment>> {
-    let claimed = claim(service, Action::Deploy.name(), Trigger::Update).await?;
-    let Some(mut deployment) = claimed else {
+    let purpose = Purpose {
+        updated_images: Some(images),
+        ..Purpose::default()
+    };
+    let claimed = claim_for(purpose, None, service, Action::Deploy.name(), Trigger::Update).await?;
+    let Some(deployment) = claimed else {
         return Ok(None);
     };
-    update!(deployment {
-        updated_images: Some(Json(images))
-    })
-    .await?;
+
+    // Only now can nothing take its place any more.
+    let current = rollbacks::current(service).await;
+    if !matches!(&current, Ok(Some(current)) if current.id == checked) {
+        owned(&deployment)
+            .filter(Deployment::status.eq("queued"))
+            .delete()
+            .await?;
+        return current.map(|_| None);
+    }
 
     Ok(Some(deployment))
 }
