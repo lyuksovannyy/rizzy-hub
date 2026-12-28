@@ -127,17 +127,20 @@ function Users({ row }: { row: Row }) {
     return (
         <span
             title={row.used_by.map((user) => calledName(user.container, user.display)).join('\n')}
-            className="tap-lines inline-flex flex-wrap items-start gap-x-3 gap-y-1.5"
+            className="inline-flex flex-wrap items-start gap-x-3 gap-y-1.5 pointer-coarse:gap-y-0"
         >
-            {users
-                .slice(0, 3)
-                .map(({ container, display, owner }) =>
-                    owner ? (
-                        <OwnerName key={owner.key} owner={owner} />
-                    ) : (
-                        <ContainerName key={container} name={container} display={display} />
-                    ),
-                )}
+            {/* Lines of their own on touch: what follows is no link and needs none of their height. */}
+            <span className="tap-lines contents flex-wrap items-start gap-x-3 pointer-coarse:inline-flex">
+                {users
+                    .slice(0, 3)
+                    .map(({ container, display, owner }) =>
+                        owner ? (
+                            <OwnerName key={owner.key} owner={owner} />
+                        ) : (
+                            <ContainerName key={container} name={container} display={display} />
+                        ),
+                    )}
+            </span>
             {users.length > 3 && <span className="text-fg-muted">and {users.length - 3} more</span>}
         </span>
     );
