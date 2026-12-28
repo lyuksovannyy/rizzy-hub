@@ -23,7 +23,7 @@ export type Standing =
     | 'partial'
     | 'protected';
 
-/** The hub's verdict on the backups of one service, or of the hub itself. */
+/** The hub's verdict on the backups of one service or database, or of the hub itself. */
 export interface BackupReport {
     standing: Standing;
     /** How much of it: "2 of 3 copies". */
@@ -37,8 +37,11 @@ export interface BackupReport {
     notes: string[];
 }
 
-/** A service with a volume of its own, as `/backups` lists it. */
+/** A service with a volume of its own, or a database the hub runs, as `/backups` lists it. */
 export interface BackupServiceRow extends Look {
+    kind: 'service' | 'database';
+    /** What a database runs on: "MariaDB". */
+    engine: string | null;
     uuid: string;
     name: string;
     project: { uuid: string; name: string } | null;

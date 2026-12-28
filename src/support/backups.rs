@@ -239,8 +239,17 @@ pub async fn store<M>(files: &[(String, PathBuf)], log: &mut String, owned: &Bui
     Ok(stored)
 }
 
+const NO_COPY: &str = " has no copy (";
+
 fn no_copy_on(destination: &str, error: &str) -> String {
-    format!("{destination} has no copy ({error})")
+    format!("{destination}{NO_COPY}{error})")
+}
+
+/// Whether a line of a backup's `missed` is about this destination.
+pub(crate) fn is_no_copy_on(destination: &str, missed: &str) -> bool {
+    missed
+        .strip_prefix(destination)
+        .is_some_and(|rest| rest.starts_with(NO_COPY))
 }
 
 /// Downloads every key into its file from the first destination, by priority, that has them all.

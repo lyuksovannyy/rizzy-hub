@@ -1,4 +1,4 @@
-//! How well a service is backed up, in one word and why. Computed whenever somebody asks, never
+//! How well a service, a database or the hub itself is backed up, in one word and why. Computed whenever somebody asks, never
 //! stored: `standing` holds the rules and knows no database, `Board` gathers what it judges by.
 //! Its page, the list on `/backups`, the services of a project and the notifications all ask here.
 
@@ -15,14 +15,16 @@ use serde::Serialize;
 use crate::config::backups::WINDOW_HOURS;
 use crate::config::hub::Hub;
 use crate::models::{
-    Backup, DatabaseBackup, HubBackup, Project, RecoveryKey, S3Destination, Server, ServerSample, Service,
+    Backup, Database, DatabaseBackup, HubBackup, Project, RecoveryKey, S3Destination, Server, ServerSample, Service,
 };
 use crate::support::backup_identity::Running;
 use crate::support::backup_plans::{self, Plan, Settings, plan_of};
 use crate::support::operations::{failure, reason};
-use crate::support::{backups, nightly};
+use crate::support::{backups, databases, nightly};
 
 const DEPLOY_FAILED: &str = "Its last deploy failed, so the hub doesn't back it up. Deploy it again.";
+const DATABASE_FAILED: &str =
+    "Its last deploy or restore failed, so the hub doesn't back it up. Deploy or restore it again.";
 
 /// One of `ui/Status`'s words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -72,6 +74,9 @@ pub struct Report {
     pub last_attempt_at: Option<Timestamp>,
     /// When the next one may start. None when none is coming.
     pub next_at: Option<Timestamp>,
+    /// When the window that passed without a try opened.
+    #[serde(skip)]
+    pub missed_from: Option<Timestamp>,
     /// What to know besides, one sentence each.
     pub notes: Vec<String>,
 }
@@ -80,8 +85,8 @@ pub struct Report {
 pub enum State {
     /// Also while an operation has it.
     Runs,
-    /// Its last deploy failed, and containers of it run all the same.
-    FailedButUp,
+    /// Its last deploy failed, as the words say, and containers of it run all the same.
+    FailedButUp(&'static str),
     Idle,
 }
 
@@ -146,6 +151,7 @@ pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) 
         last_good_at: last_good.map(|attempt| attempt.at),
         last_attempt_at: facts.attempts.first().map(|attempt| attempt.at),
         next_at: None,
+        missed_from: None,
         notes: Vec::new(),
     };
     if !plan.enabled {
@@ -189,7 +195,10 @@ pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) 
         }),
         _ => None,
     });
-    let deploy_failed = (facts.state == State::FailedButUp).then(|| DEPLOY_FAILED.to_owned());
+    let deploy_failed = match facts.state {
+        State::FailedButUp(why) => Some(why.to_owned()),
+        _ => None,
+    };
     if deploy_failed.is_none() {
         report.next_at = schedule.next(report.last_attempt_at);
     }
@@ -218,6 +227,7 @@ pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) 
     let missed = report
         .last_attempt_at
         .is_none_or(|at| at < window.start - (interval - 24).hours());
+    report.missed_from = missed.then_some(window.start);
     let not_started = || {
         let clock = |at: Timestamp| at.to_zoned_datetime(tz.clone()).strftime("%H:%M").to_string();
         format!(
@@ -306,7 +316,7 @@ impl Schedule<'_> {
     }
 }
 
-/// What the verdicts of all services, or of one, are made from.
+/// What the verdicts of everything, or of one service or database, are made from.
 pub struct Board {
     tz: TimeZone,
     now: ZonedDateTime,
@@ -315,9 +325,11 @@ pub struct Board {
     destinations: Vec<S3Destination>,
     /// By service, the newest first.
     attempts: HashMap<u64, Vec<Made>>,
+    /// By database that the hub runs, the newest first.
+    dumps: HashMap<u64, Vec<Made>>,
     /// By service, the oldest first.
     operations: HashMap<u64, Vec<Operation>>,
-    /// Services by machine and name that had a container up in the last look.
+    /// Services and databases by machine and name that had a container up in the last look.
     up: HashSet<(Option<u64>, String)>,
     night_goes_on: bool,
 }
@@ -340,8 +352,10 @@ struct CopyLine {
     detail: Option<String>,
 }
 
+/// A backup that is one file: a database's, or the hub's own.
 #[derive(db::FromRow)]
-struct HubLine {
+struct DumpLine {
+    owner: u64,
     status: String,
     stored_on: Option<String>,
     missed: Option<String>,
@@ -366,14 +380,19 @@ struct Operation {
 
 impl Board {
     pub async fn load(tz: &TimeZone) -> laravel::Result<Self> {
-        Self::gather(tz, None).await
+        Self::gather(tz, None, None).await
     }
 
     pub async fn of(service: &Service, tz: &TimeZone) -> laravel::Result<Self> {
-        Self::gather(tz, Some(service.id)).await
+        Self::gather(tz, Some(service.id), Some(0)).await
     }
 
-    async fn gather(tz: &TimeZone, only: Option<u64>) -> laravel::Result<Self> {
+    pub async fn of_database(database: &Database, tz: &TimeZone) -> laravel::Result<Self> {
+        Self::gather(tz, Some(0), Some(database.id)).await
+    }
+
+    /// Of every one, or of the `service` and the `database` with these ids. 0 is nobody's.
+    async fn gather(tz: &TimeZone, service: Option<u64>, database: Option<u64>) -> laravel::Result<Self> {
         let destinations = S3Destination::by_priority().await?;
 
         Ok(Self {
@@ -381,9 +400,10 @@ impl Board {
             now: laravel::now(),
             projects: by_id(Project::query().get().await?, |project| project.id),
             servers: by_id(Server::query().get().await?, |server| server.id),
-            attempts: attempts(only, &destinations).await?,
-            operations: operations(only).await?,
-            up: services_up().await?,
+            attempts: attempts(service, &destinations).await?,
+            dumps: dumps("database_backups", "database_id", database, &destinations).await?,
+            operations: operations(service).await?,
+            up: what_is_up().await?,
             night_goes_on: night_goes_on().await?,
             destinations,
         })
@@ -405,15 +425,11 @@ impl Board {
 
     /// How many good backups it has that a storage still holds.
     pub fn good(&self, service: &Service) -> usize {
-        self.attempts
-            .get(&service.id)
-            .map_or(0, |made| made.iter().filter(|made| made.attempt.is_good()).count())
+        good(self.attempts.get(&service.id))
     }
 
     pub fn is_backing_up(&self, service: &Service) -> bool {
-        self.attempts
-            .get(&service.id)
-            .is_some_and(|made| made.iter().any(|made| made.attempt.outcome == Outcome::UnderWay))
+        is_under_way(self.attempts.get(&service.id))
     }
 
     pub async fn report(&self, service: &Service) -> laravel::Result<Report> {
@@ -433,11 +449,13 @@ impl Board {
         let facts = Facts {
             state: match service.status.as_str() {
                 _ if service.is_blank() => State::Idle,
-                "failed" if self.up.contains(&(service.server_id, service.app_name.clone())) => State::FailedButUp,
+                "failed" if self.up.contains(&(service.server_id, service.app_name.clone())) => {
+                    State::FailedButUp(DEPLOY_FAILED)
+                }
                 _ if runs => State::Runs,
                 _ => State::Idle,
             },
-            storage_since: self.destinations.iter().map(|destination| destination.created_at).min(),
+            storage_since: storage_since(&self.destinations),
             contents: match running {
                 Ok(running) if running.stack.backed_up_volumes().is_empty() => Contents::Nothing,
                 Ok(_) => Contents::Volumes,
@@ -455,9 +473,44 @@ impl Board {
         standing(&plan, &facts, &self.now, &self.tz)
     }
 
-    fn notes(&self, service: &Service, running: Option<&Running>, made: &[Made]) -> Vec<String> {
+    /// The verdict on a database the hub runs on its own. One of a Compose file is part of its service.
+    pub fn judge_database(&self, database: &Database) -> Report {
+        let made = self.dumps.get(&database.id).map(Vec::as_slice).unwrap_or_default();
+        let is_up = || self.up.contains(&(database.server_id, database.container.clone()));
+        let facts = Facts {
+            state: match database.status.as_str() {
+                "new" | "stopped" => State::Idle,
+                "failed" if is_up() => State::FailedButUp(DATABASE_FAILED),
+                "failed" => State::Idle,
+                _ => State::Runs,
+            },
+            storage_since: storage_since(&self.destinations),
+            contents: Contents::Volumes,
+            up_since: Some(database.running_since.unwrap_or(database.created_at)),
+            attempts: made.iter().map(|made| made.attempt.clone()).collect(),
+            night_goes_on: self.night_goes_on,
+            notes: self.notes_on_places(database.server_id, "the database", made),
+        };
+
+        standing(&plan_of_database(database), &facts, &self.now, &self.tz)
+    }
+
+    pub fn is_dumping(&self, database: &Database) -> bool {
+        is_under_way(self.dumps.get(&database.id))
+    }
+
+    pub fn is_database_busy(&self, database: &Database) -> bool {
+        self.is_dumping(database) || databases::is_busy(database)
+    }
+
+    pub fn good_dumps(&self, database: &Database) -> usize {
+        good(self.dumps.get(&database.id))
+    }
+
+    /// What there is to say about the machines the copies are on.
+    fn notes_on_places(&self, server_id: Option<u64>, what: &str, made: &[Made]) -> Vec<String> {
         let mut notes = Vec::new();
-        let server = service.server_id.and_then(|id| self.servers.get(&id));
+        let server = server_id.and_then(|id| self.servers.get(&id));
         let held_by = made
             .iter()
             .find(|made| made.attempt.is_good())
@@ -471,7 +524,7 @@ impl Board {
         if !holders.is_empty() && holders.iter().all(|destination| destination.is_on(server)) {
             let machine = server.map_or("the hub's own machine", |server| &server.name);
             notes.push(format!(
-                "Every copy is on {machine}, like the service itself: if that machine is lost, so are the backups. Add a destination elsewhere."
+                "Every copy is on {machine}, like {what} itself: if that machine is lost, so are the backups. Add a destination elsewhere."
             ));
         } else if let [only] = self.destinations.as_slice() {
             notes.push(format!(
@@ -479,6 +532,12 @@ impl Board {
                 only.name
             ));
         }
+
+        notes
+    }
+
+    fn notes(&self, service: &Service, running: Option<&Running>, made: &[Made]) -> Vec<String> {
+        let mut notes = self.notes_on_places(service.server_id, "the service", made);
         if let Some(running) = running {
             let left_out = |kind: VolumeKind| {
                 let mut sources: Vec<&str> = Vec::new();
@@ -499,6 +558,32 @@ impl Board {
         }
 
         notes
+    }
+}
+
+fn storage_since(destinations: &[S3Destination]) -> Option<Timestamp> {
+    destinations.iter().map(|destination| destination.created_at).min()
+}
+
+fn good(made: Option<&Vec<Made>>) -> usize {
+    made.map_or(0, |made| made.iter().filter(|made| made.attempt.is_good()).count())
+}
+
+fn is_under_way(made: Option<&Vec<Made>>) -> bool {
+    made.is_some_and(|made| made.iter().any(|made| made.attempt.outcome == Outcome::UnderWay))
+}
+
+/// A database has a schedule of its own, `off` included.
+pub fn plan_of_database(database: &Database) -> Plan {
+    Plan {
+        enabled: database.backup_schedule != "off",
+        inherits: false,
+        settings: Settings {
+            schedule: database.backup_schedule.clone(),
+            hour: database.backup_hour,
+            keep: database.backup_keep,
+        },
+        since: database.backup_planned_at,
     }
 }
 
@@ -608,6 +693,68 @@ fn outcome(line: &BackupLine, copies: &[CopyLine], destinations: &[S3Destination
     }
 }
 
+/// The backups in `table` by the row in `owner` they are of, the newest first.
+async fn dumps(
+    table: &'static str,
+    owner: &'static str,
+    only: Option<u64>,
+    destinations: &[S3Destination],
+) -> laravel::Result<HashMap<u64, Vec<Made>>> {
+    let lines: Vec<DumpLine> = db::table(table)
+        .select(["status", "stored_on", "missed", "created_at"])
+        .add_select([col(owner).alias("owner")])
+        .add_select([failure(table).alias("failure")])
+        .when_some(only, |query, id| query.filter(col(owner).eq(id)))
+        .order_by(col("id").desc())
+        .get()
+        .await?;
+    let mut dumps: HashMap<u64, Vec<Made>> = HashMap::new();
+    for line in lines {
+        dumps.entry(line.owner).or_default().push(dump(&line, destinations));
+    }
+
+    Ok(dumps)
+}
+
+/// These name the storages they are on, so one that was removed since has to be left out here.
+fn dump(line: &DumpLine, destinations: &[S3Destination]) -> Made {
+    let lines = |text: &Option<String>| -> Vec<String> {
+        text.iter().flat_map(|text| text.lines()).map(str::to_owned).collect()
+    };
+    let on = lines(&line.stored_on);
+    let held_by: Vec<u64> = destinations
+        .iter()
+        .filter(|destination| on.contains(&destination.name))
+        .map(|destination| destination.id)
+        .collect();
+    let missed: Vec<String> = lines(&line.missed)
+        .into_iter()
+        .filter(|why| {
+            destinations
+                .iter()
+                .any(|destination| backups::is_no_copy_on(&destination.name, why))
+        })
+        .collect();
+    let outcome = match line.status.as_str() {
+        "succeeded" if held_by.is_empty() => Outcome::Gone,
+        "succeeded" if missed.is_empty() => Outcome::Good,
+        "succeeded" => Outcome::Partial {
+            detail: format!("{} of {} copies", held_by.len(), held_by.len() + missed.len()),
+            reason: Some(missed.join("; ")),
+        },
+        "failed" => Outcome::Failed(reason(line.failure.as_deref())),
+        _ => Outcome::UnderWay,
+    };
+
+    Made {
+        attempt: Attempt {
+            at: line.created_at,
+            outcome,
+        },
+        held_by,
+    }
+}
+
 async fn operations(only: Option<u64>) -> laravel::Result<HashMap<u64, Vec<Operation>>> {
     let rows: Vec<Operation> = db::table("deployments")
         .select(["service_id", "action", "status", "changed", "finished_at"])
@@ -673,7 +820,7 @@ pub async fn keep_start(service: &Service) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn services_up() -> laravel::Result<HashSet<(Option<u64>, String)>> {
+async fn what_is_up() -> laravel::Result<HashSet<(Option<u64>, String)>> {
     let mut up = HashSet::new();
     for sample in ServerSample::latest_with_containers().await? {
         let containers = sample.containers.map(|containers| containers.0).unwrap_or_default();
@@ -681,7 +828,7 @@ async fn services_up() -> laravel::Result<HashSet<(Option<u64>, String)>> {
             containers
                 .into_iter()
                 .filter(|container| container.is_running())
-                .filter_map(|container| Some((sample.server_id, container.stack?))),
+                .filter_map(|container| Some((sample.server_id, container.stack.or(container.database)?))),
         );
     }
 
@@ -730,40 +877,15 @@ pub async fn of_hub(hub: &Hub) -> laravel::Result<Option<Report>> {
     let Some(key) = RecoveryKey::query().order_by(RecoveryKey::id.asc()).first().await? else {
         return Ok(None);
     };
-    let destinations = S3Destination::query()
-        .order_by(S3Destination::created_at.asc())
-        .get()
-        .await?;
-    let rows: Vec<HubLine> = db::table("hub_backups")
-        .select(["status", "stored_on", "missed", "created_at"])
-        .add_select([failure("hub_backups").alias("failure")])
-        .order_by(col("id").desc())
-        .limit(60)
-        .get()
-        .await?;
-    let attempts = rows
-        .into_iter()
-        .map(|line| {
-            let lines = |text: &Option<String>| text.as_deref().map_or(0, |text| text.lines().count());
-            let outcome = match (line.status.as_str(), line.missed) {
-                ("succeeded", None) => Outcome::Good,
-                ("succeeded", Some(missed)) => {
-                    let held = lines(&line.stored_on);
-                    let not = missed.lines().count();
-                    Outcome::Partial {
-                        detail: format!("{held} of {} copies", held + not),
-                        reason: Some(missed.lines().collect::<Vec<_>>().join("; ")),
-                    }
-                }
-                ("failed", _) => Outcome::Failed(reason(line.failure.as_deref())),
-                _ => Outcome::UnderWay,
-            };
-            Attempt {
-                at: line.created_at,
-                outcome,
-            }
-        })
+    let destinations = S3Destination::by_priority().await?;
+    // Of whichever recovery key.
+    let mut attempts: Vec<Attempt> = dumps("hub_backups", "recovery_key_id", None, &destinations)
+        .await?
+        .into_values()
+        .flatten()
+        .map(|made| made.attempt)
         .collect();
+    attempts.sort_by_key(|attempt| std::cmp::Reverse(attempt.at));
     let plan = Plan {
         enabled: true,
         inherits: false,
@@ -776,7 +898,7 @@ pub async fn of_hub(hub: &Hub) -> laravel::Result<Option<Report>> {
     };
     let facts = Facts {
         state: State::Runs,
-        storage_since: destinations.first().map(|oldest| oldest.created_at),
+        storage_since: storage_since(&destinations),
         contents: Contents::Volumes,
         up_since: Some(key.created_at),
         attempts,
@@ -989,7 +1111,7 @@ mod tests {
     #[test]
     fn a_failed_deploy_that_left_containers_running_is_the_reason() {
         let left = Facts {
-            state: State::FailedButUp,
+            state: State::FailedButUp(DEPLOY_FAILED),
             ..facts(vec![made("2026-12-27T03:00:00Z", Outcome::Good)])
         };
         let report = judged("daily", &left, NOW);

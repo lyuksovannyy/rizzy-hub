@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::models::{
-    Backup, BackupCopy, Database, Deployment, HubBackup, Notification, Project, RecoveryKey, S3Destination, Service,
-    User,
+    Backup, BackupCopy, Database, DatabaseBackup, Deployment, HubBackup, Notification, Project, RecoveryKey,
+    S3Destination, Service, User,
 };
 use app::support::notifications::Kind;
 use app::support::{backups, health_watch, rollbacks, s3_checks};
@@ -118,6 +118,34 @@ async fn backup(service: &Service, status: &str) -> laravel::Result<Backup> {
     update!(BackupCopy::query().filter(BackupCopy::backup_id.eq(backup.id)) { status }).await?;
 
     Ok(backup)
+}
+
+/// One the hub runs on its own, backed up daily.
+async fn database(project: &Project) -> laravel::Result<Database> {
+    create!(Database {
+        project: project,
+        name: "shop",
+        engine: "mariadb",
+        version: "11",
+        container: "shop-ab12cd",
+        username: "shop",
+        password: "secret",
+        database_name: "shop",
+        status: "running",
+        backup_schedule: "daily",
+    })
+    .await
+}
+
+async fn dump(database: &Database, status: &str, stored_on: &str) -> laravel::Result<DatabaseBackup> {
+    create!(DatabaseBackup {
+        database: database,
+        trigger: "schedule",
+        status,
+        key: "rizzy-hub/databases/one",
+        stored_on: Some(stored_on.to_owned()),
+    })
+    .await
 }
 
 async fn hub_backup(key: &RecoveryKey) -> laravel::Result<HubBackup> {
@@ -575,19 +603,7 @@ async fn a_deploy_that_brings_a_failed_service_back_starts_afresh(app: Applicati
 
 #[laravel::test(app = crate::hub)]
 async fn a_database_or_the_hub_itself_wants_a_storage_too(app: Application) -> laravel::Result<()> {
-    let mut database = create!(Database {
-        project: &project().await?,
-        name: "shop",
-        engine: "mariadb",
-        version: "11",
-        container: "shop-ab12cd",
-        username: "shop",
-        password: "secret",
-        database_name: "shop",
-        status: "running",
-        backup_schedule: "daily",
-    })
-    .await?;
+    let mut database = database(&project().await?).await?;
     health_watch::check_backups(&section(&app)).await?;
     app.assert_database_count("health_problems", 1).await;
     update!(database { status: "stopped" }).await?;
@@ -597,6 +613,144 @@ async fn a_database_or_the_hub_itself_wants_a_storage_too(app: Application) -> l
     create!(RecoveryKey { recipient: "age1abc" }).await?;
     look(&app).await?;
     assert_eq!(told().await?, ["Backups are on but have nowhere to go"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_database_of_its_own_is_judged_like_a_service(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-19T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let shop = database(&project().await?).await?;
+    app.travel_to(at(NIGHT));
+    dump(&shop, "succeeded", "garage").await?;
+    look(&app).await?;
+    let verdict = async || -> laravel::Result<(Value, Value)> {
+        let session = unlocked(&app).await?;
+        let page = app
+            .get(format!("/databases/{}", shop.uuid))
+            .with_cookies_from(&session)
+            .await;
+        let own = page.assert_ok().assert_inertia().prop("report").cloned().unwrap();
+        let page = app.get("/backups").with_cookies_from(&session).await;
+        let row = page.assert_ok().assert_inertia().prop("services.0").cloned().unwrap();
+        assert_eq!((&row["kind"], &row["name"]), (&json!("database"), &json!("shop")));
+        assert_eq!(row["report"], own);
+
+        Ok((own["standing"].clone(), row["needs_attention"].clone()))
+    };
+    assert_eq!(verdict().await?, (json!("protected"), json!(false)));
+
+    app.travel_to(at("2026-12-21T07:01:00Z"));
+    look(&app).await?;
+    assert_eq!(verdict().await?, (json!("missed"), json!(true)));
+    assert_eq!(told().await?, ["The database shop was not backed up last night"]);
+    let first = Notification::query().first().await?.expect("told");
+    assert_eq!(first.path, Some(format!("/databases/{}", shop.uuid)));
+
+    app.travel_to(at("2026-12-22T07:06:00Z"));
+    assert_eq!(verdict().await?, (json!("stale"), json!(true)));
+    dump(&shop, "succeeded", "garage").await?;
+    look(&app).await?;
+    assert_eq!(told().await?[1..], ["The database shop is backed up again"]);
+
+    // Fine for an hour, so what comes next is news of its own.
+    for _ in 0..4 {
+        look(&app).await?;
+    }
+
+    // Another hour is no missed backup, and one by day was not missed last night.
+    app.travel_to(at("2026-12-22T18:00:00Z"));
+    let hour = |hour| [("schedule", "daily"), ("keep", "3"), ("hour", hour)];
+    let address = format!("/databases/{}/backup-schedule", shop.uuid);
+    save(&app, address.clone(), &hour("13")).await?;
+    look(&app).await?;
+    assert_eq!(told().await?.len(), 2);
+    app.travel_to(at("2026-12-23T17:01:00Z"));
+    look(&app).await?;
+    assert_eq!(told().await?[2..], ["The database shop missed its last backup"]);
+
+    save(&app, address, &[("schedule", "off"), ("keep", "3"), ("hour", "13")]).await?;
+    look(&app).await?;
+    assert_eq!(verdict().await?, (json!("off"), json!(false)));
+    app.assert_database_count("health_problems", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_database_that_was_down_starts_afresh(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-11-01T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let mut shop = database(&project().await?).await?;
+    app.travel_to(at("2026-11-02T03:05:00Z"));
+    dump(&shop, "succeeded", "garage").await?;
+    update!(shop { status: "failed" }).await?;
+    app.travel_to(at("2026-12-05T12:00:00Z"));
+    look(&app).await?;
+    update!(shop {
+        status: "running",
+        running_since: Some(laravel::now().timestamp())
+    })
+    .await?;
+    look(&app).await?;
+    assert_eq!(told().await?, Vec::<String>::new());
+    app.travel_to(at("2026-12-06T07:01:00Z"));
+    look(&app).await?;
+    assert_eq!(told().await?, ["The database shop was not backed up last night"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_backup_whose_storage_was_removed_is_no_backup_of_the_hub(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-19T12:00:00Z"));
+    let old = destination("old", "10.213.7.2").await?;
+    destination("new", "10.213.7.3").await?;
+    let key = create!(RecoveryKey { recipient: "age1abc" }).await?;
+    app.travel_to(at(NIGHT));
+    let mut backup = hub_backup(&key).await?;
+    update!(backup {
+        stored_on: Some("old".to_owned()),
+        missed: Some("new has no copy (refused)".to_owned()),
+    })
+    .await?;
+    let of_hub = async || -> laravel::Result<Value> {
+        let session = unlocked(&app).await?;
+        let page = app.get("/backups").with_cookies_from(&session).await;
+        Ok(page.assert_ok().assert_inertia().prop("hub_report").cloned().unwrap())
+    };
+    let report = of_hub().await?;
+    assert_eq!(
+        (&report["standing"], &report["detail"]),
+        (&json!("partial"), &json!("1 of 2 copies"))
+    );
+
+    // Another name is no other storage.
+    let form = [
+        ("name", "attic"),
+        ("endpoint", "http://10.213.7.2:3900"),
+        ("region", "garage"),
+        ("bucket", "backups"),
+        ("access_key", "GK123"),
+        ("path_style", "1"),
+    ];
+    save(&app, format!("/s3/{}", old.uuid), &form).await?;
+    assert_eq!(of_hub().await?["detail"], "1 of 2 copies");
+    assert_eq!(
+        HubBackup::find_or_fail(backup.id).await?.stored_on.as_deref(),
+        Some("attic")
+    );
+
+    old.delete().await?;
+    let report = of_hub().await?;
+    assert_eq!(
+        (&report["standing"], &report["last_good_at"]),
+        (&json!("scheduled"), &Value::Null)
+    );
+    app.travel_to(at("2026-12-21T07:06:00Z"));
+    look(&app).await?;
+    assert_eq!(told().await?, ["The hub has no good backup"]);
 
     Ok(())
 }

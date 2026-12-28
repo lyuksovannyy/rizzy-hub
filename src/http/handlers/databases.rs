@@ -10,6 +10,7 @@ use crate::config::hub::Hub;
 use crate::http::handlers::dump_backups;
 use crate::models::{Database, DatabaseBackup, Project, Server, Service};
 use crate::support::backup_plans::plan_of;
+use crate::support::backup_standing::Board;
 use crate::support::database_backups;
 use crate::support::databases::{self, Action};
 use crate::support::displays::Displays;
@@ -39,6 +40,14 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
     };
     let engines = databases::engines();
     let dump_tool = database.kind().and_then(Engine::dump_tool);
+    let report = match service {
+        Some(_) => None,
+        None => Some(
+            Board::of_database(&database, &hub.timezone())
+                .await?
+                .judge_database(&database),
+        ),
+    };
     let connections = connections(&database, server.as_ref());
     let destinations = dump_backups::destination_names().await?;
     let tz = hub.timezone();
@@ -89,6 +98,7 @@ pub async fn show(hub: Section<Hub>, mut database: Database, asked: ListQuery) -
             destinations,
             timezone,
             service_backs_up,
+            report,
             backups => inertia::lazy(async move || {
                 dump_backups::page(&asked, "database-backups", "database_backups", backups, &tz).await
             }),

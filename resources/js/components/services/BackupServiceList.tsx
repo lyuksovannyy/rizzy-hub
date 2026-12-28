@@ -11,12 +11,19 @@ import { clock, scheduleLabels, scheduleOptions, standingOptions, standings } fr
 import { usePending } from '@/lib/pending';
 import type { BackupServiceRow } from '@/types/backups';
 
+const kinds = { service: 'Service', database: 'Database' };
+
 const columns: Column<BackupServiceRow>[] = [
     {
         id: 'name',
-        label: 'Service',
+        label: 'Name',
         value: ({ name }) => name,
-        cell: (service) => <EntityName name={service.name} look={service} fallback="services" />,
+        cell: (row) => (
+            <span className="block min-w-0">
+                <EntityName name={row.name} look={row} fallback={row.kind === 'database' ? 'databases' : 'services'} />
+                {row.engine && <span className="block text-xs text-fg-muted">{row.engine} database</span>}
+            </span>
+        ),
         visibility: 'required',
         searchable: true,
         sortable: true,
@@ -64,6 +71,15 @@ const columns: Column<BackupServiceRow>[] = [
         sortable: true,
     },
     {
+        id: 'kind',
+        label: 'Kind',
+        value: ({ kind }) => kind,
+        cell: ({ kind }) => kinds[kind],
+        filter: { kind: 'multi', options: Object.entries(kinds).map(([value, label]) => ({ value, label })) },
+        nowrap: true,
+        visibility: 'optIn',
+    },
+    {
         id: 'server',
         label: 'Server',
         value: ({ server }) => machineName(server),
@@ -106,10 +122,22 @@ const groupings: ListGrouping<BackupServiceRow>[] = [
             { key: 'off', label: 'Off or not running', collapsed: true },
         ],
     },
+    {
+        id: 'kind',
+        label: 'Kind',
+        key: ({ kind }) => kind,
+        groups: [
+            { key: 'service', label: 'Services' },
+            { key: 'database', label: 'Databases' },
+        ],
+    },
     { id: 'project', label: 'Project', key: ({ project }) => project?.name ?? '' },
 ];
 
-/** Every service with data of its own, and how well that is backed up. */
+const pageOf = ({ kind, uuid }: BackupServiceRow) =>
+    kind === 'database' ? `/databases/${uuid}` : `/services/${uuid}?tab=backups`;
+
+/** Every service and database with data of its own, and how well that is backed up. */
 export default function BackupServiceList({
     services,
     hasDestinations,
@@ -122,33 +150,35 @@ export default function BackupServiceList({
     return (
         <DataList
             id="backup-services"
-            label="Services"
-            noun={['service', 'services']}
+            label="Services and databases"
+            noun={['entry', 'entries']}
             rowId={({ uuid }) => uuid}
             columns={columns}
             groupings={groupings}
             initial={{ group: 'care', sort: [{ id: 'standing', desc: false }] }}
             source={{ kind: 'client', rows: services }}
-            href={({ uuid }) => `/services/${uuid}?tab=backups`}
+            href={pageOf}
             pending={({ uuid, backing_up }) => (backing_up ? 'backing_up' : (asked[uuid] ?? null))}
-            actions={({ uuid, busy, report }) => ({
+            actions={(row) => ({
                 primary: {
                     label: 'Back up now',
                     icon: 'backups',
                     reason: !hasDestinations
                         ? 'Add an S3 destination first.'
-                        : busy
+                        : row.busy
                           ? 'Something is already running on it.'
-                          : report.standing === 'unreadable'
-                            ? report.reason
+                          : row.report.standing === 'unreadable'
+                            ? row.report.reason
                             : null,
-                    onSelect: () => router.post(`/services/${uuid}/backups`, {}, during(uuid, 'backing_up')),
+                    onSelect: () =>
+                        router.post(`/${row.kind}s/${row.uuid}/backups`, {}, during(row.uuid, 'backing_up')),
                 },
-                menu: [{ label: 'Backup settings', icon: 'settings', href: `/services/${uuid}?tab=backups` }],
+                menu: [{ label: 'Backup settings', icon: 'settings', href: pageOf(row) }],
             })}
             empty={
-                <EmptyState icon="services" title="No service has data yet">
-                    A service whose Compose file declares a named volume is listed here, backed up or not.
+                <EmptyState icon="services" title="Nothing has data yet">
+                    A service whose Compose file declares a named volume is listed here, and so is every database the
+                    hub runs, backed up or not.
                 </EmptyState>
             }
         />

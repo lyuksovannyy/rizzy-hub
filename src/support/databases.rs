@@ -204,11 +204,16 @@ async fn finish(
         log.push_str(&format!("\n✗ {error}\n"));
     }
 
+    let now = laravel::now().timestamp();
     let ended = if outcome.is_ok() && status == "removing" {
         unfinished.delete().await?
     } else {
         update!(unfinished {
             status: if outcome.is_ok() { "running" } else { "failed" },
+            running_since: match outcome {
+                Ok(()) => Some(database.running_since.unwrap_or(now)),
+                Err(_) => database.running_since,
+            },
             log: Some(log),
         })
         .await?
@@ -240,8 +245,13 @@ pub async fn start(database: &mut Database, action: Action, hub: Hub) -> laravel
         .filter(Database::id.eq(id))
         .filter(Database::status.is_not_in(BUSY))
         .filter(!db::exists(database_backups::under_way(id)));
+    let running_since = match database.status.as_str() {
+        "running" => Some(database.running_since.unwrap_or(database.created_at)),
+        _ => None,
+    };
     let claimed = update!(idle {
         status: action.status(),
+        running_since,
         log: Some(String::new()),
         runner: Some(runner.clone()),
         heartbeat_at: laravel::now(),

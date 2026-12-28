@@ -750,8 +750,9 @@ pub async fn check_certificates() -> laravel::Result<()> {
     Ok(())
 }
 
-/// What the services' backups are filed under, and the S3 destinations.
+/// What the backups of services and databases are filed under, and the S3 destinations.
 const BACKUP_OF: &str = "backup:service:";
+const DATABASE_BACKUP: &str = "backup:database:";
 const STORAGE: &str = "backup:s3:";
 /// The hub's own backup, and the lack of any storage: that is told once, not per service.
 const HUB_BACKUP: &str = "backup:hub";
@@ -786,6 +787,26 @@ pub async fn check_backups(hub: &Hub) -> laravel::Result<()> {
         tell_of_backups(news, &service.name, report, path, hub).await?;
     }
 
+    let databases = Database::query()
+        .filter(Database::service_id.is_null())
+        .filter(Database::backup_schedule.ne("off"))
+        .order_by(Database::id.asc())
+        .get()
+        .await?;
+    for database in databases {
+        let report = board.judge_database(&database);
+        wanted |= report.standing == BackupStanding::Nowhere;
+        let subject = format!("{DATABASE_BACKUP}{}", database.uuid);
+        let look = match board.is_database_busy(&database) {
+            true => Look::Unclear,
+            false => judge_backups(report.standing),
+        };
+        let news = problems.look(Kind::Backups, &subject, look).await?;
+        seen.insert(subject);
+        let name = format!("The database {}", database.name);
+        tell_of_backups(news, &name, report, format!("/databases/{}", database.uuid), hub).await?;
+    }
+
     if let Some(report) = backup_standing::of_hub(hub).await? {
         wanted = true;
         let look = judge_backups(report.standing);
@@ -795,13 +816,6 @@ pub async fn check_backups(hub: &Hub) -> laravel::Result<()> {
     }
 
     let destinations = S3Destination::query().get().await?;
-    wanted = wanted
-        || Database::query()
-            .filter(Database::service_id.is_null())
-            .filter(Database::status.eq("running"))
-            .filter(Database::backup_schedule.ne("off"))
-            .exists()
-            .await?;
     let look = match (destinations.is_empty(), wanted) {
         (false, _) => Look::Good,
         (true, true) => Look::Bad,
@@ -880,7 +894,13 @@ async fn tell_of_backups(
                 ),
                 _ => (
                     "missed",
-                    format!("{name} was not backed up last night"),
+                    match report
+                        .missed_from
+                        .map(|start| start.to_zoned_datetime(tz.clone()).hour())
+                    {
+                        Some(6..=17) => format!("{name} missed its last backup"),
+                        _ => format!("{name} was not backed up last night"),
+                    },
                     report.reason.map(|reason| match &last_good {
                         Some(day) => format!("{reason} The last good backup is from {day}."),
                         None => format!("{reason} There is no good backup yet."),

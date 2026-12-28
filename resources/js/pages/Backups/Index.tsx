@@ -49,6 +49,8 @@ export default function BackupsIndex({
     const [secret, setSecret] = useState(recoveryKey ?? null);
     const active = running || services.some(({ backing_up }) => backing_up);
     useFollow(active, ['backups', 'running', 'services', 'hub_report']);
+    // Such as a deploy. One that waits for a machine may take days, so it is asked for less often.
+    useFollow(!active && services.some(({ busy }) => busy), ['services'], 10_000);
 
     useEffect(() => {
         if (recoveryKey) setSecret(recoveryKey);
@@ -88,7 +90,7 @@ export default function BackupsIndex({
             <PageHeader
                 icon="backups"
                 title="Backups"
-                description="How well each service is backed up, and the hub itself."
+                description="How well each service and database is backed up, and the hub itself."
                 actions={
                     <Button reason={reason} onClick={() => router.post('/backups', {}, { preserveScroll: true })}>
                         Back up the hub
@@ -115,8 +117,8 @@ export default function BackupsIndex({
 
             <section className="space-y-3">
                 <SectionHeader
-                    title="Services"
-                    description="Every service with a volume of its own. Its Backups tab has the schedule and the backups."
+                    title="Services and databases"
+                    description="Every service with a volume of its own, and every database the hub runs. Open one for its schedule and backups."
                 />
                 <BackupServiceList services={services} hasDestinations={destinations.length > 0} />
             </section>

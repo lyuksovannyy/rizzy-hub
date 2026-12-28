@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import BackupScheduleForm from '@/components/BackupScheduleForm';
 import DumpBackupList from '@/components/DumpBackupList';
+import BackupStanding from '@/components/services/BackupStanding';
 import LiveStatus from '@/components/services/LiveStatus';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import MachineName from '@/components/servers/MachineName';
@@ -27,6 +28,7 @@ import type { EngineChoice } from '@/lib/engines';
 import { formatTime } from '@/lib/time';
 import { isWorking } from '@/lib/workload';
 import { useFollow } from '@/lib/useFollow';
+import type { BackupReport } from '@/types/backups';
 import type { Seen } from '@/types/health';
 import type { Display } from '@/types/look';
 import type { DumpBackupRow, Paged } from '@/types/history';
@@ -54,6 +56,7 @@ export default function DatabaseShow({
     destinations,
     timezone,
     service_backs_up,
+    report,
 }: {
     database: Database & { seen?: Seen | null };
     /** The name and icon its Compose file gives it. Null for one the hub runs on its own. */
@@ -76,6 +79,8 @@ export default function DatabaseShow({
     timezone: string;
     /** Whether its service is backed up by itself. */
     service_backs_up: boolean;
+    /** How well it is backed up. Null for one that is backed up with its service. */
+    report: BackupReport | null;
 }) {
     const title = display?.name || database.name;
     const brand = engines.find(({ key }) => key === database.engine)?.brand;
@@ -97,7 +102,7 @@ export default function DatabaseShow({
     const [logOpen, setLogOpen] = useState<boolean | null>(null);
     const openLog = logOpen ?? last_operation?.status !== 'succeeded';
 
-    useFollow(busyReason !== null, ['database', 'backups', 'backing_up', 'last_operation']);
+    useFollow(busyReason !== null, ['database', 'backups', 'backing_up', 'last_operation', 'report']);
 
     const restore = async (backup: DumpBackupRow) => {
         const question = `Replace everything in ${database.name} with the backup from ${formatTime(backup.created_at)}? Changes since then are lost.`;
@@ -274,6 +279,7 @@ export default function DatabaseShow({
                         }
                     />
                     {destinations.length > 0 && !busyReason && <Reason>{backupBlocked}</Reason>}
+                    {report && <BackupStanding report={report} />}
                     <DumpBackupList
                         id="database-backups"
                         logs="/database-backups"

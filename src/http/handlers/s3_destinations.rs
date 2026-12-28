@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use hub_ops::garage;
-use laravel::db::{self, col};
+use laravel::db::{self, col, values};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -9,7 +9,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::models::{DatabaseBackup, HubBackup, S3Destination, Server, endpoint_host};
-use crate::support::looks;
+use crate::support::{backups, looks};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -170,6 +170,7 @@ pub async fn update(mut destination: S3Destination, Valid(form): Valid<Destinati
         .await?
         .or(destination.server_id.filter(|_| stayed));
 
+    let before = destination.name.clone();
     update!(destination {
         name: &form.name,
         endpoint: form.endpoint.trim_end_matches('/'),
@@ -186,8 +187,38 @@ pub async fn update(mut destination: S3Destination, Valid(form): Valid<Destinati
     if let Some(secret_key) = form.secret_key.as_deref().filter(|s| !s.is_empty()) {
         update!(destination { secret_key }).await?;
     }
+    if before != destination.name {
+        rename_in("database_backups", &before, &destination.name).await?;
+        rename_in("hub_backups", &before, &destination.name).await?;
+    }
 
     Ok(Redirect::back())
+}
+
+/// These backups name the destinations they are on. Under an old name one would pass for removed,
+/// and its backups for lost.
+async fn rename_in(table: &'static str, from: &str, to: &str) -> laravel::Result<()> {
+    let rows: Vec<(u64, Option<String>, Option<String>)> = db::table(table)
+        .select(["id", "stored_on", "missed"])
+        .filter(col("stored_on").contains(from) | col("missed").contains(from))
+        .get()
+        .await?;
+    let renamed = |text: Option<String>, line: &dyn Fn(&str) -> String| {
+        text.map(|text| text.lines().map(line).collect::<Vec<_>>().join("\n"))
+    };
+    for (id, stored_on, missed) in rows {
+        let on = renamed(stored_on, &|name| if name == from { to } else { name }.to_owned());
+        let missed = renamed(missed, &|why| match backups::is_no_copy_on(from, why) {
+            true => format!("{to}{}", &why[from.len()..]),
+            false => why.to_owned(),
+        });
+        db::table(table)
+            .filter(col("id").eq(id))
+            .update(values! { stored_on: on, missed: missed })
+            .await?;
+    }
+
+    Ok(())
 }
 
 /// Only the hub's record goes; the bucket and anything in it stay where they are.

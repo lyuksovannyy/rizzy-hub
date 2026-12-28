@@ -5,15 +5,15 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::http::handlers::dump_backups;
-use crate::models::{HubBackup, Project, RecoveryKey, S3Destination, Server, Service};
+use crate::models::{Database, HubBackup, Project, RecoveryKey, S3Destination, Server, Service};
 use crate::support::backup_identity::Running;
-use crate::support::backup_standing::{self, Board};
+use crate::support::backup_standing::{self, Board, plan_of_database};
 use crate::support::backups;
 use crate::support::hub_backups;
 use crate::support::lists::ListQuery;
 use crate::support::looks::{self, AppIcons};
 
-/// How well every service is backed up, the hub's own backups, its recovery key and what the owner
+/// How well every service and database is backed up, the hub's own backups, its recovery key and what the owner
 /// must keep elsewhere.
 pub async fn index(hub: Section<Hub>, asked: ListQuery) -> laravel::Result<Page> {
     // The page asks again while something is being done, so what was cut off has to end...
@@ -53,8 +53,8 @@ pub async fn index(hub: Section<Hub>, asked: ListQuery) -> laravel::Result<Page>
     ))
 }
 
-/// Every service with a volume of its own, and those that want backups while nobody can tell what
-/// they have.
+/// Every service with a volume of its own, those that want backups while nobody can tell what they
+/// have, and every database the hub runs on its own.
 async fn services(hub: &Hub) -> laravel::Result<Vec<Value>> {
     let board = Board::load(&hub.timezone()).await?;
     let app_icons = AppIcons::load().await?;
@@ -80,6 +80,8 @@ async fn services(hub: &Hub) -> laravel::Result<Vec<Value>> {
             .and_then(|id| servers.iter().find(|server| server.id == id));
         let report = board.judge(&service, &running);
         rows.push(json!({
+            "kind": "service",
+            "engine": null,
             "uuid": service.uuid,
             "name": service.name,
             "icon": app_icons.or_own(service.id, service.icon.as_deref()),
@@ -93,6 +95,37 @@ async fn services(hub: &Hub) -> laravel::Result<Vec<Value>> {
             "good": board.good(&service),
             "busy": board.is_busy(&service),
             "backing_up": board.is_backing_up(&service),
+        }));
+    }
+
+    let databases = Database::query()
+        .filter(Database::service_id.is_null())
+        .order_by(Database::name.asc())
+        .get()
+        .await?;
+    for database in databases {
+        let plan = plan_of_database(&database);
+        let project = projects.iter().find(|project| project.id == database.project_id);
+        let server = database
+            .server_id
+            .and_then(|id| servers.iter().find(|server| server.id == id));
+        let report = board.judge_database(&database);
+        rows.push(json!({
+            "kind": "database",
+            "engine": database.engine_label(),
+            "uuid": database.uuid,
+            "name": database.name,
+            "icon": database.kind().map(|engine| format!("brand:{}", engine.brand())),
+            "color": null,
+            "project": project.map(|project| json!({ "uuid": project.uuid, "name": project.name })),
+            "server": server.map(looks::machine),
+            "schedule": plan.schedule(),
+            "hour": plan.settings.hour,
+            "needs_attention": report.standing.needs_attention(),
+            "report": report,
+            "good": board.good_dumps(&database),
+            "busy": board.is_database_busy(&database),
+            "backing_up": board.is_dumping(&database),
         }));
     }
 
