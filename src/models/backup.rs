@@ -93,6 +93,11 @@ impl Backup {
         matches!(self.status.as_str(), "queued" | "running")
     }
 
+    /// Somebody brought it, from this hub or another.
+    pub fn is_upload(&self) -> bool {
+        self.trigger == "upload"
+    }
+
     /// Worked, and at least one destination still has it: removing a destination takes its copies
     /// along.
     pub fn is_good() -> Condition {

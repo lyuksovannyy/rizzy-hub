@@ -98,7 +98,7 @@ pub fn about_operation(event: &OperationFinished) -> Option<Message> {
         OperationKind::DatabaseDeploy | OperationKind::DatabaseRemove | OperationKind::DatabaseRestore => {
             (Kind::Deploys, "/databases")
         }
-        OperationKind::Backup => (Kind::Backups, "/services"),
+        OperationKind::Backup | OperationKind::BackupUpload => (Kind::Backups, "/services"),
         OperationKind::DatabaseBackup => (Kind::Backups, "/databases"),
         OperationKind::HubBackup => (Kind::Backups, "/backups"),
     };

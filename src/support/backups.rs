@@ -21,7 +21,7 @@ use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::config::hub::Hub;
 use crate::events::OperationKind;
-use crate::models::{Backup, BackupCopy, Database, Project, S3Destination, Service};
+use crate::models::{Backup, BackupCopy, Database, Deployment, Project, S3Destination, Service};
 use crate::support::backup_identity::{DumpedDatabase, Identity, Running};
 use crate::support::backup_plans::{self, plan_of};
 use crate::support::deploys::{self, tail};
@@ -36,6 +36,8 @@ const ACTIVE: [&str; 2] = ["queued", "running"];
 /// The backup's `Identity`, in the folder it is made in.
 const MANIFEST: &str = "manifest.json";
 
+const UPLOAD_CUT_OFF: &str = "The hub restarted before this upload was stored. Upload it again.";
+
 const CUT_OFF: &str = "The hub restarted before this backup finished. Containers it had stopped may still be down: \
                        deploy the service to start them.";
 
@@ -48,7 +50,8 @@ pub async fn busy(service: &Service) -> laravel::Result<bool> {
     deploys::busy(service).await
 }
 
-/// Whether a backup of the service is under way.
+/// Whether a backup of the service is under way. One that somebody uploaded doesn't count: it only
+/// goes to the storage.
 pub async fn running(service: &Service) -> laravel::Result<bool> {
     recover().await?;
 
@@ -60,6 +63,7 @@ pub(crate) async fn is_under_way(service_id: u64) -> laravel::Result<bool> {
     Backup::query()
         .filter(Backup::service_id.eq(service_id))
         .filter(Backup::status.is_in(ACTIVE))
+        .filter(Backup::was_made_here())
         .exists()
         .await
 }
@@ -83,7 +87,9 @@ pub async fn give_up(mut backup: Backup) -> laravel::Result<bool> {
     let as_seen = owned(&backup).filter(Backup::heartbeat_at.eq(backup.heartbeat_at));
     let log = backup.log.take().unwrap_or_default();
 
-    finish(as_seen, &mut backup, Err(CUT_OFF.into()), log).await
+    let reason = if backup.is_upload() { UPLOAD_CUT_OFF } else { CUT_OFF };
+
+    finish(as_seen, &mut backup, Err(reason.into()), log).await
 }
 
 /// The backup's row for as long as its runner has not finished it. Everything a running backup
@@ -325,6 +331,7 @@ pub async fn claim(service: &Service, trigger: &str) -> laravel::Result<Option<B
     let overtaken = Backup::query()
         .filter(Backup::service_id.eq(service.id))
         .filter(Backup::status.is_in(ACTIVE))
+        .filter(Backup::was_made_here())
         .filter(Backup::id.lt(backup.id))
         .exists()
         .await?;
@@ -434,7 +441,11 @@ async fn finish(
         update!(unfinished { status: "failed" }).await?;
     }
     if let Some(service) = Service::find(backup.service_id).await? {
-        operations::announce(OperationKind::Backup, Some(service.uuid), &service.name, &outcome).await;
+        let kind = match backup.is_upload() {
+            true => OperationKind::BackupUpload,
+            false => OperationKind::Backup,
+        };
+        operations::announce(kind, Some(service.uuid), &service.name, &outcome).await;
     }
 
     Ok(true)
@@ -489,12 +500,48 @@ async fn archive_and_upload(
         keep(backup).await?;
         backup.refresh().await.map_err(|e| e.to_string())?;
 
-        upload(backup, workdir, log).await
+        let files = made_in(backup, workdir).await.map_err(|e| e.to_string())?;
+        upload(backup, &files, log).await
     }
     .await;
     left.extend(uploaded.map_err(|error| and_down(error, &left))?);
 
     Ok(left)
+}
+
+/// Where the bytes of one of a backup's files are on this machine: a file of its own, or a part of
+/// the tar somebody uploaded.
+#[derive(Debug, Clone)]
+pub struct Local {
+    pub path: PathBuf,
+    pub offset: u64,
+    pub size: u64,
+}
+
+/// A backup's files by their key in the storage.
+pub type Files = Vec<(String, Local)>;
+
+/// The files of a backup made in `workdir`, the manifest first, so whatever a cut-off upload leaves in
+/// the storage says what it belongs to.
+async fn made_in(backup: &Backup, workdir: &Path) -> std::io::Result<Files> {
+    let volumes = backup
+        .volume_names()
+        .into_iter()
+        .map(|volume| (backup.key(volume), archive_path(workdir, volume)));
+    let dumps = backup
+        .dump_names()
+        .into_iter()
+        .map(|file| (backup.dump_key(file), workdir.join("dumps").join(file)));
+
+    let manifest = (backup.manifest_key(), workdir.join(MANIFEST));
+
+    let mut files = Files::new();
+    for (key, path) in std::iter::once(manifest).chain(volumes).chain(dumps) {
+        let size = tokio::fs::metadata(&path).await?.len();
+        files.push((key, Local { path, offset: 0, size }));
+    }
+
+    Ok(files)
 }
 
 /// Refuses a volume the machine doesn't have. Some engines would make it on the way to its export,
@@ -645,6 +692,7 @@ async fn is_archiving(service_id: u64) -> laravel::Result<bool> {
     Backup::query()
         .filter(Backup::service_id.eq(service_id))
         .filter(Backup::status.is_in(ACTIVE))
+        .filter(Backup::was_made_here())
         .filter(Backup::volumes.is_null())
         .exists()
         .await
@@ -700,7 +748,7 @@ async fn stop_and_export(
 /// Every destination gets its copy, one after the other, fastest-priority first. The backup
 /// stands when at least one destination holds every archive. Returns a phrase for each one that
 /// doesn't.
-async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<Vec<String>, String> {
+async fn upload(backup: &Backup, files: &Files, log: &mut String) -> Result<Vec<String>, String> {
     let copies = copies_in_order(backup.id).await.map_err(|e| e.to_string())?;
     if copies.is_empty() {
         return Err("No S3 destination is configured.".into());
@@ -718,7 +766,7 @@ async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<Vec
             .await
             .map_err(|e| e.to_string())?;
 
-        let result = upload_to(&destination, backup, workdir).await;
+        let result = upload_to(&destination, files).await;
         let (status, detail) = match &result {
             Ok(()) => ("succeeded", None),
             Err(error) => {
@@ -743,30 +791,100 @@ async fn upload(backup: &Backup, workdir: &Path, log: &mut String) -> Result<Vec
     Ok(refused)
 }
 
-async fn upload_to(destination: &S3Destination, backup: &Backup, workdir: &Path) -> Result<(), String> {
+async fn upload_to(destination: &S3Destination, files: &Files) -> Result<(), String> {
     let bucket = destination.client().map_err(|e| e.to_string())?;
 
-    // First, so whatever a cut-off upload leaves in the storage says what it belongs to.
-    if backup.identity.is_some() {
+    for (key, file) in files {
         bucket
-            .upload(&backup.manifest_key(), &workdir.join(MANIFEST))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    for volume in backup.volume_names() {
-        bucket
-            .upload(&backup.key(volume), &archive_path(workdir, volume))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    for file in backup.dump_names() {
-        bucket
-            .upload(&backup.dump_key(file), &workdir.join("dumps").join(file))
+            .upload_part_of(key, &file.path, file.offset, file.size)
             .await
             .map_err(|e| e.to_string())?;
     }
 
     Ok(())
+}
+
+/// The engine's name for a volume the Compose file calls `name`.
+pub(crate) fn volume_of(app_name: &str, name: &str) -> String {
+    format!("{app_name}_{name}")
+}
+
+/// Records a backup somebody uploaded and stores it without waiting for that. `files` answers with
+/// its files by the keys the new row has for them, and `folder` goes once they are stored.
+pub(crate) async fn keep_uploaded(
+    service: &Service,
+    identity: Identity,
+    files: impl FnOnce(&Backup) -> Files,
+    folder: PathBuf,
+) -> laravel::Result<Backup> {
+    let mut backup = create(service, "upload").await?;
+    let names = |names: Vec<String>| Some(names.join("\n")).filter(|names| !names.is_empty());
+    let volumes = identity
+        .volumes
+        .iter()
+        .map(|volume| volume_of(&service.app_name, &volume.name))
+        .collect();
+    let dumps = identity
+        .databases
+        .iter()
+        .map(|dump| dump.file.trim_start_matches("dumps/").to_owned())
+        .collect();
+    let sizes = identity.volumes.iter().map(|volume| volume.size);
+    let size: u64 = sizes.chain(identity.databases.iter().map(|dump| dump.size)).sum();
+    update!(backup {
+        status: "running",
+        volumes: names(volumes),
+        dumps: names(dumps),
+        size_bytes: size as i64,
+        identity: Some(Json(identity)),
+    })
+    .await?;
+
+    let (row, files, mut stored) = (owned(&backup), files(&backup), backup.clone());
+    let work = async move {
+        let mut log = String::new();
+        let outcome = upload(&stored, &files, &mut log).await;
+        let _ = tokio::fs::remove_dir_all(&folder).await;
+        if !finish(owned(&stored), &mut stored, outcome, log).await? {
+            tracing::warn!(
+                backup = stored.id,
+                "An upload ended after it had been given up as cut off"
+            );
+        }
+        Ok(())
+    };
+    let runner = backup.runner.clone();
+    task::background(Box::pin(async move {
+        operations::alive(runner, BEAT, || beat(&row), work).await
+    }))?;
+
+    Ok(backup)
+}
+
+/// Deletes a backup and its files. The error says why it stays on the list.
+pub async fn delete(backup: &Backup) -> laravel::Result<Result<(), String>> {
+    if backup.is_active() {
+        return Ok(Err("It is still being made. Delete it when it has ended.".into()));
+    }
+    let is_restoring = Deployment::query()
+        .filter(Deployment::service_id.eq(backup.service_id))
+        .filter(Deployment::action.eq("restore"))
+        .filter(Deployment::is_unfinished())
+        .exists()
+        .await?;
+    if is_restoring {
+        return Ok(Err(
+            "The service is being restored. Try again when that has ended.".into()
+        ));
+    }
+
+    let refusals = delete_objects(backup).await?;
+    if !refusals.is_empty() {
+        return Ok(Err(format!("It stays on the list: {}.", refusals.join("; "))));
+    }
+    backup.clone().delete().await?;
+
+    Ok(Ok(()))
 }
 
 pub(crate) async fn copies_in_order(backup_id: u64) -> laravel::Result<Vec<(BackupCopy, S3Destination)>> {
@@ -813,7 +931,7 @@ pub async fn prune(service: &Service) -> laravel::Result<()> {
         .await?;
 
     for backup in expired {
-        if delete_objects(&backup).await {
+        if delete_objects(&backup).await?.is_empty() {
             backup.delete().await?;
         }
     }
@@ -821,33 +939,28 @@ pub async fn prune(service: &Service) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Deletes the backup's archives everywhere they might be. A destination that can't be reached
-/// keeps the row, so the next prune tries again.
-async fn delete_objects(backup: &Backup) -> bool {
-    let Ok(copies) = copies_in_order(backup.id).await else {
-        return false;
-    };
-    let mut all_gone = true;
+/// Deletes the backup's files everywhere they might be. A destination that can't be reached keeps its
+/// copy and the row, so the next try goes on from there. Answers with a phrase for each of those.
+async fn delete_objects(backup: &Backup) -> laravel::Result<Vec<String>> {
+    let keys = backup.keys();
+    let mut refusals = Vec::new();
 
-    for (_, destination) in copies {
-        let Ok(bucket) = destination.client() else {
-            all_gone = false;
-            continue;
-        };
-        let keys = backup
-            .volume_names()
-            .into_iter()
-            .map(|v| backup.key(v))
-            .chain(backup.dump_names().into_iter().map(|f| backup.dump_key(f)))
-            .chain(backup.identity.is_some().then(|| backup.manifest_key()));
-        for key in keys {
-            if bucket.delete(&key).await.is_err() {
-                all_gone = false;
+    for (copy, destination) in copies_in_order(backup.id).await? {
+        let deleted = async {
+            let bucket = destination.client().map_err(|e| e.to_string())?;
+            for key in &keys {
+                bucket.delete(key).await.map_err(|e| e.to_string())?;
             }
+            Ok::<_, String>(())
+        }
+        .await;
+        match deleted {
+            Ok(()) => copy.delete().await?,
+            Err(error) => refusals.push(format!("{} still has a copy ({error})", destination.name)),
         }
     }
 
-    all_gone
+    Ok(refusals)
 }
 
 pub(crate) fn archive_path(workdir: &Path, volume: &str) -> PathBuf {

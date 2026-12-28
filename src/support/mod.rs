@@ -9,6 +9,7 @@ pub mod backup_identity;
 pub mod backup_plans;
 pub mod backup_removals;
 pub mod backup_standing;
+pub mod backup_uploads;
 pub mod backups;
 pub mod catalog;
 pub mod certificates;

@@ -24,6 +24,8 @@ pub enum OperationKind {
     /// A deploy of what an earlier one ran.
     Rollback,
     Backup,
+    /// A backup somebody brought, on its way to the storage.
+    BackupUpload,
     DatabaseDeploy,
     DatabaseRemove,
     DatabaseRestore,
@@ -40,6 +42,7 @@ impl OperationKind {
             Self::Remove | Self::DatabaseRemove => "removal",
             Self::Restore | Self::DatabaseRestore => "restore",
             Self::Rollback => "rollback",
+            Self::BackupUpload => "backup upload",
             Self::Backup | Self::DatabaseBackup | Self::HubBackup => "backup",
         }
     }

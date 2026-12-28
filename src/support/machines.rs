@@ -293,6 +293,8 @@ impl Busy {
             .map(|deployment| deployment.service_id);
         let backing_up = Backup::query()
             .filter(Backup::status.is_in(["queued", "running"]))
+            // One that is being uploaded has none of the containers.
+            .filter(Backup::was_made_here())
             .get()
             .await?
             .into_iter()

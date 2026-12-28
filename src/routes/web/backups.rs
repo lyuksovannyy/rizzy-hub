@@ -1,9 +1,10 @@
 //! Service, database and hub backups, and the S3 storage they go to.
 
+use laravel::http::middleware::{LimitBody, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    backup_comparisons, backup_downloads, backup_restores, database_backup_schedules, database_backups,
+    backup_comparisons, backup_downloads, backup_restores, backup_uploads, database_backup_schedules, database_backups,
     database_restores, hub_backups, operation_logs, project_backup_settings, recovery_keys, recovery_sheets,
     s3_destination_checks, s3_destination_priorities, s3_destinations, service_backup_schedules, service_backups,
 };
@@ -12,10 +13,19 @@ pub fn routes(route: &mut Router) {
     route.post("/services/{service}/backups", service_backups::store);
     route.put("/services/{service}/backup-schedule", service_backup_schedules::update);
     route.put("/projects/{project}/backup-settings", project_backup_settings::update);
+    route.delete("/backups/{backup}", service_backups::destroy);
     route.get("/backups/{backup}/comparison", backup_comparisons::show);
     route.get("/backups/{backup}/download", backup_downloads::show);
     route.get("/backups/{backup}/dumps/{file}", backup_downloads::dump);
     route.post("/backups/{backup}/restores", backup_restores::store);
+    route.post("/services/{service}/backup-uploads", backup_uploads::store);
+    route.get("/backup-uploads/{upload}", backup_uploads::show);
+    route
+        .put("/backup-uploads/{upload}/parts", backup_uploads::update)
+        .middleware(LimitBody::megabytes(9))
+        .middleware(Timeout::none());
+    route.post("/backup-uploads/{upload}/completions", backup_uploads::complete);
+    route.delete("/backup-uploads/{upload}", backup_uploads::destroy);
     route.get("/backups/{backup}/log", operation_logs::backup);
     route.post("/databases/{database}/backups", database_backups::store);
     route.put(

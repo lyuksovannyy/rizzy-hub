@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::config::hub::Hub;
 use crate::http::handlers::operation_logs::{failed_with, failure, reason};
 use crate::models::{Backup, BackupCopy, Project, S3Destination, Service};
-use crate::support::backup_identity::Running;
+use crate::support::backup_identity::{Identity, Running};
 use crate::support::backup_plans::{self, Settings, plan_of};
 use crate::support::backup_standing::Board;
 use crate::support::lists::{ListQuery, Paged, day_of};
@@ -28,6 +28,7 @@ struct Row {
     dumps: Option<String>,
     left: Option<String>,
     size_bytes: i64,
+    identity: Option<db::Json<Identity>>,
     failure: Option<String>,
     created_at: Timestamp,
     finished_at: Option<Timestamp>,
@@ -87,6 +88,7 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
                 Backup::dumps.expr(),
                 Backup::left.expr(),
                 Backup::size_bytes.expr(),
+                Backup::identity.expr(),
                 failure("backups").alias("failure"),
                 Backup::created_at.expr(),
                 Backup::finished_at.expr(),
@@ -124,6 +126,11 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
             }
             status => (status, reason(row.failure.as_deref())),
         };
+        // An uploaded one is as old as its data, not as its upload.
+        let from = row
+            .identity
+            .filter(|_| row.trigger == "upload")
+            .map(|identity| json!({ "service": identity.0.service.name, "created_at": identity.0.created_at }));
         json!({
             "uuid": row.uuid,
             "trigger": row.trigger,
@@ -133,6 +140,7 @@ pub async fn page(asked: &ListQuery, service: &Service, tz: &TimeZone) -> larave
             "volumes": lines(row.volumes.as_deref()),
             "dumps": lines(row.dumps.as_deref()),
             "left": left,
+            "from": from,
             "created_at": row.created_at,
             "finished_at": row.finished_at,
             "day": day_of(row.created_at, tz),
@@ -158,6 +166,16 @@ pub async fn store(hub: Section<Hub>, service: Service) -> laravel::Result<Redir
         inertia::flash("toast", "Backing up…")?;
     } else {
         inertia::flash("error", deploys::busy_message(&service).await?)?;
+    }
+
+    Ok(Redirect::back())
+}
+
+/// Deletes a backup from every storage and from the list.
+pub async fn destroy(backup: Backup) -> laravel::Result<Redirect> {
+    match backups::delete(&backup).await? {
+        Ok(()) => inertia::flash("toast", "Deleted the backup.")?,
+        Err(reason) => inertia::flash("error", format!("The backup was not deleted. {reason}"))?,
     }
 
     Ok(Redirect::back())
