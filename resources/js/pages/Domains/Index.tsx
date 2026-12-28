@@ -20,6 +20,7 @@ import SelectField from '@/components/ui/SelectField';
 import Status, { statusLabel } from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import AppLayout from '@/layouts/AppLayout';
+import { download } from '@/lib/unsavedText';
 import type { DnsZone } from '@/types';
 import type { Machine } from '@/types/inventories';
 
@@ -411,9 +412,13 @@ export default function DomainsIndex({
                         web.example.com is covered by *.example.com, a.sub.example.com by *.sub.example.com. Names
                         ending in .lan, .home or .internal are signed by the hub&apos;s own authority. Install it once
                         on each device and they open without warnings; it can&apos;t sign any other name.{' '}
-                        <a href="/certificate-authority" className="text-accent-ink hover:underline">
+                        <button
+                            type="button"
+                            onClick={() => download('/certificate-authority')}
+                            className="text-accent-ink hover:underline"
+                        >
                             Download the authority
-                        </a>
+                        </button>
                         .
                     </p>
                 </details>

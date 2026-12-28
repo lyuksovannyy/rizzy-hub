@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import DumpBackupList from '@/components/DumpBackupList';
 import AppLayout from '@/layouts/AppLayout';
 import { confirm } from '@/lib/confirm';
+import { download as downloadFile } from '@/lib/unsavedText';
 import { useFollow } from '@/lib/useFollow';
 import type { BackupReport, BackupServiceRow } from '@/types/backups';
 import type { DumpBackupRow, Paged } from '@/types/history';
@@ -158,9 +159,9 @@ export default function BackupsIndex({
                             </p>
                         )}
                     </div>
-                    <a className="btn-ghost" href="/backups/restore-sheet">
+                    <Button type="button" variant="ghost" onClick={() => downloadFile('/backups/restore-sheet')}>
                         Download sheet
-                    </a>
+                    </Button>
                 </div>
                 <details className="border-t border-line pt-3">
                     <summary className="tap cursor-pointer font-medium">Why the hub can&apos;t replace them</summary>

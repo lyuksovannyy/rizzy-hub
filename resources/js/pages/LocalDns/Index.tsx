@@ -4,7 +4,7 @@ import { useState } from 'react';
 import Field from '@/components/Field';
 import DialogActions from '@/components/network/DialogActions';
 import { Checkbox } from '@/components/ui/base/checkbox';
-import Dialog from '@/components/ui/Dialog';
+import Dialog, { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
@@ -15,6 +15,7 @@ import Status from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import { reachLabel } from '@/lib/reach';
 import type { Reach } from '@/lib/reach';
+import { download } from '@/lib/unsavedText';
 import type { Look } from '@/types/look';
 
 interface Named {
@@ -332,11 +333,16 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                                 Machines inside WireGuard ask{' '}
                                 <span className="font-mono">{onWireGuard.join(' or ')}</span>.
                             </>
-                        )}{' '}
-                        Every server answers every local name, with the address that whoever asks can reach. If the only
-                        one goes down, so does name lookup for whoever uses it, so run a second one in the same home and
-                        give the router both.
+                        )}
                     </p>
+                    <details className="max-w-prose text-sm">
+                        <summary className="tap cursor-pointer font-medium">Learn more</summary>
+                        <p className="mt-1 text-fg-muted">
+                            Every server answers every local name, with the address that whoever asks can reach. If the
+                            only one goes down, so does name lookup for whoever uses it, so run a second one in the same
+                            home and give the router both.
+                        </p>
+                    </details>
                     {takenForOne.map(({ addresses, servers }) => (
                         <p key={addresses} className="max-w-prose text-xs text-fg-muted">
                             {servers.map(({ server }) => server.name).join(' and ')} count as one home network, because
@@ -384,9 +390,13 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                     </h2>
                     <p className="max-w-prose text-sm text-fg-muted">
                         Trust the hub&apos;s authority once per device, so these names open over HTTPS without warnings:{' '}
-                        <a href="/certificate-authority" className="text-accent-ink hover:underline">
+                        <button
+                            type="button"
+                            onClick={() => download('/certificate-authority')}
+                            className="text-accent-ink hover:underline"
+                        >
                             download it
-                        </a>
+                        </button>
                         .
                     </p>
                 </div>
@@ -408,14 +418,18 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
                 />
             </section>
 
-            <Dialog
-                open={editing !== null}
-                onClose={() => setEditing(null)}
-                title="Change the DNS server"
-                description={`CoreDNS beside the proxy on ${editing?.server.name ?? 'this machine'}. It answers every local name and forwards the rest.`}
-            >
-                {editing && <DnsServerForm server={editing} onClose={() => setEditing(null)} />}
-            </Dialog>
+            <DialogFor value={editing}>
+                {(edited) => (
+                    <Dialog
+                        open
+                        onClose={() => setEditing(null)}
+                        title="Change the DNS server"
+                        description={`CoreDNS beside the proxy on ${edited.server.name}. It answers every local name and forwards the rest.`}
+                    >
+                        <DnsServerForm server={edited} onClose={() => setEditing(null)} />
+                    </Dialog>
+                )}
+            </DialogFor>
         </AppLayout>
     );
 }

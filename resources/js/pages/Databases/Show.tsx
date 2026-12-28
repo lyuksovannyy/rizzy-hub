@@ -26,6 +26,7 @@ import { confirm } from '@/lib/confirm';
 import { engineLabel } from '@/lib/engines';
 import type { EngineChoice } from '@/lib/engines';
 import { formatTime } from '@/lib/time';
+import { download } from '@/lib/unsavedText';
 import { isWorking } from '@/lib/workload';
 import { useFollow } from '@/lib/useFollow';
 import type { BackupReport } from '@/types/backups';
@@ -158,9 +159,13 @@ export default function DatabaseShow({
                             </Button>
                         )}
                         {dump_tool && (
-                            <a className="btn-ghost" href={`/databases/${database.uuid}/dump`}>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                onClick={() => download(`/databases/${database.uuid}/dump`)}
+                            >
                                 Download dump
-                            </a>
+                            </Button>
                         )}
                         <Menu label={`Actions for ${title}`}>
                             {(close) => (
