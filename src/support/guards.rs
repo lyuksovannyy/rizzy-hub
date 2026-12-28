@@ -260,8 +260,9 @@ pub(crate) async fn look(hub: &Hub, service: &Service, no_answer: NoAnswer) -> l
 }
 
 /// Looks again at every Authentik the proxies ask, or would ask if it were seen, then tells each
-/// proxy that isn't known to have today's guards. That opens closed domains once their Authentik
-/// is seen, and closes them when a proxy missed that it is gone. An Authentik that was never seen
+/// proxy that isn't known to have today's guards and middlewares. That opens closed domains once their
+/// Authentik is seen, and closes them when a proxy missed that it is gone or that a password was asked
+/// for. An Authentik that was never seen
 /// is looked for before it guards anything, because its outposts need the address too. The web
 /// server runs this every minute.
 pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
@@ -311,7 +312,7 @@ pub async fn reopen(hub: &Hub) -> laravel::Result<()> {
             Ok(Err(error)) => error.to_string(),
             Ok(Ok(Ok(_))) | Err(_) => return Ok(()),
         };
-        tracing::warn!(%error, proxy = %proxy.uuid, "A proxy didn't take its guarded domains");
+        tracing::warn!(%error, proxy = %proxy.uuid, "A proxy didn't take who gets into its domains");
         Ok::<_, laravel::Error>(())
     })
     .await?;
@@ -816,18 +817,28 @@ impl Drop for SettingUp {
     }
 }
 
-/// Whether the proxy's server may have other guards than the ones it should.
+/// Whether the proxy's server may have other guards or middlewares than the ones it should.
 async fn is_behind(proxy: &Proxy) -> laravel::Result<bool> {
     let domains = ServiceDomain::query()
         .filter(ServiceDomain::proxy_id.eq(proxy.id))
         .order_by(ServiceDomain::id.asc())
         .get()
         .await?;
+    let told = told(proxy);
+    if told
+        .rules
+        .keys()
+        .any(|uuid| domains.iter().all(|domain| domain.uuid != *uuid))
+    {
+        return Ok(true);
+    }
     let mut guards = Vec::new();
     for domain in domains {
+        if !middlewares::are_taken(proxy, &domain, &middlewares::of(domain.id).await?) {
+            return Ok(true);
+        }
         guards.extend(wanted(&domain).await?.guard());
     }
-    let told = told(proxy);
 
     Ok(match told.settled() {
         Some(taken) => taken != guards,

@@ -1,5 +1,5 @@
 import { domainOf, OTHER } from '@/components/network/domains';
-import { kindLabel } from '@/components/network/middlewares';
+import { groupOf, kindLabel } from '@/components/network/middlewares';
 import type { PickedMiddleware } from '@/components/network/middlewares';
 import { pairOf } from '@/components/network/ports';
 import Breakable from '@/components/ui/Breakable';
@@ -47,6 +47,8 @@ export interface Host {
     authentik: string | null;
     /** What else a request goes through first. */
     middlewares: PickedMiddleware[];
+    /** Its proxy isn't known to have the latest change of them, so the ones before may still act. */
+    middlewares_pending: boolean;
     /** `proxy`: the proxy fetched it itself, so the hub can't tell how it is. Raw ports have none. */
     certificate?: { state: string; expires_at: string | null } | null;
     /** The DNS records the hub made for it. */
@@ -72,7 +74,12 @@ export interface ProxyChoice {
 }
 
 export const protocolLabel: Record<Protocol, string> = { http: 'HTTPS', tcp: 'Raw TCP', udp: 'Raw UDP' };
-const guardLabel: Record<Guard, string> = {
+
+/** What decides who gets in: the sign-in, and the middlewares that are about that. */
+type Access = Guard | 'basic_auth' | 'ip_allow';
+const accessLabel: Record<Access, string> = {
+    basic_auth: kindLabel.basic_auth,
+    ip_allow: kindLabel.ip_allow,
     open: 'No sign-in',
     guarded: 'Authentik',
     closed: 'Closed, no Authentik',
@@ -84,7 +91,7 @@ const guardLabel: Record<Guard, string> = {
 const OUTSIDE = 'outside';
 const reaches: Reach[] = ['public', 'lan', 'internal'];
 const protocols: Protocol[] = ['http', 'tcp', 'udp'];
-const guards: Guard[] = ['pending', 'setup', 'starting', 'closed', 'guarded', 'open'];
+const accesses: Access[] = ['pending', 'setup', 'starting', 'closed', 'guarded', 'basic_auth', 'ip_allow', 'open'];
 const certificateStates = ['expired', 'expiring', 'waiting', 'valid', 'proxy'];
 const certificateLabel = (state: string) => (state === 'proxy' ? 'Kept by the proxy' : statusLabel(state));
 
@@ -99,6 +106,53 @@ export function targetOf({ service, target_host, target_https }: Host, scheme = 
     if (service) return service.name;
     const host = target_host ?? '';
     return `${scheme && target_https ? 'https://' : ''}${host.includes(':') ? `[${host}]` : host}`;
+}
+
+const accessRules = ({ middlewares }: Host) => middlewares.filter(({ kind }) => groupOf[kind] === 'access');
+
+/** Open is only a host without a sign-in and without a rule of its own. */
+function accessOf(host: Host): Access[] {
+    const rules = accessRules(host).map(({ kind }) => kind as Access);
+    const waits = host.middlewares_pending && rules.length > 0;
+
+    return [
+        ...(waits ? (['pending'] as const) : []),
+        ...(host.guard === 'open' && rules.length > 0 ? [] : [host.guard]),
+        ...rules,
+    ];
+}
+
+/** The proxy may still do what it did before. */
+const Waits = () => <Status value="pending" detail="waits for the proxy" />;
+
+function SignInCell({ host }: { host: Host }) {
+    const { guard } = host;
+    const rules = accessRules(host);
+
+    return (
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {guard === 'closed' ? (
+                <Status value="failed" detail="no Authentik" />
+            ) : guard === 'pending' ? (
+                <Waits />
+            ) : guard === 'setup' ? (
+                <Status value="setting_up" detail="still open" />
+            ) : guard === 'starting' ? (
+                <Status value="setting_up" detail="closed until then" />
+            ) : guard === 'guarded' ? (
+                accessLabel.guarded
+            ) : (
+                rules.length === 0 && <span className="text-fg-muted">{accessLabel.open}</span>
+            )}
+            {rules.map(({ value, name, kind, readable }) => (
+                <span key={value} className="inline-flex flex-wrap gap-x-2 wrap-anywhere">
+                    {kindLabel[kind]}: {name}
+                    {!readable && <Status value="unreadable" detail="closed" />}
+                </span>
+            ))}
+            {host.middlewares_pending && guard !== 'pending' && rules.length > 0 && <Waits />}
+        </span>
+    );
 }
 
 const isAddress = (target: string | null) => /^[\d.]+$/.test(target ?? '');
@@ -163,45 +217,30 @@ const columns = {
     guard: {
         id: 'guard',
         label: 'Sign-in',
-        value: (host) => host.guard,
-        cell: ({ guard }) =>
-            guard === 'closed' ? (
-                <Status value="failed" detail="no Authentik" />
-            ) : guard === 'pending' ? (
-                <Status value="pending" detail="waits for the proxy" />
-            ) : guard === 'setup' ? (
-                <Status value="setting_up" detail="still open" />
-            ) : guard === 'starting' ? (
-                <Status value="setting_up" detail="closed until then" />
-            ) : (
-                <span className={guard === 'open' ? 'text-fg-muted' : undefined}>{guardLabel[guard]}</span>
-            ),
-        filter: { kind: 'multi', options: guards.map((value) => ({ value, label: guardLabel[value] })) },
+        value: accessOf,
+        cell: (host) => <SignInCell host={host} />,
+        filter: { kind: 'multi', options: accesses.map((value) => ({ value, label: accessLabel[value] })) },
         sortable: true,
-        sortValue: (host) => guards.indexOf(host.guard),
+        sortValue: (host) => Math.min(...accessOf(host).map((access) => accesses.indexOf(access))),
         mobile: 'secondary',
     },
     middlewares: {
         id: 'middlewares',
         label: 'Middlewares',
         value: (host) => host.middlewares.map(({ value }) => value),
-        cell: ({ middlewares }) =>
-            middlewares.length === 0 ? (
-                <span className="text-fg-muted">None</span>
-            ) : (
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    {middlewares.map(({ value, name, kind, readable }) => (
-                        <span
-                            key={value}
-                            title={kindLabel[kind]}
-                            className="inline-flex flex-wrap gap-x-2 wrap-anywhere"
-                        >
-                            {name}
-                            {!readable && <Status value="unreadable" />}
-                        </span>
-                    ))}
-                </span>
-            ),
+        cell: (host) => (
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {host.middlewares.length === 0 && <span className="text-fg-muted">None</span>}
+                {host.middlewares.map(({ value, name, kind, readable }) => (
+                    <span key={value} title={kindLabel[kind]} className="inline-flex flex-wrap gap-x-2 wrap-anywhere">
+                        {name}
+                        {!readable && <Status value="unreadable" />}
+                    </span>
+                ))}
+                {/* About who gets in it stands in the Sign-in column. */}
+                {host.middlewares_pending && accessRules(host).length === 0 && <Waits />}
+            </span>
+        ),
         searchable: ({ middlewares }) => middlewares.map(({ name }) => name).join(' '),
         visibility: 'optIn',
     },
@@ -371,8 +410,8 @@ export const serviceHostColumns: Column<Host>[] = [
     },
     columns.port,
     columns.protocol,
-    { ...columns.guard, nowrap: true },
-    columns.middlewares,
+    columns.guard,
+    { ...columns.middlewares, visibility: undefined },
     columns.proxy,
     columns.dns,
     { ...columns.reach, visibility: 'optIn' },

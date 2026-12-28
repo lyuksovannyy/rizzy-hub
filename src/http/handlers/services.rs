@@ -594,10 +594,12 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<Value>> {
             Some(id) => Service::find(id).await?.map(|s| s.uuid),
             None => None,
         };
+        let picks = middlewares::of(domain.id).await?;
         rows.push(json!({
             "domain": domain,
             "on_lan": on_lan,
-            "middlewares": middlewares::rows(&middlewares::of(domain.id).await?),
+            "middlewares": middlewares::rows(&picks),
+            "middlewares_pending": !middlewares::are_taken(&proxy, &domain, &picks),
             "guard": guards::standing(&domain, &proxy).await?,
             "server": server.name,
             "proxy": proxy.uuid,

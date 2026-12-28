@@ -191,6 +191,18 @@ impl Lab {
         page["flash"][key].as_str().unwrap_or_default().to_owned()
     }
 
+    /// Whether the first host of `/hosts` and of the service's page wait for the proxy to take what
+    /// stands in front of them.
+    async fn waits(&self, app: &Application) -> [bool; 2] {
+        let hosts = app.get("/hosts").with_cookies_from(&self.session).await;
+        let hosts = json!(hosts.assert_inertia().page().props["hosts"]);
+        let path = format!("/services/{}?tab=domains", self.blog.uuid);
+        let service = app.get(&path).with_cookies_from(&self.session).await;
+        let service = json!(service.assert_inertia().page().props["domains"]);
+
+        [hosts, service].map(|rows| rows[0]["middlewares_pending"].as_bool().expect("a row"))
+    }
+
     fn router(&self, domain: &ServiceDomain) -> Vec<String> {
         chain(&self.machine.routes(), &format!("domain-{}", domain.id))
     }
@@ -480,8 +492,21 @@ async fn an_edit_reaches_every_proxy_that_uses_it(app: Application) -> laravel::
     lab.machine.refuses_routes();
     lab.put(&app, &path, form("10.9.0.0/24")).await.assert_redirect();
     let said = lab.flashed(&app, "error").await;
-    assert!(said.contains("The proxy on home goes on with it as it was"), "{said}");
+    assert!(said.contains("The proxy on home didn't confirm it"), "{said}");
     lab.machine.takes_routes();
+
+    // The same once more, now that the proxy answers. Nothing about the options changes.
+    assert!(!lab.machine.routes().contains("10.9.0.0/24"));
+    lab.put(&app, &path, form("10.9.0.0/24")).await.assert_redirect();
+    assert_eq!(lab.flashed(&app, "toast").await, "Office saved.");
+    assert!(lab.machine.routes().contains("10.9.0.0/24"));
+
+    // Nobody has to save it again either.
+    lab.machine.refuses_routes();
+    lab.put(&app, &path, form("10.10.0.0/24")).await.assert_redirect();
+    lab.machine.takes_routes();
+    app.tick("reopen-guards").await?;
+    assert!(lab.machine.routes().contains("10.10.0.0/24"));
 
     // A password that isn't typed again stays; another user needs one.
     let before = family.options.reveal();
@@ -591,6 +616,72 @@ async fn a_rule_the_proxy_did_not_take_is_said_to_be_missing(app: Application) -
         said.contains("Saved, but the proxy didn't take it: anyone can still reach it."),
         "{said}"
     );
+    assert!(lab.is_open(&blog));
+    assert_eq!(lab.waits(&app).await, [true, true], "both lists say it isn't in force");
+
+    // It still doesn't on the second try, and nobody claims that all is well.
+    lab.edit(&app, &blog, json!({ "middlewares": [office.uuid] }))
+        .await
+        .assert_redirect();
+    let said = lab.flashed(&app, "error").await;
+    assert!(said.contains("anyone may still reach it"), "{said}");
+
+    lab.machine.takes_routes();
+    lab.edit(&app, &blog, json!({ "middlewares": [office.uuid] }))
+        .await
+        .assert_redirect();
+    assert_eq!(lab.router(&blog), [format!("mw-{}", office.id)]);
+    assert_eq!(lab.waits(&app).await, [false, false]);
+    lab.edit(&app, &blog, json!({ "middlewares": [office.uuid] }))
+        .await
+        .assert_redirect();
+    let said = lab.flashed(&app, "toast").await;
+    assert!(said.contains("already was as you set it"), "{said}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rule_the_proxy_did_not_take_is_sent_again_by_itself(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "again").await?;
+    let (office, family) = (lab.office(&app).await?, lab.family(&app).await?);
+    let blog = lab.added(&app, "blog.lan", json!({})).await?;
+    let wiki = lab
+        .added(&app, "wiki.lan", json!({ "middlewares": [family.uuid] }))
+        .await?;
+
+    lab.machine.goes_down();
+    lab.edit(&app, &blog, json!({ "middlewares": [office.uuid] }))
+        .await
+        .assert_redirect();
+    app.tick("reopen-guards").await?;
+    assert!(lab.is_open(&blog));
+    // The one that was there before is not in doubt.
+    assert_eq!(lab.waits(&app).await, [true, true]);
+    let hosts = app.get("/hosts").with_cookies_from(&lab.session).await;
+    hosts
+        .assert_inertia()
+        .equals("hosts.1.hostname", "wiki.lan")
+        .equals("hosts.1.middlewares_pending", false);
+
+    lab.machine.comes_back();
+    app.tick("reopen-guards").await?;
+    assert_eq!(lab.router(&blog), [format!("mw-{}", office.id)]);
+    assert_eq!(lab.waits(&app).await, [false, false]);
+
+    // One that is taken off is not left standing.
+    lab.machine.goes_down();
+    lab.edit(&app, &wiki, json!({ "middlewares": [] }))
+        .await
+        .assert_redirect();
+    lab.machine.comes_back();
+    app.tick("reopen-guards").await?;
+    assert!(lab.router(&wiki).is_empty());
+
+    // A proxy that has everything is left alone.
+    let synced = Proxy::find_or_fail(lab.proxy.id).await?.synced_at;
+    app.tick("reopen-guards").await?;
+    assert_eq!(Proxy::find_or_fail(lab.proxy.id).await?.synced_at, synced);
 
     Ok(())
 }

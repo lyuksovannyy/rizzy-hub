@@ -22,6 +22,8 @@ export interface DomainRow {
         | 'on_lan'
         | 'guard'
         | 'authentik'
+        | 'middlewares'
+        | 'middlewares_pending'
         | 'certificate'
         | 'records'
         | 'service'
@@ -32,6 +34,8 @@ export interface DomainRow {
     >;
     on_lan: boolean | null;
     guard: Guard;
+    middlewares: Host['middlewares'];
+    middlewares_pending: boolean;
     server: string;
     proxy: string;
     proxy_status: string;
@@ -139,20 +143,12 @@ function Domains({
     );
 }
 
-function hostOf(
-    { domain, on_lan, guard, server, proxy, proxy_status, records, authentik }: DomainRow,
-    service: ProjectService,
-): Host {
+function hostOf({ domain, server, ...row }: DomainRow, service: ProjectService): Host {
     return {
         ...domain,
-        on_lan,
-        guard,
-        authentik,
-        records,
+        ...row,
         service: { uuid: service.uuid, name: service.name },
         project: null,
         server: { uuid: null, name: server },
-        proxy,
-        proxy_status,
     };
 }

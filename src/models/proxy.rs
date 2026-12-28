@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddrV4;
 
 use laravel::db;
@@ -41,8 +42,8 @@ pub struct Proxy {
     pub remover: Option<String>,
     #[serde(skip)]
     pub remover_seen_at: Option<Timestamp>,
-    /// What its server was told about guarded domains. Only `support::proxies` writes this, and
-    /// only `support::guards` decides by it.
+    /// What its server was told about guarded domains and middlewares. Only `support::proxies`
+    /// writes this.
     #[serde(skip)]
     pub guards: Option<ToldGuards>,
     /// What of it something else holds. Only `support::proxies` writes this, after a push.
@@ -91,6 +92,10 @@ pub struct ToldGuards {
     pub taken: Option<Vec<ToldGuard>>,
     /// Those of every different one sent since, none of which was confirmed.
     pub tried: Option<Vec<ToldGuard>>,
+    /// What stands in front of each domain that has middlewares, as a fingerprint. `None` once a push
+    /// that changes it was sent and not confirmed: the server may have either.
+    #[serde(default)]
+    pub rules: BTreeMap<Uuid, Option<String>>,
 }
 
 impl ToldGuards {
@@ -111,8 +116,13 @@ impl ToldGuards {
             .filter_map(|guard| guard.asks.as_ref())
     }
 
-    /// Before `guards` are sent.
-    pub fn trying(mut self, guards: &[ToldGuard]) -> Self {
+    /// Whether the server is known to have these middlewares in front of a domain.
+    pub fn has_rules(&self, domain: Uuid, rules: Option<&str>) -> bool {
+        self.rules.get(&domain).map(Option::as_deref) == rules.map(Some)
+    }
+
+    /// Before `guards` and `rules` are sent.
+    pub fn trying(mut self, guards: &[ToldGuard], rules: &BTreeMap<Uuid, String>) -> Self {
         if self.settled() != Some(guards) {
             let tried = self.tried.get_or_insert_default();
             for guard in guards {
@@ -121,15 +131,22 @@ impl ToldGuards {
                 }
             }
         }
+        let domains: BTreeSet<Uuid> = self.rules.keys().chain(rules.keys()).copied().collect();
+        for domain in domains {
+            if !self.has_rules(domain, rules.get(&domain).map(String::as_str)) {
+                self.rules.insert(domain, None);
+            }
+        }
 
         self
     }
 
-    /// Once the server took `guards`.
-    pub fn took(guards: Vec<ToldGuard>) -> Self {
+    /// Once the server took `guards` and `rules`.
+    pub fn took(guards: Vec<ToldGuard>, rules: BTreeMap<Uuid, String>) -> Self {
         Self {
             taken: Some(guards),
             tried: None,
+            rules: rules.into_iter().map(|(domain, rules)| (domain, Some(rules))).collect(),
         }
     }
 }

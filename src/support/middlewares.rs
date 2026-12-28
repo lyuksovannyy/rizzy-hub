@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, HashMap};
 use hub_ops::proxy::{self, Protocol, RedirectTo, Scope};
 use laravel::model::create;
 use laravel::validation::invalid;
+use ring::hmac;
 use serde_json::{Value, json};
 
-use crate::models::{DomainMiddleware, Middleware, ServiceDomain};
+use crate::models::{DomainMiddleware, Middleware, Proxy, ServiceDomain};
 use crate::support::proxies::scope_for;
 
 /// One without options, which every hub has.
@@ -280,6 +281,39 @@ pub struct ForRoute {
     pub closed: bool,
     /// One line for each that couldn't.
     pub notes: String,
+}
+
+impl ForRoute {
+    /// Stands for all of it, so the hub can tell whether a proxy has it. `None` when there is nothing.
+    /// Keyed: it covers password hashes and the values of headers.
+    pub fn fingerprint(&self) -> Option<String> {
+        if self.middlewares.is_empty() && !self.closed {
+            return None;
+        }
+        let rules: BTreeMap<&str, Value> = self
+            .middlewares
+            .iter()
+            .map(|(key, rule)| (key.as_str(), json!(rule)))
+            .collect();
+        let app_key = laravel::config().app.key.clone().unwrap_or_default();
+        let key = hmac::Key::new(hmac::HMAC_SHA256, app_key.as_bytes());
+
+        Some(hex::encode(hmac::sign(
+            &key,
+            json!([rules, self.closed]).to_string().as_bytes(),
+        )))
+    }
+}
+
+/// Whether the proxy is known to do what `picks` say for the domain. What counts is what it took, not
+/// what it should do.
+pub fn are_taken(proxy: &Proxy, domain: &ServiceDomain, picks: &[Pick]) -> bool {
+    let wanted = for_route(&domain.hostname, picks).fingerprint();
+
+    match &proxy.guards {
+        Some(told) => told.has_rules(domain.uuid, wanted.as_deref()),
+        None => wanted.is_none(),
+    }
 }
 
 pub fn for_route(hostname: &str, picks: &[Pick]) -> ForRoute {

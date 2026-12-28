@@ -171,17 +171,13 @@ pub async fn update(
         invalid!(target => format!("{hostname} has this middleware, so its visitors would go round in a circle."));
     }
 
-    let is_changed = stored.as_ref() != Some(&rule);
-    if is_changed {
+    if stored.as_ref() != Some(&rule) {
         let options = FillValue::<ClientSecret>::fill(serde_json::to_string(&rule)?.as_str()).await?;
         update!(middleware { name: &name, options }).await?;
     } else {
         update!(middleware { name: &name }).await?;
     }
-    let missed = match is_changed {
-        true => push(&hub, &domains).await?,
-        false => Vec::new(),
-    };
+    let missed = push(&hub, &domains).await?;
     if missed.is_empty() {
         inertia::flash("toast", format!("{name} saved."))?;
     } else {
@@ -229,10 +225,17 @@ async fn push(hub: &Hub, domains: &[ServiceDomain]) -> laravel::Result<Vec<Strin
         let Some(mut proxy) = Proxy::find(id).await? else {
             continue;
         };
+        let mut waits = false;
+        for domain in domains.iter().filter(|domain| domain.proxy_id == id) {
+            waits |= !middlewares::are_taken(&proxy, domain, &middlewares::of(domain.id).await?);
+        }
+        if !waits {
+            continue;
+        }
         if let Err(error) = proxies::sync(hub, &mut proxy).await? {
             let server = Server::find_or_fail(proxy.server_id).await?;
             missed.push(format!(
-                "The proxy on {} goes on with it as it was: {error}",
+                "The proxy on {} didn't confirm it and may go on as before. The hub tries again every minute: {error}",
                 server.name
             ));
         }

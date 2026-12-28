@@ -2,7 +2,7 @@
 //! certificates it needs, the names its DNS server answers, and the DNS records that point a
 //! public domain at its proxy.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use hub_ops::proxy::{self, Bind, Dns, Protocol, Relay, Route, Scope, SignIn, Ups
 use hub_ops::wireguard::{self, Install};
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
@@ -162,6 +163,7 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
         Ok(Told {
             mut config,
             guards,
+            rules,
             notes: left_out,
         }) => {
             let yielded = leave_ports_of_services(&mut config, &server).await?;
@@ -169,7 +171,7 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
             // out: they may close domains, and taking this one away closes the hole it is.
             let refused = guards::refused_routes(&config).await?;
             // Written before the server hears of it: a push that fails may have arrived...
-            let told = proxy.guards.clone().unwrap_or_default().trying(&guards);
+            let told = proxy.guards.clone().unwrap_or_default().trying(&guards, &rules);
             record_guards(id, pusher, told).await?;
             let mut notes: String = config
                 .routes
@@ -212,7 +214,7 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
             }
             let applied = config.apply(&server.ssh(hub)).await;
             if let Ok(applied) = &applied {
-                record_guards(id, pusher, ToldGuards::took(guards)).await?;
+                record_guards(id, pusher, ToldGuards::took(guards, rules)).await?;
                 held.domains.extend(&applied.off_wireguard);
                 held.domains.sort_unstable();
                 held.domains.dedup();
@@ -485,6 +487,8 @@ pub async fn config(proxy: &Proxy, server: &Server) -> laravel::Result<Result<pr
 struct Told {
     config: proxy::Proxy,
     guards: Vec<ToldGuard>,
+    /// The fingerprint of what stands in front of each domain that has middlewares.
+    rules: BTreeMap<Uuid, String>,
     /// One line for each middleware that can't be built, and each name of another proxy that this one
     /// can't pass on.
     notes: String,
@@ -501,6 +505,7 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
     let mut certified = Vec::new();
     let mut certificates = Vec::new();
     let mut guards = Vec::new();
+    let mut told_rules = BTreeMap::new();
     let mut rule_notes = String::new();
     for domain in domains {
         let (upstream, upstream_https) = match domain.service_id {
@@ -533,6 +538,7 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
             }
             _ => ForRoute::default(),
         };
+        told_rules.extend(rules.fingerprint().map(|rules| (domain.uuid, rules)));
         rule_notes.push_str(&rules.notes);
         let scope = domain.scope_kind();
         let mut hub_certificate = false;
@@ -602,6 +608,7 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
     Ok(Ok(Told {
         config,
         guards,
+        rules: told_rules,
         notes: rule_notes + &left_out,
     }))
 }
@@ -1456,7 +1463,10 @@ async fn change_now(
             (domain.target_host.clone(), domain.target_https),
         )
     };
-    if settings(&domain) == settings(&before) && rules.is_none() && lacking.is_none() {
+    // Saved before, but the proxy didn't take it: saving it again sends it again.
+    let rules_wait = !middlewares::are_taken(&to.proxy, &before, &rules_before);
+    let is_missed = !moves && (rules_wait || to.proxy.status == "failed");
+    if settings(&domain) == settings(&before) && rules.is_none() && lacking.is_none() && !is_missed {
         // The proxy never learns of the container's port...
         if domain.container_port != before.container_port {
             write(&domain).await?;
@@ -1547,12 +1557,23 @@ async fn change_now(
             }
             Err(error) => {
                 failed = true;
-                let was_open = !before.is_guarded() && !rules_before.iter().any(Pick::is_access);
-                let asks_now = rules.iter().flatten().any(Pick::is_access);
-                report.push(if was_open && asks_now {
-                    format!("Saved, but the proxy didn't take it: anyone can still reach it.\n{error}")
+                let asks_now =
+                    !before.is_guarded() && rules.as_deref().unwrap_or(&rules_before).iter().any(Pick::is_access);
+                let asked_before = rules_before.iter().any(Pick::is_access);
+                // `guards::reopen` does, for what stands in front of a name.
+                let again = if rules.is_some() || rules_wait {
+                    " The hub tries again every minute."
                 } else {
-                    format!("Saved, but the proxy didn't take it: {error}")
+                    ""
+                };
+                report.push(match (asks_now, asked_before) {
+                    (true, false) => {
+                        format!("Saved, but the proxy didn't take it: anyone can still reach it.{again}\n{error}")
+                    }
+                    (true, true) if rules_wait => {
+                        format!("Saved, but the proxy didn't take it: anyone may still reach it.{again}\n{error}")
+                    }
+                    _ => format!("Saved, but the proxy didn't take it.{again}\n{error}"),
                 });
             }
         }

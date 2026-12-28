@@ -56,6 +56,7 @@ pub async fn index() -> laravel::Result<Page> {
         let Some(server) = servers.get(&proxy.server_id) else {
             continue;
         };
+        let picks = rules.get(&domain.id).map_or(&[][..], Vec::as_slice);
         hosts.push(json!({
             "uuid": domain.uuid,
             "hostname": domain.hostname,
@@ -71,7 +72,8 @@ pub async fn index() -> laravel::Result<Page> {
             "proxied": domain.proxied,
             "managed": domain.managed,
             "created_at": domain.created_at,
-            "middlewares": middlewares::rows(rules.get(&domain.id).map_or(&[], Vec::as_slice)),
+            "middlewares": middlewares::rows(picks),
+            "middlewares_pending": !middlewares::are_taken(proxy, &domain, picks),
             "guard": guards::standing(&domain, proxy).await?,
             "authentik": domain.authentik_id.and_then(|id| services.get(&id)).map(|s| s.uuid),
             "certificate": certificate(&domain, &certificates),
