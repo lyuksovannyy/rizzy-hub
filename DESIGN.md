@@ -47,6 +47,7 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 - Accent as text or border is `accent-ink`. Primary buttons are `inverse`, never the accent. `privilege` belongs to the unlocked tier alone.
 - Text is at least 4.5:1 and control edges 3:1, in both themes. The outline of a field or an unticked checkbox is `control-edge`; `line-strong` is for cards and ghost buttons, whose words already show where they are, and for the search field, whose icon and words do the same.
 - **A person's own colour** for a project, service or server is one of the seven hues (`--hue-*`: slate, lime, green, teal, blue, violet, pink), never red, amber or orange: a name in those reads as an alarm. It always stands behind the thing's own icon and never says how something is. Each theme has its own seven values; `types/look.test.ts` holds them readable and apart from each other.
+- A status icon in the `warning` tone is `warning-icon`, which stays orange in the light theme; text in that tone is `warning`.
 - `--cloudflare` is the orange of the Cloudflare mark and of nothing else.
 
 **Status is an icon plus a word, never colour alone, always from `ui/Status`.** The word stands beside the icon everywhere, on a project card too: Healthy, Unhealthy and Down share one icon and differ only in colour. It holds the only status map:
@@ -335,7 +336,7 @@ export function Hosts({ hosts, onEdit }: { hosts: Host[]; onEdit: (host: Host) =
 **Other shapes**
 
 - *Expandable rows:* `expand={(backup) => <Log … />}`, and `openInitially` for the one that starts open.
-- *Cards:* `views={['cards', 'table']}`; the first is the default, and the View menu calls it "Grid". `renderCard(row, actions)` draws a custom card and must place `actions`.
+- *Cards:* `views={['cards', 'table']}`; the first is the default, and the View menu calls it "Grid". `renderCard(row, actions, group)` draws a custom card (`ui/list/ListCard`) and must place `actions`; `group` is the grouping that is on, so the card leaves out what its header says.
 - *Order as data:* `order={{ label: 'Priority', onMove: (row, to) => router.put(…) }}`. `to` counts from 0 in the whole list, never the page. Leave out `groupings` and `sortable`.
 - *A group with a note or button of its own:* `detail` on the grouping. `keepEmpty` keeps a declared group's header when it has no rows, such as an account whose zones could not be read.
 - *Page-owned controls:* `toolbar`. *Problems:* `error` above the rows. *Deferred props:* `loading` until the first answer.
