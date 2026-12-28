@@ -429,6 +429,20 @@ impl Upload {
             Ok::<_, String>((identity, members))
         })
         .await?;
+        // Whoever completes it at the same time goes on with it, or is done with it already.
+        let Some(checking) = Checking::new(self.uuid) else {
+            return Ok(Ok(()));
+        };
+        let Some(now) = find(hub, self.uuid).await? else {
+            return refused("The hub no longer has the file. Upload it again.");
+        };
+        self = now;
+        if let Some(reason) = &self.ticket.refused {
+            return refused(reason);
+        }
+        if self.ticket.backup.is_some() {
+            return Ok(Ok(()));
+        }
         let (identity, members) = match read {
             Ok(read) => read,
             Err(error) => {
@@ -441,9 +455,6 @@ impl Upload {
         {
             return Ok(Err(Incomplete::Differs(comparison)));
         }
-        let Some(checking) = Checking::new(self.uuid) else {
-            return Ok(Ok(()));
-        };
 
         let hub = hub.clone();
         task::background(async move {
@@ -518,7 +529,8 @@ struct Checking(Uuid);
 
 impl Checking {
     fn new(uuid: Uuid) -> Option<Self> {
-        checking().insert(uuid).then_some(Self(uuid))
+        // Not `then_some`: dropping the one it made in vain would wait for this very lock.
+        checking().insert(uuid).then(|| Self(uuid))
     }
 }
 
@@ -651,4 +663,25 @@ fn check_archives(path: &Path, volumes: &[Member]) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_is_checked_once_and_the_second_one_who_asks_does_not_wait() {
+        let (done, is_done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let uuid = Uuid::new_v4();
+            let first = Checking::new(uuid);
+            let second = Checking::new(uuid).is_some();
+            let is_kept = checking().contains(&uuid);
+            drop(first);
+            done.send((second, is_kept, Checking::new(uuid).is_some())).unwrap();
+        });
+
+        let found = is_done.recv_timeout(Duration::from_secs(5));
+        assert_eq!(found.expect("it waits for its own lock"), (false, true, true));
+    }
 }

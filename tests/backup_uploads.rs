@@ -432,6 +432,48 @@ async fn a_file_that_is_no_whole_backup_is_refused(app: Application) -> laravel:
     Ok(())
 }
 
+/// The page asks again when it heard no answer, while the hub still reads.
+#[laravel::test(app = crate::hub)]
+async fn an_upload_completed_twice_becomes_one_backup(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let _storage = Storage::new().await?;
+    let wiki = service("Wiki", COMPOSE).await?;
+    let browser = Browser { app: &app, session };
+    let file = Bundle::of(&wiki).await?.tar();
+    let other = browser.begin(&wiki, file.len()).await;
+
+    let asked = async {
+        for round in 1..=5 {
+            let upload = browser.begin(&wiki, file.len()).await;
+            assert_eq!(browser.put(&upload, 0, &file).await.status(), 200);
+            let (one, two, progress) = tokio::join!(
+                browser.complete(&upload),
+                browser.complete(&upload),
+                browser.progress(&other)
+            );
+            assert_eq!(
+                (one.status().as_u16(), two.status().as_u16()),
+                (202, 202),
+                "{} {}",
+                one.text(),
+                two.text()
+            );
+            assert_eq!(body(&progress)["state"], "receiving");
+            while body(&browser.progress(&upload).await)["state"] != "stored" {
+                laravel::task::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(browser.complete(&upload).await.status(), 202);
+            assert_eq!(body(&browser.progress(&upload).await)["state"], "stored");
+            app.assert_database_count("backups", round).await;
+        }
+    };
+    laravel::task::timeout(Duration::from_secs(60), asked)
+        .await
+        .expect("nothing waits for ever");
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn an_upload_takes_only_what_was_announced(app: Application) -> laravel::Result<()> {
     let browser = Browser {
