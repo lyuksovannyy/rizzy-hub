@@ -106,7 +106,7 @@ export default function RepositoryFiles({ service, git }: { service: string; git
                 title="Repository files"
                 description={
                     isIdle
-                        ? 'Nothing is built from the repository, so the Compose file is the only one to change here. The others can be once a service in it has build:.'
+                        ? 'Nothing is built from the repository, so only the Compose file can be changed here. The others can be too once that file builds an image.'
                         : own === 0
                           ? 'Use your own version of a file without changing the repository. It applies to every deploy.'
                           : `${own === 1 ? '1 file is' : `${own} files are`} used in your own version, in every deploy.`
