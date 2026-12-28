@@ -45,7 +45,7 @@ function Message({ tone, onClose, children }: { tone: 'success' | 'danger'; onCl
             <div
                 role={tone === 'danger' ? 'alert' : undefined}
                 className={cn(
-                    'max-h-48 overflow-y-auto rounded-lg border py-2 pr-11 pl-3 text-sm wrap-anywhere whitespace-pre-line',
+                    'max-h-[max(12rem,50dvh)] overflow-y-auto rounded-lg border py-2 pr-11 pl-3 text-sm wrap-anywhere whitespace-pre-line',
                     tone === 'danger'
                         ? 'border-danger/40 bg-danger/10 text-danger'
                         : 'border-success/40 bg-success/10 text-success',
