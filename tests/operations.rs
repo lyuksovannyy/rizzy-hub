@@ -1795,6 +1795,33 @@ async fn a_hub_backup_given_up_while_it_uploads_does_not_become_the_latest(app: 
     Ok(())
 }
 
+/// Its removal deletes what the storage has by then, not what is still on its way there.
+#[laravel::test(app = crate::hub)]
+async fn a_backup_leaves_nothing_in_the_storage_when_its_service_is_removed(app: Application) -> laravel::Result<()> {
+    let s3 = SlowServer::new(".tar.gz", |_| Vec::new()).await?;
+    let machine = Machine::new().await?;
+    destination_at("garage", &s3.url).await?;
+
+    let backup = backups::start(&machine.service, "manual", machine.hub(&app))
+        .await?
+        .unwrap();
+    s3.until_asked_for(".tar.gz").await?;
+    machine.service.clone().delete().await?;
+    s3.release();
+
+    for file in ["manifest.json", "data.tar.gz"] {
+        until(async || {
+            let is_deleted = |request: &String| {
+                request.starts_with("DELETE") && request.contains(&backup.prefix) && request.contains(file)
+            };
+            Ok(s3.asked().iter().any(is_deleted))
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_restore_given_up_while_it_downloads_removes_nothing(app: Application) -> laravel::Result<()> {
     let s3 = SlowServer::new(".tar.gz", |_| EMPTY_ARCHIVE.to_vec()).await?;

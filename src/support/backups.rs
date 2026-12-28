@@ -788,7 +788,13 @@ async fn upload(backup: &Backup, files: &Files, log: &mut String) -> Result<Vec<
             .await
             .map_err(|e| e.to_string())?;
 
-        let result = upload_to(&destination, files).await;
+        let result = upload_to(backup, &destination, files).await;
+        if Backup::find(backup.id).await.map_err(|e| e.to_string())?.is_none() {
+            // Whoever removed the service deletes what each storage had by then, which leaves this one.
+            take_back(&destination, files).await;
+            return Err("The service was removed meanwhile.".into());
+        }
+        keep(backup).await?;
         let (status, detail) = match &result {
             Ok(()) => ("succeeded", None),
             Err(error) => {
@@ -813,10 +819,24 @@ async fn upload(backup: &Backup, files: &Files, log: &mut String) -> Result<Vec<
     Ok(refused)
 }
 
-async fn upload_to(destination: &S3Destination, files: &Files) -> Result<(), String> {
+/// Deletes files no row knows any more.
+async fn take_back(destination: &S3Destination, files: &Files) {
+    for (key, _) in files {
+        let deleted = match destination.client() {
+            Ok(bucket) => bucket.delete(key).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = deleted {
+            tracing::warn!(destination = %destination.name, key, %error, "A file of a removed service stays in the storage");
+        }
+    }
+}
+
+async fn upload_to(backup: &Backup, destination: &S3Destination, files: &Files) -> Result<(), String> {
     let bucket = destination.client().map_err(|e| e.to_string())?;
 
     for (key, file) in files {
+        keep(backup).await?;
         bucket
             .upload_part_of(key, &file.path, file.offset, file.size)
             .await
