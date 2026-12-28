@@ -90,6 +90,7 @@ test('what the hub refuses ends it, with the reason', async () => {
     await startUpload('s1', file(), 0);
     expect(uploadNow()).toMatchObject({ phase: 'failed', error: 'This file is not a backup.' });
     expect(isUnderWay(uploadNow())).toBe(false);
+    expect(asked.at(-1)).toMatchObject({ method: 'DELETE', url: '/backup-uploads/u1' });
 
     replies = [[422, { error: 'Add an S3 destination first.' }]];
     await startUpload('s1', file(), 0);

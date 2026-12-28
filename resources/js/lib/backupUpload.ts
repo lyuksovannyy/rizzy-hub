@@ -84,7 +84,11 @@ export async function startUpload(service: string, file: File, pause = AGAIN) {
         releasePage('backup-upload');
         change(changes);
     };
-    const fail = (error: string) => end({ phase: 'failed', error });
+    const fail = (error: string) => {
+        // Nobody can go on with it, so it must not stay on the hub's disk.
+        if (known) void ask('DELETE', `/backup-uploads/${known}`);
+        end({ phase: 'failed', error });
+    };
     const wait = () => new Promise((resolve) => setTimeout(resolve, pause));
 
     const begun = await sendJson<{ upload: string; part: number }>(
@@ -115,7 +119,6 @@ export async function startUpload(service: string, file: File, pause = AGAIN) {
             try {
                 part = new Blob([await file.slice(received, received + begun.body.part).arrayBuffer()]);
             } catch {
-                void ask('DELETE', url);
                 return fail('The file can no longer be read. It was moved or changed: choose it again.');
             }
             answer = await ask('PUT', `${url}/parts?offset=${received}`, part);
