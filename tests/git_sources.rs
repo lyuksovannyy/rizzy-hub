@@ -9,7 +9,7 @@ use app::support::deploys::{self, Action};
 use app::support::git::{self, Opened, Reader, overrides};
 use app::testing::{podman_calls, repositories, with_fake_podman};
 use laravel::http::client::{self, Request};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -232,6 +232,62 @@ async fn a_public_repository_needs_no_account(app: Application) -> laravel::Resu
     assert!(podman_calls(&app).iter().any(|call| call.contains("nginx:1.29")));
     let left = app.config().section::<Hub>().data_dir().join("builds");
     assert_eq!(std::fs::read_dir(left)?.count(), 0, "no fetch leaves its folder");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_source_that_changed_during_the_fetch_keeps_what_its_owner_set(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let blog = Blog::new(&app, &[("compose.yaml", COMPOSE)]);
+    blog.git(&["branch", "other"]);
+    let service = connected(&app, &session).await?;
+    let git = PathBuf::from(&app.config().section::<Hub>().git);
+    let (hold, calls) = (git.with_file_name("git-hold"), git.with_file_name("git-calls"));
+
+    for disconnects in [false, true] {
+        blog.commit(&[("compose.yaml", if disconnects { MINE } else { NEWER })]);
+        let service = Service::find_or_fail(service.id).await?;
+        let _ = std::fs::remove_file(&calls);
+        std::fs::write(&hold, "")?;
+        let hub = app.config().section::<Hub>().clone();
+        let deployment = deploys::start(&service, Action::Deploy, hub).await?;
+        while !calls.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let mut changed = Service::find_or_fail(service.id).await?;
+        if disconnects {
+            update!(changed {
+                git_url: None,
+                branch: None,
+                compose_path: None,
+                commit: None,
+                repository_compose: None,
+                compose: "# his\n"
+            })
+            .await?;
+        } else {
+            update!(changed { branch: Some("other") }).await?;
+        }
+        let expected = Service::find_or_fail(service.id).await?;
+        std::fs::remove_file(&hold)?;
+
+        let mut ended = Deployment::find_or_fail(deployment.id).await?;
+        while ended.finished_at.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            ended = Deployment::find_or_fail(deployment.id).await?;
+        }
+
+        assert_eq!(ended.status, "failed");
+        assert!(
+            log(&ended).contains("The source of this service was changed while it was fetched. Deploy again."),
+            "{}",
+            log(&ended)
+        );
+        let now = Service::find_or_fail(service.id).await?;
+        assert_eq!((&now.compose, &now.commit), (&expected.compose, &expected.commit));
+        assert_eq!(now.repository_compose, expected.repository_compose);
+    }
 
     Ok(())
 }

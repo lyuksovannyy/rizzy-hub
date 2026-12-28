@@ -1,8 +1,10 @@
 #!/bin/sh
 # Stands in for git in tests: this machine's own, to which https://git.example.test/ is the folder
-# `repositories` beside this link, and which reaches nothing else. Notes every command it gets.
+# `repositories` beside this link, and which reaches nothing else. Notes every command it gets, and
+# waits for as long as there is a file `git-hold` beside it.
 here=$(cd "$(dirname "$0")" && pwd)
 echo "$*" >>"$here/git-calls"
+while [ -e "$here/git-hold" ]; do sleep 0.02; done
 for word in "$@"; do
     shift
     case "$word" in

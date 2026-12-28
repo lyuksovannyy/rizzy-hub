@@ -1357,18 +1357,35 @@ async fn pull(service: &mut Service, hub: &Hub, deployment: &Deployment, log: &m
     }
 
     keep(deployment).await?;
-    update!(service {
+    // Another repository may have been connected during the fetch, or none any more. In one statement, so
+    // nobody can change that between the look and the write.
+    let written = update!(still_from(service) {
         compose: in_force.compose,
         repository_compose: snapshot.compose,
         commit: Some(snapshot.commit),
     })
     .await
     .map_err(|e| e.to_string())?;
+    if written == 0 {
+        return Err("The source of this service was changed while it was fetched. Deploy again.".into());
+    }
+    service.refresh().await.map_err(|e| e.to_string())?;
     for name in databases::adopt_detected(service).await.map_err(|e| e.to_string())? {
         log.push_str(&format!("  {name} runs a database: now managed, so backups dump it\n"));
     }
 
     Ok(())
+}
+
+/// The service's row for as long as it names the source that `service` was read with.
+fn still_from(service: &Service) -> Builder<Service> {
+    Service::query()
+        .filter(Service::id.eq(service.id))
+        .filter(Service::git_provider_id.eq(service.git_provider_id))
+        .filter(Service::repository.eq(service.repository.clone()))
+        .filter(Service::git_url.eq(service.git_url.clone()))
+        .filter(Service::branch.eq(service.branch.clone()))
+        .filter(Service::compose_path.eq(service.compose_path.clone()))
 }
 
 fn changed_since(path: &str) -> String {
