@@ -2,7 +2,6 @@ import { Link } from '@inertiajs/react';
 import { useState } from 'react';
 
 import { DomainForm } from '@/components/network/DomainForm';
-import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { useHostActions } from '@/components/network/HostList';
 import { serviceHostColumns } from '@/components/network/hosts';
 import type { Guard, Host } from '@/components/network/hosts';
@@ -43,8 +42,6 @@ export interface DomainRow {
 export interface SignIn {
     /** Null for a service without a sign-in the hub can connect. */
     connection: Connection | null;
-    /** What can stand in front of a domain. */
-    installs: AuthentikInstall[];
 }
 
 export default function DomainsTab({
@@ -61,7 +58,7 @@ export default function DomainsTab({
 }) {
     return (
         <>
-            <Domains service={service} machine={machine} domains={domains} installs={signIn.installs} />
+            <Domains service={service} machine={machine} domains={domains} />
             {signIn.connection && <SignInLine connection={signIn.connection} />}
         </>
     );
@@ -87,16 +84,14 @@ function Domains({
     service,
     machine,
     domains,
-    installs,
 }: {
     service: ProjectService;
     domains: DomainRow[];
     /** Where the service runs: `local`, or a server's UUID. */
     machine: string;
-    installs: AuthentikInstall[];
 }) {
     const [adding, setAdding] = useState(false);
-    const { list, dialog } = useHostActions(installs, [], true);
+    const { list, dialog } = useHostActions([], true);
     const hosts = domains.map((row) => hostOf(row, service));
     useFollow(
         domains.some((row) => row.guard === 'setup' || row.guard === 'starting'),

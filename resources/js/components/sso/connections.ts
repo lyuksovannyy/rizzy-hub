@@ -52,13 +52,13 @@ export function noteOf(line: Connection): string | null {
 export const isWireable = (line: Connection) =>
     !line.blocked && !line.off && (line.state === 'failed' || line.state === 'not_wired');
 
-/** The request that takes its sign-in away, or null when there is none. */
-export function disconnectRequest(line: Connection): { method: 'put' | 'delete'; url: string } | null {
+/** Where a DELETE takes its sign-in away, or null when there is none. */
+export function disconnectUrl(line: Connection): string | null {
     if (!line.attached) return null;
-    if (line.kind === 'panel') return line.wiring ? { method: 'delete', url: `/sso-wirings/${line.wiring}` } : null;
-    if (line.kind === 'app') return { method: 'delete', url: `/services/${line.service}/sign-in` };
+    if (line.kind === 'panel') return line.wiring ? `/sso-wirings/${line.wiring}` : null;
+    if (line.kind === 'app') return `/services/${line.service}/sign-in`;
 
-    return { method: 'put', url: `/service-domains/${line.target.replace('guard:', '')}/guard` };
+    return `/service-domains/${line.target.replace('guard:', '')}/guard`;
 }
 
 export function disconnectQuestion(line: Connection): string {

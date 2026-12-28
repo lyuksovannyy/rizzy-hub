@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::looks::{self, AppIcons};
-use crate::support::{authentik, authentik_setup, dns, guards, middlewares, port_pairs, proxies};
+use crate::support::{dns, guards, middlewares, port_pairs, proxies};
 
 /// Every hostname of every proxy in one flat list. The DNS zones they are sorted under are read
 /// live, so they follow once the page is there.
@@ -100,11 +100,10 @@ pub async fn index() -> laravel::Result<Page> {
             }))
         })
         .collect();
-    let installs = installs(&services, &projects).await?;
 
     Ok(inertia::render(
         "Hosts/Index",
-        props! { hosts, proxies, installs, zones => inertia::defer(zones) },
+        props! { hosts, proxies, zones => inertia::defer(zones) },
     ))
 }
 
@@ -148,24 +147,6 @@ pub(super) fn certificate_state(certificate: &Certificate) -> &'static str {
         Some(at) if at <= now + (21 * 24).hours() => "expiring",
         _ => "valid",
     }
-}
-
-/// The Authentik installs that can stand in front of a host, and why one can't.
-async fn installs(services: &HashMap<u64, Service>, projects: &HashMap<u64, Project>) -> laravel::Result<Vec<Value>> {
-    let mut found: Vec<_> = services.values().filter(|s| authentik::is_authentik(s)).collect();
-    found.sort_by_key(|service| service.id);
-
-    let mut installs = Vec::new();
-    for install in found {
-        installs.push(json!({
-            "uuid": install.uuid,
-            "name": install.name,
-            "project": projects.get(&install.project_id).map(|p| p.name.as_str()),
-            "blocked": authentik_setup::ready(install).await?.err(),
-        }));
-    }
-
-    Ok(installs)
 }
 
 /// The names of every zone the connected DNS accounts hold, and the accounts that didn't answer.

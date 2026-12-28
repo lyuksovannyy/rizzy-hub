@@ -227,9 +227,8 @@ impl Lab {
 
     /// Takes the sign-in off the domain, on its page.
     async fn unguard(&self, app: &Application) {
-        app.put(format!("/service-domains/{}/guard", self.code.uuid))
+        app.delete(format!("/service-domains/{}/guard", self.code.uuid))
             .with_cookies_from(&self.session)
-            .form([("authentik", "")])
             .await
             .assert_redirect();
     }
@@ -602,9 +601,8 @@ async fn what_was_disconnected_stays_so_until_it_is_asked_for(app: Application) 
         .with_cookies_from(&lab.session)
         .await
         .assert_redirect();
-    app.put(format!("/service-domains/{}/guard", lab.code.uuid))
+    app.delete(format!("/service-domains/{}/guard", lab.code.uuid))
         .with_cookies_from(&lab.session)
-        .form([("authentik", "")])
         .await
         .assert_redirect();
     for target in [lab.app(), lab.guard()] {

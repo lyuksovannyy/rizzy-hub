@@ -3,7 +3,7 @@ import { router } from '@inertiajs/react';
 import { usePending } from '@/components/network/usePending';
 import {
     disconnectQuestion,
-    disconnectRequest,
+    disconnectUrl,
     isMoving,
     isOpen,
     limitQuestion,
@@ -118,7 +118,7 @@ export default function ConnectionList({ connections }: { connections: Connectio
     const [pending, during] = usePending();
 
     const actions = (line: Connection): RowActions => {
-        const disconnect = disconnectRequest(line);
+        const disconnect = disconnectUrl(line);
         const busy = isMoving(line) ? 'It is being connected right now.' : null;
 
         return {
@@ -151,17 +151,13 @@ export default function ConnectionList({ connections }: { connections: Connectio
                     icon: 'services',
                     href: `/services/${line.service}${line.kind === 'guard' ? '?tab=domains' : ''}`,
                 },
-                disconnect && {
+                disconnect !== null && {
                     label: 'Disconnect',
                     icon: 'close',
                     danger: true,
                     reason: busy,
                     confirm: disconnectQuestion(line),
-                    onSelect: () => {
-                        const visit = during(line.target, 'removing');
-                        if (disconnect.method === 'put') router.put(disconnect.url, { authentik: '' }, visit);
-                        else router.delete(disconnect.url, visit);
-                    },
+                    onSelect: () => router.delete(disconnect, during(line.target, 'removing')),
                 },
             ],
         };

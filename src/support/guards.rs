@@ -476,6 +476,11 @@ pub async fn unanswered_on(hub: &Hub, proxy_id: u64, authentik: &Service) -> lar
 pub struct Choice(Option<ReadyAuthentik>);
 
 impl Choice {
+    /// No sign-in, which can always be had.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
     pub fn signs_in(&self) -> bool {
         self.0.is_some()
     }
@@ -510,7 +515,7 @@ pub async fn asked_for(
         return Ok(None);
     }
     let Some(chosen) = chosen else {
-        return Ok(Some(Choice(None)));
+        return Ok(Some(Choice::none()));
     };
     let ready = match authentik_setup::ready(&chosen).await? {
         Ok(ready) => ready,

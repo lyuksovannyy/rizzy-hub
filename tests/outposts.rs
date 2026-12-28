@@ -810,10 +810,13 @@ async fn a_guard_is_wired_only_while_people_can_sign_in(app: Application) -> lar
     })
     .await?;
     let guard = async || {
-        app.put(format!("/service-domains/{}/guard", open.uuid))
+        app.put(format!("/service-domains/{}", open.uuid))
             .with_cookies_from(&lab.session)
             .from("/hosts")
-            .form([("authentik", lab.authentik.uuid.to_string())])
+            .form([
+                ("target", format!("127.0.0.1:{}", open.port)),
+                ("authentik", lab.authentik.uuid.to_string()),
+            ])
             .await
     };
     guard()

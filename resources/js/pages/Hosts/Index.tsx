@@ -1,6 +1,5 @@
 import { useState } from 'react';
 
-import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import HostList from '@/components/network/HostList';
 import type { DnsZones } from '@/components/network/HostList';
 import type { Host, ProxyChoice } from '@/components/network/hosts';
@@ -14,12 +13,10 @@ import AppLayout from '@/layouts/AppLayout';
 export default function HostsIndex({
     hosts,
     proxies,
-    installs,
     zones,
 }: {
     hosts: Host[];
     proxies: ProxyChoice[];
-    installs: AuthentikInstall[];
     zones?: DnsZones;
 }) {
     const [adding, setAdding] = useState(false);
@@ -41,7 +38,6 @@ export default function HostsIndex({
             <HostList
                 hosts={hosts}
                 zones={zones}
-                installs={installs}
                 proxies={proxies}
                 empty={
                     proxies.length === 0 ? (

@@ -30,8 +30,8 @@ use crate::support::live_status::{self, LiveStatuses};
 use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
-    agents, authentik, authentik_setup, backups, container_icons, databases, env_edits, guards, machines, middlewares,
-    outposts, port_pairs, proxy_logs, rollout_recovery, sso_wiring,
+    agents, authentik, backups, container_icons, databases, env_edits, guards, machines, middlewares, outposts,
+    port_pairs, proxy_logs, rollout_recovery, sso_wiring,
 };
 
 #[laravel::input]
@@ -609,23 +609,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<Value>> {
     Ok(rows)
 }
 
-/// What the page needs to put Authentik's sign-in in front of a domain, and how the app's own
-/// sign-in stands: the Single sign-on page connects that.
+/// How the app's own sign-in stands: the Single sign-on page connects it.
 async fn sign_in_props(service: &Service) -> laravel::Result<Value> {
-    let mut installs = Vec::new();
-    for install in authentik::installs().await? {
-        let project = Project::find_or_fail(install.project_id).await?;
-        installs.push(json!({
-            "uuid": install.uuid,
-            "name": install.name,
-            "project": project.name,
-            // Why nothing new can be connected to it...
-            "blocked": authentik_setup::ready(&install).await?.err(),
-        }));
-    }
-
-    Ok(json!({
-        "connection": sso_wiring::connection_of(service).await?,
-        "installs": installs,
-    }))
+    Ok(json!({ "connection": sso_wiring::connection_of(service).await? }))
 }

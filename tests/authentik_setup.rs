@@ -385,10 +385,13 @@ async fn a_domain_can_only_be_guarded_by_a_ready_authentik(app: Application) -> 
     let lab = lab().await?;
     let path = format!("/services/{}", lab.grafana.uuid);
     let guard = async || {
-        app.put(format!("/service-domains/{}/guard", lab.domain.uuid))
+        app.put(format!("/service-domains/{}", lab.domain.uuid))
             .with_cookies_from(&session)
             .from(&path)
-            .form([("authentik", lab.authentik.uuid.to_string())])
+            .form([
+                ("port", lab.domain.port.to_string()),
+                ("authentik", lab.authentik.uuid.to_string()),
+            ])
             .await
     };
 
@@ -723,10 +726,13 @@ async fn nothing_is_connected_to_an_authentik_that_is_being_removed(app: Applica
         .await
         .assert_redirect_to("/sso");
     app.assert_database_count("sso_wirings", 0).await;
-    app.put(format!("/service-domains/{}/guard", lab.domain.uuid))
+    app.put(format!("/service-domains/{}", lab.domain.uuid))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("authentik", lab.authentik.uuid.to_string())])
+        .form([
+            ("port", lab.domain.port.to_string()),
+            ("authentik", lab.authentik.uuid.to_string()),
+        ])
         .await
         .assert_redirect_back_with_errors(&["authentik"]);
     assert!(matches!(authentik::default_for(lab.project.id).await?, Some(Err(_))));

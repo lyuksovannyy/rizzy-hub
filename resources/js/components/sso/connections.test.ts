@@ -1,13 +1,6 @@
 import { expect, test } from 'vitest';
 
-import {
-    disconnectRequest,
-    isWireable,
-    limitQuestion,
-    noteOf,
-    shownState,
-    whoGetsIn,
-} from '@/components/sso/connections';
+import { disconnectUrl, isWireable, limitQuestion, noteOf, shownState, whoGetsIn } from '@/components/sso/connections';
 import type { Connection } from '@/types/sso';
 
 const line = (change: Partial<Connection>): Connection => ({
@@ -64,11 +57,8 @@ test('something open to everyone is said to be, and is limited only after a ques
 });
 
 test('each kind is disconnected where it is connected', () => {
-    expect(disconnectRequest(line({}))?.url).toBe('/services/1/sign-in');
-    expect(disconnectRequest(line({ kind: 'panel' }))?.url).toBe('/sso-wirings/3');
-    expect(disconnectRequest(line({ kind: 'guard', target: 'guard:9' }))).toEqual({
-        method: 'put',
-        url: '/service-domains/9/guard',
-    });
-    expect(disconnectRequest(line({ attached: false }))).toBeNull();
+    expect(disconnectUrl(line({}))).toBe('/services/1/sign-in');
+    expect(disconnectUrl(line({ kind: 'panel' }))).toBe('/sso-wirings/3');
+    expect(disconnectUrl(line({ kind: 'guard', target: 'guard:9' }))).toBe('/service-domains/9/guard');
+    expect(disconnectUrl(line({ attached: false }))).toBeNull();
 });

@@ -264,10 +264,13 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
     .await?;
     let path = format!("/services/{}", web.uuid);
 
-    app.put(format!("/service-domains/{}/guard", domain.uuid))
+    app.put(format!("/service-domains/{}", domain.uuid))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("authentik", authentik.uuid.to_string())])
+        .form([
+            ("port", domain.port.to_string()),
+            ("authentik", authentik.uuid.to_string()),
+        ])
         .await
         .assert_redirect();
     assert_eq!(
@@ -275,18 +278,18 @@ async fn a_domain_can_ask_for_an_authentik_sign_in(app: Application) -> laravel:
         Some(authentik.id)
     );
 
-    app.put(format!("/service-domains/{}/guard", domain.uuid))
+    app.put(format!("/service-domains/{}", domain.uuid))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("authentik", "")])
+        .form([("port", domain.port.to_string()), ("authentik", String::new())])
         .await
         .assert_redirect();
     assert_eq!(ServiceDomain::find_or_fail(domain.id).await?.authentik_id, None);
 
-    app.put(format!("/service-domains/{}/guard", domain.uuid))
+    app.put(format!("/service-domains/{}", domain.uuid))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("authentik", web.uuid.to_string())])
+        .form([("port", domain.port.to_string()), ("authentik", web.uuid.to_string())])
         .await
         .assert_redirect_back_with_errors(&["authentik"]);
 
@@ -514,10 +517,10 @@ async fn a_domain_whose_authentik_is_gone_stays_closed(app: Application) -> lara
     assert!(!closed.contains(app_address), "{closed}");
 
     let path = format!("/services/{}", grafana.uuid);
-    app.put(format!("/service-domains/{}/guard", domain.uuid))
+    app.put(format!("/service-domains/{}", domain.uuid))
         .with_cookies_from(&session)
         .from(&path)
-        .form([("authentik", "")])
+        .form([("port", domain.port.to_string()), ("authentik", String::new())])
         .await
         .assert_redirect_to(&path);
     let opened = config().await?;

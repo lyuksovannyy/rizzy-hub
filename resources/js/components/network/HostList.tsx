@@ -3,8 +3,6 @@ import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import EditHostDialog from '@/components/network/EditHostDialog';
-import GuardDialog, { guardReason } from '@/components/network/GuardDialog';
-import type { AuthentikInstall } from '@/components/network/GuardDialog';
 import { addressOf, hostColumns, hostGroupings, urlOf } from '@/components/network/hosts';
 import type { Host, ProxyChoice } from '@/components/network/hosts';
 import { useDeferred } from '@/components/network/useDeferred';
@@ -21,12 +19,10 @@ export interface DnsZones {
 
 /** What can be done to a host, for every list that shows some. Render `dialog` next to the list. */
 export function useHostActions(
-    installs: AuthentikInstall[],
     /** Where an outside route can be reached from; a service's own page has none. */
     proxies: ProxyChoice[],
     onServicePage = false,
 ) {
-    const [guarding, setGuarding] = useState<Host | null>(null);
     const [edited, setEdited] = useState<Host | null>(null);
     const [editing, setEditing] = useState(false);
     const [pending, during] = usePending();
@@ -46,12 +42,6 @@ export function useHostActions(
                     setEdited(host);
                     setEditing(true);
                 },
-            },
-            {
-                label: 'Change the sign-in',
-                icon: 'sso',
-                reason: guardReason(host, installs),
-                onSelect: () => setGuarding(host),
             },
             {
                 label: 'Remove',
@@ -78,7 +68,6 @@ export function useHostActions(
         dialog: (
             <>
                 <EditHostDialog host={edited} open={editing} proxies={proxies} onClose={() => setEditing(false)} />
-                <GuardDialog host={guarding} installs={installs} onClose={() => setGuarding(null)} />
             </>
         ),
     };
@@ -88,14 +77,12 @@ export function useHostActions(
 export default function HostList({
     hosts,
     zones,
-    installs,
     proxies,
     empty,
 }: {
     hosts: Host[];
     /** Read live from the DNS accounts, so missing at first. */
     zones?: DnsZones;
-    installs: AuthentikInstall[];
     proxies: ProxyChoice[];
     empty: ReactNode;
 }) {
@@ -106,7 +93,7 @@ export default function HostList({
         () => hostGroupings(hosts, known?.names ?? (failed ? [] : undefined), known?.unread ?? []),
         [hosts, known, failed],
     );
-    const { list, dialog } = useHostActions(installs, proxies);
+    const { list, dialog } = useHostActions(proxies);
     useFollow(
         hosts.some((host) => host.guard === 'setup' || host.guard === 'starting'),
         ['hosts'],

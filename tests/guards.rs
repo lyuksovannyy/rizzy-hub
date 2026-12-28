@@ -572,10 +572,13 @@ async fn authentik_returns_to_its_place_whatever_an_older_hub_told(app: Applicat
 
 /// Guards the domain with `authentik` the way the page does.
 async fn guard(app: &Application, session: &TestResponse, domain: &ServiceDomain, authentik: &Service) {
-    app.put(format!("/service-domains/{}/guard", domain.uuid))
+    app.put(format!("/service-domains/{}", domain.uuid))
         .with_cookies_from(session)
         .from("/hosts")
-        .form([("authentik", authentik.uuid.to_string())])
+        .form([
+            ("target", format!("127.0.0.1:{}", domain.port)),
+            ("authentik", authentik.uuid.to_string()),
+        ])
         .await
         .assert_redirect_to("/hosts");
 }
