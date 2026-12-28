@@ -301,14 +301,18 @@ pub(crate) async fn roll_out(
         for interruption in &interruptions {
             rolling.say(interruption);
         }
-        rolling.ask("the old containers were removed").await?;
     }
+    let next = match plan.is_empty() {
+        true => "the deploy ended",
+        false => "the old containers were removed",
+    };
+    rolling.ask(next).await?;
 
-    // From here everything is read from the row, and nothing asks for a cancel any more.
-    rolling.progress.past_cancelling = true;
     held.phase = Phase::Commit;
     let (placement, images) = rolling.outcome(&plan, &old, &made, &placed);
-    update!(deploys::owned(deployment) {
+    // A cancel that came since that question still counts: both write to this row, one after the other.
+    let not_cancelled = deploys::owned(deployment).filter(Deployment::cancel_requested_at.is_null());
+    let committed = update!(not_cancelled {
         held: json(&held)?,
         containers: json(&placement)?,
         images: images.map(Json),
@@ -317,6 +321,13 @@ pub(crate) async fn roll_out(
     })
     .await
     .map_err(|e| e.to_string())?;
+    deploys::keep(deployment).await?;
+    if committed == 0 {
+        rolling.ask(next).await?;
+        return Err("Its end could not be written down.".into());
+    }
+    // From here everything is read from the row, and nothing asks for a cancel any more.
+    rolling.progress.past_cancelling = true;
 
     Ok(deploys::keep(deployment).await?)
 }

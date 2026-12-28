@@ -294,6 +294,14 @@ pub async fn cancel(deployment: &mut Deployment) -> laravel::Result<Cancellation
     })
     .await?;
 
+    // It may have got to its end since it was read. That goes first then, and never sees the request.
+    deployment.refresh().await?;
+    if rollouts::held(deployment).is_some_and(|held| held.phase == Phase::Commit) {
+        update!(Deployment::query().filter(Deployment::id.eq(deployment.id)) { cancel_requested_at: None::<Timestamp> })
+            .await?;
+        return Ok(Cancellation::Finishing);
+    }
+
     Ok(match asked {
         0 => Cancellation::TooLate,
         _ if held.is_some_and(|held| held.since.is_some()) => Cancellation::AskedOfWaiting,
