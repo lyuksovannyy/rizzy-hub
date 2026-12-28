@@ -269,6 +269,11 @@ async fn a_patch_version_changes_one_line_of_the_saved_file(app: Application) ->
         saved.replace("1.27.3", "1.27.10"),
         "one line, and nothing else in it"
     );
+    let told = Notification::query().order_by(Notification::id.desc()).first().await?;
+    assert_eq!(
+        told.and_then(|told| told.body),
+        Some(format!("web runs registry.test/{repository}:1.27.10 now."))
+    );
     assert_eq!(night.state("web").await?.0, "current");
 
     // It moved on, so there is nothing left to do.

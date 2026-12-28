@@ -33,7 +33,7 @@ use crate::support::deploys::{self, Action, Trigger};
 use crate::support::git::{self, Opened};
 use crate::support::notifications::{self, Kind, Message};
 use crate::support::registry::{Reference, Registry, TagDigest};
-use crate::support::rollouts::VersionChange;
+use crate::support::rollouts::{self, VersionChange};
 use crate::support::{backup_plans, backups, databases, machines, nightly, operations, rollbacks};
 
 const CUT_OFF: &str = "The hub stopped while it asked. It asks again the next night.";
@@ -1070,7 +1070,11 @@ pub(crate) async fn tell(deployment: &Deployment, service: &Service) -> laravel:
     let body: Vec<String> = images
         .iter()
         .map(|(name, change)| match &change.version {
-            Some(version) => format!("{name} runs version {version} of {} now.", change.image),
+            Some(version) => {
+                let tag = rollouts::tag_of(&change.image).map(|tag| format!(":{tag}"));
+                let image = tag.and_then(|tag| change.image.strip_suffix(&tag));
+                format!("{name} runs {}:{version} now.", image.unwrap_or(&change.image))
+            }
             None => format!("{name} runs the newest {} now.", change.image),
         })
         .collect();

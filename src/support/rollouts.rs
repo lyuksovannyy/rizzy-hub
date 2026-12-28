@@ -349,7 +349,7 @@ fn versions(deployment: &Deployment) -> Option<Save> {
     (!changes.is_empty()).then_some(Save::Versions { changes })
 }
 
-fn tag_of(image: &str) -> Option<&str> {
+pub(crate) fn tag_of(image: &str) -> Option<&str> {
     let image = image.split('@').next()?;
     let (_, tag) = image.rsplit('/').next()?.split_once(':')?;
 
