@@ -42,8 +42,10 @@ export function FileNameDialog({
             form.transform(({ file_name }) => ({ kind, path: folder, file_name }));
             form.post(action, {
                 ...options,
-                onSuccess: () => {
+                onSuccess: (page) => {
                     onClose();
+                    // Full access ran out, so the hub made nothing.
+                    if (page.component === 'Locked') return;
                     onCreated(form.data.file_name.trim());
                 },
             });
