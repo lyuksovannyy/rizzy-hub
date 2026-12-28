@@ -1,7 +1,11 @@
 #!/bin/sh
 # Stands in for podman in tests (src/testing.rs). It notes every command in `calls` beside itself and
 # keeps containers as folders under `containers`, so a deploy finds what it made. A container is
-# made of files: id, image, state, restart, stack, service, ports, mounts, starts.
+# made of files: id, image, reference, state, restart, stack, service, ports, mounts, starts, and where
+# a test wrote them, created (a moment) and labels (more of them, as JSON after a comma).
+# An image has the digest `sha256:<its ID>` and no tag, unless `images/<ID>/` has a file digests, tags
+# (JSON lists) or created. Such a folder also lists an image no container ever ran. A volume is a file
+# `volumes/<name>` with the stack, the moment it is from and more labels.
 #
 # A test may leave these files beside it, or in a folder named after a stack, for that stack alone:
 #   fail     lines of patterns; a command that matches one is refused
@@ -21,7 +25,7 @@ dirs=$here
 for dir in "$here"/*/; do
     app=${dir%/}
     app=${app##*/}
-    [ "$app" = containers ] && continue
+    case "$app" in containers | images | volumes) continue ;; esac
     case "$all" in *"$app"*) dirs="$dir $dirs" ;; esac
 done
 own=${dirs%% *}
@@ -105,6 +109,8 @@ make_container() {
     # Its own process ID makes it unlike any other.
     printf 'c%s-%s' "$$" "$name" | sha256sum | cut -c1-64 >"$made/id"
     image_id "$image" >"$made/image"
+    cat "$made/image" >>"$here/ran"
+    echo "$image" >"$made/reference"
     echo created >"$made/state"
     echo "$restart" >"$made/restart"
     echo "$stack" >"$made/stack"
@@ -141,11 +147,16 @@ describe() {
         esac
         comma=,
     done
+    created=$(cat "$box/created" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
     # A crash loop is not over: the engine would start it again.
-    printf '{"Id":"%s","Name":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Labels":{"rizzy.stack":"%s","rizzy.service":"%s"}}}' \
-        "$(cat "$box/id")" "$name" "$image" "$state" "$running" \
+    printf '{"Id":"%s","Name":"%s","Created":"%s","Image":"%s","State":{"Status":"%s","Running":%s,"ExitCode":%s,"StoppedByUser":%s,"Health":{"Status":"%s"}},"HostConfig":{"RestartPolicy":{"Name":"%s"},"PortBindings":{%s}},"Mounts":[%s],"Config":{"Image":"%s","Labels":{"rizzy.stack":"%s","rizzy.service":"%s"%s}}}' \
+        "$(cat "$box/id")" "$name" "$created" "$image" "$state" "$running" \
         "$([ "$state" = exited ] && echo 2 || echo 0)" "$([ "$state" = stopped ] && echo true || echo false)" "$health" \
-        "$(cat "$box/restart")" "$bindings" "$mounts" "$(cat "$box/stack")" "$(cat "$box/service")"
+        "$(cat "$box/restart")" "$bindings" "$mounts" "$(cat "$box/reference" 2>/dev/null)" \
+        "$(cat "$box/stack")" "$(cat "$box/service")" "$(cat "$box/labels" 2>/dev/null)"
+}
+is_gone() {
+    grep -qxF -- "$1" "$here/gone" 2>/dev/null
 }
 
 case "$1" in
@@ -155,6 +166,15 @@ case "$1" in
         case "$all" in *label=rizzy.stack=*) wanted=${all#*label=rizzy.stack=}; wanted=${wanted%% *} ;; esac
         case "$all" in *label=rizzy.helper*) echo '[]'; exit ;; esac
         separator=
+        case "$all" in
+            *--quiet*)
+                for container in "$here"/containers/*/; do
+                    [ -e "$container/service" ] || continue
+                    [ -z "$wanted" ] || [ "$wanted" = "$(cat "$container/stack")" ] || continue
+                    cat "$container/id"
+                done
+                exit ;;
+        esac
         printf '['
         for container in "$here"/containers/*/; do
             [ -e "$container/service" ] || continue
@@ -194,9 +214,40 @@ case "$1" in
         done
         echo ']'
         [ -z "$missing" ] || refuse "no such container \"$missing\"" ;;
+    images)
+        {
+            cat "$here"/containers/*/image "$here/ran" 2>/dev/null
+            ls "$here/images" 2>/dev/null
+        } | sort -u | while read -r id; do is_gone "$id" || echo "$id"; done ;;
+    volume)
+        case "$2" in
+            inspect | rm)
+                [ -e "$here/volumes/$last" ] || case "$2" in inspect) refuse "no such volume $last" ;; *) exit ;; esac
+                read -r stack created labels <"$here/volumes/$last"
+                if [ "$2" = rm ]; then rm "$here/volumes/$last"; exit; fi
+                printf '[{"Name":"%s","Driver":"local","CreatedAt":"%s","Labels":{"rizzy.stack":"%s"%s}}]\n' \
+                    "$last" "$created" "$stack" "$labels" ;;
+        esac ;;
     image)
+        case "$all" in
+            *--format*) ;;
+            *)
+                shift 2
+                separator=
+                printf '['
+                for id; do
+                    info=$here/images/$id
+                    printf '%s{"Id":"%s","RepoTags":%s,"RepoDigests":%s,"Size":1000000,"Created":"%s"}' "$separator" "$id" \
+                        "$(cat "$info/tags" 2>/dev/null || echo '[]')" \
+                        "$(cat "$info/digests" 2>/dev/null || echo "[\"registry.test/app@sha256:$id\"]")" \
+                        "$(cat "$info/created" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+                    separator=,
+                done
+                echo ']'
+                exit ;;
+        esac
         id=$(image_id "$last")
-        grep -qxF -- "$id" "$here/gone" 2>/dev/null && refuse "$last: image not known"
+        is_gone "$id" && refuse "$last: image not known"
         echo "$id" ;;
     rmi) echo "$last" >>"$here/gone" ;;
     logs) echo "unknown flag: --no-such-flag" ;;

@@ -1,0 +1,998 @@
+//! Newer images, looked for and installed at night: what the job does by itself, and everything
+//! it leaves alone.
+
+use std::path::Path;
+use std::process::Command;
+
+use app::config::hub::Hub;
+use app::models::{Backup, Deployment, ImageUpdate, Maintenance, Notification, S3Destination};
+use app::support::deploys;
+use app::support::image_updates;
+use app::support::notifications::Kind;
+use app::support::{operations, rollbacks};
+use app::testing::{repositories, with_fake_podman};
+use laravel::db::{self, col};
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
+
+mod registry_shelf;
+mod wiki;
+
+use registry_shelf::Shelf;
+use wiki::{Wiki, until};
+
+const DB: &str = "  db:\n    image: APP-db:1\n    volumes: ['data:/d']\n";
+const WEB: &str = "  web:\n    image: APP-web:latest\n    ports: ['8080:80']\n    labels: {rizzy.update: 'true'}\n";
+const VOLUMES: &str = "volumes: {data: {}}\n";
+/// Any night, five past the hour at which updates start.
+const DAY: &str = "2026-12-20";
+
+struct Night {
+    app: Application,
+    wiki: Wiki,
+    shelf: Shelf,
+}
+
+impl Night {
+    /// The Wiki runs these `services:` since the afternoon, and the registry has the image of its
+    /// web server.
+    async fn after(app: &Application, services: &str) -> laravel::Result<Self> {
+        let podman = app.config().section::<Hub>().podman.clone();
+        let wiki = Wiki::on(app, Path::new(&podman)).await?;
+        let night = Self {
+            app: app.clone(),
+            wiki,
+            shelf: Shelf::new(),
+        };
+        night.at("16:00");
+        night.publish("web");
+        night.wiki.save_compose("one", services).await?;
+        let first = night.wiki.deploy().await?;
+        assert_eq!(first.status, "succeeded", "{}", log(&first));
+        night.falls();
+
+        Ok(night)
+    }
+
+    async fn over_the_wiki(app: &Application) -> laravel::Result<Self> {
+        Self::after(app, &format!("{DB}{WEB}{VOLUMES}")).await
+    }
+
+    fn hub(&self) -> Hub {
+        self.wiki.hub()
+    }
+
+    /// Goes to a time of the first day, by the hub's clock.
+    fn at(&self, time: &str) {
+        let zone = self.hub().timezone();
+        let time: laravel::time::civil::DateTime = format!("{DAY}T{time}:00").parse().unwrap();
+        self.app.travel_to(time.to_zoned_datetime(zone).unwrap());
+    }
+
+    fn falls(&self) {
+        self.at("16:00");
+        self.app.travel(12.hours().minutes(5));
+    }
+
+    fn next(&self) {
+        self.app.travel(24.hours());
+    }
+
+    /// Gives an image of the Wiki a new version, here and in the registry.
+    fn publish(&self, service: &str) -> String {
+        self.publish_as(service, "latest")
+    }
+
+    fn publish_as(&self, service: &str, tag: &str) -> String {
+        let id = self.wiki.image(service);
+        self.shelf
+            .publish(&format!("{}-{service}:{tag}", self.wiki.service.app_name), &id);
+
+        id
+    }
+
+    async fn job(&self) -> laravel::Result<()> {
+        Box::pin(image_updates::run_due(&self.hub())).await
+    }
+
+    /// Runs the job and answers with what it deployed, if anything.
+    async fn works(&self) -> laravel::Result<Option<Deployment>> {
+        let before = self.wiki.latest().await?.id;
+        self.job().await?;
+
+        Ok(Some(self.wiki.latest().await?).filter(|latest| latest.id != before))
+    }
+
+    async fn updates(&self) -> laravel::Result<Deployment> {
+        let update = self.works().await?.expect("something newer is out");
+        assert_eq!(update.trigger.as_deref(), Some("update"));
+
+        Ok(update)
+    }
+
+    async fn row(&self, service: &str) -> laravel::Result<ImageUpdate> {
+        let row = ImageUpdate::query()
+            .filter(ImageUpdate::service_id.eq(self.wiki.service.id))
+            .filter(ImageUpdate::compose_service.eq(service))
+            .first()
+            .await?;
+
+        Ok(row.expect("it was asked about"))
+    }
+
+    async fn state(&self, service: &str) -> laravel::Result<(String, String)> {
+        let standings = image_updates::standings(&self.wiki.service().await?).await?;
+        let standing = &standings[service];
+
+        Ok((standing.state.clone(), standing.detail.clone().unwrap_or_default()))
+    }
+}
+
+fn log(deployment: &Deployment) -> &str {
+    deployment.log.as_deref().unwrap_or_default()
+}
+
+fn digest(id: &str) -> String {
+    format!("sha256:{id}")
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_newer_image_is_installed_and_told_of(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let new = night.publish("web");
+
+    let update = night.updates().await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.runs("web").as_ref(), Some(&new));
+    assert_eq!(night.state("web").await?.0, "current");
+    let images = update.updated_images.unwrap().0;
+    assert_eq!(images["web"].to, digest(&new));
+    assert_ne!(images["web"].from, Some(digest(&new)));
+    let told = Notification::query()
+        .order_by(Notification::id.desc())
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!((told.kind, told.status.as_str()), (Kind::Deploys, "ok"));
+    assert_eq!(told.title, "Wiki: web was updated");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_edit_nobody_deployed_stays_saved_and_does_not_go_live(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let edited = format!("{DB}{WEB}{VOLUMES}").replace("8080", "9090");
+    night.wiki.save_compose("edited", &edited).await?;
+    let saved = night.wiki.service().await?;
+    let new = night.publish("web");
+
+    let update = night.updates().await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.runs("web"), Some(new));
+    assert_eq!(night.wiki.about("web", "ports").as_deref(), Some("8080:80"));
+    let service = night.wiki.service().await?;
+    assert_eq!(service.compose, saved.compose);
+    assert_eq!(service.env, saved.env);
+
+    Ok(())
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(folder)
+        .args(["-c", "user.name=Me", "-c", "user.email=me@example.test"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn what_a_failed_deploy_fetched_does_not_go_live(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let folder = repositories(&app).join("me/wiki");
+    std::fs::create_dir_all(&folder)?;
+    git(&folder, &["init", "--quiet", "--initial-branch=main"]);
+    git(&folder, &["config", "uploadpack.allowFilter", "true"]);
+    let compose = night.wiki.service().await?.compose;
+    let commit = |text: &str| {
+        std::fs::write(folder.join("compose.yaml"), text).unwrap();
+        git(&folder, &["add", "."]);
+        git(&folder, &["commit", "--quiet", "--message", "Change"]);
+    };
+    commit(&compose);
+    let mut service = night.wiki.service().await?;
+    update!(service {
+        git_url: Some("https://git.example.test/me/wiki".to_owned()),
+        branch: Some("main".to_owned()),
+        compose_path: Some("compose.yaml".to_owned()),
+    })
+    .await?;
+    night.at("17:00");
+    let good = night.wiki.deploy().await?;
+    assert_eq!(good.status, "succeeded", "{}", log(&good));
+    commit(&compose.replace("8080", "9090"));
+    night.wiki.put("fail", "^create");
+    assert_eq!(night.wiki.deploy().await?.status, "failed");
+    night.wiki.take("fail");
+    let fetched = night.wiki.service().await?.compose;
+    assert!(fetched.contains("9090"), "{fetched}");
+    // Whoever fetches now finds nothing.
+    std::fs::remove_dir_all(&folder)?;
+    let new = night.publish("web");
+    night.falls();
+
+    let update = night.updates().await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.runs("web"), Some(new));
+    assert_eq!(night.wiki.about("web", "ports").as_deref(), Some("8080:80"));
+    assert_eq!(update.commit, good.commit);
+    assert!(!log(&update).contains("Fetch"), "{}", log(&update));
+    assert_eq!(night.wiki.service().await?.compose, fetched);
+
+    Ok(())
+}
+
+/// A web server whose tag is a full version, in a file with things of its own.
+const VERSIONED: &str = "  db:\n    image: APP-db:1\n  web:\n    image: 'APP-web:1.27.3' # the one we tested\n    \
+                         labels: {rizzy.update: patch}\n\n    environment:\n        ODD:   'spacing'\n";
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_patch_version_changes_one_line_of_the_saved_file(app: Application) -> laravel::Result<()> {
+    let night = Night::after(&app, VERSIONED).await?;
+    let old = night.wiki.runs("web").unwrap();
+    let repository = format!("{}-web", night.wiki.service.app_name);
+    night.shelf.publish(&format!("{repository}:1.27.3"), &old);
+    // Saved meanwhile, and not deployed.
+    let edited = VERSIONED.replace("'spacing'", "'other'");
+    night.wiki.save_compose("edited", &edited).await?;
+    let saved = night.wiki.service().await?.compose;
+    let new = night.publish_as("web", "1.27.10");
+    night.shelf.publish(&format!("{repository}:1.28.0"), &hub_ops::hex(32));
+
+    let update = night.updates().await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.runs("web"), Some(new));
+    assert!(night.wiki.about("web", "reference").unwrap().ends_with(":1.27.10"));
+    assert!(update.compose.unwrap().contains("'spacing'"), "the edit is not live");
+    assert_eq!(
+        night.wiki.service().await?.compose,
+        saved.replace("1.27.3", "1.27.10"),
+        "one line, and nothing else in it"
+    );
+    assert_eq!(night.state("web").await?.0, "current");
+
+    // It moved on, so there is nothing left to do.
+    night.next();
+    assert!(night.works().await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_version_changed_by_hand_meanwhile_stays(app: Application) -> laravel::Result<()> {
+    let night = Night::after(&app, VERSIONED).await?;
+    let old = night.wiki.runs("web").unwrap();
+    let repository = format!("{}-web", night.wiki.service.app_name);
+    night.shelf.publish(&format!("{repository}:1.27.3"), &old);
+    night
+        .wiki
+        .save_compose("edited", &VERSIONED.replace("1.27.3", "1.28.0"))
+        .await?;
+    let saved = night.wiki.service().await?.compose;
+    night.publish_as("web", "1.27.4");
+
+    let update = night.updates().await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.service().await?.compose, saved);
+    assert!(
+        log(&update).contains("web was changed in the saved Compose file"),
+        "{}",
+        log(&update)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_version_the_repository_names_is_only_reported(app: Application) -> laravel::Result<()> {
+    let night = Night::after(&app, VERSIONED).await?;
+    let old = night.wiki.runs("web").unwrap();
+    night
+        .shelf
+        .publish(&format!("{}-web:1.27.3", night.wiki.service.app_name), &old);
+    night.publish_as("web", "1.27.4");
+    let mut service = night.wiki.service().await?;
+    update!(service {
+        git_url: Some("https://git.example.test/me/wiki".to_owned()),
+        branch: Some("main".to_owned()),
+        compose_path: Some("compose.yaml".to_owned()),
+    })
+    .await?;
+
+    assert!(night.works().await?.is_none());
+
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "available");
+    assert!(
+        detail.ends_with("1.27.4 is out. Change the version in the repository, or override the file."),
+        "{detail}"
+    );
+    let standings = image_updates::standings(&night.wiki.service().await?).await?;
+    assert!(standings["web"].blocked, "nobody can press it either");
+    let refused = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()]).await?;
+    assert!(refused.unwrap_err().contains("Change the version in the repository"));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_neighbour_that_did_not_ask_is_not_touched(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let other_db = format!("{DB}    environment: {{MODE: other}}\n{WEB}{VOLUMES}");
+    night.wiki.save_compose("edited", &other_db).await?;
+    let about = || ["id", "image", "state", "starts", "restart"].map(|what| night.wiki.about("db", what));
+    let db = about();
+    night.publish("db");
+    night.publish("web");
+    let before = night.wiki.calls().len();
+
+    let update = night.updates().await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(about(), db);
+    let calls = night.wiki.calls().split_off(before);
+    let db_calls: Vec<&String> = calls
+        .iter()
+        .filter(|call| {
+            ["pull", "create", "stop", "start", "rm", "restart", "rename"]
+                .iter()
+                .any(|verb| call.starts_with(verb))
+        })
+        .filter(|call| call.contains("-db"))
+        .collect();
+    assert!(db_calls.is_empty(), "{db_calls:#?}");
+    let asked_about_db = night
+        .shelf
+        .http
+        .sent()
+        .iter()
+        .any(|request| request.url().contains("-db/"));
+    assert!(!asked_about_db);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_image_that_did_not_work_is_not_tried_again_and_a_new_one_is(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let old = night.wiki.runs("web");
+    let bad = night.publish("web");
+    night.wiki.put("crashes", &bad);
+
+    let update = night.updates().await?;
+    assert_eq!(update.status, "failed");
+    assert_eq!(night.wiki.runs("web"), old, "the old one runs");
+    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    assert_eq!(night.state("web").await?.0, "available", "never up to date");
+    let one = Notification::query().count().await?;
+    assert_eq!(one, 1, "the failed deploy is told of once");
+
+    // On this machine the tag names the bad image by now, and still it isn't what runs.
+    night.next();
+    assert!(night.works().await?.is_none());
+    let row = night.row("web").await?;
+    assert_eq!((row.state.as_str(), row.is_held_back()), ("available", true));
+
+    let good = night.publish("web");
+    night.next();
+    let update = night.updates().await?;
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.runs("web"), Some(good));
+    assert_eq!(night.row("web").await?.failed_digest, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_image_that_took_the_hub_down_with_it_is_not_tried_again(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let old = night.wiki.runs("web");
+    let bad = night.publish("web");
+    // The hub is gone while the new image starts for the first time.
+    night.wiki.put("hold", "^start next\\.");
+    let before = night.wiki.calls().len();
+    let hub = night.hub();
+    let job = laravel::task::spawn(async move { Box::pin(image_updates::run_due(&hub)).await });
+    until(async || {
+        Ok(night.wiki.calls()[before..]
+            .iter()
+            .any(|call| call.starts_with("start next.")))
+    })
+    .await?;
+    let cut = night.wiki.latest().await?;
+    let row = Deployment::query().filter(Deployment::id.eq(cut.id));
+    update!(row {
+        runner: Some("scheduler-of-before/1"),
+        heartbeat_at: Some(laravel::now().timestamp() - 10.minutes()),
+    })
+    .await?;
+    night.wiki.take("hold");
+    job.await??;
+    assert!(Deployment::find_or_fail(cut.id).await?.is_active(), "nobody ended it");
+
+    app.tick("cut-off-rollouts").await?;
+    let ended = night.wiki.ended(cut.id).await?;
+
+    assert_eq!(ended.status, "failed", "{}", log(&ended));
+    assert_eq!(night.wiki.runs("web"), old);
+    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    night.next();
+    assert!(night.works().await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_pull_that_failed_marks_nothing_and_comes_again(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let new = night.publish("web");
+    night.wiki.put("fail", "^pull");
+
+    let update = night.updates().await?;
+    assert_eq!(update.status, "failed");
+    let row = night.row("web").await?;
+    assert_eq!((row.failed_digest, row.failed_version), (None, None));
+    assert_eq!(night.state("web").await?.0, "available");
+
+    // Not again in the same night.
+    app.travel(15.minutes());
+    assert!(night.works().await?.is_none());
+    night.wiki.take("fail");
+    night.next();
+    assert_eq!(night.updates().await?.status, "succeeded");
+    assert_eq!(night.wiki.runs("web"), Some(new));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn of_two_images_only_the_broken_one_is_marked(app: Application) -> laravel::Result<()> {
+    let api = WEB.replace("web", "api").replace("8080", "8081");
+    let night = Night::after(&app, &format!("{DB}{api}{WEB}{VOLUMES}")).await?;
+    let first_api = night.wiki.image("api");
+    let night_app = &night.wiki.service.app_name;
+    // The API's first image was never published, so the deploy above ran a made-up one.
+    night.shelf.publish(&format!("{night_app}-api:latest"), &first_api);
+    night.at("17:00");
+    assert_eq!(night.wiki.deploy().await?.status, "succeeded");
+    night.falls();
+    let good = night.publish("api");
+    let bad = night.publish("web");
+    night.wiki.put("crashes", &bad);
+
+    let update = night.updates().await?;
+    assert_eq!(update.status, "failed");
+    assert_eq!(update.updated_images.as_ref().unwrap().0.len(), 2);
+    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+    assert_eq!(night.row("api").await?.failed_digest, None);
+
+    // The good one isn't held back by its neighbour.
+    night.next();
+    let update = night.updates().await?;
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.runs("api"), Some(good));
+    assert_eq!(night.row("web").await?.failed_digest, Some(digest(&bad)));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_update_somebody_stopped_blames_no_image(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.publish("web");
+    night.wiki.put("hold", "^start next\\.");
+    let before = night.wiki.calls().len();
+    let hub = night.hub();
+    let job = laravel::task::spawn(async move { Box::pin(image_updates::run_due(&hub)).await });
+    until(async || {
+        Ok(night.wiki.calls()[before..]
+            .iter()
+            .any(|call| call.starts_with("start next.")))
+    })
+    .await?;
+    let mut update = night.wiki.latest().await?;
+    deploys::cancel(&mut update).await?;
+    night.wiki.take("hold");
+    job.await??;
+
+    assert_eq!(night.wiki.ended(update.id).await?.status, "cancelled");
+    assert_eq!(night.row("web").await?.failed_digest, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_question_without_an_answer_never_says_up_to_date(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.job().await?;
+    assert_eq!(night.state("web").await?.0, "current");
+    night.shelf.is_away(true);
+    night.next();
+
+    assert!(night.works().await?.is_none());
+
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "unknown");
+    assert!(detail.starts_with("Could not check: "), "{detail}");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_image_that_did_not_come_from_the_registry_is_not_compared(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    // Built on the machine under the registry's name.
+    let own = night.wiki.image("web");
+    night.at("17:00");
+    assert_eq!(night.wiki.deploy().await?.status, "succeeded");
+    assert_eq!(night.wiki.runs("web"), Some(own));
+    night.falls();
+
+    assert!(night.works().await?.is_none());
+
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "unknown");
+    assert_eq!(
+        detail,
+        "This image was not pulled from registry.test, so there is nothing to compare it with."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn what_has_no_newer_image_says_why(app: Application) -> laravel::Result<()> {
+    let label = "    labels: {rizzy.update: 'true'}\n";
+    let pinned = format!("registry.test/app@sha256:{}", "a".repeat(64));
+    let services = format!(
+        "  own:\n    image: localhost/own:1\n{label}  pinned:\n    image: {pinned}\n{label}  \
+         once:\n    image: APP-once:1\n    restart: 'no'\n{label}{WEB}"
+    );
+    let night = Night::after(&app, &services).await?;
+    std::fs::write(night.wiki.path("once").join("state"), "stopped\n")?;
+
+    assert!(night.works().await?.is_none());
+
+    for (service, why) in [
+        ("own", "made on the machine"),
+        ("pinned", "pinned to one digest"),
+        ("once", "doesn't run"),
+    ] {
+        let (state, detail) = night.state(service).await?;
+        assert_eq!(state, "unknown", "{service}");
+        assert!(detail.contains(why), "{service}: {detail}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_service_the_hub_knows_no_deploy_of_is_left_alone(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.publish("web");
+    let mut current = rollbacks::current(&night.wiki.service().await?).await?.unwrap();
+    update!(current {
+        containers: None::<String>
+    })
+    .await?;
+
+    assert!(night.works().await?.is_none());
+
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "unknown");
+    assert!(detail.contains("Deploy it once more"), "{detail}");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn nothing_is_updated_while_a_neighbour_is_down(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let old = night.wiki.runs("web");
+    night.publish("web");
+    std::fs::write(night.wiki.path("db").join("state"), "stopped\n")?;
+
+    assert!(night.works().await?.is_none());
+
+    assert_eq!(night.wiki.runs("web"), old);
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "available");
+    assert_eq!(detail, "db doesn't run, and an update needs all of the service.");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_container_with_an_unnamed_volume_is_only_reported(app: Application) -> laravel::Result<()> {
+    let web = format!("{WEB}    volumes: ['/data']\n");
+    let night = Night::after(&app, &web).await?;
+    night.publish("web");
+
+    assert!(night.works().await?.is_none());
+
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "available");
+    assert_eq!(
+        detail,
+        "web keeps data in an unnamed volume at /data. Name it, or update by hand."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_old_podman_updates_nothing_that_keeps_data(app: Application) -> laravel::Result<()> {
+    let web = format!("{WEB}    volumes: ['files:/data']\nvolumes: {{files: {{}}}}\n");
+    let night = Night::after(&app, &web).await?;
+    std::fs::write(Path::new(&night.hub().podman).with_file_name("version"), "4.9.3\n")?;
+    night.publish("web");
+
+    assert!(night.works().await?.is_none());
+
+    let (state, detail) = night.state("web").await?;
+    assert_eq!(state, "available");
+    assert!(detail.contains("Podman before 5.1"), "{detail}");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn without_the_label_nobody_is_asked(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.publish("web");
+    // Switched off in the saved file: that counts from now on, deployed or not.
+    let off = format!("{DB}{WEB}{VOLUMES}").replace("rizzy.update: 'true'", "rizzy.update: 'false'");
+    night.wiki.save_compose("off", &off).await?;
+
+    assert!(night.works().await?.is_none());
+
+    assert_eq!(night.shelf.questions(), 0);
+    assert_eq!(ImageUpdate::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_stopped_service_is_left_alone(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.publish("web");
+    let mut service = night.wiki.service().await?;
+    update!(service { status: "stopped" }).await?;
+
+    assert!(night.works().await?.is_none());
+    assert_eq!(night.shelf.questions(), 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_busy_service_comes_up_again_later_that_night(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let new = night.publish("web");
+    let mut busy = create!(Deployment {
+        service: &night.wiki.service,
+        action: "restart",
+        trigger: "manual",
+        status: "running",
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
+        changed: Some(false),
+    })
+    .await?;
+
+    night.job().await?;
+    assert_eq!(night.shelf.questions(), 0);
+    update!(busy {
+        status: "cancelled",
+        finished_at: laravel::now()
+    })
+    .await?;
+    app.travel(15.minutes());
+    night.updates().await?;
+    assert_eq!(night.wiki.runs("web"), Some(new));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn the_update_waits_for_the_backup_of_the_night(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let new = night.publish("web");
+    create!(S3Destination {
+        name: "garage",
+        endpoint: "http://10.213.7.2:3900",
+        region: "garage",
+        bucket: "backups",
+        access_key: "GK123",
+        secret_key: "secret",
+        path_style: true,
+    })
+    .await?;
+    let mut service = night.wiki.service().await?;
+    update!(service {
+        backup_enabled: true,
+        backup_inherits: false,
+        backup_schedule: "daily",
+        // Later than the updates begin, and still within their night.
+        backup_hour: 6,
+    })
+    .await?;
+
+    night.job().await?;
+    assert_eq!(night.shelf.questions(), 0);
+    night.at("16:00");
+    app.travel(14.hours().minutes(5));
+    night.job().await?;
+    assert_eq!(night.shelf.questions(), 0, "it is due now");
+
+    let backup = create!(Backup {
+        service: &service,
+        trigger: "schedule",
+        status: "failed",
+        prefix: "rizzy-hub/wiki/1",
+        finished_at: laravel::now(),
+    })
+    .await?;
+    assert_eq!(backup.status, "failed", "it was tried, and tomorrow is another night");
+    app.travel(15.minutes());
+    night.updates().await?;
+    assert_eq!(night.wiki.runs("web"), Some(new));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_second_run_in_the_same_night_does_nothing(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.publish("web");
+    night.updates().await?;
+    let (questions, calls) = (night.shelf.questions(), night.wiki.calls().len());
+
+    for _ in 0..3 {
+        app.travel(15.minutes());
+        assert!(night.works().await?.is_none());
+    }
+
+    assert_eq!(night.shelf.questions(), questions);
+    assert_eq!(night.wiki.calls().len(), calls);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn nothing_happens_outside_the_hours_of_the_night(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.publish("web");
+    for time in ["03:59", "08:00", "12:00"] {
+        night.at(time);
+        assert!(night.works().await?.is_none(), "{time}");
+    }
+    assert_eq!(night.shelf.questions(), 0);
+
+    // Another hour in the settings.
+    let mut maintenance = Maintenance::current().await?;
+    update!(maintenance { updates_hour: 11 }).await?;
+    night.at("16:00");
+    app.travel(20.hours());
+    night.updates().await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn what_somebody_rolled_back_from_is_not_installed_again(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let first = night.wiki.runs("web").unwrap();
+    let good = night.wiki.latest().await?;
+    let unwanted = night.publish("web");
+    night.updates().await?;
+    assert_eq!(night.wiki.runs("web").as_ref(), Some(&unwanted));
+    app.travel(8.hours());
+    let back = deploys::start_rollback(&night.wiki.service().await?, &good, night.hub()).await?;
+    let back = night.wiki.ended(back.expect("nothing else is going on").id).await?;
+    assert_eq!(back.status, "succeeded", "{}", log(&back));
+    assert_eq!(night.wiki.runs("web").as_ref(), Some(&first));
+
+    app.travel(16.hours());
+    assert!(night.works().await?.is_none());
+    assert!(night.row("web").await?.is_held_back());
+
+    // Something newer yet is welcome.
+    let newer = night.publish("web");
+    night.next();
+    night.updates().await?;
+    assert_eq!(night.wiki.runs("web"), Some(newer));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn somebody_may_try_a_bad_image_again(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let bad = night.publish("web");
+    night.wiki.put("crashes", &bad);
+    night.updates().await?;
+    night.wiki.take("crashes");
+
+    let started = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()]).await?;
+
+    let update = night.wiki.ended(started.expect("it may be tried").id).await?;
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.runs("web"), Some(bad));
+    assert_eq!(night.row("web").await?.failed_digest, None);
+
+    let again = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()]).await?;
+    assert_eq!(again.unwrap_err(), "web is up to date.");
+    let other = image_updates::start(&night.hub(), &night.wiki.service().await?, &["db".into()]).await?;
+    assert_eq!(
+        other.unwrap_err(),
+        "Nothing was updated: automatic updates are off for it."
+    );
+
+    Ok(())
+}
+
+/// A container of the machine that no service of the hub owns.
+fn foreign(night: &Night, name: &str, image: &str, labels: &str) {
+    let containers = Path::new(&night.hub().podman).with_file_name("containers").join(name);
+    std::fs::create_dir_all(&containers).unwrap();
+    for (file, text) in [
+        ("id", format!("{:0>64}", name.len())),
+        ("image", image.to_owned()),
+        ("reference", "registry.test/other:latest".to_owned()),
+        ("state", "running".to_owned()),
+        ("restart", "always".to_owned()),
+        ("stack", String::new()),
+        ("service", String::new()),
+        ("ports", String::new()),
+        ("mounts", String::new()),
+        ("labels", labels.to_owned()),
+    ] {
+        std::fs::write(containers.join(file), format!("{text}\n")).unwrap();
+    }
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn containers_the_hub_did_not_start_are_only_looked_at(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let (old, new) = (hub_ops::hex(32), hub_ops::hex(32));
+    night.shelf.publish("other:latest", &old);
+    night.shelf.publish("other:latest", &new);
+    foreign(&night, "somebodys", &old, ",\"rizzy.update\":\"true\"");
+    foreign(&night, "plain", &old, "");
+
+    assert!(night.works().await?.is_none());
+
+    let machines = app::support::machines::Machine::all(&night.hub()).await?;
+    let look = image_updates::foreign_on(&machines[0]).await.expect("it was looked at");
+    let found: Vec<(&str, &str)> = look
+        .containers
+        .iter()
+        .map(|container| (container.name.as_str(), container.state.as_str()))
+        .collect();
+    assert_eq!(found, [("somebodys", "available")]);
+    let touched: Vec<String> = app::testing::podman_calls(&app)
+        .into_iter()
+        .filter(|call| call.contains("somebodys") && !call.starts_with("inspect"))
+        .collect();
+    assert!(touched.is_empty(), "{touched:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_deploy_since_then_forgets_what_was_found(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.job().await?;
+    assert_eq!(night.state("web").await?.0, "current");
+    app.travel(1.hours());
+    assert_eq!(night.wiki.deploy().await?.status, "succeeded");
+
+    let (state, detail) = night.state("web").await?;
+    assert_eq!((state.as_str(), detail.as_str()), ("unknown", ""));
+
+    Ok(())
+}
+
+async fn props(app: &Application, session: &TestResponse, page: &str) -> serde_json::Value {
+    let answer = app.get(page).with_cookies_from(session).await;
+
+    serde_json::to_value(&answer.assert_inertia().page().props).unwrap()
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_person_checks_and_updates_from_the_pages(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let session = wiki::unlocked(&app).await?;
+    let new = night.publish("web");
+    let page = format!("/services/{}", night.wiki.service.uuid);
+
+    night.wiki.post(&session, &format!("{page}/image-checks")).await;
+    assert_eq!(
+        night.wiki.latest().await?.trigger.as_deref(),
+        Some("manual"),
+        "nothing is installed"
+    );
+    let shown = props(&app, &session, &page).await;
+    assert_eq!(shown["updates"]["web"]["state"], "available");
+    let shown = props(&app, &session, "/settings/maintenance").await;
+    let row = &shown["containers"][0];
+    assert_eq!((&row["name"], &row["state"]), (&"web".into(), &"available".into()));
+    assert_eq!(row["service"]["name"], "Wiki");
+    assert_eq!(shown["running"]["checks"], false);
+
+    app.post(format!("{page}/image-updates"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .form([("services[]", "web")])
+        .await
+        .assert_redirect_back_without_errors();
+    let update = night.wiki.latest().await?;
+    assert_eq!(update.trigger.as_deref(), Some("update"));
+    assert_eq!(night.wiki.ended(update.id).await?.status, "succeeded");
+    assert_eq!(night.wiki.runs("web"), Some(new));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn asking_about_everything_installs_nothing(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let session = wiki::unlocked(&app).await?;
+    night.publish("web");
+    let before = night.wiki.latest().await?.id;
+
+    app.post("/settings/maintenance/image-checks")
+        .with_cookies_from(&session)
+        .from("/settings/maintenance")
+        .await
+        .assert_redirect_back_without_errors();
+    until(async || {
+        let asked = Maintenance::current().await?.updates_checked_at.is_some();
+        Ok(asked && !image_updates::is_checking().await)
+    })
+    .await?;
+
+    assert_eq!(night.state("web").await?.0, "available");
+    assert_eq!(night.wiki.latest().await?.id, before);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn the_migration_can_be_run_again(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    night.job().await?;
+    let forgotten = db::table("migrations")
+        .filter(col("migration").like("2026_12_28_8000%"))
+        .delete()
+        .await?;
+    assert_eq!(forgotten, 1);
+
+    app.command("migrate --force").await.assert_successful();
+
+    assert_eq!(night.row("web").await?.state, "current");
+
+    Ok(())
+}

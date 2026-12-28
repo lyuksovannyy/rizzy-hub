@@ -303,8 +303,11 @@ impl Containers {
         check_name(stack)?;
         let label = format!("{}={stack}", crate::compose::STACK_LABEL);
 
+        let source = format!("{}=true", crate::labels::SOURCE_LABEL);
+
         self.run(&["volume", "rm", "--force", volume]).await?;
-        self.run(&["volume", "create", "--label", &label, volume]).await?;
+        self.run(&["volume", "create", "--label", &label, "--label", &source, volume])
+            .await?;
 
         let mut command = self.volume_tar(volume, false)?;
         command

@@ -78,7 +78,7 @@ impl Reference {
     }
 
     /// The registry as people write it.
-    fn host(&self) -> &str {
+    pub fn host(&self) -> &str {
         if self.registry == DOCKER_HUB {
             "docker.io"
         } else {
@@ -87,7 +87,7 @@ impl Reference {
     }
 
     /// The image as people write it, without its registry and tag.
-    fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         match self.repository.strip_prefix("library/") {
             Some(name) if self.registry == DOCKER_HUB => name,
             _ => &self.repository,

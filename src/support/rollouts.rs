@@ -25,7 +25,7 @@ use crate::config::hub::Hub;
 use crate::models::{Deployment, Server, Service};
 use crate::support::deploys::{self, End, Ending, Failure, Progress, Trigger};
 use crate::support::rollbacks::{self, Rollback};
-use crate::support::{machines, operations};
+use crate::support::{image_updates, machines, operations};
 
 /// How often a removal, a renaming or a start on the way out is tried before it counts as refused.
 const TRIES: u32 = 3;
@@ -265,6 +265,7 @@ pub(crate) async fn roll_out(
     let mut made = Vec::new();
     if !plan.is_empty() {
         hold(deployment, &held).await?;
+        image_updates::suspect(deployment).await.map_err(|e| e.to_string())?;
         let can_change_restart = rolling
             .containers
             .can_change_restart()
@@ -1069,12 +1070,19 @@ pub async fn settle(hub: &Hub, deployment: &mut Deployment, mut log: String) -> 
     let service = Service::find_or_fail(deployment.service_id).await?;
     let containers = deploys::containers(&service, hub).await?;
 
+    let mut is_good = false;
     let ending = match Box::pin(take_over(&containers, &service, deployment, &held, &mut log)).await {
-        Ok(None) => Ending {
-            end: End::Succeeded,
-            service_status: Some("running".into()),
-            changed: None,
-        },
+        Ok(None) => {
+            is_good = true;
+            if let Err(error) = image_updates::proven(deployment).await {
+                tracing::error!(deployment = deployment.id, %error, "The images of an update still count as bad");
+            }
+            Ending {
+                end: End::Succeeded,
+                service_status: Some("running".into()),
+                changed: None,
+            }
+        }
         Ok(Some(missing)) => Ending {
             end: missing,
             service_status: Some("failed".into()),
@@ -1083,7 +1091,15 @@ pub async fn settle(hub: &Hub, deployment: &mut Deployment, mut log: String) -> 
         Err(stuck) => return let_go(deployment, &service, log, stuck).await,
     };
 
-    ended(deployment, ending, log).await
+    let way = ended(deployment, ending, log).await?;
+    if is_good
+        && way == Way::Ended
+        && let Err(error) = image_updates::tell(deployment, &service).await
+    {
+        tracing::warn!(service = service.id, %error, "Nobody was told of an update");
+    }
+
+    Ok(way)
 }
 
 /// Answers with how the deploy ends when a new container is no longer there to take over.
@@ -1101,8 +1117,14 @@ async fn take_over(
                 log.push_str(&format!("! Its Compose file and variables were not saved: {error}\n"));
             }
         }
-        // `maintenance` changes the version in the saved Compose file here.
-        Some(Save::Versions { .. }) | None => {}
+        Some(Save::Versions { changes }) => {
+            if let Err(error) = image_updates::save_versions(service, changes, log).await {
+                log.push_str(&format!(
+                    "! The new version was not saved in its Compose file: {error}\n"
+                ));
+            }
+        }
+        None => {}
     }
 
     let look = || machines::answer(containers.stack_containers(&service.app_name));

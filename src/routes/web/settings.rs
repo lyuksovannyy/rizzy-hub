@@ -4,9 +4,9 @@ use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    account_passwords, account_sessions, accounts, appearances, home_widgets, notification_channel_tests,
-    notification_channels, notification_reads, notifications, passkeys, settings, sso_enforcements, sso_identities,
-    sso_provider_checks, sso_providers, totp,
+    account_passwords, account_sessions, accounts, appearances, home_widgets, maintenance, maintenance_cleanups,
+    maintenance_image_checks, notification_channel_tests, notification_channels, notification_reads, notifications,
+    passkeys, settings, sso_enforcements, sso_identities, sso_provider_checks, sso_providers, totp,
 };
 
 pub fn routes(route: &mut Router) {
@@ -18,6 +18,10 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitUploads::megabytes(60));
     route.get("/settings", settings::show);
     route.put("/settings", settings::update);
+    route.get("/settings/maintenance", maintenance::show);
+    route.put("/settings/maintenance", maintenance::update);
+    route.post("/settings/maintenance/cleanups", maintenance_cleanups::store);
+    route.post("/settings/maintenance/image-checks", maintenance_image_checks::store);
     route.get("/settings/sign-in", sso_providers::index);
     route.post("/settings/sso-enforcement", sso_enforcements::store);
     route.delete("/settings/sso-enforcement", sso_enforcements::destroy);

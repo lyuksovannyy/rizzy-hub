@@ -5,9 +5,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     database_deployments, database_dumps, database_versions, databases, deployment_cancels, deployment_settings,
-    deployments, operation_logs, projects, search_index, service_compose_edits, service_databases, service_deployments,
-    service_details, service_domains, service_files, service_git_sources, service_rollbacks, service_stops,
-    service_text_drafts, services,
+    deployments, image_checks, image_updates, operation_logs, projects, search_index, service_compose_edits,
+    service_databases, service_deployments, service_details, service_domains, service_files, service_git_sources,
+    service_rollbacks, service_stops, service_text_drafts, services,
 };
 
 pub fn routes(route: &mut Router) {
@@ -37,6 +37,8 @@ pub fn routes(route: &mut Router) {
     route.put("/services/{service}/files/{*path}", service_files::update);
     route.delete("/services/{service}/files/{*path}", service_files::destroy);
     route.post("/services/{service}/stops", service_stops::store);
+    route.post("/services/{service}/image-checks", image_checks::store);
+    route.post("/services/{service}/image-updates", image_updates::store);
     route.post("/services/{service}/domains", service_domains::store);
     route.put("/service-domains/{service_domain}", service_domains::update);
     route.delete("/service-domains/{service_domain}", service_domains::destroy);

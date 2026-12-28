@@ -1,13 +1,12 @@
-use hub_ops::{ImageRemoval, is_valid_name};
+use hub_ops::is_valid_name;
 use laravel::config::Section;
 use laravel::inertia;
 use laravel::prelude::*;
-use laravel::task;
 
 use crate::config::hub::Hub;
 use crate::support::backups::human_size;
-use crate::support::machines::{self, Machine};
-use crate::support::rollbacks;
+use crate::support::cleanups::{self, Removal};
+use crate::support::machines::Machine;
 
 /// The images the owner ticked, by ID. Nothing is ever deleted that isn't in this list.
 #[laravel::input]
@@ -25,7 +24,6 @@ pub async fn store(
     Valid(form): Valid<Cleanup>,
 ) -> laravel::Result<Redirect> {
     let machine = Machine::find(&server, &hub).await?;
-    let server_id = machine.server_id().await?;
     laravel::abort_unless(form.images.iter().all(|id| is_valid_name(id)), 422)?;
 
     if machine.is_busy().await? {
@@ -39,61 +37,23 @@ pub async fn store(
         return Ok(Redirect::back());
     }
 
-    let found = machines::answer(async { task::try_join!(machine.engine.images(), machine.engine.details()) });
-    let (images, containers) = match found.await {
-        Ok(found) => found,
-        Err(error) => {
-            inertia::flash("error", format!("Nothing deleted on {}: {error}", machine.name))?;
-            return Ok(Redirect::back());
-        }
-    };
-
-    let mut stopped = false;
-    let mut deleted = 0;
-    let mut freed = 0;
-    let mut kept = Vec::new();
-    for id in &form.images {
-        // Gone already is what was asked for...
-        let Some(image) = images.iter().find(|image| image.id == *id) else {
-            continue;
-        };
-        let name = image.tags.first().map_or(&id[..id.len().min(12)], String::as_str);
-        // A deploy that started since may have just built this one...
-        if machine.is_busy().await? {
-            stopped = true;
-            break;
-        }
-        // ...and one that ended since may have made it what a rollback needs.
-        let for_rollbacks = rollbacks::kept_images(server_id).await?;
-        let reason = image
-            .kept_because(&containers, machine.is_hub())
-            .or_else(|| rollbacks::kept_because(&for_rollbacks, id));
-        if let Some(reason) = reason {
-            kept.push(format!("{name}: {reason}"));
-            continue;
-        }
-
-        match machine.engine.remove_image(id).await {
-            Ok(ImageRemoval::Removed) => {
-                deleted += 1;
-                freed += image.size;
-                rollbacks::forget_image(server_id, id).await?;
-            }
-            Ok(ImageRemoval::Missing) => {}
-            Ok(ImageRemoval::Kept(reason)) => kept.push(format!("{name}: {reason}")),
-            Err(error) => {
-                kept.push(format!("{name}: {error}"));
-                break;
-            }
-        }
+    match cleanups::remove_images(&machine, &form.images).await? {
+        Ok(removal) => report(&machine, removal)?,
+        Err(error) => inertia::flash("error", format!("Nothing deleted on {}: {error}", machine.name))?,
     }
-
-    report(&machine, deleted, freed, &kept, stopped)?;
 
     Ok(Redirect::back())
 }
 
-fn report(machine: &Machine, deleted: usize, freed: u64, kept: &[String], stopped: bool) -> laravel::Result<()> {
+fn report(machine: &Machine, removal: Removal) -> laravel::Result<()> {
+    let Removal {
+        deleted,
+        freed,
+        mut kept,
+        refused,
+        stopped,
+    } = removal;
+    kept.extend(refused);
     let images = |count: usize| {
         if count == 1 {
             "1 image".to_owned()

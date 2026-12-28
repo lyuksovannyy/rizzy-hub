@@ -15,11 +15,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
-use crate::models::{Deployment, Server, Service, parse_env};
+use crate::models::{Deployment, Maintenance, Server, Service, parse_env};
 use crate::support::{backup_standing, catalog, databases, deploys, forgejo, machines};
-
-/// How many versions of a service keep their images: the one that runs and the one before it.
-const KEPT_VERSIONS: usize = 2;
 
 /// How many deploys of a service are kept.
 const KEPT_DEPLOYS: usize = 10;
@@ -57,7 +54,9 @@ impl Snapshot {
         } else if !self.has_images {
             Some("The hub could not read which images it ran.")
         } else if self.images_gone {
-            Some("Its images are gone from the server. The hub keeps those of the last two good versions.")
+            Some(
+                "Its images are gone from the server. The hub keeps those of the last good versions, as many as Settings > Maintenance says.",
+            )
         } else {
             None
         }
@@ -458,6 +457,13 @@ struct Version {
     images: Json<Images>,
 }
 
+/// How many good versions of a service keep their images, the one that runs included.
+async fn kept_versions() -> laravel::Result<usize> {
+    let maintenance = Maintenance::current().await?;
+
+    Ok(usize::try_from(maintenance.kept_versions).unwrap_or(1).max(1))
+}
+
 /// The images on a machine (None is the hub's own) that a rollback needs, each with the name of
 /// a service it is kept for. They belong to the last good versions of every service there, where
 /// deploys that ran the same images count as one. Nothing may delete them.
@@ -480,9 +486,10 @@ pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<Str
         .get::<Version>()
         .await?;
 
+    let most = kept_versions().await?;
     let mut kept: HashMap<u64, Vec<Images>> = HashMap::new();
     for version in versions {
-        note_version(kept.entry(version.service_id).or_default(), &version.images.0);
+        note_version(kept.entry(version.service_id).or_default(), &version.images.0, most);
     }
 
     Ok(kept
@@ -497,10 +504,10 @@ pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<Str
         .collect())
 }
 
-/// Whether a good deploy that ran `images` is the newest of one of the service's last versions, when
-/// asked about one deploy after the other, newest first.
-fn note_version(seen: &mut Vec<Images>, images: &Images) -> bool {
-    let is_kept = seen.len() < KEPT_VERSIONS && !seen.contains(images);
+/// Whether a good deploy that ran `images` is the newest of one of the service's `most` last
+/// versions, when asked about one deploy after the other, newest first.
+fn note_version(seen: &mut Vec<Images>, images: &Images, most: usize) -> bool {
+    let is_kept = seen.len() < most && !seen.contains(images);
     if is_kept {
         seen.push(images.clone());
     }
@@ -530,6 +537,23 @@ pub async fn forget_image(server_id: Option<u64>, id: &str) -> laravel::Result<(
     Ok(())
 }
 
+/// Every image the service's deployments ran that the hub hasn't seen leave its machine.
+pub async fn on_record(service: &Service) -> laravel::Result<BTreeSet<String>> {
+    let images = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::server_id.eq(service.server_id))
+        .filter(Deployment::images.is_not_null())
+        .filter(Deployment::images_gone.eq(false))
+        .pluck(Deployment::images)
+        .await?;
+
+    Ok(images
+        .into_iter()
+        .flatten()
+        .flat_map(|images| images.0.into_values())
+        .collect())
+}
+
 /// Removes the images this deploy moved the service off, and those of its older versions, so
 /// pulls and rebuilds don't fill the disk. Only those, never a prune: anything else on the machine
 /// is the owner's. Whatever goes wrong here is logged and leaves the deploy succeeded.
@@ -554,17 +578,9 @@ async fn remove_old(
 ) -> laravel::Result<()> {
     let kept = kept_images(service.server_id).await?;
     let replaced = replaced_images(before, after);
-    let older = Deployment::query()
-        .filter(Deployment::service_id.eq(service.id))
-        .filter(Deployment::server_id.eq(service.server_id))
-        .filter(Deployment::images.is_not_null())
-        .filter(Deployment::images_gone.eq(false))
-        .pluck(Deployment::images)
-        .await?;
-    let candidates: BTreeSet<String> = older
+    let candidates: BTreeSet<String> = on_record(service)
+        .await?
         .into_iter()
-        .flatten()
-        .flat_map(|images| images.0.into_values())
         .filter(|id| !after.iter().any(|container| container.image_id == *id))
         .chain(replaced.iter().cloned())
         .collect();
@@ -641,7 +657,7 @@ pub async fn trim(service: &Service) -> laravel::Result<()> {
         .order_by(Deployment::id.desc())
         .get::<Past>()
         .await?;
-    let expendable = expendable(&past, service.server_id);
+    let expendable = expendable(&past, service.server_id, kept_versions().await?);
     if expendable.is_empty() {
         return Ok(());
     }
@@ -658,7 +674,7 @@ pub async fn trim(service: &Service) -> laravel::Result<()> {
 }
 
 /// Which of a service's deployments, newest first, nobody needs any more.
-fn expendable(past: &[Past], server_id: Option<u64>) -> Vec<u64> {
+fn expendable(past: &[Past], server_id: Option<u64>, kept_versions: usize) -> Vec<u64> {
     let deploys = past.iter().filter(|one| one.action == "deploy");
     let Some(oldest_kept) = deploys.clone().nth(KEPT_DEPLOYS - 1).map(|one| one.id) else {
         return Vec::new();
@@ -692,7 +708,7 @@ fn expendable(past: &[Past], server_id: Option<u64>) -> Vec<u64> {
         good.filter(|one| {
             one.images
                 .as_ref()
-                .is_some_and(|images| note_version(&mut versions, &images.0))
+                .is_some_and(|images| note_version(&mut versions, &images.0, kept_versions))
         })
         .map(|one| one.id),
     );
@@ -736,11 +752,11 @@ mod tests {
     fn an_image_that_could_not_be_removed_keeps_the_newest_row_that_names_it() {
         let mut rows: Vec<Past> = (10..20).rev().map(|id| good(id, "c")).collect();
         rows.extend([good(9, "b"), good(8, "a"), good(7, "a"), good(6, "c")]);
-        assert_eq!(expendable(&rows, None), [7, 6]);
+        assert_eq!(expendable(&rows, None, 2), [7, 6]);
 
         rows[11] = cleaned(8, "a");
         rows[12] = cleaned(7, "a");
-        assert_eq!(expendable(&rows, None), [8, 7, 6]);
+        assert_eq!(expendable(&rows, None, 2), [8, 7, 6]);
     }
 
     #[test]
@@ -748,8 +764,8 @@ mod tests {
         let mut rows: Vec<Past> = (1..=14).rev().map(|id| good(id, "a")).collect();
         rows[3] = past(11, "stop", "succeeded");
         rows[12] = past(2, "restore", "succeeded");
-        assert_eq!(expendable(&rows, None), [3, 2, 1]);
-        assert!(expendable(&rows[..10], None).is_empty());
+        assert_eq!(expendable(&rows, None, 2), [3, 2, 1]);
+        assert!(expendable(&rows[..10], None, 2).is_empty());
     }
 
     #[test]
@@ -764,24 +780,29 @@ mod tests {
             past(5, "deploy", "failed"),
         ]);
         assert_eq!(
-            expendable(&rows, None),
+            expendable(&rows, None, 2),
             [8, 6, 5],
             "the current one and the one before it"
         );
         // The versions of another machine are none to go back to, but the current one stays.
-        assert_eq!(expendable(&rows, Some(1)), [8, 7, 6, 5]);
+        assert_eq!(expendable(&rows, Some(1), 2), [8, 7, 6, 5]);
 
         let mut stopped = rows.clone();
         stopped.insert(10, past(10, "stop", "succeeded"));
-        assert_eq!(expendable(&stopped, None), [8, 6, 5]);
+        assert_eq!(expendable(&stopped, None, 2), [8, 6, 5]);
 
+        assert_eq!(
+            expendable(&rows, None, 1),
+            [8, 6, 5],
+            "with fewer to keep, 7 stays until its image is off the machine"
+        );
         rows[0] = Past {
             restores_id: Some(6),
             ..past(29, "deploy", "running")
         };
-        assert_eq!(expendable(&rows, None), [8, 5]);
+        assert_eq!(expendable(&rows, None, 2), [8, 5]);
         rows[14] = past(5, "restore", "waiting");
-        assert_eq!(expendable(&rows, None), [8]);
+        assert_eq!(expendable(&rows, None, 2), [8]);
     }
 
     #[test]

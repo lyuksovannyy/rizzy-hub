@@ -15,6 +15,9 @@ pub const SERVICE_LABEL: &str = "rizzy.service";
 pub const DATABASE_LABEL: &str = "rizzy.database";
 /// The volume a short-lived helper container works on.
 pub const HELPER_LABEL: &str = "rizzy.helper";
+/// On the volume a build reads its copy of the repository from. The name alone doesn't tell: a
+/// Compose file's own volume `source` has the same one.
+pub const SOURCE_LABEL: &str = "rizzy.source";
 
 /// Written by the hub alone. In a Compose file they are ignored.
 pub const RESERVED: [&str; 4] = [STACK_LABEL, SERVICE_LABEL, DATABASE_LABEL, HELPER_LABEL];

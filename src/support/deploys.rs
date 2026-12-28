@@ -28,8 +28,8 @@ use crate::support::operations::{self, BEAT, CUT_OFF};
 use crate::support::rollbacks::{self, Rollback};
 use crate::support::rollouts::{self, Phase, Way};
 use crate::support::{
-    agents, authentik, backups, catalog, container_icons, databases, forgejo, guards, outposts, proxies, proxy_logs,
-    proxy_ports, sso_wiring,
+    agents, authentik, backups, catalog, container_icons, databases, forgejo, guards, image_updates, outposts, proxies,
+    proxy_logs, proxy_ports, sso_wiring,
 };
 
 const MAX_LOG: usize = 256 * 1024;
@@ -1041,6 +1041,12 @@ async fn call_off(
     if read_again(deployment).await.is_err() {
         return Ok(Way::Lost);
     }
+    // Before it held anything, no new image had run.
+    if deployment.held.is_some()
+        && let Err(error) = image_updates::blame(deployment, failure.service.as_deref(), progress.cancelled).await
+    {
+        tracing::error!(deployment = deployment.id, %error, "Every image of an update counts as bad");
+    }
     if deployment.restores_id.is_some() {
         progress
             .log
@@ -1204,6 +1210,18 @@ async fn attempt(
     .await
 }
 
+pub(crate) const DEPLOY_ONCE: &str = "The hub doesn't know what runs. Deploy it once more, then the hub can update it.";
+
+/// The Compose file of what the service runs, by its current deployment, or why the hub can't tell.
+pub(crate) fn what_runs(service: &Service, current: &Deployment) -> Result<String, &'static str> {
+    let compose = current
+        .compose
+        .clone()
+        .filter(|_| current.server_id == service.server_id && !rollouts::placement(current).is_empty());
+
+    compose.ok_or(DEPLOY_ONCE)
+}
+
 /// Gives `service` the Compose file, variables and commit that run, here and not in the database.
 /// What is saved may hold an edit nobody deployed, or a fetch whose deploy failed. Returns the
 /// repository that Compose file came from.
@@ -1211,22 +1229,13 @@ async fn start_from_what_runs(
     service: &mut Service,
     deployment: &Deployment,
 ) -> Result<Option<Json<Repository>>, String> {
-    const DEPLOY_ONCE: &str = "The hub doesn't know what runs. Deploy it once more, then the hub can update it.";
     let current = rollbacks::current(service).await.map_err(|e| e.to_string())?;
-    let Some(current) = current.filter(|current| current.server_id == service.server_id) else {
-        return Err(DEPLOY_ONCE.into());
-    };
-    let (Some(compose), false) = (current.compose.clone(), rollouts::placement(&current).is_empty()) else {
-        return Err(DEPLOY_ONCE.into());
-    };
-    if deployment
-        .updated_images
-        .as_ref()
-        .is_none_or(|images| images.0.is_empty())
-    {
+    let current = current.ok_or(DEPLOY_ONCE)?;
+    let compose = what_runs(service, &current)?;
+    let Some(Json(images)) = deployment.updated_images.as_ref().filter(|images| !images.0.is_empty()) else {
         return Err("There is nothing to update.".into());
-    }
-    service.compose = compose;
+    };
+    service.compose = image_updates::with_versions(&compose, images)?;
     service.env = current.env;
     service.commit = current.commit;
 

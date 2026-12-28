@@ -87,6 +87,9 @@ pub struct Image {
     pub tags: Vec<String>,
     /// Repositories it was pulled from, which an untagged image still remembers.
     pub repositories: Vec<String>,
+    /// What registries call it: the digest of the image, of its index, or both.
+    #[serde(skip)]
+    pub digests: Vec<String>,
     /// Layers shared with other images count in each of them.
     pub size: u64,
     pub created: Option<String>,
@@ -613,17 +616,18 @@ fn parse_images(json: &str, program: &'static str) -> Result<Vec<Image>> {
     Ok(parse::<RawImage>(json, program)?
         .into_iter()
         .map(|raw| {
-            let repositories: BTreeSet<String> = raw
+            let (repositories, digests): (BTreeSet<String>, BTreeSet<String>) = raw
                 .repo_digests
                 .iter()
                 .filter_map(|digest| digest.split_once('@'))
-                .map(|(name, _)| name.to_owned())
-                .collect();
+                .map(|(name, digest)| (name.to_owned(), digest.to_owned()))
+                .unzip();
 
             Image {
                 id: bare_id(&raw.id),
                 tags: raw.repo_tags,
                 repositories: repositories.into_iter().collect(),
+                digests: digests.into_iter().collect(),
                 size: raw.size,
                 created: moment(raw.created),
                 labels: if raw.labels.is_empty() {
@@ -870,6 +874,7 @@ mod tests {
             .unwrap();
         assert!(!mariadb.id.contains(':'));
         assert_eq!(mariadb.repositories, ["mariadb"]);
+        assert!(!mariadb.digests.is_empty() && mariadb.digests.iter().all(|digest| digest.starts_with("sha256:")));
         assert!(docker.iter().any(|image| image.tags.is_empty()));
     }
 
@@ -880,6 +885,7 @@ mod tests {
             id: containers[0].image_id.clone(),
             tags: vec!["mirror.gcr.io/library/alpine:3".into()],
             repositories: Vec::new(),
+            digests: Vec::new(),
             size: 1,
             created: None,
             labels: BTreeMap::new(),
@@ -935,6 +941,7 @@ mod tests {
             id: "0".repeat(64),
             tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
             repositories: repositories.iter().map(|name| (*name).to_owned()).collect(),
+            digests: Vec::new(),
             size: 1,
             created: None,
             labels: BTreeMap::new(),

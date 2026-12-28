@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use hub_ops::{Action, ContainerDetails, Display};
 use laravel::config::Section;
 use laravel::inertia::{self, Props};
@@ -8,6 +10,7 @@ use serde_json::json;
 use crate::config::hub::Hub;
 use crate::http::handlers::container_actions::refusal;
 use crate::support::displays::Displays;
+use crate::support::image_updates::{self, Foreign};
 use crate::support::machines::{self, Busy, Machine, Owner, Owners};
 
 #[laravel::query]
@@ -30,6 +33,13 @@ struct Row {
     /// Why it is never stopped, removed or restarted here. Set for the hub's own.
     kept: Option<String>,
     no_restart: Option<String>,
+    /// A newer image is out for one the hub didn't start, so nobody can install it here.
+    update: Option<Newer>,
+}
+
+#[derive(Serialize)]
+struct Newer {
+    version: Option<String>,
 }
 
 /// Each machine is asked in a request of its own, so the ones that answer don't wait for one
@@ -60,6 +70,14 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
     let displays = Displays::load().await?;
     let owners = Owners::load(&displays).await?;
     let containers = machines::answer(machine.engine.details()).await;
+    let mut newer: HashMap<String, Newer> = image_updates::foreign_on(machine)
+        .await
+        .map(|look| look.containers)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|container| container.state == "available")
+        .map(|Foreign { id, version, .. }| (id, Newer { version }))
+        .collect();
     // After the machine answered, which can take a while.
     let busy = Busy::load().await?;
 
@@ -67,7 +85,10 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
         Ok(containers) => json!({
             "rows": containers
                 .into_iter()
-                .map(|container| row(machine, container, &displays, &owners, &busy))
+                .map(|container| {
+                    let update = newer.remove(&container.id);
+                    row(machine, container, &displays, &owners, &busy, update)
+                })
                 .collect::<Vec<_>>(),
             "error": null,
         }),
@@ -75,7 +96,14 @@ async fn rows(machine: &Machine) -> laravel::Result<serde_json::Value> {
     })
 }
 
-fn row(machine: &Machine, details: ContainerDetails, displays: &Displays, owners: &Owners, busy: &Busy) -> Row {
+fn row(
+    machine: &Machine,
+    details: ContainerDetails,
+    displays: &Displays,
+    owners: &Owners,
+    busy: &Busy,
+    update: Option<Newer>,
+) -> Row {
     let (status, status_detail) = details.condition();
 
     Row {
@@ -86,6 +114,7 @@ fn row(machine: &Machine, details: ContainerDetails, displays: &Displays, owners
         busy: busy.reason(&details.labels),
         kept: refusal(machine, &details, Action::Remove),
         no_restart: refusal(machine, &details, Action::Restart),
+        update,
         details,
     }
 }

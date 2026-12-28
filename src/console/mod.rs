@@ -10,8 +10,8 @@ use laravel::time::ToSpan;
 use crate::config::hub::Hub;
 use crate::models::{Database, Notification};
 use crate::support::{
-    agents, authentik_setup, backup_removals, backups, database_backups, databases, deploys, health_watch, hub_backups,
-    notifications, proxies, s3_checks, sso_wiring,
+    agents, authentik_setup, backup_removals, backups, cleanups, database_backups, databases, deploys, health_watch,
+    hub_backups, image_updates, notifications, proxies, s3_checks, sso_wiring,
 };
 
 /// Run by the `rizzy-hub-scheduler` unit (`schedule:work`). Certificate renewals and other
@@ -80,6 +80,19 @@ fn schedule(schedule: &mut Schedule) {
         .name("notifications")
         .every_minute()
         .without_overlapping_for(15.minutes());
+
+    // Both are done once a night and find out for themselves whether their hour has come.
+    schedule
+        .call(update_images)
+        .name("image-updates")
+        .every_fifteen_minutes()
+        .without_overlapping_for(6.hours());
+
+    schedule
+        .call(clean_up)
+        .name("cleanup")
+        .every_fifteen_minutes()
+        .without_overlapping_for(2.hours());
 }
 
 /// Ends Authentik setups that were cut off, which forgets the admin password typed for them.
@@ -166,4 +179,14 @@ pub async fn back_up_due(hub: Section<Hub>) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// Looks for newer images of the containers that ask for them, and installs them.
+pub async fn update_images(hub: Section<Hub>) -> laravel::Result<()> {
+    image_updates::run_due(&hub).await
+}
+
+/// Deletes old images and what operations left behind, by the settings on Settings > Maintenance.
+pub async fn clean_up(hub: Section<Hub>) -> laravel::Result<()> {
+    cleanups::run_due(&hub).await
 }

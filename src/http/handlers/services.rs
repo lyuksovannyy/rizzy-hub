@@ -30,8 +30,8 @@ use crate::support::live_status::{self, LiveStatuses};
 use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
-    agents, authentik, backups, container_icons, databases, env_edits, guards, machines, middlewares, outposts,
-    port_pairs, proxy_logs, rollout_recovery, sso_wiring,
+    agents, authentik, backups, container_icons, databases, env_edits, guards, image_updates, machines, middlewares,
+    outposts, port_pairs, proxy_logs, rollout_recovery, sso_wiring,
 };
 
 #[laravel::input]
@@ -241,7 +241,8 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         .map_or_else(|| "local".to_owned(), |server| server.uuid.to_string());
     let app_icon = AppIcons::load().await?.of(service.id).map(str::to_owned);
     let hub = Hub::clone(&hub);
-    let [lookup, on_domains, signing_in, deployed, backed_up] = std::array::from_fn(|_| service.clone());
+    let [lookup, on_domains, signing_in, deployed, backed_up, service_updates] =
+        std::array::from_fn(|_| service.clone());
     let (deployments_asked, days) = (asked.clone(), tz.clone());
     let service = live_status::row(&service, LiveStatuses::load().await?.of(&service));
 
@@ -260,6 +261,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
             stack,
             compose_services,
             compose_version,
+            updates => image_updates::standings(&service_updates).await?,
             detected,
             engines,
             variables,
