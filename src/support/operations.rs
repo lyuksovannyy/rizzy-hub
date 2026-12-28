@@ -228,6 +228,14 @@ pub(crate) fn one_line(text: &str) -> String {
     shortened(text, MAX_SUMMARY)
 }
 
+/// `line` at `longest` characters: it starts with what was tried and ends with the cause, so the middle goes.
+fn without_middle(line: &str, longest: usize) -> String {
+    let start = longest / 3;
+    let end = line.chars().skip(line.chars().count() - (longest - start - 1));
+
+    line.chars().take(start).chain(['…']).chain(end).collect()
+}
+
 fn shortened(text: &str, longest: usize) -> String {
     let words = text.split_whitespace().map(|word| match word.split_once('?') {
         Some((address, _)) if address.contains("://") => address,
@@ -238,7 +246,7 @@ fn shortened(text: &str, longest: usize) -> String {
         return line;
     }
 
-    line.chars().take(longest - 1).chain(['…']).collect()
+    without_middle(&line, longest)
 }
 
 /// The end of a failed or cancelled row's log, for `reason`. The byte length decides and characters are cut,
@@ -250,11 +258,9 @@ pub fn failure(table: &'static str) -> Raw {
     )))
 }
 
-/// Why an operation failed, in one line: what its log ends with. One that is too long loses its
-/// middle, because it starts with what was tried and ends with the cause.
+/// Why an operation failed, in one line: what its log ends with.
 pub fn reason(end_of_log: Option<&str>) -> Option<String> {
     const LONGEST: usize = 240;
-    const START: usize = 80;
     let end = end_of_log?.trim();
     let error = match end.rsplit_once("✗ ") {
         Some((_, error)) => error,
@@ -264,13 +270,11 @@ pub fn reason(end_of_log: Option<&str>) -> Option<String> {
     if line.is_empty() {
         return None;
     }
-    let length = line.chars().count();
-    if length <= LONGEST {
+    if line.chars().count() <= LONGEST {
         return Some(line);
     }
 
-    let end = line.chars().skip(length - (LONGEST - START - 1));
-    Some(line.chars().take(START).chain(['…']).chain(end).collect())
+    Some(without_middle(&line, LONGEST))
 }
 
 #[cfg(test)]
@@ -302,7 +306,9 @@ mod tests {
             one_line("could not reach http://s3.lan/a/b?X-Amz-Signature=1f: timed out"),
             "could not reach http://s3.lan/a/b timed out"
         );
-        assert_eq!(one_line(&"ж".repeat(1000)).chars().count(), MAX_SUMMARY);
+        let long = one_line(&format!("Wiki: deploy failed: {}address in use", "tried ".repeat(100)));
+        assert_eq!(long.chars().count(), MAX_SUMMARY);
+        assert!(long.starts_with("Wiki: deploy failed") && long.ends_with("address in use"));
     }
 
     #[test]
@@ -312,7 +318,7 @@ mod tests {
             "Wiki: deploy failed: no such image. The version before it still runs."
         );
         let long = undone(&"ж".repeat(1000));
-        assert!(long.ends_with("… The version before it still runs."), "{long}");
+        assert!(long.ends_with("ж. The version before it still runs."), "{long}");
         assert!(long.chars().count() <= MAX_SUMMARY);
     }
 
