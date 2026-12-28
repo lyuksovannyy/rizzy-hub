@@ -243,6 +243,7 @@ pub async fn update(
         None => None,
     };
     let before = middlewares::of(service_domain.id).await?;
+    let says_nothing = form.middlewares.is_missing();
     let picks = match form.middlewares.present() {
         Some(values) => middlewares::picked(values).await?,
         None => before.clone(),
@@ -274,7 +275,8 @@ pub async fn update(
         public_port: form.public_port,
         srv_service: form.srv_service,
         proxied: form.proxied,
-        middlewares: Some(picks.into_iter().chain(replaced.iter().cloned()).collect()),
+        // Not the ones read above: somebody may have added one since.
+        middlewares: (!says_nothing).then(|| picks.into_iter().chain(replaced.iter().cloned()).collect()),
     };
     let changed = proxies::change(&hub, service_domain, change).await?;
     let is_saved = changed.as_ref().is_none_or(|changed| changed.saved);
