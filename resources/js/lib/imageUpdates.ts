@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 
 import type { RowAction } from '@/components/ui/list/DataList';
+import { confirm } from '@/lib/confirm';
 import { shortImage } from '@/lib/containers';
 import type { ImageStanding } from '@/types/maintenance';
 
@@ -33,26 +34,35 @@ export function updateAction({
     onFinish?: () => void;
 }): RowAction | null {
     if (standing?.state !== 'available') return null;
-    const { image, version, detail, held_back, blocked } = standing;
+    const { image, version, detail, held_back, blocked, loses } = standing;
     const what = version ? `Version ${version}` : `The newest ${image ? shortImage(image) : 'image'}`;
+    const question = [
+        `Update ${title}? ${what} is downloaded and replaces its container once the new one works. If it doesn't work, the old one goes on.`,
+        loses &&
+            `This deletes the data at ${loses}: its volume has no name, so it goes with the old container. Copy what you need first, under Volumes in Containers.`,
+        'Changes you saved without deploying stay saved and do not go live.',
+        held_back && 'This one did not work here before, or was rolled back.',
+        !blocked && !loses && detail,
+    ]
+        .filter(Boolean)
+        .join(' ');
+    const update = () =>
+        router.post(
+            `/services/${service}/image-updates`,
+            { services: [name], accepts_loss: loses !== null },
+            { preserveScroll: true, preserveState: true, async: true, onStart, onFinish },
+        );
 
     return {
         label: 'Update now',
         icon: 'update',
-        confirm: [
-            `Update ${title}? ${what} is downloaded and replaces its container once the new one works. If it doesn't work, the old one goes on.`,
-            'Changes you saved without deploying stay saved and do not go live.',
-            held_back && 'This one did not work here before, or was rolled back.',
-            !blocked && detail,
-        ]
-            .filter(Boolean)
-            .join(' '),
         reason: blocked ? detail : busy ? 'Wait for the running operation to finish.' : null,
-        onSelect: () =>
-            router.post(
-                `/services/${service}/image-updates`,
-                { services: [name] },
-                { preserveScroll: true, preserveState: true, async: true, onStart, onFinish },
-            ),
+        ...(loses
+            ? {
+                  onSelect: async () => {
+                      if (await confirm(question, { action: 'Update and delete it', wait: 8 })) update();
+                  },
+              }
+            : { confirm: question, onSelect: update }),
     };
 }

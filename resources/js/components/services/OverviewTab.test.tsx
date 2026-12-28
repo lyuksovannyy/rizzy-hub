@@ -185,6 +185,7 @@ test('a newer image is said on its card, and only there', () => {
         detail: null,
         held_back: false,
         blocked: false,
+        loses: null,
         checked_at: '2026-12-28T04:05:00Z',
     };
     const newer = overview({ ...answered, updates: { web: standing } });

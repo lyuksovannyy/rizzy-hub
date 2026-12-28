@@ -81,6 +81,8 @@ struct Seen {
     image: String,
     /// The digests that run.
     digests: Vec<String>,
+    /// As in `ImageUpdate`.
+    loses: Option<String>,
     answer: Answer,
 }
 
@@ -168,16 +170,19 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
         let Seen {
             image,
             digests,
+            loses,
             mut answer,
         } = match &mut seen {
             Ok(seen) => seen.remove(&row.compose_service).unwrap_or_else(|| Seen {
                 image: String::new(),
                 digests: Vec::new(),
+                loses: None,
                 answer: Answer::unknown(GONE),
             }),
             Err(why) => Seen {
                 image: row.image.clone(),
                 digests: Vec::new(),
+                loses: None,
                 answer: Answer::unknown(why.as_str()),
             },
         };
@@ -203,6 +208,7 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
             found_digest: answer.digest,
             found_version: answer.version,
             detail: answer.detail.as_deref().map(operations::one_line),
+            loses: loses.as_deref().map(operations::one_line),
             failed_digest,
             failed_version,
             rolled_back: Some(Json(rolled_back)).filter(|back| !back.0.is_empty()),
@@ -296,6 +302,7 @@ async fn look(
                 Seen {
                     image: part.image.clone(),
                     digests: Vec::new(),
+                    loses: None,
                     answer,
                 },
             );
@@ -316,6 +323,7 @@ async fn look(
             Seen {
                 image: part.image.clone(),
                 digests: digests.to_vec(),
+                loses: unnamed_volumes(container),
                 answer,
             },
         );
@@ -363,6 +371,18 @@ async fn follows_repository(service: &Service) -> laravel::Result<bool> {
         .all(|file| file.path != source.path))
 }
 
+/// Where a container keeps what goes with it: `/data and /config`.
+fn unnamed_volumes(container: &ContainerDetails) -> Option<String> {
+    let places: Vec<&str> = container
+        .mounts
+        .iter()
+        .filter(|mount| mount.kind == "volume" && is_anonymous(&mount.source))
+        .map(|mount| mount.target.as_str())
+        .collect();
+
+    (!places.is_empty()).then(|| places.join(" and "))
+}
+
 /// The containers of a service on its machine.
 struct OnMachine<'a> {
     stack: &'a Stack,
@@ -392,11 +412,10 @@ impl OnMachine<'_> {
                 down.name
             ));
         }
-        let unnamed = |mount: &&hub_ops::inventory::Mount| mount.kind == "volume" && is_anonymous(&mount.source);
-        if let Some(mount) = container.mounts.iter().find(unnamed) {
+        if let Some(places) = unnamed_volumes(container) {
             return Some(format!(
-                "{part} keeps data in an unnamed volume at {}. Name it, or update by hand.",
-                mount.target
+                "{part} keeps data at {places} in a volume without a name, and an update deletes that. The hub only does \
+                 it when you ask."
             ));
         }
         let writes = container
@@ -765,8 +784,13 @@ async fn ask_about_all(hub: &Hub) -> laravel::Result<()> {
 }
 
 /// Starts an update of these Compose services because somebody asked, also to what failed before.
-/// The inner error says why there is none.
-pub async fn start(hub: &Hub, service: &Service, names: &[String]) -> laravel::Result<Result<Deployment, String>> {
+/// `accepts_loss` says that he knows which data it deletes. The inner error says why there is none.
+pub async fn start(
+    hub: &Hub,
+    service: &Service,
+    names: &[String],
+    accepts_loss: bool,
+) -> laravel::Result<Result<Deployment, String>> {
     if deploys::busy(service).await? {
         return Ok(Err(deploys::busy_message(service).await?.to_owned()));
     }
@@ -783,6 +807,13 @@ pub async fn start(hub: &Hub, service: &Service, names: &[String]) -> laravel::R
     let (ready, not): (Vec<Checked>, Vec<Checked>) = checked.into_iter().partition(|Checked { row, .. }| {
         row.is_available() && !(row.found_version.is_some() && fixed.contains(&row.compose_service))
     });
+    if !accepts_loss && let Some(row) = ready.iter().map(|ready| &ready.row).find(|row| row.loses.is_some()) {
+        return Ok(Err(format!(
+            "Nothing was updated: it deletes what {} keeps at {}, and nobody agreed to that.",
+            row.compose_service,
+            row.loses.as_deref().unwrap_or_default()
+        )));
+    }
     let changes = changes(&ready);
     if changes.is_empty() {
         let why = not
@@ -1067,6 +1098,8 @@ pub struct Standing {
     pub held_back: bool,
     /// Why nobody can install it from here.
     pub blocked: bool,
+    /// The places whose data an update deletes.
+    pub loses: Option<String>,
     /// None before the first answer, and again after a deploy.
     pub checked_at: Option<Timestamp>,
 }
@@ -1096,6 +1129,7 @@ pub async fn standings(service: &Service) -> laravel::Result<BTreeMap<String, St
                     image: Some(row.image).filter(|image| !image.is_empty()),
                     version: row.found_version,
                     detail: row.detail,
+                    loses: row.loses,
                     checked_at: row.checked_at,
                 },
                 None => Standing {
@@ -1103,6 +1137,7 @@ pub async fn standings(service: &Service) -> laravel::Result<BTreeMap<String, St
                     image: None,
                     version: None,
                     detail: None,
+                    loses: None,
                     held_back: false,
                     blocked: false,
                     checked_at: None,

@@ -330,7 +330,7 @@ async fn a_version_the_repository_names_is_only_reported(app: Application) -> la
     );
     let standings = image_updates::standings(&night.wiki.service().await?).await?;
     assert!(standings["web"].blocked, "nobody can press it either");
-    let refused = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()]).await?;
+    let refused = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()], false).await?;
     assert!(refused.unwrap_err().contains("Change the version in the repository"));
 
     Ok(())
@@ -690,8 +690,24 @@ async fn a_container_with_an_unnamed_volume_is_only_reported(app: Application) -
     assert_eq!(state, "available");
     assert_eq!(
         detail,
-        "web keeps data in an unnamed volume at /data. Name it, or update by hand."
+        "web keeps data at /data in a volume without a name, and an update deletes that. The hub only does it when you \
+         ask."
     );
+
+    // Not even a person does it without having read what it costs.
+    let service = night.wiki.service().await?;
+    let shown = image_updates::standings(&service).await?;
+    assert_eq!(shown["web"].loses.as_deref(), Some("/data"));
+    let old = night.wiki.runs("web");
+    let refused = image_updates::start(&night.hub(), &service, &["web".into()], false).await?;
+    assert_eq!(
+        refused.unwrap_err(),
+        "Nothing was updated: it deletes what web keeps at /data, and nobody agreed to that."
+    );
+    assert_eq!(night.wiki.runs("web"), old);
+    let started = image_updates::start(&night.hub(), &service, &["web".into()], true).await?;
+    let update = night.wiki.ended(started.expect("he agreed").id).await?;
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
 
     Ok(())
 }
@@ -1021,16 +1037,16 @@ async fn somebody_may_try_a_bad_image_again(app: Application) -> laravel::Result
     night.updates().await?;
     night.wiki.take("crashes");
 
-    let started = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()]).await?;
+    let started = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()], false).await?;
 
     let update = night.wiki.ended(started.expect("it may be tried").id).await?;
     assert_eq!(update.status, "succeeded", "{}", log(&update));
     assert_eq!(night.wiki.runs("web"), Some(bad));
     assert_eq!(night.row("web").await?.failed_digest, None);
 
-    let again = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()]).await?;
+    let again = image_updates::start(&night.hub(), &night.wiki.service().await?, &["web".into()], false).await?;
     assert_eq!(again.unwrap_err(), "web is up to date.");
-    let other = image_updates::start(&night.hub(), &night.wiki.service().await?, &["db".into()]).await?;
+    let other = image_updates::start(&night.hub(), &night.wiki.service().await?, &["db".into()], false).await?;
     assert_eq!(
         other.unwrap_err(),
         "Nothing was updated: automatic updates are off for it."
@@ -1174,7 +1190,7 @@ async fn the_migration_can_be_run_again(app: Application) -> laravel::Result<()>
         .filter(col("migration").like("2026_12_28_8000%"))
         .delete()
         .await?;
-    assert_eq!(forgotten, 2);
+    assert_eq!(forgotten, 3);
 
     app.command("migrate --force").await.assert_successful();
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import Dialog from '@/components/ui/Dialog';
+import WaitButton from '@/components/ui/WaitButton';
 import { onConfirmRequest, splitQuestion } from '@/lib/confirm';
 import type { ConfirmRequest } from '@/lib/confirm';
 
@@ -9,7 +10,7 @@ export default function ConfirmHost() {
     // The words stay while the dialog fades out.
     const last = useRef<ConfirmRequest | null>(null);
     if (request) last.current = request;
-    const { message = '', action, danger } = last.current ?? {};
+    const { message = '', action, danger, wait = 0 } = last.current ?? {};
     const [question, consequence] = splitQuestion(message);
 
     useEffect(() => {
@@ -39,14 +40,20 @@ export default function ConfirmHost() {
                 >
                     Cancel
                 </button>
-                <button
-                    type="button"
-                    data-autofocus={danger ? undefined : true}
-                    className={danger ? 'btn-danger' : 'btn'}
-                    onClick={() => answer(true)}
-                >
-                    {action}
-                </button>
+                {wait > 0 ? (
+                    <WaitButton seconds={wait} resetKey={message} onClick={() => answer(true)}>
+                        {action}
+                    </WaitButton>
+                ) : (
+                    <button
+                        type="button"
+                        data-autofocus={danger ? undefined : true}
+                        className={danger ? 'btn-danger' : 'btn'}
+                        onClick={() => answer(true)}
+                    >
+                        {action}
+                    </button>
+                )}
             </div>
         </Dialog>
     );

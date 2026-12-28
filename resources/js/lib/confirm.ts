@@ -2,6 +2,8 @@ export interface ConfirmRequest {
     message: string;
     action: string;
     danger: boolean;
+    /** Seconds the question is on screen before it can be agreed to. */
+    wait: number;
     resolve: (confirmed: boolean) => void;
 }
 
@@ -24,8 +26,11 @@ export function onConfirmRequest(listener: ((request: ConfirmRequest) => void) |
     show = listener;
 }
 
-/** An in-panel replacement for window.confirm. Falls back to it where no layout is mounted. */
-export function confirm(message: string, { action = 'Confirm', danger = true } = {}): Promise<boolean> {
+/**
+ * An in-panel replacement for window.confirm. Falls back to it where no layout is mounted. `wait` is for
+ * what destroys data against the hub's advice: 8 seconds.
+ */
+export function confirm(message: string, { action = 'Confirm', danger = true, wait = 0 } = {}): Promise<boolean> {
     if (!show) {
         return Promise.resolve(window.confirm(message));
     }
@@ -38,6 +43,7 @@ export function confirm(message: string, { action = 'Confirm', danger = true } =
             message,
             action,
             danger,
+            wait,
             resolve: (confirmed) => {
                 asking = false;
                 resolve(confirmed);

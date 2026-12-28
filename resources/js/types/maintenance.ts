@@ -10,6 +10,8 @@ export interface ImageStanding {
     held_back: boolean;
     /** Why not from here either is in `detail`. */
     blocked: boolean;
+    /** The places whose data an update deletes, because their volumes have no name. */
+    loses: string | null;
     /** Null until it was asked about since the last deploy. */
     checked_at: string | null;
 }

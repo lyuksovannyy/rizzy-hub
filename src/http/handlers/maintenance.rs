@@ -135,6 +135,7 @@ async fn containers(hub: &Hub) -> laravel::Result<(Vec<Row>, Vec<Silent>)> {
                 detail: container.detail,
                 held_back: false,
                 blocked: false,
+                loses: None,
                 checked_at: Some(checked_at),
             },
         }));

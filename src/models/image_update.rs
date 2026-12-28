@@ -19,6 +19,9 @@ pub struct ImageUpdate {
     pub found_version: Option<String>,
     /// Why nobody can tell, or why the hub doesn't install what it found by itself.
     pub detail: Option<String>,
+    /// The places whose data an update deletes: they are volumes without a name, which go with
+    /// their container.
+    pub loses: Option<String>,
     pub checked_at: Option<Timestamp>,
     /// Written before the image runs for the first time and cleared once it is good, so one that
     /// took the hub down with it is known as well.
