@@ -528,7 +528,7 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
     }
     app.post(format!("{upload}/completions"))
         .with_cookies_from(&session)
-        .json(json!({}))
+        .json(json!({ "accepts": "slight" }))
         .await;
     let mut uploaded = None;
     for _ in 0..240 {
