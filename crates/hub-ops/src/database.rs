@@ -398,7 +398,7 @@ impl ManagedDatabase {
             self.runtime.create_volume(&self.volume(), &label),
             pull,
         ];
-        if self.runtime == Runtime::Docker {
+        if !self.runtime.replaces_by_itself() {
             steps.push(
                 Step::new(
                     format!("Replace {}", self.container),
@@ -609,6 +609,21 @@ mod tests {
             !run.iter().any(|arg| arg.contains(password)),
             "it would show in process lists"
         );
+    }
+
+    #[test]
+    fn a_container_of_the_same_name_goes_before_the_new_one_starts() {
+        let mut database = postgres();
+        let step = |database: &ManagedDatabase, from_the_end: usize| {
+            let steps = database.deploy_steps().unwrap();
+            steps[steps.len() - from_the_end].args.clone()
+        };
+        assert!(step(&database, 1).starts_with(&strings(&["run", "--detach", "--replace"])));
+        assert_eq!(step(&database, 2)[0], "pull");
+
+        database.runtime = Runtime::Docker;
+        assert!(!step(&database, 1).contains(&"--replace".to_owned()));
+        assert_eq!(step(&database, 2), ["rm", "--force", "--volumes", "main-db-a1b2c3"]);
     }
 
     /// Runs the login part of a script the way a container would, and prints what it found.
