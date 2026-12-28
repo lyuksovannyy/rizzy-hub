@@ -208,7 +208,8 @@ Two things he should know, not decisions but consequences:
 
 **No proof on a real machine as of this writing:**
 
-- Rollback, cancel and automatic rollback on a **remote** server (all three ran on the hub's own machine).
+- A redeploy, a rollback and a cancel on a **remote** server, Podman and Docker: the old containers go on until the new ones are proven.
+- A hub killed in each phase of a deploy (while it makes the new containers, during the switch, while it removes the old ones), and a machine unplugged for more than an hour between the switch and the end. The hub must finish or undo the deploy by itself, tell once, and never remove the `next.` container that serves. `tests/rollout_recovery.rs` has these cases against a stand-in.
 - Deleting images and volumes on a remote server, and anything on a live Docker server.
 - An unreachable server or a full disk noticed for real, and any message to a real ntfy, Telegram or Discord.
 - The refusal to import into an Authentik that isn't ready (that one was ready the whole time), and a fresh Authentik set up from `/sso` on the fleet.
