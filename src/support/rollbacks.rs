@@ -16,13 +16,13 @@ use sha2::{Digest, Sha256};
 
 use crate::config::hub::Hub;
 use crate::models::{Deployment, Server, Service, parse_env};
-use crate::support::{catalog, databases, deploys, forgejo, machines};
+use crate::support::{backup_standing, catalog, databases, deploys, forgejo, machines};
 
 /// How many versions of a service keep their images: the one that runs and the one before it.
 const KEPT_VERSIONS: usize = 2;
 
 /// How many deploys of a service are kept.
-pub(crate) const KEPT_DEPLOYS: usize = 10;
+const KEPT_DEPLOYS: usize = 10;
 
 /// How many deployments are searched for the variables a service has now.
 const COMPARED: u64 = 50;
@@ -646,6 +646,7 @@ pub async fn trim(service: &Service) -> laravel::Result<()> {
         return Ok(());
     }
 
+    backup_standing::keep_start(service).await?;
     Deployment::query()
         .filter(Deployment::id.is_in(expendable))
         .filter(!Deployment::is_unfinished())

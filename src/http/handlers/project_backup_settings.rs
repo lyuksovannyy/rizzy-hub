@@ -18,7 +18,13 @@ pub struct ProjectBackups {
 }
 
 pub async fn update(mut project: Project, Valid(form): Valid<ProjectBackups>) -> laravel::Result<Redirect> {
+    let moved = (form.schedule.as_str(), form.hour) != (project.backup_schedule.as_str(), project.backup_hour);
+    let planned_at = match moved {
+        true => Some(laravel::now().timestamp()),
+        false => project.backup_planned_at,
+    };
     update!(project {
+        backup_planned_at: planned_at,
         backup_enabled: form.enabled,
         backup_schedule: form.schedule,
         backup_hour: form.hour,

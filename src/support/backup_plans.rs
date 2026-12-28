@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use laravel::db::{self, col};
+use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::models::{Backup, Project, Service};
@@ -44,6 +45,10 @@ pub struct Plan {
     pub inherits: bool,
     #[serde(flatten)]
     pub settings: Settings,
+    /// Since when it is this plan: switched on, and with this schedule and hour. None when nobody
+    /// noted it.
+    #[serde(skip)]
+    pub since: Option<Timestamp>,
 }
 
 impl Plan {
@@ -51,18 +56,31 @@ impl Plan {
     pub fn schedule(&self) -> &str {
         if self.enabled { &self.settings.schedule } else { "off" }
     }
+
+    /// Whether the nights of the other one are not this one's.
+    pub fn moved_from(&self, before: &Self) -> bool {
+        let when = |plan: &Self| (plan.settings.schedule.clone(), plan.settings.hour);
+
+        when(self) != when(before)
+    }
 }
 
 /// `project` is the service's own.
 pub fn plan_of(service: &Service, project: &Project) -> Plan {
-    plan(
+    let plan = plan(
         project,
         service.backup_enabled,
         service.backup_inherits,
         &service.backup_schedule,
         service.backup_hour,
         service.backup_keep,
-    )
+    );
+    let of_project = project.backup_planned_at.filter(|_| plan.inherits);
+
+    Plan {
+        since: service.backup_enabled_at.max(service.backup_planned_at).max(of_project),
+        ..plan
+    }
 }
 
 fn plan(project: &Project, enabled: bool, inherits: bool, schedule: &str, hour: i64, keep: i64) -> Plan {
@@ -80,6 +98,7 @@ fn plan(project: &Project, enabled: bool, inherits: bool, schedule: &str, hour: 
         enabled,
         inherits,
         settings,
+        since: None,
     }
 }
 

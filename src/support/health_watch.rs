@@ -840,13 +840,14 @@ pub async fn check_backups(hub: &Hub) -> laravel::Result<()> {
 }
 
 /// A failed try was told when it ended, and a lack of storage is told once for the whole hub. A
-/// partial backup was told too, but it is a backup: what was missed before it is over.
+/// partial backup was told too, but it is a backup: what was missed before it is over. One that is
+/// only scheduled says nothing new: an alarm stands until there is a backup.
 fn judge_backups(standing: BackupStanding) -> Look {
     match standing {
         BackupStanding::Missed | BackupStanding::Stale | BackupStanding::Unreadable => Look::Bad,
         BackupStanding::Protected | BackupStanding::Partial => Look::Good,
-        BackupStanding::Failed | BackupStanding::Nowhere => Look::Unclear,
-        BackupStanding::Off | BackupStanding::Idle | BackupStanding::Nothing | BackupStanding::Scheduled => Look::Moot,
+        BackupStanding::Failed | BackupStanding::Nowhere | BackupStanding::Scheduled => Look::Unclear,
+        BackupStanding::Off | BackupStanding::Idle | BackupStanding::Nothing => Look::Moot,
     }
 }
 

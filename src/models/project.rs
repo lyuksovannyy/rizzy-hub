@@ -31,6 +31,9 @@ pub struct Project {
     pub backup_hour: i64,
     #[default]
     pub backup_keep: i64,
+    /// When the schedule or the hour last changed.
+    #[serde(skip)]
+    pub backup_planned_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

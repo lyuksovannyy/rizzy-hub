@@ -22,7 +22,13 @@ fn night() -> i64 {
 }
 
 pub async fn update(mut database: Database, Valid(form): Valid<BackupSchedule>) -> laravel::Result<Redirect> {
+    let moved = (form.schedule.as_str(), form.hour) != (database.backup_schedule.as_str(), database.backup_hour);
+    let planned_at = match moved {
+        true => Some(laravel::now().timestamp()),
+        false => database.backup_planned_at,
+    };
     update!(database {
+        backup_planned_at: planned_at,
         backup_schedule: &form.schedule,
         backup_keep: form.keep,
         backup_hour: form.hour,

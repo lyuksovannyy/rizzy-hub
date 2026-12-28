@@ -9,7 +9,7 @@ use app::models::{
     User,
 };
 use app::support::notifications::Kind;
-use app::support::{backups, health_watch, s3_checks};
+use app::support::{backups, health_watch, rollbacks, s3_checks};
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -149,6 +149,18 @@ async fn report(app: &Application, service: &Service) -> laravel::Result<Value> 
 
 async fn standing(app: &Application, service: &Service) -> laravel::Result<String> {
     Ok(report(app, service).await?["standing"].as_str().unwrap().to_owned())
+}
+
+/// Sends the form a person saves.
+async fn save(app: &Application, address: String, form: &[(&str, &str)]) -> laravel::Result<()> {
+    let session = unlocked(app).await?;
+    app.put(address)
+        .with_cookies_from(&session)
+        .form(form.to_vec())
+        .await
+        .assert_redirect();
+
+    Ok(())
 }
 
 /// Enough looks for a problem to be told, and for its end.
@@ -399,6 +411,164 @@ async fn a_lack_of_storage_is_told_once_for_the_whole_hub(app: Application) -> l
     destination("garage", "10.213.7.2").await?;
     look(&app).await?;
     assert_eq!(told().await?[1..], ["Backups have somewhere to go again"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn nights_before_there_was_a_storage_were_not_missed(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-01T12:00:00Z"));
+    let wiki = service(&project().await?, "Wiki").await?;
+    look(&app).await?;
+    app.travel_to(at("2026-12-21T10:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    look(&app).await?;
+    assert_eq!(standing(&app, &wiki).await?, "scheduled");
+    assert_eq!(
+        told().await?,
+        [
+            "Backups are on but have nowhere to go",
+            "Backups have somewhere to go again"
+        ]
+    );
+
+    app.travel_to(at("2026-12-22T07:01:00Z"));
+    look(&app).await?;
+    assert_eq!(told().await?[2..], ["Wiki was not backed up last night"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn nights_before_a_schedule_was_changed_were_not_missed(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-01T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let project = project().await?;
+    let mut hourly = service(&project, "Hour").await?;
+    update!(hourly {
+        backup_inherits: false,
+        backup_schedule: "daily",
+        backup_hour: 20
+    })
+    .await?;
+    let mut weekly = service(&project, "Week").await?;
+    update!(weekly {
+        backup_inherits: false,
+        backup_schedule: "weekly",
+        backup_hour: 3
+    })
+    .await?;
+    let mut lab = Project::find_or_fail(project.id).await?;
+    update!(lab {
+        backup_schedule: "weekly"
+    })
+    .await?;
+    let mut follows = service(&project, "Follows").await?;
+    update!(follows { backup_inherits: true }).await?;
+
+    app.travel_to(at("2026-12-17T03:05:00Z"));
+    backup(&weekly, "succeeded").await?;
+    backup(&follows, "succeeded").await?;
+    app.travel_to(at("2026-12-20T20:05:00Z"));
+    backup(&hourly, "succeeded").await?;
+    app.travel_to(at("2026-12-21T10:00:00Z"));
+    look(&app).await?;
+
+    let own = |hour| {
+        [
+            ("enabled", "1"),
+            ("inherits", "0"),
+            ("schedule", "daily"),
+            ("hour", hour),
+            ("keep", "3"),
+        ]
+    };
+    save(&app, format!("/services/{}/backup-schedule", hourly.uuid), &own("3")).await?;
+    save(&app, format!("/services/{}/backup-schedule", weekly.uuid), &own("3")).await?;
+    let of_project = [("enabled", "0"), ("schedule", "daily"), ("hour", "3"), ("keep", "3")];
+    save(&app, format!("/projects/{}/backup-settings", lab.uuid), &of_project).await?;
+    look(&app).await?;
+    assert_eq!(told().await?, Vec::<String>::new());
+    for service in [&hourly, &weekly, &follows] {
+        let report = report(&app, service).await?;
+        assert_eq!(report["standing"], "scheduled", "{}", service.name);
+        assert_eq!(report["next_at"], "2026-12-22T03:00:00Z");
+    }
+
+    // The first night of the new schedule counts. Saving it again unchanged forgives nothing.
+    app.travel_to(at("2026-12-22T07:01:00Z"));
+    save(&app, format!("/services/{}/backup-schedule", hourly.uuid), &own("3")).await?;
+    save(&app, format!("/projects/{}/backup-settings", lab.uuid), &of_project).await?;
+    look(&app).await?;
+    assert_eq!(
+        told().await?,
+        ["Hour", "Week", "Follows"].map(|name| format!("{name} was not backed up last night"))
+    );
+
+    // Nor does another hour end what was told; a backup does.
+    save(&app, format!("/services/{}/backup-schedule", hourly.uuid), &own("5")).await?;
+    look(&app).await?;
+    assert_eq!(standing(&app, &hourly).await?, "scheduled");
+    assert_eq!(told().await?.len(), 3);
+    backup(&hourly, "succeeded").await?;
+    look(&app).await?;
+    assert_eq!(told().await?[3..], ["Hour is backed up again"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_service_that_is_deployed_all_day_keeps_its_alarm(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-01T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let wiki = service(&project().await?, "Wiki").await?;
+    app.travel_to(at("2026-12-02T03:05:00Z"));
+    backup(&wiki, "succeeded").await?;
+
+    for day in 2..=9 {
+        app.travel_to(at(&format!("2026-12-0{day}T12:00:00Z")));
+        for _ in 0..11 {
+            operation(&wiki, "deploy").await?;
+        }
+        rollbacks::trim(&Service::find_or_fail(wiki.id).await?).await?;
+        app.assert_database_count("deployments", 10).await;
+        look(&app).await?;
+    }
+    assert_eq!(standing(&app, &wiki).await?, "stale");
+    assert_eq!(told().await?, ["Wiki was not backed up last night"]);
+
+    // Its Stop is trimmed as well, and what came before it stays forgotten.
+    operation(&wiki, "stop").await?;
+    app.travel_to(at("2027-01-09T12:00:00Z"));
+    for _ in 0..11 {
+        operation(&wiki, "deploy").await?;
+    }
+    rollbacks::trim(&Service::find_or_fail(wiki.id).await?).await?;
+    app.assert_database_missing("deployments", json!({ "action": "stop" }))
+        .await;
+    assert_eq!(standing(&app, &wiki).await?, "scheduled");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_that_brings_a_failed_service_back_starts_afresh(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-11-01T12:00:00Z"));
+    destination("garage", "10.213.7.2").await?;
+    let wiki = service(&project().await?, "Wiki").await?;
+    app.travel_to(at("2026-11-02T03:05:00Z"));
+    backup(&wiki, "succeeded").await?;
+    create!(Deployment {
+        service: &wiki,
+        action: "deploy",
+        status: "failed",
+        changed: Some(true),
+        finished_at: laravel::now(),
+    })
+    .await?;
+    app.travel_to(at("2026-12-05T12:00:00Z"));
+    operation(&wiki, "deploy").await?;
+    assert_eq!(standing(&app, &wiki).await?, "scheduled");
 
     Ok(())
 }

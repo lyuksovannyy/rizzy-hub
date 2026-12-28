@@ -51,8 +51,6 @@ export function meaning({ standing, reason, last_good_at }: BackupReport): strin
                 : 'No backups are made by themselves.';
         case 'idle':
             return 'It is not running, so nothing is due. Backups go on after its next deploy.';
-        case 'scheduled':
-            return last_good_at ? 'It was off or down for a while. The next night counts again.' : null;
         default:
             return null;
     }

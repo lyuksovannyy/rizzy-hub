@@ -38,6 +38,9 @@ pub struct Service {
     pub backup_inherits: bool,
     #[serde(skip)]
     pub backup_enabled_at: Option<Timestamp>,
+    /// When the schedule or the hour that counts for it last changed here, on the service.
+    #[serde(skip)]
+    pub backup_planned_at: Option<Timestamp>,
     /// `daily` or `weekly`.
     #[default]
     #[serde(skip)]
@@ -82,6 +85,10 @@ pub struct Service {
     pub icon: Option<String>,
     /// One of `support::looks::COLORS`.
     pub color: Option<String>,
+    /// When the first good deploy after its last Stop or restore ended, once `rollbacks::trim`
+    /// deletes the deployments that say so.
+    #[serde(skip)]
+    pub running_since: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

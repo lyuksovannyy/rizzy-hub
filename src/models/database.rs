@@ -48,6 +48,12 @@ pub struct Database {
     pub backup_keep: i64,
     #[default]
     pub backup_hour: i64,
+    /// When the schedule or the hour last changed.
+    #[serde(skip)]
+    pub backup_planned_at: Option<Timestamp>,
+    /// When the operation ended that it runs since without a failure. For managed databases.
+    #[serde(skip)]
+    pub running_since: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use hub_ops::VolumeKind;
 use laravel::db::{self, col};
+use laravel::model::update;
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
 use serde::Serialize;
@@ -19,7 +20,6 @@ use crate::models::{
 use crate::support::backup_identity::Running;
 use crate::support::backup_plans::{self, Plan, Settings, plan_of};
 use crate::support::operations::{failure, reason};
-use crate::support::rollbacks::KEPT_DEPLOYS;
 use crate::support::{backups, nightly};
 
 const DEPLOY_FAILED: &str = "Its last deploy failed, so the hub doesn't back it up. Deploy it again.";
@@ -122,9 +122,9 @@ impl Attempt {
 #[derive(Debug, Clone)]
 pub struct Facts {
     pub state: State,
-    pub storage: bool,
+    /// Since when there is one. None without any.
+    pub storage_since: Option<Timestamp>,
     pub contents: Contents,
-    pub enabled_at: Option<Timestamp>,
     /// Since when it runs without a break. None when it doesn't yet.
     pub up_since: Option<Timestamp>,
     /// The newest first, without uploads.
@@ -134,9 +134,9 @@ pub struct Facts {
     pub notes: Vec<String>,
 }
 
-/// The first that applies, from top to bottom. A window from before the service was both switched
-/// on and running never counts, so one that was stopped for a month isn't too old the day it
-/// comes back.
+/// The first that applies, from top to bottom. A window from before the service ran, was switched on
+/// with this schedule and had a storage never counts: one that was stopped for a month isn't too old
+/// the day it comes back, and an hour that was changed since was not missed.
 pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) -> Report {
     let last_good = facts.attempts.iter().find(|attempt| attempt.is_good());
     let mut report = Report {
@@ -163,7 +163,7 @@ pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) 
             report.notes = facts.notes.clone();
             return report;
         }
-        _ if !facts.storage => {
+        _ if facts.storage_since.is_none() => {
             report.standing = Standing::Nowhere;
             report.reason = Some("Backups need an S3 destination, and there is none.".into());
             return report;
@@ -194,21 +194,25 @@ pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) 
         report.next_at = schedule.next(report.last_attempt_at);
     }
 
-    let since = match (facts.enabled_at, facts.up_since) {
-        (Some(enabled), Some(up)) => Some(enabled.max(up)),
-        (None, up) => up,
-        (Some(_), None) => None,
-    };
+    let since = facts
+        .up_since
+        .map(|up| up.max(plan.since.unwrap_or(up)).max(facts.storage_since.unwrap_or(up)));
+    let interval = schedule.interval_hours();
+    let is_made =
+        |window: &Range<Timestamp>| last_good.is_some_and(|good| good.at >= window.start - (interval - 24).hours());
     let closed = schedule
         .last_closed(facts.night_goes_on)
-        .filter(|window| since.is_some_and(|since| window.start >= since));
+        .filter(|window| since.is_some_and(|since| window.start >= since) || is_made(window));
     let Some(window) = closed else {
         report.standing = Standing::Scheduled;
-        report.reason = deploy_failed.or(failed);
+        report.reason = deploy_failed.or(failed).or_else(|| {
+            last_good
+                .and(since)
+                .map(|since| starts_afresh(plan, facts, since).to_owned())
+        });
         return report;
     };
 
-    let interval = schedule.interval_hours();
     let two_closed = since.is_some_and(|since| window.start - interval.hours() >= since);
     let too_old = now.timestamp() - (2 * interval + WINDOW_HOURS).hours();
     let missed = report
@@ -243,6 +247,17 @@ pub fn standing(plan: &Plan, facts: &Facts, now: &ZonedDateTime, tz: &TimeZone) 
     };
 
     report
+}
+
+/// Why the nights before `since` don't count, for one that has backups from then.
+fn starts_afresh(plan: &Plan, facts: &Facts, since: Timestamp) -> &'static str {
+    if plan.since == Some(since) {
+        "Its schedule is new. The nights before it don't count."
+    } else if facts.storage_since == Some(since) {
+        "The storage is new. The nights before it don't count."
+    } else {
+        "It was not running for a while. The nights before it came back don't count."
+    }
 }
 
 struct Schedule<'a> {
@@ -345,6 +360,7 @@ struct Operation {
     service_id: u64,
     action: String,
     status: String,
+    changed: Option<bool>,
     finished_at: Option<Timestamp>,
 }
 
@@ -409,6 +425,7 @@ impl Board {
             enabled: false,
             inherits: false,
             settings: Settings::own(service),
+            since: None,
         });
         let made = self.attempts.get(&service.id).map(Vec::as_slice).unwrap_or_default();
         let attempts: Vec<_> = made.iter().map(|made| made.attempt.clone()).collect();
@@ -420,17 +437,15 @@ impl Board {
                 _ if runs => State::Runs,
                 _ => State::Idle,
             },
-            storage: !self.destinations.is_empty(),
+            storage_since: self.destinations.iter().map(|destination| destination.created_at).min(),
             contents: match running {
                 Ok(running) if running.stack.backed_up_volumes().is_empty() => Contents::Nothing,
                 Ok(_) => Contents::Volumes,
                 Err(why) => Contents::Unreadable(why.clone()),
             },
-            enabled_at: service.backup_enabled_at,
             up_since: up_since(
                 self.operations.get(&service.id).map(Vec::as_slice).unwrap_or_default(),
-                (service.status == "running").then_some(service.created_at),
-                &attempts,
+                service,
             ),
             notes: self.notes(service, running.as_ref().ok(), made),
             attempts,
@@ -595,7 +610,7 @@ fn outcome(line: &BackupLine, copies: &[CopyLine], destinations: &[S3Destination
 
 async fn operations(only: Option<u64>) -> laravel::Result<HashMap<u64, Vec<Operation>>> {
     let rows: Vec<Operation> = db::table("deployments")
-        .select(["service_id", "action", "status", "finished_at"])
+        .select(["service_id", "action", "status", "changed", "finished_at"])
         .when_some(only, |query, service| query.filter(col("service_id").eq(service)))
         .order_by("id")
         .get()
@@ -608,33 +623,54 @@ async fn operations(only: Option<u64>) -> laravel::Result<HashMap<u64, Vec<Opera
     Ok(operations)
 }
 
-/// Since the first good deploy after the last Stop or restore. `made` is when a running service was
-/// created, for one the hub has no deploy of. The hub keeps few deploys, so for one that is
-/// deployed many times a day the oldest says little: a backup shortly before it shows that the
-/// service ran then too.
-fn up_since(operations: &[Operation], made: Option<Timestamp>, attempts: &[Attempt]) -> Option<Timestamp> {
-    let worked = |operation: &&Operation| operation.status == "succeeded";
-    let breaks = operations
-        .iter()
-        .rposition(|operation| worked(&operation) && matches!(operation.action.as_str(), "stop" | "restore"));
-    let after = breaks.map_or(0, |place| place + 1);
-    let deploys = || {
-        operations[after..]
-            .iter()
-            .filter(|operation| operation.action == "deploy")
+/// Since the first good deploy after the last Stop or restore, or after a deploy that failed and
+/// left it down: nothing was due until then. The hub keeps few deploys, so a service that is
+/// deployed often has the moment on its row.
+fn up_since(operations: &[Operation], service: &Service) -> Option<Timestamp> {
+    let worked = |operation: &Operation| operation.status == "succeeded";
+    let is_good_deploy = |operation: &Operation| worked(operation) && operation.action == "deploy";
+    let ended_it = |operation: &Operation| match operation.action.as_str() {
+        "stop" | "restore" => worked(operation),
+        "deploy" => operation.status == "failed" && operation.changed == Some(true),
+        _ => false,
     };
-    let first = deploys().find(worked).and_then(|deploy| deploy.finished_at);
+    // A failed deploy counts once a good one followed. Until then its failure is the reason.
+    let last_good = operations.iter().rposition(is_good_deploy).unwrap_or_default();
+    let ended = operations
+        .iter()
+        .enumerate()
+        .rposition(|(place, operation)| ended_it(operation) && (operation.action != "deploy" || place < last_good));
+    let first = operations[ended.map_or(0, |place| place + 1)..]
+        .iter()
+        .find(|operation| is_good_deploy(operation))
+        .and_then(|deploy| deploy.finished_at);
 
-    match (breaks, first) {
-        (None, None) => made,
-        (None, Some(first)) if deploys().count() >= KEPT_DEPLOYS => attempts
-            .iter()
-            .map(|attempt| attempt.at)
-            .find(|at| *at < first)
-            .filter(|at| *at >= first - (48 + WINDOW_HOURS).hours())
-            .or(Some(first)),
-        _ => first,
+    match ended {
+        Some(_) => first,
+        // One the hub has no deploy of runs since it was made, as far as anybody knows.
+        None => service
+            .running_since
+            .or(first)
+            .or((service.status == "running").then_some(service.created_at)),
     }
+}
+
+/// Notes on the service since when it runs, before the deployments that say so are deleted.
+pub async fn keep_start(service: &Service) -> laravel::Result<()> {
+    let operations = operations(Some(service.id))
+        .await?
+        .remove(&service.id)
+        .unwrap_or_default();
+    let since = up_since(&operations, service);
+    if since != service.running_since {
+        update!(Service::query().filter(Service::id.eq(service.id)) {
+            running_since: since,
+            updated_at: service.updated_at,
+        })
+        .await?;
+    }
+
+    Ok(())
 }
 
 async fn services_up() -> laravel::Result<HashSet<(Option<u64>, String)>> {
@@ -736,13 +772,13 @@ pub async fn of_hub(hub: &Hub) -> laravel::Result<Option<Report>> {
             hour: hub.backup_hour,
             keep: hub.backup_keep,
         },
+        since: Some(key.created_at),
     };
     let facts = Facts {
         state: State::Runs,
-        storage: !destinations.is_empty(),
+        storage_since: destinations.first().map(|oldest| oldest.created_at),
         contents: Contents::Volumes,
-        enabled_at: Some(key.created_at),
-        up_since: destinations.first().map(|oldest| oldest.created_at),
+        up_since: Some(key.created_at),
         attempts,
         night_goes_on: night_goes_on().await?,
         notes: Vec::new(),
@@ -761,10 +797,12 @@ mod tests {
         time.parse().unwrap()
     }
 
+    /// On since the start of December.
     fn plan(schedule: &str) -> Plan {
         Plan {
             enabled: true,
             inherits: false,
+            since: Some(at("2026-12-01T12:00:00Z")),
             settings: Settings {
                 schedule: schedule.into(),
                 hour: 3,
@@ -777,13 +815,12 @@ mod tests {
         Attempt { at: at(time), outcome }
     }
 
-    /// On and running since the start of December.
+    /// Running since the start of December, with a storage from before.
     fn facts(attempts: Vec<Attempt>) -> Facts {
         Facts {
             state: State::Runs,
-            storage: true,
+            storage_since: Some(at("2026-11-01T00:00:00Z")),
             contents: Contents::Volumes,
-            enabled_at: Some(at("2026-12-01T12:00:00Z")),
             up_since: Some(at("2026-12-01T11:00:00Z")),
             attempts,
             night_goes_on: false,
@@ -819,7 +856,7 @@ mod tests {
         // Nothing to copy needs no storage either.
         let empty = Facts {
             contents: Contents::Nothing,
-            storage: false,
+            storage_since: None,
             ..old
         };
         assert_eq!(found(&empty), Standing::Nothing);
@@ -831,7 +868,7 @@ mod tests {
         assert_eq!(found(&good), Standing::Protected);
         assert_eq!(
             found(&Facts {
-                storage: false,
+                storage_since: None,
                 ..good.clone()
             }),
             Standing::Nowhere
@@ -847,20 +884,45 @@ mod tests {
 
     #[test]
     fn a_window_counts_only_when_the_service_was_on_and_running_as_it_opened() {
-        let since = |enabled: &str, up: Option<&str>| {
-            found(&Facts {
-                enabled_at: Some(at(enabled)),
+        let old = made("2026-11-20T03:00:00Z", Outcome::Good);
+        let since = |planned: &str, up: Option<&str>, storage: &str| {
+            let plan = Plan {
+                since: Some(at(planned)),
+                ..plan("daily")
+            };
+            let facts = Facts {
                 up_since: up.map(at),
-                ..facts(vec![made("2026-11-20T03:00:00Z", Outcome::Good)])
-            })
+                storage_since: Some(at(storage)),
+                ..facts(vec![old.clone()])
+            };
+            standing(&plan, &facts, &at(NOW).to_zoned_datetime(TimeZone::UTC), &TimeZone::UTC)
         };
-        let long_ago = "2026-11-01T00:00:00Z";
+        let (long_ago, today) = ("2026-11-01T00:00:00Z", "2026-12-28T06:55:00Z");
 
-        assert_eq!(since(long_ago, None), Standing::Scheduled);
-        assert_eq!(since(long_ago, Some("2026-12-28T10:00:00Z")), Standing::Scheduled);
-        assert_eq!(since("2026-12-28T06:55:00Z", Some(long_ago)), Standing::Scheduled);
-        assert_eq!(since(long_ago, Some("2026-12-28T02:59:00Z")), Standing::Missed);
-        assert_eq!(since(long_ago, Some("2026-12-27T03:00:00Z")), Standing::Stale);
+        assert_eq!(since(long_ago, None, long_ago).standing, Standing::Scheduled);
+        for (report, why) in [
+            (since(long_ago, Some(today), long_ago), "It was not running"),
+            (since(today, Some(long_ago), long_ago), "Its schedule is new"),
+            (since(long_ago, Some(long_ago), today), "The storage is new"),
+        ] {
+            assert_eq!(report.standing, Standing::Scheduled);
+            assert!(report.reason.unwrap().starts_with(why), "{why}");
+        }
+        let running = |up: &str| since(long_ago, Some(up), long_ago).standing;
+        assert_eq!(running("2026-12-28T02:59:00Z"), Standing::Missed);
+        assert_eq!(running("2026-12-27T03:00:00Z"), Standing::Stale);
+    }
+
+    #[test]
+    fn a_night_that_was_backed_up_counts_whatever_changed_since() {
+        let mut new = plan("daily");
+        new.since = Some(at("2026-12-28T10:00:00Z"));
+        let now = at(NOW).to_zoned_datetime(TimeZone::UTC);
+        let made = facts(vec![made("2026-12-28T03:05:00Z", Outcome::Good)]);
+        assert_eq!(
+            standing(&new, &made, &now, &TimeZone::UTC).standing,
+            Standing::Protected
+        );
     }
 
     #[test]
@@ -933,41 +995,6 @@ mod tests {
         let report = judged("daily", &left, NOW);
         assert_eq!((report.standing, report.next_at), (Standing::Missed, None));
         assert_eq!(report.reason.as_deref(), Some(DEPLOY_FAILED));
-    }
-
-    #[test]
-    fn it_runs_since_the_first_good_deploy_after_a_stop() {
-        let operation = |action: &str, status: &str, time: &str| Operation {
-            service_id: 1,
-            action: action.into(),
-            status: status.into(),
-            finished_at: Some(at(time)),
-        };
-        let long_ago = Some(at("2026-01-01T00:00:00Z"));
-        let mut history = vec![
-            operation("deploy", "succeeded", "2026-12-01T00:00:00Z"),
-            operation("stop", "succeeded", "2026-12-02T00:00:00Z"),
-        ];
-        assert_eq!(up_since(&history, long_ago, &[]), None);
-        history.push(operation("deploy", "failed", "2026-12-20T00:00:00Z"));
-        history.push(operation("deploy", "succeeded", "2026-12-21T00:00:00Z"));
-        history.push(operation("stop", "failed", "2026-12-22T00:00:00Z"));
-        history.push(operation("deploy", "succeeded", "2026-12-23T00:00:00Z"));
-        assert_eq!(up_since(&history, long_ago, &[]), Some(at("2026-12-21T00:00:00Z")));
-        assert_eq!(up_since(&[], long_ago, &[]), long_ago);
-
-        // Its older deploys were trimmed, and last night's backup shows that it ran before these.
-        let busy_day = vec![operation("deploy", "succeeded", "2026-12-28T09:00:00Z"); KEPT_DEPLOYS];
-        let backup = |time: &str| [made(time, Outcome::Good)];
-        let last_night = at("2026-12-28T03:00:00Z");
-        assert_eq!(
-            up_since(&busy_day, long_ago, &backup("2026-12-28T03:00:00Z")),
-            Some(last_night)
-        );
-        assert_eq!(
-            up_since(&busy_day, long_ago, &backup("2026-11-28T03:00:00Z")),
-            Some(at("2026-12-28T09:00:00Z"))
-        );
     }
 
     #[test]
