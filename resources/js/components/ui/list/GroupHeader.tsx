@@ -48,7 +48,7 @@ export default function GroupHeader({
                 </span>
                 {continued && <span className="text-xs font-normal text-fg-muted">continued</span>}
             </button>
-            {detail && <div className="ml-auto min-w-0 text-xs font-normal text-fg-muted">{detail}</div>}
+            {detail && <div className="tap-links ml-auto min-w-0 text-xs font-normal text-fg-muted">{detail}</div>}
         </div>
     );
 }

@@ -175,8 +175,8 @@ function Installs({ app }: { app: CatalogApp }) {
                 <InstallLine key={install.uuid} install={install} />
             ))}
             {hidden > 0 && (
-                <li>
-                    <Link href={detailOf(app)} className="relative text-accent-ink hover:underline">
+                <li className="tap-links flex items-center pointer-coarse:min-h-11">
+                    <Link href={detailOf(app)} className="text-accent-ink hover:underline">
                         {hidden} more
                     </Link>
                 </li>
@@ -187,8 +187,8 @@ function Installs({ app }: { app: CatalogApp }) {
 
 function InstallLine({ install }: { install: AppInstall }) {
     return (
-        <li className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <Link href={install.page} title={install.name} className="relative min-w-0 font-medium hover:underline">
+        <li className="tap-links flex flex-wrap items-center gap-x-3 gap-y-0.5 pointer-coarse:min-h-11">
+            <Link href={install.page} title={install.name} className="min-w-0 font-medium hover:underline">
                 <MachineName machine={install.host} />
             </Link>
             <Status value={install.status} />

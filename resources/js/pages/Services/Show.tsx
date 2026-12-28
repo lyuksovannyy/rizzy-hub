@@ -207,22 +207,25 @@ export default function ServiceShow({
                 description={
                     <>
                         {service.summary && <p className="mb-1 wrap-anywhere">{service.summary}</p>}
-                        <LiveStatus status={service.status} seen={service.seen} /> on <MachineName server={server} /> ·{' '}
-                        <span className="font-mono text-xs">{service.app_name}</span>
-                        {address && (
-                            <>
-                                {' · '}
-                                <a
-                                    href={`https://${address}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="font-mono text-xs wrap-anywhere text-accent-ink hover:underline"
-                                >
-                                    {address}
-                                    <span className="sr-only"> (opens in a new tab)</span>
-                                </a>
-                            </>
-                        )}
+                        <span className="tap-links">
+                            <LiveStatus status={service.status} seen={service.seen} /> on{' '}
+                            <MachineName server={server} /> ·{' '}
+                            <span className="font-mono text-xs">{service.app_name}</span>
+                            {address && (
+                                <>
+                                    {' · '}
+                                    <a
+                                        href={`https://${address}`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="font-mono text-xs wrap-anywhere text-accent-ink hover:underline"
+                                    >
+                                        {address}
+                                        <span className="sr-only"> (opens in a new tab)</span>
+                                    </a>
+                                </>
+                            )}
+                        </span>
                     </>
                 }
                 actions={
