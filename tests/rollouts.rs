@@ -236,6 +236,33 @@ async fn a_deploy_replaces_only_what_changed(app: Application) -> laravel::Resul
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_container_that_is_slow_to_stop_is_not_down_meanwhile(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    wiki.image("web");
+    let stop = format!("^stop {}-web", wiki.service.app_name);
+    wiki.put("hold", &stop);
+    let deployment = deploys::start(&wiki.service().await?, Action::Deploy, wiki.hub()).await?;
+    wiki.until_called(&stop[1..]).await?;
+    laravel::task::sleep(Duration::from_secs(4)).await;
+    wiki.take("hold");
+    let deployment = wiki.ended(deployment.id).await?;
+
+    assert_eq!(deployment.status, "succeeded", "{}", log(&deployment));
+    let log = log(&deployment);
+    let (down, took) = log
+        .split_once("web was down for ")
+        .and_then(|(_, rest)| rest.lines().next()?.split_once(" s, after its old container took "))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(
+        took.trim_end_matches(" s to stop").parse::<u32>().unwrap() >= 4,
+        "{log}"
+    );
+    assert!(down.parse::<u32>().unwrap() < 4, "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_database_under_another_name_takes_the_data_over(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
     let old = Old::of(&wiki, &["db", "web"]);

@@ -160,6 +160,26 @@ pub enum Way {
     LetGo,
 }
 
+/// An old container that made room for a new one.
+struct Stopped {
+    /// From the question to its end. It may have answered all the while: one that ignores the
+    /// signal does until it is killed.
+    took: Duration,
+    since: Instant,
+}
+
+impl Stopped {
+    /// How long its service was down, for a new container that just started.
+    fn told(&self, service: &str) -> String {
+        let down = self.since.elapsed().as_secs_f64().ceil();
+        let took = self.took.as_secs_f64();
+        match took >= 1.0 {
+            true => format!("  {service} was down for {down:.0} s, after its old container took {took:.0} s to stop"),
+            false => format!("  {service} was down for {down:.0} s"),
+        }
+    }
+}
+
 /// Why a way out can't go on now.
 enum Stuck {
     Lost,
@@ -849,7 +869,7 @@ impl Rolling<'_> {
         can_change_restart: bool,
     ) -> Result<Vec<String>, Failure> {
         let mut interruptions = Vec::new();
-        let mut stopped: BTreeMap<String, Instant> = BTreeMap::new();
+        let mut stopped: BTreeMap<String, Stopped> = BTreeMap::new();
         for turn in turns {
             let service = turn.service.as_str();
             for step in &turn.waits {
@@ -867,11 +887,15 @@ impl Rolling<'_> {
                 }
                 None => {}
             }
-            let now = Instant::now();
-            let stops = turn.aside.iter().filter(|old| old.running);
-            stopped.extend(stops.map(|old| (old.name.clone(), now)));
             for step in &turn.hold {
+                let asked = Instant::now();
                 self.step(step, Some((service, "replaced"))).await?;
+                let is_it = |old: &&Existing| old.running && step.args == ["stop", &old.name];
+                if let Some(old) = turn.aside.iter().find(is_it) {
+                    let took = asked.elapsed();
+                    let since = Instant::now();
+                    stopped.insert(old.name.clone(), Stopped { took, since });
+                }
             }
             self.see_them_rest(&turn, can_change_restart).await?;
             for step in &turn.start {
@@ -880,9 +904,8 @@ impl Rolling<'_> {
                     return Err(failure);
                 }
             }
-            if let Some(since) = stopped.get(&self.stack.container_name(service)) {
-                let seconds = since.elapsed().as_secs_f64().ceil();
-                interruptions.push(format!("  {service} was down for {seconds:.0} s"));
+            if let Some(stopped) = stopped.get(&self.stack.container_name(service)) {
+                interruptions.push(stopped.told(service));
             }
         }
 
