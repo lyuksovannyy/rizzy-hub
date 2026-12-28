@@ -50,7 +50,7 @@ export default function Time({
             title={hidden}
             onClick={press}
             className={cn(
-                'relative z-1 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1.5 pointer-coarse:after:-inset-y-1',
+                'relative z-1 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1.5 pointer-coarse:after:top-0 pointer-coarse:after:-bottom-2',
                 className,
             )}
         >

@@ -212,20 +212,25 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
                 const stack = stacks.get(key);
                 const ill = troubles.get(key) ?? [];
                 return (
-                    <span className="inline-flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+                    <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
                         {troubled
                             .map((status) => ({ status, count: ill.filter((row) => row.status === status).length }))
                             .filter(({ count }) => count > 0)
                             .map(({ status, count }) => (
                                 <Status key={status} value={status} detail={String(count)} />
                             ))}
-                        {stack?.owner.href && (
-                            <Link href={stack.owner.href} className="text-accent-ink hover:underline">
-                                Open {stack.owner.kind}
-                            </Link>
-                        )}
                         {stack?.owner.kind === 'compose' && !stack.owner.href && 'Compose project'}
                     </span>
+                );
+            },
+            link: ({ key }) => {
+                const owner = stacks.get(key)?.owner;
+                return (
+                    owner?.href && (
+                        <Link href={owner.href} className="text-accent-ink hover:underline">
+                            Open {owner.kind}
+                        </Link>
+                    )
                 );
             },
         },

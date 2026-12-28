@@ -72,9 +72,9 @@ export function Cell<T>({ column, row }: { column: Column<T>; row: T }) {
 /** Columns as a list of names and values, for a row's details. In a table they line up with the details of the page's own. */
 export function Values<T>({ columns, row }: { columns: Column<T>[]; row: T }) {
     return (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm cell-links sm:grid-cols-[minmax(7rem,auto)_minmax(0,1fr)]">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm tap-links sm:grid-cols-[minmax(7rem,auto)_minmax(0,1fr)]">
             {columns.map((column) => (
-                <div key={column.id} className="contents">
+                <div key={column.id} className="contents has-[dd_a]:*:pointer-coarse:py-3">
                     <dt className="text-fg-muted">{column.label}</dt>
                     <dd className={cn('min-w-0', column.mono && 'font-mono')}>
                         <Cell column={column} row={row} />

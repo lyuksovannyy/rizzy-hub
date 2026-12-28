@@ -170,12 +170,12 @@ function Installs({ app }: { app: CatalogApp }) {
     const sorted = [...app.installs].sort((a, b) => Number(b.status === 'failed') - Number(a.status === 'failed'));
 
     return (
-        <ul className="space-y-1.5">
+        <ul className="tap-links tap-lines grid grid-cols-1 gap-y-1.5">
             {sorted.slice(0, SHOWN_INSTALLS).map((install) => (
                 <InstallLine key={install.uuid} install={install} />
             ))}
             {hidden > 0 && (
-                <li className="tap-links flex items-center pointer-coarse:min-h-11">
+                <li>
                     <Link href={detailOf(app)} className="text-accent-ink hover:underline">
                         {hidden} more
                     </Link>
@@ -187,7 +187,7 @@ function Installs({ app }: { app: CatalogApp }) {
 
 function InstallLine({ install }: { install: AppInstall }) {
     return (
-        <li className="tap-links flex flex-wrap items-center gap-x-3 gap-y-0.5 pointer-coarse:min-h-11">
+        <li className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
             <Link href={install.page} title={install.name} className="min-w-0 font-medium hover:underline">
                 <MachineName machine={install.host} />
             </Link>

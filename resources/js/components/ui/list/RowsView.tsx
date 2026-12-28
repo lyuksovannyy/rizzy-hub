@@ -81,6 +81,7 @@ export default function RowsView<T>({
                                 continued={header.continued}
                                 title={grouping?.title?.(header.group)}
                                 detail={grouping?.detail?.(header.group)}
+                                link={grouping?.link?.(header.group)}
                                 onFold={onFold}
                             />
                         </div>
@@ -159,11 +160,17 @@ function Item<T>({
                 )}
                 <div className="min-w-0 flex-1 space-y-1 self-center text-sm">
                     {/* A stacked row's link reaches past its text for a full tap target; a card's covers the card. */}
-                    <div className={cn('wrap-anywhere', !card && 'relative -my-3 py-3')}>
+                    <div className={cn('wrap-anywhere', !card && 'relative -mt-2.5 -mb-3.5 pt-2.5 pb-3.5')}>
                         <NameCell parts={parts} row={row} stretch />
                     </div>
                     {secondary.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-fg-muted cell-links">
+                        <div
+                            className={cn(
+                                'tap-links flex flex-wrap items-center gap-x-3 gap-y-1 text-fg-muted',
+                                // Under a name that leads nowhere it has all of 44px, and ends with the row.
+                                parts.href?.(row) ? 'tap-shared' : '[--tap-down:-0.625rem] [--tap-up:-0.875rem]',
+                            )}
+                        >
                             {secondary.map((column) => (
                                 <span
                                     key={column.id}

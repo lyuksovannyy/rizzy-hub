@@ -464,14 +464,19 @@
         @apply not-off:active:scale-96 not-off:active:duration-(--motion-exit);
     }
 
-    /* Above a link stretched over the whole row or card, so these stay targets of their own. */
-    .cell-links :is(a, button) {
+    /*
+     * Around links that stand alone among facts. They lie above a link stretched over the row or card, and to
+     * the eye they stay as small as their words: what a finger can hit is laid over the space around them,
+     * in the rules for touch at the end.
+     */
+    .tap-links :is(a, button) {
         position: relative;
     }
-
-    /* A link that stands alone among facts, above a card's own: as small as its text with a mouse, 44px high for a finger. */
     .tap-links a {
-        position: relative;
+        /* One box even when it wraps, which the target measures. */
+        @media (pointer: coarse) {
+            display: inline-block;
+        }
     }
 
     /* A page title's icon is drawn at 44px; its outline keeps the weight it had at 20px instead of scaling up. */
@@ -521,8 +526,8 @@
         }
     }
 
-    /* The links in a card's last line lie on the card's own, so each has a height of its own to hit. */
-    .card-foot .cell-links a {
+    /* The links in a card's last line lie on the card's own, so each has a height of its own to hit with a mouse too. */
+    .card-foot .tap-links a {
         padding-block: 0.25rem;
     }
 
@@ -609,24 +614,27 @@
         }
     }
 
-    /* Links inside a cell or a line of facts. They reach further down than up, where the row's own link is. */
-    .cell-links a::after {
+    /* 44px, half above and half below the middle of the words, without moving a line. `--tap-up` and `--tap-down` say it otherwise. */
+    .tap-links a::after {
+        --reach: min(0px, (100% - 2.75rem) / 2);
         content: '';
         position: absolute;
-        inset: -0.25rem -0.5rem -0.75rem;
+        inset: var(--tap-up, var(--reach)) -0.5rem var(--tap-down, var(--reach));
     }
 
-    .card-foot .cell-links a {
-        padding-block: 0.875rem;
-        &::after {
-            inset: 0 -0.5rem;
-        }
+    .card-foot .tap-links a {
+        padding-block: 0;
     }
 
-    /* The height is real, not laid over the lines around it: where the facts wrap, the next line may be a link too. */
-    .tap-links a {
-        display: inline-flex;
-        padding-block: calc((2.75rem - 1lh) / 2);
+    /* Under a row's name that is a link too. The two divide the row between them. */
+    .tap-shared {
+        --tap-up: 0px;
+        --tap-down: -0.75rem;
+    }
+
+    /* Lines that may each hold such a link stand 44px apart, so no target lies on another. */
+    .tap-lines {
+        row-gap: calc(2.75rem - 1lh);
     }
 
     .tap-line {

@@ -106,6 +106,7 @@ export default function TableView<T>({
                                         continued={header.continued}
                                         title={grouping?.title?.(header.group)}
                                         detail={grouping?.detail?.(header.group)}
+                                        link={grouping?.link?.(header.group)}
                                         onFold={onFold}
                                     />
                                 </th>
@@ -151,7 +152,7 @@ export default function TableView<T>({
                                                 )}
                                             >
                                                 <div
-                                                    className="cell-room"
+                                                    className="tap-links cell-room"
                                                     style={roomFor(
                                                         column,
                                                         row,

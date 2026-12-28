@@ -41,10 +41,11 @@ export default function SetupCard({
 
     return (
         <section className="card space-y-4">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-3 pointer-coarse:gap-y-7">
                 <EntityIcon icon={provider.icon} color={provider.color} fallback="brand:authentik" size={28} />
                 <div className="min-w-0 flex-1 basis-56 space-y-1">
-                    <h2 className="text-base font-medium">
+                    {/* Two links one above the other: the upper one is hit from above, the lower one from below. */}
+                    <h2 className="tap-links text-base font-medium [--tap-down:-0.25rem] [--tap-up:-1rem]">
                         <Link
                             href={`/services/${provider.uuid}`}
                             className={cn('break-words hover:underline', provider.color && colorClass[provider.color])}
@@ -52,7 +53,7 @@ export default function SetupCard({
                             {provider.name}
                         </Link>
                     </h2>
-                    <p className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted">
+                    <p className="tap-links flex flex-wrap items-center gap-x-2 text-xs text-fg-muted [--tap-down:-1.75rem] [--tap-up:0px]">
                         <Status value={provider.status} />
                         <span className="inline-flex max-w-full gap-1.5">
                             on <MachineName server={provider.server} />

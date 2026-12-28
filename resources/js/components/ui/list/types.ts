@@ -32,8 +32,10 @@ export interface ListGrouping<T> extends Grouping<T> {
     hides?: string[];
     /** Draws a group's name in its header, such as with an icon; `label` stays its name everywhere else. */
     title?: (group: Group) => ReactNode;
-    /** Shown at the end of a group's header: a note, an error or a button about the whole group. */
+    /** Shown at the end of a group's header, or under its name where there is no room: a note or an error about the whole group. */
     detail?: (group: Group) => ReactNode;
+    /** The way to the group's own page. It stays beside the group's name. */
+    link?: (group: Group) => ReactNode;
 }
 
 export interface RowAction {

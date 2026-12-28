@@ -45,7 +45,7 @@ export default function ProjectCard({
                         <span className="text-fg-muted">No services</span>
                     )}
                     {services.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted cell-links">
+                        <div className="tap-links tap-lines flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
                             {machinesOf(project).map((server) => (
                                 <MachineName key={server?.uuid ?? ''} server={server} />
                             ))}

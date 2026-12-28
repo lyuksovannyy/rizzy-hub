@@ -76,11 +76,11 @@ export default function VolumeCard({
         >
             <div className="space-y-1">
                 <p className="text-xs text-fg-muted">Used by</p>
-                <ul className="space-y-1">
+                <ul className="tap-links tap-lines grid grid-cols-1 gap-y-1">
                     {users.map(({ service, display, target, container, found }) => (
                         <li
                             key={`${service}:${target}`}
-                            className="flex flex-wrap items-center justify-between gap-x-3 pointer-coarse:min-h-11"
+                            className="flex flex-wrap items-center justify-between gap-x-3"
                         >
                             <ContainerName
                                 name={container}

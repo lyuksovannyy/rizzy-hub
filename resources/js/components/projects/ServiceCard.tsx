@@ -36,7 +36,7 @@ export default function ServiceCard({
             actions={actions}
             footer={
                 (showMachine || service.blank || last_deploy) && (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted cell-links">
+                    <div className="tap-links flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
                         {showMachine && <MachineName server={service.server} />}
                         {service.blank && <span>No Compose file yet</span>}
                         {last_deploy && (
@@ -81,7 +81,8 @@ export default function ServiceCard({
                 </p>
             )}
             {address && (
-                <p className="cell-links">
+                // Clear of the machine's name in the last line, which a finger must hit as well.
+                <p className={cn('tap-links', showMachine && service.server && 'pointer-coarse:mb-4')}>
                     <a
                         href={`https://${address}`}
                         target="_blank"

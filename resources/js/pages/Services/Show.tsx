@@ -207,18 +207,22 @@ export default function ServiceShow({
                 description={
                     <>
                         {service.summary && <p className="mb-1 wrap-anywhere">{service.summary}</p>}
-                        <span className="tap-links">
-                            <LiveStatus status={service.status} seen={service.seen} /> on{' '}
-                            <MachineName server={server} /> ·{' '}
+                        {/* On a phone each fact has its line, with the name between the two links. */}
+                        <span className="tap-links max-md:flex max-md:flex-col max-md:gap-1.5 max-md:pb-0.5">
+                            <span>
+                                <LiveStatus status={service.status} seen={service.seen} /> on{' '}
+                                <MachineName server={server} />
+                            </span>
+                            <span className="max-md:hidden"> · </span>
                             <span className="font-mono text-xs">{service.app_name}</span>
                             {address && (
                                 <>
-                                    {' · '}
+                                    <span className="max-md:hidden"> · </span>
                                     <a
                                         href={`https://${address}`}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="font-mono text-xs wrap-anywhere text-accent-ink hover:underline"
+                                        className="self-start font-mono text-xs wrap-anywhere text-accent-ink hover:underline"
                                     >
                                         {address}
                                         <span className="sr-only"> (opens in a new tab)</span>

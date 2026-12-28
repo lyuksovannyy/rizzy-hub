@@ -50,7 +50,7 @@ export default function OverviewTab({
                         Edit connection
                     </Button>
                 </div>
-                <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                <dl className="tap-links grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
                     <Fact label="SSH address">
                         <span className="font-mono">
                             {server.username}@{server.host}:{server.port}

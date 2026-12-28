@@ -127,7 +127,7 @@ function Users({ row }: { row: Row }) {
     return (
         <span
             title={row.used_by.map((user) => calledName(user.container, user.display)).join('\n')}
-            className="inline-flex flex-wrap items-start gap-x-3 gap-y-1.5"
+            className="tap-lines inline-flex flex-wrap items-start gap-x-3 gap-y-1.5"
         >
             {users
                 .slice(0, 3)

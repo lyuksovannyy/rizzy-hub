@@ -43,7 +43,11 @@ export default function ServiceChips({ services }: { services: ProjectService[] 
     const isHigher = size.rows > ROWS;
 
     return (
-        <div ref={box} className="relative flex-1" style={isHigher ? { minHeight: size.least } : undefined}>
+        <div
+            ref={box}
+            className="relative flex-1 pointer-coarse:mt-1.5"
+            style={isHigher ? { minHeight: size.least } : undefined}
+        >
             {/* On touch a chip's target reaches past it, so the lines stand further apart. */}
             <div className={cn('pointer-coarse:[&_ul]:gap-y-4', isHigher && 'absolute inset-x-0 top-0')}>
                 <FitRow

@@ -1170,13 +1170,15 @@ export function ProjectsWidget({ overview }: { overview: Overview }) {
     const services = overview.services ?? 0;
     return (
         <StatCard caption="Projects">
-            <Link
-                href="/projects"
-                onClick={(event) => unlockFirst(event, locked)}
-                className={cn(big, 'hover:text-accent-ink')}
-            >
-                {overview.projects ?? 0}
-            </Link>
+            <div className="tap-links flex">
+                <Link
+                    href="/projects"
+                    onClick={(event) => unlockFirst(event, locked)}
+                    className={cn(big, 'hover:text-accent-ink')}
+                >
+                    {overview.projects ?? 0}
+                </Link>
+            </div>
             <div className="mt-auto text-sm text-fg-muted">
                 {services} {services === 1 ? 'service' : 'services'} in them
             </div>
@@ -1390,7 +1392,7 @@ export function DeploymentsWidget({ deployments }: { deployments: RecentDeployme
                         <tbody>
                             {deployments.map((deployment) => (
                                 <tr key={deployment.id} data-whole-row>
-                                    <td className="w-full max-w-0 border-t border-line px-4 py-2.5 cell-links">
+                                    <td className="w-full max-w-0 border-t border-line px-4 py-2.5 tap-links">
                                         <Link
                                             href={`/services/${deployment.service.uuid}?tab=deployments`}
                                             onClick={(event) => unlockFirst(event, locked)}
