@@ -17,6 +17,7 @@ import DeployDraftDialog from '@/components/services/compose/DeployDraftDialog';
 import { BLANK, stopQuestion } from '@/components/services/shared';
 import type { StackInfo } from '@/components/services/shared';
 import { useServiceTexts } from '@/components/services/useServiceTexts';
+import KeptBackups from '@/components/services/KeptBackups';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
@@ -379,16 +380,7 @@ export default function ServiceShow({
                                     </label>
                                 </>
                             )}
-                            {backup_plan.stored.count > 0 && (
-                                <div className="space-y-2 border-t border-line pt-3">
-                                    <p className="text-sm wrap-anywhere text-fg-muted">
-                                        {keptBackups(backup_plan.stored)}
-                                    </p>
-                                    <label className="flex items-center gap-2 text-sm">
-                                        <Checkbox name="backups" value="1" /> Also delete its backups
-                                    </label>
-                                </div>
-                            )}
+                            <KeptBackups stored={backup_plan.stored} />
                             <Reason>{waitsFor ? null : busyReason}</Reason>
                             <div className="flex justify-end gap-2 pt-1">
                                 <Button type="button" variant="ghost" onClick={() => setRemoving(false)}>
@@ -405,13 +397,6 @@ export default function ServiceShow({
         </AppLayout>
     );
 }
-
-const keptBackups = ({ count, on }: BackupPlan['stored']) => {
-    const places = new Intl.ListFormat('en-GB').format(on);
-    return count === 1
-        ? `Its backup stays on ${places}, but the hub forgets it and can't restore it any more.`
-        : `Its ${count} backups stay on ${places}, but the hub forgets them and can't restore them any more.`;
-};
 
 /** Where people most likely open it: on the internet, else at home, else over WireGuard. */
 function bestAddress(domains: DomainRow[]): string | undefined {

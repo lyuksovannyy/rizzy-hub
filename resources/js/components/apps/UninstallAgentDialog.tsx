@@ -1,15 +1,18 @@
 import { Form } from '@inertiajs/react';
 import { useState } from 'react';
 
+import KeptBackups from '@/components/services/KeptBackups';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
+import type { BackupPlan } from '@/types/backups';
 
 interface Target {
     server: string;
     name: string;
     main: boolean;
     others: number;
+    stored: BackupPlan['stored'];
 }
 
 /** Takes T3 Code off one server. */
@@ -54,6 +57,7 @@ export default function UninstallAgentDialog({
                                     Only take it out of the hub, for a server that is gone
                                 </label>
                             </div>
+                            <KeptBackups stored={target.stored} />
                             <div className="flex justify-end gap-2">
                                 <Button type="button" variant="ghost" onClick={onClose}>
                                     Cancel

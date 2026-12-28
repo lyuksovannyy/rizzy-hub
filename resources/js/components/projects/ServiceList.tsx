@@ -113,6 +113,7 @@ const columnsFor = (known: EngineChoice[]): Column<ServiceRow>[] => [
             ],
         },
         searchable: ({ repository }) => repository ?? 'Compose file',
+        visibility: 'optIn',
     },
     {
         id: 'result',
@@ -144,7 +145,6 @@ const columnsFor = (known: EngineChoice[]): Column<ServiceRow>[] => [
         filter: { kind: 'multi', options: standingOptions },
         sortable: true,
         sortValue: ({ backup }) => standings.indexOf(backup?.standing ?? 'off'),
-        visibility: 'optIn',
     },
     {
         id: 'schedule',

@@ -1,3 +1,4 @@
+import type { BackupPlan } from '@/types/backups';
 import type { Look } from '@/types/look';
 
 /** One of the hub's machines, as far as installing an app on it goes. */
@@ -62,6 +63,10 @@ export interface AppInstall extends Look {
     sign_in: SignInState | null;
     /** Set while strangers can make themselves an account in it. */
     open_registration: OpenRegistration | null;
+    /** A T3 Code's backups, which its removal leaves in the storages unless told otherwise. */
+    stored: BackupPlan['stored'] | null;
+    /** Good backups that are on this Garage and nowhere else. */
+    only_copies: number | null;
     created_at: string;
 }
 

@@ -345,6 +345,7 @@ export default function AppShow({
                               name: uninstalling.host.name,
                               main: uninstalling.main === true,
                               others: app.installs.length - 1,
+                              stored: uninstalling.stored ?? { count: 0, on: [] },
                           }
                         : null
                 }

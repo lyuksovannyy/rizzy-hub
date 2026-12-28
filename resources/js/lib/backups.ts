@@ -31,6 +31,9 @@ export const standings: Standing[] = [
     'off',
 ];
 
+/** Whether somebody has to do something about it: `Standing::needs_attention` of the hub. */
+export const needsAttention = (standing: Standing) => standings.indexOf(standing) < standings.indexOf('scheduled');
+
 export const standingOptions = standings.map((value) => ({ value, label: statusLabel(value) }));
 
 export const scheduleLabels: Record<BackupServiceRow['schedule'], string> = {

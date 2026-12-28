@@ -7,6 +7,7 @@ import EntityIcon from '@/components/ui/EntityIcon';
 import ListCard from '@/components/ui/list/ListCard';
 import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
+import { needsAttention } from '@/lib/backups';
 import { colorClass } from '@/lib/entityIcon';
 import { cn } from '@/lib/utils';
 import type { ServiceRow } from '@/types/inventories';
@@ -25,7 +26,7 @@ export default function ServiceCard({
     /** Not when the group's header names the machine. */
     showMachine: boolean;
 }) {
-    const { name, icon, color, summary, address, last_deploy } = service;
+    const { name, icon, color, summary, address, last_deploy, backup } = service;
 
     return (
         <ListCard
@@ -61,6 +62,11 @@ export default function ServiceCard({
                 <div>
                     <LiveStatus status={service.status} seen={service.seen} />
                 </div>
+            )}
+            {backup && needsAttention(backup.standing) && (
+                <p className="flex flex-wrap items-center gap-x-1.5 text-fg-muted" title={backup.reason ?? undefined}>
+                    Backups: <Status value={backup.standing} detail={backup.detail ?? undefined} />
+                </p>
             )}
             {summary && (
                 <p className="line-clamp-2 wrap-anywhere text-fg-muted" title={summary}>
