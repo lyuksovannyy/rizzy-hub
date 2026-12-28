@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Host } from '@/components/network/hosts';
-import { changesOf, GONE, signInOf, whyNot } from '@/components/network/middlewares';
+import { changesOf, GONE, pickedWith, signInOf, whyNot } from '@/components/network/middlewares';
 import type { MiddlewareChoice } from '@/components/network/middlewares';
 
 const host = (of: Partial<Host>) => ({ guard: 'open', authentik: null, middlewares: [], ...of }) as unknown as Host;
@@ -56,6 +56,17 @@ describe('what goes together', () => {
     it('is no address rule behind Cloudflare', () => {
         expect(whyNot(choice({}), { ...nothing, proxied: true })).toMatch('Cloudflare');
         expect(whyNot(family, { ...nothing, proxied: true })).toBeNull();
+    });
+
+    it('ticks one that was just made only when it can stand beside the rest', () => {
+        const office = choice({});
+        const guests = { ...family, value: 'guests' };
+        const beside = { all: [office, family, guests], picked: ['compress'], signIn: '', proxied: false };
+
+        expect(pickedWith([family], beside)).toEqual(['compress', 'family']);
+        expect(pickedWith([family], { ...beside, signIn: 'auth' })).toEqual(['compress']);
+        expect(pickedWith([office], { ...beside, proxied: true })).toEqual(['compress']);
+        expect(pickedWith([family, guests], beside)).toEqual(['compress', 'family']);
     });
 
     it('is nothing whose options are lost', () => {

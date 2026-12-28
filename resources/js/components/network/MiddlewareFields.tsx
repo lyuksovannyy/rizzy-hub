@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 
 import type { Host, Protocol } from '@/components/network/hosts';
 import MiddlewareForm from '@/components/network/MiddlewareForm';
-import { changesOf, GONE, signInOf, whyNot } from '@/components/network/middlewares';
+import { changesOf, GONE, pickedWith, signInOf, whyNot } from '@/components/network/middlewares';
 import type { AuthentikInstall, MiddlewareChoices } from '@/components/network/middlewares';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Button from '@/components/ui/Button';
@@ -70,7 +70,7 @@ export function useMiddlewares({
                 const known = choices?.middlewares.map(({ value }) => value) ?? [];
                 const fresh = answer.middlewares.filter(({ value }) => !known.includes(value));
                 setChoices(answer);
-                setPicked((before) => [...before, ...fresh.map(({ value }) => value)]);
+                setPicked((before) => pickedWith(fresh, { all: answer.middlewares, picked: before, signIn, proxied }));
                 setMade(fresh.at(-1)?.value);
             })
             .catch(() => {

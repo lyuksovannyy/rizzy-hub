@@ -101,6 +101,17 @@ export function whyNot(
     return null;
 }
 
+/** The picks once `fresh` ones were made beside the form: only those that can stand beside the rest are ticked. */
+export function pickedWith(
+    fresh: MiddlewareChoice[],
+    { all, picked, signIn, proxied }: { all: MiddlewareChoice[]; picked: string[]; signIn: string; proxied: boolean },
+): string[] {
+    return fresh.reduce((now, choice) => {
+        const beside = all.filter(({ value }) => now.includes(value));
+        return whyNot(choice, { picked: beside, signIn, proxied }) ? now : [...now, choice.value];
+    }, picked);
+}
+
 /** What a form sends about them. What wasn't changed is left out, and then the hub leaves it alone. */
 export function changesOf(
     host: Host | undefined,
