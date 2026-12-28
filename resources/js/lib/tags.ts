@@ -50,6 +50,10 @@ export function typeTags(
     return { tags: all, typed: isFull ? '' : cut(rest), refused: left.some((tag) => tag && !hasTag(all, tag)) };
 }
 
-/** The tags in use that hold what is typed. */
-export const matchingTags = (known: KnownTag[], typed: string) =>
-    known.filter(({ tag }) => tag.toLowerCase().includes(typed.trim().toLowerCase()));
+/** The tags in use that hold what is typed, those that start with it first: an arrow key leads to that one. */
+export function matchingTags(known: KnownTag[], typed: string): KnownTag[] {
+    const text = typed.trim().toLowerCase();
+    const at = ({ tag }: KnownTag) => tag.toLowerCase().indexOf(text);
+
+    return [...known.filter((tag) => at(tag) === 0), ...known.filter((tag) => at(tag) > 0)];
+}

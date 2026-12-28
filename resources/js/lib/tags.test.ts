@@ -43,3 +43,8 @@ test('the list follows what is typed', () => {
     expect(matchingTags(known, '')).toHaveLength(2);
     expect(matchingTags(known, 'LAB')).toEqual([known[0]]);
 });
+
+test('tags that start with what is typed come first', () => {
+    const tags = ['games', 'home', 'media', 'metal'].map((tag) => ({ tag, count: 1 }));
+    expect(matchingTags(tags, 'Me').map(({ tag }) => tag)).toEqual(['media', 'metal', 'games', 'home']);
+});

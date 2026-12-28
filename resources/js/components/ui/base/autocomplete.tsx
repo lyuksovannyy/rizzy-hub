@@ -1,10 +1,11 @@
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
 import { useEffect, useRef, useState } from 'react';
-import type { InputHTMLAttributes, ReactNode } from 'react';
+import type { InputHTMLAttributes, ReactNode, RefObject } from 'react';
 
 import Icon from '@/components/ui/Icon';
 import OptionList from '@/components/ui/OptionList';
 import type { Option } from '@/components/ui/OptionList';
+import { turn } from '@/components/ui/turn';
 import { answersItself } from '@/lib/fieldErrors';
 import { useOptions } from '@/lib/useOptions';
 import { cn } from '@/lib/utils';
@@ -38,9 +39,72 @@ function keepDialog(field: HTMLElement | null, press: PointerEvent) {
 }
 
 /**
+ * The list under a field that keeps the focus. It floats, so it doesn't push the form around, and it
+ * closes before the dialog it is in. One that is cut off fades at its end, so the rest is not missed.
+ */
+export function Suggestions({
+    box,
+    open,
+    onClose,
+    className,
+    children,
+}: {
+    /** The field with everything in its frame: as wide as the list, and it answers its own presses. */
+    box: RefObject<HTMLElement | null>;
+    open: boolean;
+    onClose: () => void;
+    className?: string;
+    children: ReactNode;
+}) {
+    useEffect(() => {
+        if (!open) return;
+        const pressed = (event: PointerEvent) => keepDialog(box.current, event);
+        window.addEventListener('pointerdown', pressed, true);
+        return () => window.removeEventListener('pointerdown', pressed, true);
+    }, [open, box]);
+
+    return (
+        <PopoverPrimitive.Root
+            open={open}
+            onOpenChange={(next, { event }) => {
+                if (!next && !(event.target instanceof Node && box.current?.contains(event.target))) onClose();
+            }}
+        >
+            <PopoverPrimitive.Portal>
+                <PopoverPrimitive.Positioner
+                    anchor={box}
+                    className="z-50 outline-none"
+                    align="start"
+                    sideOffset={4}
+                    collisionPadding={8}
+                >
+                    <PopoverPrimitive.Popup
+                        data-slot="autocomplete-list"
+                        // The field keeps the focus, and the list in it says what it is.
+                        role="presentation"
+                        initialFocus={false}
+                        finalFocus={false}
+                        onMouseDown={(event) => event.preventDefault()}
+                        className="popover w-(--anchor-width) origin-(--transform-origin) overflow-clip rounded-[calc(var(--radius)*1.75)] outline-none transition-[opacity,scale] duration-(--motion-fast) ease-out-soft data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0"
+                    >
+                        <div
+                            className={cn(
+                                'scroll-tail max-h-[min(26rem,calc(var(--available-height)-2px))] overflow-y-auto overscroll-contain p-1.5',
+                                className,
+                            )}
+                        >
+                            {children}
+                        </div>
+                    </PopoverPrimitive.Popup>
+                </PopoverPrimitive.Positioner>
+            </PopoverPrimitive.Portal>
+        </PopoverPrimitive.Root>
+    );
+}
+
+/**
  * A field that holds a value of its own and suggests some under it, worked like every option list
- * (`useOptions`). The list floats, so it doesn't push the form around, and closes before the dialog
- * it is in. Typing, a click, the arrow keys and the button at its end open it; focus alone doesn't.
+ * (`useOptions`). Typing, a click, the arrow keys and the button at its end open it; focus alone doesn't.
  */
 export function Autocomplete({
     value,
@@ -76,13 +140,6 @@ export function Autocomplete({
     const field = useRef<HTMLInputElement>(null);
     const [open, setOpen] = useState(false);
     const shown = open && (options.length > 0 || Boolean(empty));
-
-    useEffect(() => {
-        if (!shown) return;
-        const pressed = (event: PointerEvent) => keepDialog(box.current, event);
-        window.addEventListener('pointerdown', pressed, true);
-        return () => window.removeEventListener('pointerdown', pressed, true);
-    }, [shown]);
 
     const show = (next: boolean) => {
         setOpen(next);
@@ -150,57 +207,27 @@ export function Autocomplete({
                         show(!shown);
                     }}
                 >
-                    <Icon
-                        name="chevron"
-                        size={16}
-                        className={cn('transition-transform duration-(--motion-fast)', shown && 'rotate-180')}
-                    />
+                    <Icon name="chevron" size={16} className={cn(turn, shown && 'rotate-180')} />
                 </button>
             )}
-            <PopoverPrimitive.Root
-                open={shown}
-                onOpenChange={(next, { event }) => {
-                    // What is pressed in the field's own box is answered there.
-                    if (!next && !(event.target instanceof Node && box.current?.contains(event.target))) show(false);
-                }}
-            >
-                <PopoverPrimitive.Portal>
-                    <PopoverPrimitive.Positioner
-                        anchor={box}
-                        className="z-50 outline-none"
-                        align="start"
-                        sideOffset={4}
-                        collisionPadding={8}
+            <Suggestions box={box} open={shown} onClose={() => show(false)}>
+                {notice && (
+                    // Over the field the list covers nothing. Screen readers hear it from under the field.
+                    <p
+                        aria-hidden
+                        className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-xs wrap-anywhere text-fg in-data-[side=top]:hidden"
                     >
-                        <PopoverPrimitive.Popup
-                            data-slot="autocomplete-list"
-                            // The field keeps the focus, and the list in it says what it is.
-                            role="presentation"
-                            initialFocus={false}
-                            finalFocus={false}
-                            onMouseDown={(event) => event.preventDefault()}
-                            className="popover max-h-[min(20rem,var(--available-height))] w-(--anchor-width) origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-[calc(var(--radius)*1.75)] p-1.5 outline-none transition-[opacity,scale] duration-(--motion-fast) ease-out-soft data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-(--motion-exit) data-starting-style:scale-95 data-starting-style:opacity-0"
-                        >
-                            {notice && (
-                                // Over the field the list covers nothing. Screen readers hear it from under the field.
-                                <p
-                                    aria-hidden
-                                    className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-xs wrap-anywhere text-fg in-data-[side=top]:hidden"
-                                >
-                                    {notice}
-                                </p>
-                            )}
-                            <OptionList
-                                options={options}
-                                parts={parts}
-                                label={listLabel}
-                                groups={groups?.filter(({ count }) => count > 0)}
-                                empty={empty}
-                            />
-                        </PopoverPrimitive.Popup>
-                    </PopoverPrimitive.Positioner>
-                </PopoverPrimitive.Portal>
-            </PopoverPrimitive.Root>
+                        {notice}
+                    </p>
+                )}
+                <OptionList
+                    options={options}
+                    parts={parts}
+                    label={listLabel}
+                    groups={groups?.filter(({ count }) => count > 0)}
+                    empty={empty}
+                />
+            </Suggestions>
         </div>
     );
 }

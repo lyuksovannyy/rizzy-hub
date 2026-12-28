@@ -3,7 +3,9 @@ import type { ReactNode } from 'react';
 
 import { TagBadge } from '@/components/ui/Badge';
 import Icon from '@/components/ui/Icon';
+import { Suggestions } from '@/components/ui/base/autocomplete';
 import OptionList from '@/components/ui/OptionList';
+import type { Option } from '@/components/ui/OptionList';
 import { inWords, useFieldError } from '@/lib/fieldErrors';
 import { hasTag, matchingTags, typeTags } from '@/lib/tags';
 import { useOptions } from '@/lib/useOptions';
@@ -12,7 +14,8 @@ import type { KnownTag } from '@/types/inventories';
 /**
  * Tags as chips in one field. Enter, a space or a comma adds what is typed, Backspace in the empty box takes
  * the last chip, and Enter in the empty box sends the form. The list under it holds every tag in use; one the
- * field has already is ticked, and picking it again takes it out.
+ * field has already is ticked, and picking it again takes it out. Typing, a click and the arrow keys open it;
+ * focus alone doesn't.
  */
 export default function TagField({
     label,
@@ -37,6 +40,7 @@ export default function TagField({
     error?: string;
 }) {
     const id = useId();
+    const box = useRef<HTMLDivElement>(null);
     const field = useRef<HTMLInputElement>(null);
     const [typed, setTyped] = useState('');
     const [open, setOpen] = useState(false);
@@ -80,11 +84,33 @@ export default function TagField({
         field.current?.focus();
     };
     const finish = () => type(`${typed},`);
+    const options: Option[] = found.map(({ tag, count }) => ({
+        key: tag,
+        disabled: isFull && !hasTag(value, tag),
+        content: (
+            <>
+                <TagBadge name={tag} />
+                <span className="ml-auto shrink-0 text-xs text-fg-muted tabular-nums">
+                    {count} {count === 1 ? 'project' : 'projects'}
+                </span>
+                <span className="flex w-4 shrink-0">
+                    {hasTag(value, tag) && (
+                        <>
+                            <Icon name="check" size={14} />
+                            <span className="sr-only">, chosen</span>
+                        </>
+                    )}
+                </span>
+            </>
+        ),
+    }));
+    if (isNew) options.unshift({ key: ' new', disabled: isFull, content: <span>Add &quot;{text}&quot;</span> });
     const parts = useOptions({
         count: isShown ? count : 0,
-        isDisabled: (index) => isFull && !(found[index] && hasTag(value, found[index].tag)),
+        isDisabled: (index) => Boolean(options[index]?.disabled),
         onPick: (index) => {
-            const tag = found[index]?.tag;
+            // The new one stands first, or a long list would hide that it can be made.
+            const tag = found[isNew ? index - 1 : index]?.tag;
             if (tag === undefined) return finish();
             if (!hasTag(value, tag)) return type(`${tag},`);
             remove(tag);
@@ -104,7 +130,7 @@ export default function TagField({
             <label htmlFor={id} className="label">
                 {label}
             </label>
-            <div className="relative">
+            <div ref={box}>
                 <div
                     className="input flex cursor-text flex-wrap items-center gap-1.5 has-[input:focus]:ring-2 has-[input:focus]:ring-focus"
                     // The room between the chips belongs to the box as well.
@@ -132,7 +158,6 @@ export default function TagField({
                         spellCheck={false}
                         enterKeyHint="done"
                         className="min-w-20 flex-1 bg-transparent outline-none pointer-coarse:text-base"
-                        onFocus={() => setOpen(true)}
                         onClick={() => setOpen(true)}
                         onPaste={(event) => {
                             const pasted = event.clipboardData.getData('text');
@@ -162,6 +187,12 @@ export default function TagField({
                                 remove(value[value.length - 1]);
                                 return;
                             }
+                            // Enter alone adds what is typed, so the first way down is to a tag in use.
+                            if (event.key === 'ArrowDown' && isNew && found.length > 0 && parts.active < 0) {
+                                event.preventDefault();
+                                parts.setActive(1);
+                                return;
+                            }
                             parts.inputProps.onKeyDown(event);
                             if (
                                 event.key === 'Enter' &&
@@ -175,38 +206,15 @@ export default function TagField({
                         }}
                     />
                 </div>
-                {isShown && (
-                    <OptionList
-                        className="popover absolute inset-x-0 top-full z-10 mt-1 max-h-52 animate-fade overflow-y-auto overscroll-contain rounded-2xl p-1.5"
-                        label="Tags in use"
-                        parts={parts}
-                        options={[
-                            ...found.map(({ tag, count }) => ({
-                                key: tag,
-                                disabled: isFull && !hasTag(value, tag),
-                                content: (
-                                    <>
-                                        <TagBadge name={tag} />
-                                        <span className="ml-auto shrink-0 text-xs text-fg-muted tabular-nums">
-                                            {count} {count === 1 ? 'project' : 'projects'}
-                                        </span>
-                                        <span className="flex w-4 shrink-0">
-                                            {hasTag(value, tag) && (
-                                                <>
-                                                    <Icon name="check" size={14} />
-                                                    <span className="sr-only">, chosen</span>
-                                                </>
-                                            )}
-                                        </span>
-                                    </>
-                                ),
-                            })),
-                            ...(isNew
-                                ? [{ key: ' new', disabled: isFull, content: <span>Add &quot;{text}&quot;</span> }]
-                                : []),
-                        ]}
-                    />
-                )}
+                <Suggestions
+                    box={box}
+                    open={isShown}
+                    onClose={() => setOpen(false)}
+                    // Six whole rows.
+                    className="[--row:2.25rem] max-h-[min(calc(6*var(--row)+0.75rem),calc(var(--available-height)-2px))] pointer-coarse:[--row:2.75rem]"
+                >
+                    <OptionList label="Tags in use" parts={parts} options={options} />
+                </Suggestions>
             </div>
             <input type="hidden" name={name} value={value.join(',')} />
             {error && (
