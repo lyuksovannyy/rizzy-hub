@@ -341,7 +341,7 @@ The hours of automatic updates and the cleanup are on **Settings > Maintenance**
 - Services from container labels show up on the startpage for the hub's own machine only.
 - Your own versions of repository files can't be mounted into a container; they count for the Compose file and for builds.
 - Containers the hub didn't deploy are told when a newer image is out, not updated.
-- A service with a fixed port or a writable volume is away for a moment at every redeploy, because the old and the new container can't share them. With a writable volume a version that doesn't work is only found out in that time, so it can last a minute or so.
+- A service with a fixed port or a writable volume is away for a moment at every redeploy, because the old and the new container can't share them. Requests failed for 2 seconds at most when it was measured; an app that is slow to start is away for longer. With a writable volume a version that doesn't work is only found out in that time, so it can last a minute or so.
 - Removing a service removes its deployment history too.
 - Private registries: the hub has no place for their credentials, so their images can't be updated automatically either. Compose limits on CPU and memory are ignored with a warning.
 - Every account is an equal workspace with full access, and any account can delete any other but the last. That makes accounts a convenience, not a security boundary. The hub can't reset a forgotten password.
