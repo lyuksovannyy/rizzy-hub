@@ -1,3 +1,5 @@
+import type { ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vite-plus/test';
 
 import { hostColumns, hostGroupings, serviceHostColumns } from './hosts';
@@ -42,6 +44,21 @@ describe('hostColumns', () => {
         expect(access({ middlewares: [rule('ip_allow')], middlewares_pending: true })).toEqual(['pending', 'ip_allow']);
     });
 
+    test('says who gets in once, and still finds it among the middlewares', () => {
+        const rule = (value: string, name: string) => ({ value, name, kind: value, readable: true });
+        const column = hostColumns([], []).find(({ id }) => id === 'middlewares');
+        const shown = (middlewares: object[]) =>
+            renderToStaticMarkup(
+                column?.cell?.({ middlewares, middlewares_pending: false } as unknown as Host) as ReactElement,
+            ).replace(/<[^>]+>/g, '');
+        const both = [rule('ip_allow', 'Only home'), rule('compress', 'Smaller')];
+
+        expect(shown(both)).toBe('Smaller');
+        expect(shown([rule('ip_allow', 'Only home')])).toBe('Only the sign-in');
+        expect(shown([])).toBe('None');
+        expect(column?.value({ middlewares: both } as unknown as Host)).toEqual(['ip_allow', 'compress']);
+    });
+
     test('filters and groups only by what people look for a host by', () => {
         const filtered = hostColumns([], []).filter(({ filter }) => filter);
 
@@ -54,6 +71,9 @@ describe('hostColumns', () => {
             'Proxy',
             'Domain',
             'Project',
+            'DNS records',
+            'Kept by the hub',
+            'Through Cloudflare',
         ]);
         expect(hostGroupings([], [], []).map(({ label }) => label)).toEqual(['Reach', 'Domain', 'Proxy', 'Project']);
     });

@@ -114,7 +114,9 @@ export function targetOf({ service, target_host, target_https }: Host, scheme = 
     return `${scheme && target_https ? 'https://' : ''}${host.includes(':') ? `[${host}]` : host}`;
 }
 
-const accessRules = ({ middlewares }: Host) => middlewares.filter(({ kind }) => groupOf[kind] === 'access');
+/** Whether it is about who gets in. */
+const isAccess = ({ kind }: PickedMiddleware) => groupOf[kind] === 'access';
+const accessRules = ({ middlewares }: Host) => middlewares.filter(isAccess);
 
 /** Open is only a host without a sign-in and without a rule of its own. */
 function accessOf(host: Host): Access[] {
@@ -162,6 +164,8 @@ function SignInCell({ host }: { host: Host }) {
 }
 
 const isAddress = (target: string | null) => /^[\d.]+$/.test(target ?? '');
+
+const dnsLabel = { hub: 'Kept by the hub', you: 'Kept by you', local: 'Answered by the hub’s DNS' };
 
 /** Who keeps its DNS up to date. */
 const dnsOf = ({ scope, records }: Host) => (scope !== 'public' ? 'local' : records.length > 0 ? 'hub' : 'you');
@@ -246,16 +250,24 @@ const columns = {
         id: 'middlewares',
         label: 'Middlewares',
         value: (host) => host.middlewares.map(({ value }) => value),
+        // Who gets in stands in the Sign-in column, with whether the proxy knows it yet.
         cell: (host) => (
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {host.middlewares.length === 0 && <span className="text-fg-muted">None</span>}
-                {host.middlewares.map(({ value, name, kind, readable }) => (
-                    <span key={value} title={kindLabel[kind]} className="inline-flex flex-wrap gap-x-2 wrap-anywhere">
-                        {name}
-                        {!readable && <Status value="unreadable" />}
-                    </span>
-                ))}
-                {/* About who gets in it stands in the Sign-in column. */}
+                {host.middlewares.every(isAccess) && (
+                    <span className="text-fg-muted">{host.middlewares.length === 0 ? 'None' : 'Only the sign-in'}</span>
+                )}
+                {host.middlewares
+                    .filter((one) => !isAccess(one))
+                    .map(({ value, name, kind, readable }) => (
+                        <span
+                            key={value}
+                            title={kindLabel[kind]}
+                            className="inline-flex flex-wrap gap-x-2 wrap-anywhere"
+                        >
+                            {name}
+                            {!readable && <Status value="unreadable" />}
+                        </span>
+                    ))}
                 {host.middlewares_pending && accessRules(host).length === 0 && <Waits />}
             </span>
         ),
@@ -335,16 +347,16 @@ const columns = {
                     <Breakable>{host.records.join(', ')}</Breakable>
                 </span>
             ) : (
-                <span className="text-fg-muted">
-                    {host.scope === 'public' ? 'Kept by you' : 'Answered by the hub’s DNS'}
-                </span>
+                <span className="text-fg-muted">{dnsLabel[dnsOf(host)]}</span>
             ),
+        filter: { kind: 'multi', options: Object.entries(dnsLabel).map(([value, label]) => ({ value, label })) },
         visibility: 'optIn',
     },
     managed: {
         id: 'managed',
         label: 'Kept by the hub',
         value: (host) => host.managed,
+        filter: { kind: 'boolean' },
         visibility: 'optIn',
         nowrap: true,
     },
@@ -352,6 +364,7 @@ const columns = {
         id: 'cloudflare',
         label: 'Through Cloudflare',
         value: (host) => host.proxied,
+        filter: { kind: 'boolean' },
         visibility: 'optIn',
     },
     publicPort: {
