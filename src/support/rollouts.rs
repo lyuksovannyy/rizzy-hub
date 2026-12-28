@@ -329,7 +329,7 @@ pub(crate) async fn roll_out(
             rollback.check(service).await?;
         }
         let turns = plan.turns(&rolling.stack, &old, &made, can_change_restart);
-        rolling.warn(&plan, &old);
+        rolling.warn(&plan, &old, &made);
         rolling.end_helpers(&turns).await?;
         held.phase = Phase::Switch;
         held.old = turns.iter().flat_map(|turn| &turn.aside).map(Old::from).collect();
@@ -740,14 +740,32 @@ impl Rolling<'_> {
     }
 
     /// Says what the switch can cost, before anything stops.
-    fn warn(&mut self, plan: &Rollout, old: &[Existing]) {
+    fn warn(&mut self, plan: &Rollout, old: &[Existing], made: &[Existing]) {
+        let stays = |container: &&Existing| {
+            let name = &container.name;
+            plan.unchanged
+                .iter()
+                .any(|service| self.stack.container_name(service) == *name)
+        };
+        // The engine keeps a volume that another container has too.
+        let kept: BTreeSet<&str> = made
+            .iter()
+            .chain(old.iter().filter(stays))
+            .flat_map(Existing::unnamed_volumes)
+            .map(|volume| volume.source.as_str())
+            .collect();
+        let lost_with = |container: &Existing| -> Vec<String> {
+            let lost = container.unnamed_volumes();
+            lost.filter(|volume| !kept.contains(volume.source.as_str()))
+                .map(|volume| volume.target.clone())
+                .collect()
+        };
         for change in &plan.changes {
             let name = self.stack.container_name(&change.service);
             let Some(container) = old.iter().find(|container| container.name == name) else {
                 continue;
             };
-            let unnamed: Vec<&str> = container.unnamed_volumes().collect();
-            for target in unnamed {
+            for target in lost_with(container) {
                 self.say(&format!(
                     "! {} keeps data in an unnamed volume at {target}. It is deleted with the old container: give it a \
                      name under volumes.",
@@ -757,7 +775,7 @@ impl Rolling<'_> {
         }
         for container in old.iter().filter(|container| plan.dropped.contains(&container.name)) {
             let service = without_stack(self.service, &container.name);
-            for target in container.unnamed_volumes() {
+            for target in lost_with(container) {
                 self.say(&format!(
                     "! {service} keeps data in an unnamed volume at {target}. It is deleted with its container, which \
                      the Compose file no longer lists."

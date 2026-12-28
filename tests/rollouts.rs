@@ -927,6 +927,7 @@ async fn a_volume_known_by_its_id_is_shared_like_any_other(app: Application) -> 
     let log = log(&deployed);
     assert_eq!(deployed.status, "succeeded", "{log}");
     assert!(place(log, "Stop the old db") < place(log, "Start postgres"), "{log}");
+    assert!(!log.contains("unnamed volume"), "postgres goes on with it: {log}");
     // The name says nothing of the service, so it stands with what the whole machine was asked.
     let calls = std::fs::read_to_string(wiki.dir.with_file_name("calls"))?;
     assert!(

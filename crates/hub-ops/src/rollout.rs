@@ -131,12 +131,9 @@ impl Existing {
                 .any(|ours| new.mounts.iter().any(|theirs| ours.is_shared_with(theirs)))
     }
 
-    /// Where it keeps data that nobody gave a name, and that goes with it.
-    pub fn unnamed_volumes(&self) -> impl Iterator<Item = &str> {
-        self.mounts
-            .iter()
-            .filter(|mount| mount.kind == MountKind::Unnamed)
-            .map(|mount| mount.target.as_str())
+    /// The volumes that nobody gave a name, and that go with it unless another container has them too.
+    pub fn unnamed_volumes(&self) -> impl Iterator<Item = &Mounted> {
+        self.mounts.iter().filter(|mount| mount.kind == MountKind::Unnamed)
     }
 
     /// Reads what `inspect --type container` printed.
@@ -1525,7 +1522,12 @@ volumes: {data: {}}
             {"Type":"bind","Source":"/srv","Destination":"/srv","RW":false},{"Type":"tmpfs","Destination":"/tmp"}]}]"#;
         let web = Existing::parse(podman, Runtime::Podman).unwrap().remove(0);
         assert!(web.running && !web.up, "between two starts of a crash loop");
-        assert_eq!(web.unnamed_volumes().collect::<Vec<_>>(), ["/anon"]);
+        assert_eq!(
+            web.unnamed_volumes()
+                .map(|volume| volume.target.as_str())
+                .collect::<Vec<_>>(),
+            ["/anon"]
+        );
         let mounts: Vec<_> = web
             .mounts
             .iter()

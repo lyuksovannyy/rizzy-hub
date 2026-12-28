@@ -191,7 +191,13 @@ async fn the_old_container_comes_back_with_its_port_and_data_when_the_new_one_fa
     let bad = of("two", "exit 3");
     let old = standing(&engine, name).await;
     assert_eq!(old[0].ports.len(), 1);
-    assert_eq!(old[0].unnamed_volumes().collect::<Vec<_>>(), ["/scratch"]);
+    assert_eq!(
+        old[0]
+            .unnamed_volumes()
+            .map(|volume| volume.target.as_str())
+            .collect::<Vec<_>>(),
+        ["/scratch"]
+    );
     let (rollout, made) = create(&engine, &bad, &old).await;
     until_page("one").await;
     let turns = rollout.turns(&bad, &old, &made, true);
