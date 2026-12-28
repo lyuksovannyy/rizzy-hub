@@ -210,6 +210,72 @@ async fn versions_beyond_those_to_keep_go_by_their_id(app: Application) -> larav
 }
 
 #[laravel::test(app = with_fake_podman)]
+async fn what_failed_deploys_fetched_goes(app: Application) -> laravel::Result<()> {
+    let night = Night::after(&app, 1).await?;
+    let runs = night.wiki.runs("web").unwrap();
+    // One that comes up and dies, and one that is there when the next pull is refused.
+    let broken = night.wiki.save("broken").await?;
+    night.wiki.put("crashes", &broken);
+    assert_eq!(night.wiki.deploy().await?.status, "failed");
+    let unused = night.wiki.save("unused").await?;
+    night.wiki.put("fail", "^create");
+    assert_eq!(night.wiki.deploy().await?.status, "failed");
+    night.wiki.take("fail");
+    // What was there already is not of these, and neither is what no deploy fetched.
+    night.wiki.save("own").await?;
+    let present = night.wiki.about("db", "image").unwrap();
+    let failed: Vec<Deployment> = Deployment::query()
+        .filter(Deployment::status.eq("failed"))
+        .get()
+        .await?;
+    for deployment in &failed {
+        assert!(!deployment.fetched_images.as_ref().unwrap().0.contains(&present));
+    }
+
+    let calls = night.job().await?;
+
+    let mut gone = [broken.as_str(), unused.as_str()];
+    gone.sort_unstable();
+    assert_eq!(removed_images(&calls), gone, "{calls:#?}");
+    assert_eq!(night.wiki.runs("web"), Some(runs));
+    for deployment in failed {
+        let deployment = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(deployment.fetched_images, None, "nobody looks for it again");
+    }
+    app.travel(24.hours());
+    assert_eq!(night.job().await?, [] as [String; 0]);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_cleanup_that_was_cut_off_shows_no_older_result(app: Application) -> laravel::Result<()> {
+    let night = Night::after(&app, 1).await?;
+    night.job().await?;
+    assert!(Maintenance::current().await?.cleanup_report.is_some());
+    app.travel(24.hours());
+    std::fs::write(night.folder().join("hold"), "^images\n")?;
+    let hub = night.hub();
+    let job = laravel::task::spawn(async move { Box::pin(cleanups::run_due(&hub)).await });
+    until(async || {
+        Ok(podman_calls(&app)
+            .iter()
+            .filter(|call| call.starts_with("images"))
+            .count()
+            > 1)
+    })
+    .await?;
+
+    assert!(Maintenance::current().await?.cleanup_report.is_none());
+
+    std::fs::remove_file(night.folder().join("hold"))?;
+    job.await??;
+    assert!(Maintenance::current().await?.cleanup_report.is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
 async fn it_cleans_once_a_night_and_only_then(app: Application) -> laravel::Result<()> {
     let night = Night::after(&app, 1).await?;
     night.job().await?;

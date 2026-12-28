@@ -534,10 +534,25 @@ pub async fn forget_image(server_id: Option<u64>, id: &str) -> laravel::Result<(
 
     update!(ran_it { images_gone: true }).await?;
 
+    let fetched_it = Deployment::query()
+        .filter(Deployment::server_id.eq(server_id))
+        .filter(db::raw!("fetched_images like {named}"))
+        .get()
+        .await?;
+    for mut deployment in fetched_it {
+        let fetched = deployment.fetched_images.iter().flat_map(|images| &images.0);
+        let left: Vec<String> = fetched.filter(|other| *other != id).cloned().collect();
+        update!(deployment {
+            fetched_images: Some(Json(left)).filter(|left| !left.0.is_empty())
+        })
+        .await?;
+    }
+
     Ok(())
 }
 
-/// Every image the service's deployments ran that the hub hasn't seen leave its machine.
+/// Every image the service's deployments ran, or fetched before they failed, that the hub hasn't
+/// seen leave its machine.
 pub async fn on_record(service: &Service) -> laravel::Result<BTreeSet<String>> {
     let images = Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
@@ -546,11 +561,19 @@ pub async fn on_record(service: &Service) -> laravel::Result<BTreeSet<String>> {
         .filter(Deployment::images_gone.eq(false))
         .pluck(Deployment::images)
         .await?;
+    let fetched = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::server_id.eq(service.server_id))
+        .filter(Deployment::fetched_images.is_not_null())
+        .filter(!Deployment::is_unfinished())
+        .pluck(Deployment::fetched_images)
+        .await?;
 
     Ok(images
         .into_iter()
         .flatten()
         .flat_map(|images| images.0.into_values())
+        .chain(fetched.into_iter().flatten().flat_map(|images| images.0))
         .collect())
 }
 
@@ -622,6 +645,7 @@ struct Past {
     changed: Option<bool>,
     images: Option<Json<Images>>,
     images_gone: bool,
+    fetched_images: Option<Json<Vec<String>>>,
     server_id: Option<u64>,
     restores_id: Option<u64>,
 }
@@ -650,6 +674,7 @@ pub async fn trim(service: &Service) -> laravel::Result<()> {
             "changed",
             "images",
             "images_gone",
+            "fetched_images",
             "server_id",
             "restores_id",
         ])
@@ -695,7 +720,9 @@ fn expendable(past: &[Past], server_id: Option<u64>, kept_versions: usize) -> Ve
     let mut findable: BTreeSet<&String> = BTreeSet::new();
     for one in past.iter().filter(|one| one.server_id == server_id && !one.images_gone) {
         let mut is_new = false;
-        for id in one.images.iter().flat_map(|images| images.0.values()) {
+        let ran = one.images.iter().flat_map(|images| images.0.values());
+        let fetched = one.fetched_images.iter().flat_map(|images| &images.0);
+        for id in ran.chain(fetched) {
             is_new |= findable.insert(id);
         }
         if is_new {

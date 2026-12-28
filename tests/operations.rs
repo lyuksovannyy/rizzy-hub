@@ -1756,7 +1756,8 @@ async fn a_deploy_given_up_while_it_downloads_leaves_its_successors_source_alone
 
     assert_eq!(std::fs::read_to_string(&theirs)?, "the successor's");
     let calls = machine.calls();
-    assert!(calls.iter().all(|call| call.starts_with("ps ")), "{calls:?}");
+    let only_looks = |call: &String| call.starts_with("ps ") || call.starts_with("image inspect ");
+    assert!(calls.iter().all(only_looks), "{calls:?}");
 
     Ok(())
 }

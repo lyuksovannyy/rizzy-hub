@@ -4,7 +4,7 @@
 # made of files: id, image, reference, state, restart, stack, service, ports, mounts, starts, and where
 # a test wrote them, created (a moment) and labels (more of them, as JSON after a comma).
 # An image has the digest `sha256:<its ID>` and no tag, unless `images/<ID>/` has a file digests, tags
-# (JSON lists) or created. Such a folder also lists an image no container ever ran. A volume is a file
+# (JSON lists) or created. Such a folder also lists an image that was never pulled or run. A volume is a file
 # `volumes/<name>` with the stack, the moment it is from and more labels.
 #
 # A test may leave these files beside it, or in a folder named after a stack, for that stack alone:
@@ -13,7 +13,8 @@
 #   hold     the same; a command that matches waits until the file is gone
 #   crashes  image IDs whose containers exit with code 2 as soon as they start
 #   sick     image IDs whose containers run and turn unhealthy
-#   image-<service>  the ID the image of that service leads to (in a stack's folder)
+#   image-<service>  the ID the image of that service leads to (in a stack's folder). `image inspect`
+#            answers with it only after a pull or a build, which note it as here-<service>
 #   gone     image IDs that are not on the machine (beside the script only)
 #   version  what `version` answers instead of 5.4.2 (beside the script only)
 here=$(dirname "$0")
@@ -57,19 +58,24 @@ must_find() {
     found=$(find_container "$1")
     [ -n "$found" ] || refuse "no container with name or ID \"$1\" found: no such container"
 }
+# The file that says where the name of an image leads.
+image_file() {
+    for dir in $dirs; do
+        for file in "$dir"/image-*; do
+            [ -e "$file" ] || continue
+            service=${file##*/image-}
+            case "$1" in *-"$service":* | *-"$service") echo "$file"; return ;; esac
+        done
+    done
+}
 # An image's ID: its own when it is named by that, else the one its service's name leads to.
 image_id() {
     case "$1" in
         *[!0-9a-f]*) ;;
         ????????????????????????????????????????????????????????????????) echo "$1"; return ;;
     esac
-    for dir in $dirs; do
-        for file in "$dir"/image-*; do
-            [ -e "$file" ] || continue
-            service=${file##*/image-}
-            case "$1" in *-"$service":* | *-"$service") cat "$file"; return ;; esac
-        done
-    done
+    file=$(image_file "$1")
+    if [ -n "$file" ]; then cat "$file"; return; fi
     printf '%s' "$1" | sha256sum | cut -c1-64
 }
 listed_in() {
@@ -191,6 +197,17 @@ case "$1" in
             separator=,
         done
         echo ']' ;;
+    pull | build)
+        name=$last
+        while [ $# -gt 1 ]; do
+            [ "$1" = --tag ] && name=$2
+            shift
+        done
+        file=$(image_file "$name")
+        if [ -n "$file" ]; then
+            cp "$file" "${file%/*}/here-${file##*/image-}"
+            cat "$file" >>"$here/ran"
+        fi ;;
     create) make_container "$@" ;;
     run)
         make_container "$@"
@@ -248,6 +265,10 @@ case "$1" in
                 exit ;;
         esac
         id=$(image_id "$last")
+        file=$(image_file "$last")
+        if [ -n "$file" ]; then
+            id=$(cat "${file%/*}/here-${file##*/image-}" 2>/dev/null) || refuse "$last: image not known"
+        fi
         is_gone "$id" && refuse "$last: image not known"
         echo "$id" ;;
     rmi) echo "$last" >>"$here/gone" ;;

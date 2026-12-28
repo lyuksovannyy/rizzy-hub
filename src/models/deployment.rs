@@ -52,6 +52,10 @@ pub struct Deployment {
     #[default]
     #[serde(skip)]
     pub images_gone: bool,
+    /// The IDs of the images it pulled or built that are still on the machine, until its containers
+    /// are in service: from then on they are among `images`.
+    #[serde(skip)]
+    pub fetched_images: Option<Json<Vec<String>>>,
     /// Whether it got as far as the service's containers. None on rows older than the column.
     #[serde(skip)]
     pub changed: Option<bool>,

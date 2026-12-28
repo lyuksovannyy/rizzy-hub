@@ -217,9 +217,11 @@ pub async fn run(hub: &Hub) -> laravel::Result<bool> {
 
 async fn clean(hub: &Hub) -> laravel::Result<()> {
     let mut maintenance = Maintenance::current().await?;
-    // First, so that a cleanup that dies isn't started over all night.
+    // First, so that a cleanup that dies isn't started over all night. What the one before it did
+    // must not pass for its own.
     update!(maintenance {
-        cleaned_at: Some(laravel::now().timestamp())
+        cleaned_at: Some(laravel::now().timestamp()),
+        cleanup_report: None::<Json<serde_json::Value>>,
     })
     .await?;
 

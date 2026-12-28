@@ -186,6 +186,8 @@ struct Rolling<'a> {
     deployment: &'a Deployment,
     containers: Containers,
     stack: Stack,
+    /// The images the stack's names led to before the deploy fetched any. `None` until it asked.
+    had: Option<BTreeMap<String, String>>,
     /// How long a new container has to stay up.
     watch: Duration,
     progress: &'a mut Progress,
@@ -207,27 +209,28 @@ pub(crate) async fn roll_out(
         deployment,
         containers,
         stack,
+        had: None,
         watch: Duration::from_secs(hub.deploy_watch_seconds.into()),
         progress,
     };
 
-    Box::pin(rolling.fit(hub, rollback)).await?;
     let current = rollbacks::current(service).await.map_err(|e| e.to_string())?;
-    let old = Box::pin(rolling.clear(current.as_ref())).await?;
     let only = rolling.only_these();
-    if let Some(only) = &only {
-        rolling.leave_the_others(only, &old, current.as_ref())?;
+    let prepared = Box::pin(rolling.prepare(hub, rollback, current.as_ref(), only.as_ref())).await;
+    if let Err(lost) = deploys::keep(deployment).await {
+        return Err(prepared.err().unwrap_or_else(|| lost.into()));
     }
-    for step in rolling.stack.prepare_steps() {
-        rolling.step(&step, None).await?;
+    // Also of a deploy that fails here: one image may have come before the next was refused.
+    let images = machines::answer(rolling.containers.image_ids(&rolling.stack.image_references())).await;
+    if let Ok(images) = &images
+        && let Err(error) = rolling.note_fetched(images).await
+    {
+        tracing::error!(deployment = deployment.id, %error, "The cleanup won't know what this deploy fetched");
     }
+    let old = prepared?;
+    let images = images?;
 
     let placed = current.as_ref().map(placement).unwrap_or_default();
-    let images = rolling
-        .containers
-        .image_ids(&rolling.stack.image_references())
-        .await
-        .map_err(|e| e.to_string())?;
     let plan = Rollout::plan(
         &rolling.stack,
         &Known {
@@ -309,6 +312,7 @@ pub(crate) async fn roll_out(
         held: json(&held)?,
         containers: json(&placement)?,
         images: images.map(Json),
+        fetched_images: None::<Json<Vec<String>>>,
         changed: Some(!plan.is_empty()),
     })
     .await
@@ -383,12 +387,57 @@ impl Rolling<'_> {
         Ok(deploys::save_log(self.deployment, &self.progress.log).await?)
     }
 
+    /// Everything before the first new container. Answers with the service's containers.
+    async fn prepare(
+        &mut self,
+        hub: &Hub,
+        rollback: Option<&Rollback<'_>>,
+        current: Option<&Deployment>,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<Existing>, Failure> {
+        Box::pin(self.fit(hub, rollback)).await?;
+        let old = Box::pin(self.clear(current)).await?;
+        if let Some(only) = only {
+            self.leave_the_others(only, &old, current)?;
+        }
+        for step in self.stack.prepare_steps() {
+            self.step(&step, None).await?;
+        }
+
+        Ok(old)
+    }
+
+    /// Notes the images this deploy brought to the machine. One that was there under its name may
+    /// be somebody's own.
+    async fn note_fetched(&self, now: &BTreeMap<String, String>) -> laravel::Result<()> {
+        let Some(had) = &self.had else {
+            return Ok(());
+        };
+        let mut fetched: Vec<String> = now
+            .iter()
+            .filter(|(name, id)| !name.ends_with(id.as_str()) && had.get(*name) != Some(*id))
+            .map(|(_, id)| id.clone())
+            .collect();
+        fetched.dedup();
+        if fetched.is_empty() {
+            return Ok(());
+        }
+        update!(deploys::owned(self.deployment) {
+            fetched_images: Some(Json(fetched))
+        })
+        .await?;
+
+        Ok(())
+    }
+
     /// Makes the stack fit its machine, and builds what it needs the repository for.
     async fn fit(&mut self, hub: &Hub, rollback: Option<&Rollback<'_>>) -> Result<(), Failure> {
         deploys::fit_to_machine(&mut self.stack, self.service, &self.containers, &mut self.progress.log).await?;
         if let Some(rollback) = rollback {
             rollback.pin(&mut self.stack)?;
         }
+        let names = self.stack.image_references();
+        self.had = Some(self.containers.image_ids(&names).await.map_err(|e| e.to_string())?);
 
         // Only the images of the services an update names are fetched.
         if self.stack.builds() && self.only_these().is_none() {
