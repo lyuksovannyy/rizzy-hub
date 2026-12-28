@@ -1674,7 +1674,7 @@ export function ServersWidget({
                 <p className="text-sm text-fg-muted">No remote servers yet. Add them under Servers.</p>
             ) : (
                 <WholeRows href="/servers" troubles={servers.map(troubleOf)}>
-                    <ul className="divide-y divide-line">
+                    <ul className="@container divide-y divide-line">
                         {servers.map((server) => (
                             <li
                                 key={server.uuid}
@@ -1686,7 +1686,8 @@ export function ServersWidget({
                                 </span>
                                 {addresses && server.host && (
                                     <span
-                                        className="hidden truncate font-code text-xs text-fg-muted sm:inline"
+                                        // Only where it leaves the name its room.
+                                        className="hidden truncate font-code text-xs text-fg-muted @sm:inline"
                                         title={server.host}
                                     >
                                         {server.host}
