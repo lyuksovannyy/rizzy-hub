@@ -685,6 +685,13 @@ async fn the_hosts_tab_lists_every_route_with_its_guard_and_certificate(app: App
         .await
         .equals("zones.names.0", "example.com")
         .has_count("zones.unread", 0);
+    app.get("/proxies")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        // The one at home passes on what the other serves.
+        .equals("proxies.0.on_lan", true)
+        .equals("proxies.1.on_lan", true);
 
     Ok(())
 }
