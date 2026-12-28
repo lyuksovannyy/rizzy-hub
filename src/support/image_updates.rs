@@ -9,7 +9,7 @@
 
 mod foreign;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use hub_ops::compose_edit;
@@ -18,6 +18,7 @@ use hub_ops::labels::Update;
 use hub_ops::rollout::is_one_shot;
 use hub_ops::{ContainerDetails, Engine, Image, Stack};
 use laravel::cache;
+use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::time::tz::TimeZone;
@@ -26,12 +27,12 @@ use serde::Serialize;
 
 pub use self::foreign::{Foreign, ForeignLook, foreign_on, look_at_foreign};
 use crate::config::hub::Hub;
-use crate::models::{Backup, Deployment, ImageChange, ImageUpdate, Maintenance, Service};
+use crate::models::{Backup, Deployment, ImageChange, ImageUpdate, Maintenance, RolledBack, Service};
 use crate::support::backup_identity::Running;
 use crate::support::deploys::{self, Action, Trigger};
 use crate::support::git::{self, Opened};
 use crate::support::notifications::{self, Kind, Message};
-use crate::support::registry::{Reference, Registry};
+use crate::support::registry::{Reference, Registry, TagDigest};
 use crate::support::rollouts::VersionChange;
 use crate::support::{backup_plans, backups, databases, machines, nightly, operations, rollbacks};
 
@@ -45,6 +46,8 @@ const NOT_RUNNING: &str = "It doesn't run.";
 struct Answer {
     state: &'static str,
     digest: Option<String>,
+    /// What else the found image goes by: an engine may know it by its own platform's digest.
+    platforms: Vec<String>,
     version: Option<String>,
     detail: Option<String>,
 }
@@ -54,6 +57,7 @@ impl Answer {
         Self {
             state: "unknown",
             digest: None,
+            platforms: Vec::new(),
             version: None,
             detail: Some(why.into()),
         }
@@ -63,6 +67,7 @@ impl Answer {
         Self {
             state: "current",
             digest: None,
+            platforms: Vec::new(),
             version: None,
             detail: None,
         }
@@ -72,8 +77,8 @@ impl Answer {
 /// The answer about a Compose service, and what it is about.
 struct Seen {
     image: String,
-    /// The digest that runs.
-    from: Option<String>,
+    /// The digests that run.
+    digests: Vec<String>,
     answer: Answer,
 }
 
@@ -151,26 +156,21 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
     let mut rows = rows(service).await?;
     let mut begun = Vec::new();
     for name in wishes.keys() {
-        let earlier = rows.get(name).and_then(|row| row.checked_at);
-        begun.push((note_asked(service, name, rows.remove(name)).await?, earlier));
+        begun.push(note_asked(service, name, rows.remove(name)).await?);
     }
 
     let mut seen = Box::pin(look(hub, service, &wishes, current.as_ref(), registry)).await?;
-    let rolled_back = current
-        .as_ref()
-        .filter(|current| current.trigger.as_deref() == Some(Trigger::Rollback.name()))
-        .and_then(|current| current.finished_at);
     let mut checked = Vec::new();
-    for (mut row, earlier) in begun {
-        let Seen { image, from, answer } = match &mut seen {
+    for mut row in begun {
+        let Seen { image, digests, answer } = match &mut seen {
             Ok(seen) => seen.remove(&row.compose_service).unwrap_or_else(|| Seen {
                 image: String::new(),
-                from: None,
+                digests: Vec::new(),
                 answer: Answer::unknown(GONE),
             }),
             Err(why) => Seen {
                 image: row.image.clone(),
-                from: None,
+                digests: Vec::new(),
                 answer: Answer::unknown(why.as_str()),
             },
         };
@@ -178,12 +178,14 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
         if answer.state == "current" {
             (failed_digest, failed_version) = (None, None);
         }
-        // What is newer right after a rollback is what somebody went back from.
-        if answer.state == "available" && rolled_back.is_some_and(|at| earlier.is_none_or(|earlier| earlier < at)) {
-            match &answer.version {
-                Some(version) => failed_version = Some(version.clone()),
-                None => failed_digest = answer.digest.clone(),
-            }
+        let mut rolled_back = row.rolled_back.clone().map(|back| back.0).unwrap_or_default();
+        rolled_back.forgive(&digests, version_in(&image).as_deref());
+        if answer
+            .platforms
+            .iter()
+            .any(|digest| rolled_back.digests.contains(digest))
+        {
+            rolled_back.add(answer.digest.clone(), None);
         }
         update!(row {
             image: image.chars().take(500).collect::<String>(),
@@ -193,9 +195,13 @@ async fn check(hub: &Hub, service: &Service, registry: &Registry) -> laravel::Re
             detail: answer.detail.as_deref().map(operations::one_line),
             failed_digest,
             failed_version,
+            rolled_back: Some(Json(rolled_back)).filter(|back| !back.0.is_empty()),
         })
         .await?;
-        checked.push(Checked { row, from });
+        checked.push(Checked {
+            row,
+            from: digests.into_iter().next(),
+        });
     }
 
     Ok(checked)
@@ -279,7 +285,7 @@ async fn look(
                 part.name.clone(),
                 Seen {
                     image: part.image.clone(),
-                    from: None,
+                    digests: Vec::new(),
                     answer,
                 },
             );
@@ -299,7 +305,7 @@ async fn look(
             part.name.clone(),
             Seen {
                 image: part.image.clone(),
-                from: digests.first().cloned(),
+                digests: digests.to_vec(),
                 answer,
             },
         );
@@ -436,9 +442,10 @@ async fn compare(
         Err(error) if is_current => return Err(error),
         newer => newer.unwrap_or_default(),
     };
-    let available = |digest: &str, version: Option<String>, detail: Option<String>| Answer {
+    let available = |found: TagDigest, version: Option<String>, detail: Option<String>| Answer {
         state: "available",
-        digest: Some(digest.to_owned()),
+        digest: Some(found.digest),
+        platforms: found.platforms,
         version,
         detail,
     };
@@ -453,12 +460,12 @@ async fn compare(
         let there = registry.digest_of(&tagged, digests).await?;
         let name = reference.name().rsplit('/').next().unwrap_or_default();
         let detail = fixed.map(|why| format!("{name} {version} is out. {why}"));
-        return Ok(available(&there.digest, Some(version), detail));
+        return Ok(available(there, Some(version), detail));
     }
 
     Ok(match is_current {
         true => Answer::current(),
-        false => available(&at_tag.digest, None, None),
+        false => available(at_tag, None, None),
     })
 }
 
@@ -492,6 +499,13 @@ async fn newer_version(
     }
 
     Ok(newest_patch(tag, &registry.tags(reference).await?))
+}
+
+/// The tag of an image when it is a full version.
+fn version_in(image: &str) -> Option<String> {
+    let tag = Reference::parse(image)?.tag?;
+
+    Version::parse(&tag).is_some().then_some(tag)
 }
 
 /// `v1.27.3-alpine`, taken apart.
@@ -864,6 +878,65 @@ pub(crate) async fn blame(deployment: &Deployment, failed: Option<&str>, cancell
                 .await?
             }
         };
+    }
+
+    Ok(())
+}
+
+/// Notes the images a rollback leaves, so the hub doesn't install them again by itself, whatever a
+/// registry says and when. `images` are those on the machine. Can be asked again.
+pub(crate) async fn reject(service: &Service, rollback: &Deployment, images: &[Image]) -> laravel::Result<()> {
+    let left = Deployment::query()
+        .filter(Deployment::service_id.eq(service.id))
+        .filter(Deployment::server_id.eq(service.server_id))
+        .filter(Deployment::action.eq(Action::Deploy.name()))
+        .filter(Deployment::status.eq("succeeded"))
+        .filter(Deployment::id.lt(rollback.id))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+    let Some(left) = left else {
+        return Ok(());
+    };
+    let (then, now) = (rollbacks::images(&left), rollbacks::images(rollback));
+    let names_then = rollbacks::image_names(service, &left).await?;
+    let names_now = rollbacks::image_names(service, rollback).await?;
+    let version = |names: &HashMap<String, String>, name: &String| names.get(name).and_then(|image| version_in(image));
+
+    let mut rows = rows(service).await?;
+    for (name, id) in then.iter().filter(|(name, id)| now.get(*name) != Some(*id)) {
+        let on_machine = images.iter().find(|image| image.id == *id);
+        let installed = updated(&left).find(|(updated, _)| *updated == name);
+        let digests = on_machine
+            .map(|image| image.digests.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .chain(installed.map(|(_, change)| change.to.clone()));
+        let gone_from = version(&names_then, name).filter(|then| version(&names_now, name).as_ref() != Some(then));
+        let row = rows.remove(name);
+        let mut rolled_back = row
+            .as_ref()
+            .and_then(|row| row.rolled_back.clone())
+            .map(|back| back.0)
+            .unwrap_or_default();
+        rolled_back.add(digests, gone_from);
+        if rolled_back.is_empty() {
+            continue;
+        }
+        let rolled_back: Option<Json<RolledBack>> = Some(Json(rolled_back));
+        match row {
+            Some(mut row) => update!(row { rolled_back }).await?,
+            None => {
+                create!(ImageUpdate {
+                    service_id: service.id,
+                    compose_service: name.as_str(),
+                    image: "",
+                    state: "unknown",
+                    rolled_back,
+                })
+                .await?;
+            }
+        }
     }
 
     Ok(())

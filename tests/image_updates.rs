@@ -809,9 +809,7 @@ async fn what_somebody_rolled_back_from_is_not_installed_again(app: Application)
     night.updates().await?;
     assert_eq!(night.wiki.runs("web").as_ref(), Some(&unwanted));
     app.travel(8.hours());
-    let back = deploys::start_rollback(&night.wiki.service().await?, &good, night.hub()).await?;
-    let back = night.wiki.ended(back.expect("nothing else is going on").id).await?;
-    assert_eq!(back.status, "succeeded", "{}", log(&back));
+    roll_back(&night, &good).await?;
     assert_eq!(night.wiki.runs("web").as_ref(), Some(&first));
 
     app.travel(16.hours());
@@ -819,6 +817,127 @@ async fn what_somebody_rolled_back_from_is_not_installed_again(app: Application)
     assert!(night.row("web").await?.is_held_back());
 
     // Something newer yet is welcome.
+    let newer = night.publish("web");
+    night.next();
+    night.updates().await?;
+    assert_eq!(night.wiki.runs("web"), Some(newer));
+
+    Ok(())
+}
+
+/// Returns the Wiki to an earlier deploy.
+async fn roll_back(night: &Night, to: &Deployment) -> laravel::Result<()> {
+    let back = deploys::start_rollback(&night.wiki.service().await?, to, night.hub()).await?;
+    let back = night.wiki.ended(back.expect("nothing else is going on").id).await?;
+    assert_eq!(back.status, "succeeded", "{}", log(&back));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_registry_that_is_silent_after_a_rollback_changes_nothing(app: Application) -> laravel::Result<()> {
+    let night = Night::over_the_wiki(&app).await?;
+    let good = night.wiki.latest().await?;
+    night.publish("web");
+    night.updates().await?;
+    app.travel(8.hours());
+    roll_back(&night, &good).await?;
+    let first = night.wiki.runs("web");
+
+    night.shelf.is_away(true);
+    app.travel(16.hours());
+    assert!(night.works().await?.is_none());
+    assert_eq!(night.state("web").await?.0, "unknown");
+
+    night.shelf.is_away(false);
+    for _ in 0..2 {
+        night.next();
+        assert!(night.works().await?.is_none());
+        assert!(night.row("web").await?.is_held_back());
+    }
+    assert_eq!(night.wiki.runs("web"), first);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn going_back_twice_brings_neither_version_again(app: Application) -> laravel::Result<()> {
+    // Three versions that can all be returned to.
+    let mut settings = Maintenance::current().await?;
+    update!(settings { kept_versions: 5 }).await?;
+    let night = Night::over_the_wiki(&app).await?;
+    let first = night.wiki.latest().await?;
+    night.publish("web");
+    let second = night.updates().await?;
+    let newest = night.publish("web");
+    night.next();
+    let third = night.updates().await?;
+    roll_back(&night, &second).await?;
+    roll_back(&night, &first).await?;
+
+    night.next();
+    assert!(night.works().await?.is_none());
+    assert!(night.row("web").await?.is_held_back());
+
+    // Whoever goes forward again has changed his mind.
+    roll_back(&night, &third).await?;
+    assert_eq!(night.wiki.runs("web"), Some(newest));
+    night.next();
+    assert!(night.works().await?.is_none());
+    assert_eq!(night.state("web").await?.0, "current");
+    let row = night.row("web").await?;
+    let rejected = row.rolled_back.expect("the ones he left stay out").0;
+    assert!(!rejected.digests.contains(&digest(&night.wiki.runs("web").unwrap())));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn a_version_somebody_went_back_from_is_not_installed_again(app: Application) -> laravel::Result<()> {
+    let night = Night::after(&app, VERSIONED).await?;
+    let old = night.wiki.runs("web").unwrap();
+    let good = night.wiki.latest().await?;
+    night
+        .shelf
+        .publish(&format!("{}-web:1.27.3", night.wiki.service.app_name), &old);
+    night.publish_as("web", "1.27.4");
+    night.updates().await?;
+    roll_back(&night, &good).await?;
+
+    // Its maker built the same version anew.
+    night.publish_as("web", "1.27.4");
+    night.next();
+    assert!(night.works().await?.is_none());
+    assert!(night.row("web").await?.is_held_back());
+
+    let newer = night.publish_as("web", "1.27.5");
+    night.next();
+    night.updates().await?;
+    assert_eq!(night.wiki.runs("web"), Some(newer));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn an_old_rollback_holds_back_only_what_it_left(app: Application) -> laravel::Result<()> {
+    let off = format!("{DB}{WEB}{VOLUMES}").replace("rizzy.update: 'true'", "rizzy.update: 'false'");
+    let night = Night::after(&app, &off).await?;
+    let good = night.wiki.latest().await?;
+    let left = night.publish("web");
+    night.at("17:00");
+    assert_eq!(night.wiki.deploy().await?.status, "succeeded");
+    assert_eq!(night.wiki.runs("web"), Some(left.clone()));
+    roll_back(&night, &good).await?;
+    let noted = ImageUpdate::query().get().await?;
+    let names: Vec<&str> = noted.iter().map(|row| row.compose_service.as_str()).collect();
+    assert_eq!(names, ["web"], "its neighbour stayed as it was");
+
+    // A month later somebody switches updates on, without a deploy.
+    night.wiki.save_compose("on", &format!("{DB}{WEB}{VOLUMES}")).await?;
+    assert_eq!(night.state("web").await?, ("unknown".into(), String::new()));
+    night.falls();
+    app.travel((24 * 30).hours());
+    assert!(night.works().await?.is_none(), "the registry still has the one it left");
     let newer = night.publish("web");
     night.next();
     night.updates().await?;
@@ -988,7 +1107,7 @@ async fn the_migration_can_be_run_again(app: Application) -> laravel::Result<()>
         .filter(col("migration").like("2026_12_28_8000%"))
         .delete()
         .await?;
-    assert_eq!(forgotten, 1);
+    assert_eq!(forgotten, 2);
 
     app.command("migrate --force").await.assert_successful();
 

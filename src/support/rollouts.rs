@@ -1113,6 +1113,14 @@ async fn take_over(
     deploys::keep(deployment).await.map_err(|_| Stuck::Lost)?;
     match &held.save {
         Some(Save::Rollback { replaces }) => {
+            // Before the images it leaves can go from the machine.
+            let images = insist(containers, service, deployment, || containers.images()).await?;
+            if let Err(error) = image_updates::reject(service, deployment, &images.unwrap_or_default()).await {
+                log.push_str(&format!(
+                    "! The hub could not note what this goes back from, so an automatic update may install it again: \
+                     {error}\n"
+                ));
+            }
             if let Err(error) = rollbacks::save(service, deployment, replaces, log).await {
                 log.push_str(&format!("! Its Compose file and variables were not saved: {error}\n"));
             }

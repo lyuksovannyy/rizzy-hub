@@ -1,5 +1,7 @@
+use laravel::db::Json;
 use laravel::model::model;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 /// How the image of a Compose service stands against its registry, for one that asked for newer
 /// images with `rizzy.update`. `support::image_updates` writes these.
@@ -22,10 +24,44 @@ pub struct ImageUpdate {
     /// took the hub down with it is known as well.
     pub failed_digest: Option<String>,
     pub failed_version: Option<String>,
+    pub rolled_back: Option<Json<RolledBack>>,
     /// The last time the hub tried by itself.
     pub tried_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// The images somebody went back from, until one of them runs again. The hub installs none of them by
+/// itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolledBack {
+    pub digests: Vec<String>,
+    pub versions: Vec<String>,
+}
+
+impl RolledBack {
+    pub fn is_empty(&self) -> bool {
+        self.digests.is_empty() && self.versions.is_empty()
+    }
+
+    pub fn add(&mut self, digests: impl IntoIterator<Item = String>, version: Option<String>) {
+        for digest in digests {
+            if !self.digests.contains(&digest) {
+                self.digests.push(digest);
+            }
+        }
+        if let Some(version) = version
+            && !self.versions.contains(&version)
+        {
+            self.versions.push(version);
+        }
+    }
+
+    /// Forgets the image that runs.
+    pub fn forgive(&mut self, digests: &[String], version: Option<&str>) {
+        self.digests.retain(|digest| !digests.contains(digest));
+        self.versions.retain(|rejected| Some(rejected.as_str()) != version);
+    }
 }
 
 impl ImageUpdate {
@@ -33,12 +69,18 @@ impl ImageUpdate {
         self.state == "available"
     }
 
-    /// Whether what was found is what did not work.
+    /// Whether what was found is what did not work, or what somebody went back from.
     pub fn is_held_back(&self) -> bool {
-        match (&self.found_version, &self.found_digest) {
-            (Some(version), _) => self.failed_version.as_ref() == Some(version),
-            (None, Some(digest)) => self.failed_digest.as_ref() == Some(digest),
-            (None, None) => false,
-        }
+        let (version, digest) = (self.found_version.as_ref(), self.found_digest.as_ref());
+        let has_failed = match version {
+            Some(_) => self.failed_version.as_ref() == version,
+            None => digest.is_some() && self.failed_digest.as_ref() == digest,
+        };
+        let is_rejected = |back: &RolledBack| {
+            version.is_some_and(|version| back.versions.contains(version))
+                || digest.is_some_and(|digest| back.digests.contains(digest))
+        };
+
+        has_failed || self.rolled_back.as_ref().is_some_and(|back| is_rejected(&back.0))
     }
 }

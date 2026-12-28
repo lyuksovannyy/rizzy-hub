@@ -48,7 +48,7 @@ pub use domain_middleware::DomainMiddleware;
 pub use git_provider::GitProvider;
 pub use health_problem::HealthProblem;
 pub use home_widget::HomeWidget;
-pub use image_update::ImageUpdate;
+pub use image_update::{ImageUpdate, RolledBack};
 pub use maintenance::Maintenance;
 pub use managed_dns_record::ManagedDnsRecord;
 pub use middleware::Middleware;

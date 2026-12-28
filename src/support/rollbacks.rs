@@ -193,7 +193,7 @@ pub async fn preview(hub: &Hub, service: &Service, to: &Deployment) -> laravel::
 
 /// What the Compose file of that deploy calls the image of each service. One it can't be asked
 /// about is left out.
-async fn image_names(service: &Service, to: &Deployment) -> laravel::Result<HashMap<String, String>> {
+pub(crate) async fn image_names(service: &Service, to: &Deployment) -> laravel::Result<HashMap<String, String>> {
     let mut then = service.clone();
     then.compose = to.compose.clone().unwrap_or_default();
     then.env = to.env.clone();
@@ -204,7 +204,7 @@ async fn image_names(service: &Service, to: &Deployment) -> laravel::Result<Hash
         .unwrap_or_default())
 }
 
-fn images(deployment: &Deployment) -> Images {
+pub(crate) fn images(deployment: &Deployment) -> Images {
     deployment
         .images
         .as_ref()
