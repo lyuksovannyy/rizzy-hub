@@ -231,6 +231,13 @@ async fn a_hub_backup_records_the_destination_it_missed(app: Application) -> lar
     assert_eq!(saved.stored_on.as_deref(), Some("garage"));
     let missed = saved.missed.expect("the far one is on record");
     assert!(missed.contains("far"), "{missed}");
+    let destinations = S3Destination::by_priority().await?;
+    assert_eq!(destinations[0].status, "new", "{:?}", destinations[0].status_detail);
+    assert_eq!(
+        destinations[1].status, "failed",
+        "it was asked again, and still says no"
+    );
+    assert!(destinations[1].checked_at.is_some() && destinations[1].status_detail.is_some());
 
     for dir in [data_dir, workdir] {
         std::fs::remove_dir_all(dir).unwrap();

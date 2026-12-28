@@ -58,6 +58,14 @@ pub async fn check(destination: &S3Destination) -> laravel::Result<Option<Result
     Ok((noted > 0).then_some(answer))
 }
 
+/// Asks a destination that just refused a backup, so that its row says how it is. A refusal may also
+/// be about one file, so the backup's own answer is not what counts.
+pub(crate) async fn check_after_refusal(destination: &S3Destination) {
+    if let Err(error) = check(destination).await {
+        tracing::warn!(destination = %destination.name, %error, "Nobody noted how a storage is that refused a backup");
+    }
+}
+
 fn refusal(error: S3Error) -> Refusal {
     Refusal {
         answered: matches!(error, S3Error::Refused { .. }),

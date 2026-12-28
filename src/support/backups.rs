@@ -29,6 +29,7 @@ use crate::support::nightly;
 use crate::support::operations::{self, BEAT};
 use crate::support::registry::Reference;
 use crate::support::restores;
+use crate::support::s3_checks;
 
 /// Not finished: about to start, or under way.
 const ACTIVE: [&str; 2] = ["queued", "running"];
@@ -229,6 +230,9 @@ pub async fn store<M>(files: &[(String, PathBuf)], log: &mut String, owned: &Bui
             Err(error) => {
                 log.push_str(&format!("  ! {error}\n"));
                 stored.refused.push(no_copy_on(&destination.name, &error));
+                // One that was given up was not refused.
+                operations::still_owned(owned).await?;
+                s3_checks::check_after_refusal(&destination).await;
             }
         }
     }
@@ -817,6 +821,9 @@ async fn upload(backup: &Backup, files: &Files, log: &mut String) -> Result<Vec<
         })
         .await
         .map_err(|e| e.to_string())?;
+        if result.is_err() {
+            s3_checks::check_after_refusal(&destination).await;
+        }
     }
 
     if refused.len() == total {

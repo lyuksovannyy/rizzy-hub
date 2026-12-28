@@ -537,6 +537,9 @@ async fn an_upload_no_storage_takes_is_kept_to_try_again(app: Application) -> la
         }
         assert_eq!(progress["state"], "unstored", "{progress}");
         assert!(progress["error"].as_str().unwrap().contains("The hub keeps the file"));
+        let garage = S3Destination::query().first().await?.unwrap();
+        assert_eq!(garage.status, "failed", "its page says what it just did");
+        assert!(garage.status_detail.is_some() && garage.checked_at.is_some());
 
         // Nobody sends gigabytes for nothing.
         let answer = app
