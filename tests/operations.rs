@@ -2069,6 +2069,49 @@ async fn a_container_that_keeps_crashing_is_stopped_before_its_volume_is_touched
     Ok(())
 }
 
+#[laravel::test(app = crate::hub)]
+async fn a_restore_goes_on_to_the_next_storage_when_a_copy_is_damaged(app: Application) -> laravel::Result<()> {
+    destination().await?;
+    let mut second = destination_at("nas", "http://10.213.7.3:3900").await?;
+    update!(second { priority: 1 }).await?;
+    let whole = EMPTY_ARCHIVE;
+
+    for (what, first, second, status) in [
+        ("cut off", &whole[..20], whole, "succeeded"),
+        ("of another size", FULL_ARCHIVE.as_slice(), whole, "succeeded"),
+        ("both damaged", &whole[..20], &whole[..20], "failed"),
+    ] {
+        let _http = client::fake()
+            .with("10.213.7.2:3900/*", client::response().body(first))
+            .with("10.213.7.3:3900/*", client::response().body(second));
+        let machine = Machine::new().await?;
+        let mut backup = stored_backup(&machine.service).await?;
+        let mut identity = Identity::of_saved(&machine.service).await?.unwrap();
+        identity.volumes[0].size = whole.len() as u64;
+        update!(backup {
+            identity: Some(db::Json(identity))
+        })
+        .await?;
+
+        let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+        until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+
+        let restore = Deployment::find_or_fail(restore.id).await?;
+        let log = restore.log.unwrap_or_default();
+        assert_eq!(restore.status, status, "{what}: {log}");
+        assert!(log.contains("▸ Download from nas"), "{what}: {log}");
+        if status == "failed" {
+            assert!(
+                log.contains("No destination has a whole copy of this backup. garage: "),
+                "{log}"
+            );
+            assert!(!machine.was_asked("stop "), "{log}");
+        }
+    }
+
+    Ok(())
+}
+
 /// The hub died while it downloaded: nothing was stopped, so the service runs.
 #[laravel::test(app = crate::hub)]
 async fn a_restore_cut_off_before_it_stopped_anything_leaves_the_service_running(

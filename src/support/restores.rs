@@ -212,8 +212,7 @@ impl Restoring<'_> {
             .await
             .map_err(|e| e.to_string())?;
 
-        download(self.backup, &volumes, &self.workdir, &mut self.log).await?;
-        let needed = self.check(&volumes).await?;
+        let needed = self.download(&volumes).await?;
         deploys::keep(self.deployment).await?;
         self.containers
             .ensure_helper(&self.hub.containers())
@@ -255,19 +254,58 @@ impl Restoring<'_> {
         deploys::save_log(self.deployment, &self.log).await
     }
 
+    /// Takes the archives from the first destination, by priority, that holds them all whole, and
+    /// answers with the room each takes once it is unpacked.
+    async fn download(&mut self, volumes: &[String]) -> Result<BTreeMap<String, u64>, String> {
+        let copies = copies_in_order(self.backup.id).await.map_err(|e| e.to_string())?;
+        let mut damaged = Vec::new();
+
+        for (copy, destination) in copies {
+            if copy.status != "succeeded" {
+                continue;
+            }
+            self.log.push_str(&format!("▸ Download from {}\n", destination.name));
+            match download_from(&destination, self.backup, volumes, &self.workdir).await {
+                Ok(size) => self.log.push_str(&format!("  {}\n", human_size(size))),
+                Err(error) => {
+                    self.log.push_str(&format!("  ! {error}\n"));
+                    continue;
+                }
+            }
+            self.say("▸ Check the archives").await?;
+            match self.check(volumes).await {
+                Ok(needed) => return Ok(needed),
+                Err(error) => {
+                    self.log.push_str(&format!("  ! {error}\n"));
+                    damaged.push(format!("{}: {error}", destination.name));
+                }
+            }
+        }
+
+        Err(match damaged.is_empty() {
+            true => "No destination could provide this backup.".into(),
+            false => format!("No destination has a whole copy of this backup. {}", damaged.join(" ")),
+        })
+    }
+
     /// Reads every archive to its end and answers with the room each takes once it is unpacked.
-    async fn check(&mut self, volumes: &[String]) -> Result<BTreeMap<String, u64>, String> {
-        self.say("▸ Check the archives").await?;
-        let paths: Vec<(String, PathBuf)> = volumes
+    async fn check(&self, volumes: &[String]) -> Result<BTreeMap<String, u64>, String> {
+        let identity = self.backup.identity.as_ref().map(|identity| &identity.0);
+        let archives: Vec<(String, PathBuf, Option<u64>)> = volumes
             .iter()
-            .map(|volume| (volume.clone(), archive_path(&self.workdir, volume)))
+            .enumerate()
+            .map(|(at, volume)| {
+                // The row and the manifest list the same volumes in the same order.
+                let size = identity.and_then(|identity| Some(identity.volumes.get(at)?.size));
+                (volume.clone(), archive_path(&self.workdir, volume), size)
+            })
             .collect();
 
         tokio::task::spawn_blocking(move || {
-            paths
+            archives
                 .into_iter()
-                .map(|(volume, path)| match archive::check(&path) {
-                    Ok(contents) => Ok((volume, contents.bytes)),
+                .map(|(volume, path, size)| match whole(&path, size) {
+                    Ok(bytes) => Ok((volume, bytes)),
                     Err(error) => Err(format!("{volume}: {error}")),
                 })
                 .collect()
@@ -487,24 +525,16 @@ pub(crate) async fn left_something(service_id: u64) -> laravel::Result<bool> {
     Ok(last.is_some_and(|last| last.status == "failed"))
 }
 
-/// Takes the archives from the first destination, by priority, that holds them all.
-async fn download(backup: &Backup, volumes: &[String], workdir: &Path, log: &mut String) -> Result<(), String> {
-    for (copy, destination) in copies_in_order(backup.id).await.map_err(|e| e.to_string())? {
-        if copy.status != "succeeded" {
-            continue;
-        }
-        log.push_str(&format!("▸ Download from {}\n", destination.name));
-
-        match download_from(&destination, backup, volumes, workdir).await {
-            Ok(size) => {
-                log.push_str(&format!("  {}\n", human_size(size)));
-                return Ok(());
-            }
-            Err(error) => log.push_str(&format!("  ! {error}\n")),
-        }
+/// Reads an archive to its end, which has to be as large as it was when it was made.
+fn whole(path: &Path, size: Option<u64>) -> Result<u64, String> {
+    let found = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if let Some(size) = size.filter(|size| *size != found) {
+        return Err(format!("The archive is {found} bytes large and was made with {size}."));
     }
 
-    Err("No destination could provide this backup.".into())
+    archive::check(path)
+        .map(|contents| contents.bytes)
+        .map_err(|error| error.to_string())
 }
 
 async fn download_from(
