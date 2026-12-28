@@ -53,6 +53,8 @@ export interface Container {
     kept: string | null;
     /** Why it can't be restarted from here. */
     no_restart: string | null;
+    /** A newer image is out for one the hub didn't start. */
+    update: { version: string | null } | null;
 }
 
 export interface Image {

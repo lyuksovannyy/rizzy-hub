@@ -76,9 +76,19 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
             label: 'Image',
             value: (row) => shortImage(row.image),
             cell: (row) => (
-                <span title={row.image}>
-                    <Breakable>{shortImage(row.image)}</Breakable>
-                </span>
+                <>
+                    <span title={row.image}>
+                        <Breakable>{shortImage(row.image)}</Breakable>
+                    </span>
+                    {row.update && (
+                        <span className="mt-1 block font-sans text-sm">
+                            <Status value="available" detail={row.update.version ?? undefined} />
+                            <span className="block text-xs text-fg-muted">
+                                The hub didn't start this container, so update it where it was started.
+                            </span>
+                        </span>
+                    )}
+                </>
             ),
             filter: { kind: 'text' },
             searchable: (row) => row.image,

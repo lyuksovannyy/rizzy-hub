@@ -33,6 +33,7 @@ function open(search: string, props: Partial<ComponentProps<typeof ServiceShow>>
     const page = {
         service: { uuid: 'shop', name: 'Shop', app_name: 'shop-ab12cd', status: 'running', compose: '' },
         compose_version: '',
+        updates: {},
         env: '',
         env_opened: '',
         project: { uuid: 'lab', name: 'Lab' },

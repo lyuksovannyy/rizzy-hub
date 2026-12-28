@@ -39,6 +39,7 @@ import type { ComposeBlock } from '@/types/compose';
 import type { Seen } from '@/types/health';
 import type { BackupPlan } from '@/types/backups';
 import type { ThisMachine } from '@/types/inventories';
+import type { ImageStandings } from '@/types/maintenance';
 import type { BackupRow, DeploymentRow, LatestDeployment, Paged, WaitsFor } from '@/types/history';
 
 export default function ServiceShow({
@@ -54,6 +55,7 @@ export default function ServiceShow({
     stack,
     compose_services,
     compose_version,
+    updates,
     detected,
     engines,
     variables,
@@ -86,6 +88,7 @@ export default function ServiceShow({
     compose_services: ComposeBlock[];
     /** The hub's mark for `service.compose` as it is now. */
     compose_version: string;
+    updates: ImageStandings;
     detected: DetectedDatabase[];
     engines: EngineChoice[];
     variables: string[];
@@ -291,12 +294,14 @@ export default function ServiceShow({
                                 containers={answered.current}
                                 latest={latest_deployment}
                                 stack={stack}
+                                updates={updates}
                                 detected={detected}
                                 backups={backupState}
                                 latestBackup={backup_plan.latest}
                                 hasStorage={destinations.length > 0}
                                 unanswered={unanswered}
                                 deploying={activity.deploying && !waitsFor}
+                                busy={busyReason !== null}
                                 onCompose={() => setTab('compose', { push: true })}
                                 onDeployments={openDeployments}
                             />
@@ -311,6 +316,8 @@ export default function ServiceShow({
                             texts={texts}
                             blocks={compose_services}
                             stack={stack}
+                            updates={updates}
+                            busy={busyReason !== null}
                             variables={variables}
                             engines={engines}
                             git={git}

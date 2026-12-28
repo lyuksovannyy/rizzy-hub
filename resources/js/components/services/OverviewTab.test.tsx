@@ -128,12 +128,14 @@ const overview = (props: Partial<ComponentProps<typeof OverviewTab>>) =>
                 target="local"
                 latest={null}
                 stack={{ volumes: [], warnings: [], error: null, apps: [], displays: {} }}
+                updates={{}}
                 detected={[]}
                 backups="on"
                 latestBackup={null}
                 hasStorage
                 unanswered={false}
                 deploying={false}
+                busy={false}
                 onDeployments={() => {}}
                 onCompose={() => {}}
                 {...props}
@@ -172,4 +174,24 @@ test('a hub that did not answer is said beside what it said before', () => {
     const lost = overview({ unanswered: true });
     expect(lost).toContain('Could not read the containers on nas. The hub did not answer. Ask again');
     expect(overview({ unanswered: true, containers: { list: [web], error: null } })).toContain('shop-ab12cd-web');
+});
+
+test('a newer image is said on its card, and only there', () => {
+    const answered = { containers: { list: [web], error: null } };
+    const standing = {
+        state: 'available' as const,
+        image: 'shop:1.2.3',
+        version: '1.2.4',
+        detail: null,
+        held_back: false,
+        blocked: false,
+        checked_at: '2026-12-28T04:05:00Z',
+    };
+    const newer = overview({ ...answered, updates: { web: standing } });
+    expect(newer).toContain('Update available: 1.2.4');
+    expect(newer).toContain('Check for updates');
+
+    const current = overview({ ...answered, updates: { web: { ...standing, state: 'current', version: null } } });
+    expect(current).not.toContain('Update available');
+    expect(overview(answered)).not.toContain('Check for updates');
 });

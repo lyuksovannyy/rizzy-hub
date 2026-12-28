@@ -12,6 +12,7 @@ import type { ServiceTexts } from '@/components/services/useServiceTexts';
 import type { EngineChoice } from '@/lib/engines';
 import type { GitProvider, GitSource, ProjectService } from '@/types';
 import type { ComposeBlock } from '@/types/compose';
+import type { ImageStandings } from '@/types/maintenance';
 
 /** Where the Compose file comes from, the services in it, its whole text, and the environment. */
 export default function ComposeTab({
@@ -19,6 +20,8 @@ export default function ComposeTab({
     texts,
     blocks,
     stack,
+    updates,
+    busy,
     variables,
     engines,
     git,
@@ -30,6 +33,9 @@ export default function ComposeTab({
     /** The services of the saved file. */
     blocks: ComposeBlock[];
     stack: StackInfo;
+    updates: ImageStandings;
+    /** Something is going on with the service. */
+    busy: boolean;
     variables: string[];
     engines: EngineChoice[];
     git: GitSource | null;
@@ -60,6 +66,8 @@ export default function ComposeTab({
                 texts={texts}
                 read={read}
                 engines={engines}
+                updates={updates}
+                busy={busy}
                 note={note}
                 onNote={setNote}
             />

@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
 import ContainerName from '@/components/containers/ContainerName';
@@ -201,7 +201,15 @@ export default function ImagesIndex() {
             <PageHeader
                 icon="images"
                 title="Images"
-                description="What containers are made from. A deploy removes the image it replaced; the rest stays until you delete it."
+                description={
+                    <>
+                        What containers are made from. How many old ones stay is set in{' '}
+                        <Link href="/settings/maintenance" className="text-accent-ink hover:underline">
+                            Maintenance
+                        </Link>
+                        .
+                    </>
+                }
                 actions={
                     <Button
                         type="button"

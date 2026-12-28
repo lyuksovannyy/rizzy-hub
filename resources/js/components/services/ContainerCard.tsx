@@ -8,7 +8,9 @@ import Skeleton from '@/components/ui/Skeleton';
 import Status from '@/components/ui/Status';
 import Time from '@/components/ui/Time';
 import { portNumbers, shortImage } from '@/lib/containers';
+import { moreAbout } from '@/lib/imageUpdates';
 import type { ServiceContainer } from '@/types';
+import type { ImageStanding } from '@/types/maintenance';
 
 /** A container the saved file promises, until its machine has answered. */
 export type ContainerRow = ServiceContainer & { waiting?: boolean };
@@ -19,10 +21,13 @@ export const titleOf = ({ name, service, display }: ContainerRow) => display.nam
 /** One container: how it is, since when, and what it runs. The whole card opens its log. */
 export default function ContainerCard({
     container,
+    standing,
     href,
     actions,
 }: {
     container: ContainerRow;
+    /** How its image stands, when it asks for newer ones. */
+    standing?: ImageStanding;
     href: string;
     actions: ReactNode;
 }) {
@@ -65,6 +70,13 @@ export default function ContainerCard({
                             </span>
                         )}
                     </span>
+                    {standing?.state === 'available' && (
+                        <Status
+                            value="available"
+                            detail={standing.version ?? undefined}
+                            hint={moreAbout(standing) ?? undefined}
+                        />
+                    )}
                     {reason && (
                         <span className="line-clamp-2 text-xs wrap-anywhere text-fg-muted" title={reason}>
                             {reason}

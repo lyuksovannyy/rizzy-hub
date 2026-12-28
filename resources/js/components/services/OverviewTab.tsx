@@ -14,6 +14,7 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
 import { calledName, portNumbers, shortImage } from '@/lib/containers';
+import { updateAction } from '@/lib/imageUpdates';
 import { volumesOf } from '@/lib/serviceVolumes';
 import type { ServiceVolume } from '@/lib/serviceVolumes';
 import { volumePath } from '@/lib/volumeFiles';
@@ -21,6 +22,7 @@ import { byContainerUrgency, containerStatusOptions } from '@/lib/workload';
 import type { ProjectService, ServiceContainer } from '@/types';
 import type { BackupPlan } from '@/types/backups';
 import type { LatestDeployment } from '@/types/history';
+import type { ImageStandings } from '@/types/maintenance';
 
 /** What the machine answered about a service's containers. */
 export interface ContainersAnswer {
@@ -148,12 +150,14 @@ export default function OverviewTab({
     containers,
     latest,
     stack,
+    updates,
     detected,
     backups,
     latestBackup,
     hasStorage,
     unanswered,
     deploying,
+    busy,
     onDeployments,
     onCompose,
 }: {
@@ -165,6 +169,8 @@ export default function OverviewTab({
     containers?: ContainersAnswer;
     latest: LatestDeployment | null;
     stack: StackInfo;
+    /** Of the containers that ask for newer images, how these stand. */
+    updates: ImageStandings;
     detected: DetectedDatabase[];
     backups: BackupState;
     latestBackup: BackupPlan['latest'];
@@ -173,6 +179,8 @@ export default function OverviewTab({
     unanswered: boolean;
     /** A deploy is running or waits for its turn, on a machine that answers. */
     deploying: boolean;
+    /** Something is going on with the service, so nothing else can start. */
+    busy: boolean;
     onDeployments: () => void;
     onCompose: () => void;
 }) {
@@ -200,7 +208,14 @@ export default function OverviewTab({
             {latest && <LastDeployment latest={latest} onOpen={onDeployments} />}
 
             <section className="space-y-3">
-                <SectionHeader title="Containers" />
+                <SectionHeader
+                    title="Containers"
+                    actions={
+                        Object.keys(updates).length > 0 && (
+                            <CheckImages service={service.uuid} busy={busy || service.status === 'new'} />
+                        )
+                    }
+                />
                 <DataList
                     id="service-containers"
                     label="Containers"
@@ -219,6 +234,13 @@ export default function OverviewTab({
                     href={(container) => pageOf(container.name, 'logs')}
                     actions={(container) => ({
                         menu: [
+                            updateAction({
+                                service: service.uuid,
+                                name: container.service ?? '',
+                                title: titleOf(container),
+                                standing: updates[container.service ?? ''],
+                                busy,
+                            }),
                             {
                                 label: 'Shell',
                                 icon: 'code',
@@ -230,7 +252,12 @@ export default function OverviewTab({
                         ],
                     })}
                     renderCard={(container, actions) => (
-                        <ContainerCard container={container} href={pageOf(container.name, 'logs')} actions={actions} />
+                        <ContainerCard
+                            container={container}
+                            standing={updates[container.service ?? '']}
+                            href={pageOf(container.name, 'logs')}
+                            actions={actions}
+                        />
                     )}
                     error={unread && <Unread machine={machine} error={unread} />}
                     empty={
@@ -295,6 +322,36 @@ export default function OverviewTab({
                 />
             </section>
         </>
+    );
+}
+
+/** Asks the registries about the images that want to be updated. It installs nothing. */
+function CheckImages({ service, busy }: { service: string; busy: boolean }) {
+    const [asking, setAsking] = useState(false);
+
+    return (
+        <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            icon="update"
+            disabled={asking || busy}
+            onClick={() =>
+                router.post(
+                    `/services/${service}/image-checks`,
+                    {},
+                    {
+                        preserveScroll: true,
+                        preserveState: true,
+                        async: true,
+                        onStart: () => setAsking(true),
+                        onFinish: () => setAsking(false),
+                    },
+                )
+            }
+        >
+            {asking ? 'Checking…' : 'Check for updates'}
+        </Button>
     );
 }
 

@@ -11,6 +11,7 @@ export const settingsTabs = [
     { href: '/settings/accounts', label: 'Accounts and sign-in' },
     { href: '/git', label: 'Git accounts' },
     { href: '/appearance', label: 'Appearance' },
+    { href: '/settings/maintenance', label: 'Maintenance' },
 ];
 
 export default function SettingsTabs() {

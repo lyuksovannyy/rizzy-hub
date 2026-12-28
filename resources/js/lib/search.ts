@@ -50,6 +50,7 @@ export const pages: Hit[] = [
     page('Settings', '/settings', 'settings', 'password passkeys sessions'),
     page('Accounts and sign-in', '/settings/accounts', 'settings', 'users providers oidc openid'),
     page('Appearance', '/appearance', 'grid', 'theme'),
+    page('Maintenance', '/settings/maintenance', 'settings', 'cleanup prune old images automatic updates watchtower'),
 ];
 
 /** The catalog, as `apps` in the shared props lists it. */

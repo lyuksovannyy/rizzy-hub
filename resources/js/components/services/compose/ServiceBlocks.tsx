@@ -13,9 +13,12 @@ import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import ListCard from '@/components/ui/list/ListCard';
 import SectionHeader from '@/components/ui/SectionHeader';
+import Status from '@/components/ui/Status';
 import { shortImage } from '@/lib/containers';
 import type { EngineChoice } from '@/lib/engines';
+import { moreAbout, updateAction } from '@/lib/imageUpdates';
 import type { ComposeBlock } from '@/types/compose';
+import type { ImageStanding, ImageStandings } from '@/types/maintenance';
 
 const titleOf = ({ service, display }: ComposeBlock) => display.name || service;
 
@@ -83,6 +86,8 @@ export default function ServiceBlocks({
     texts,
     read,
     engines,
+    updates,
+    busy,
     note,
     onNote,
 }: {
@@ -90,6 +95,9 @@ export default function ServiceBlocks({
     texts: ServiceTexts;
     read: ComposeBlocks;
     engines: EngineChoice[];
+    /** Of the saved file's services, how their images stand. */
+    updates: ImageStandings;
+    busy: boolean;
     /** What the last change did. */
     note: string | null;
     onNote: (note: string | null) => void;
@@ -161,8 +169,19 @@ export default function ServiceBlocks({
                         reason: stale ?? (block.reason && 'It can only be edited in the full text.'),
                         onSelect: () => void edit(block.service),
                     },
+                    menu: [
+                        updateAction({
+                            service,
+                            name: block.service,
+                            title: titleOf(block),
+                            standing: updates[block.service],
+                            busy,
+                        }),
+                    ],
                 })}
-                renderCard={(block, actions) => <BlockCard block={block} actions={actions} />}
+                renderCard={(block, actions) => (
+                    <BlockCard block={block} standing={updates[block.service]} actions={actions} />
+                )}
                 empty={
                     <EmptyState icon="services" title="No services yet">
                         <p>Write the Compose file below, or start with a database.</p>
@@ -204,9 +223,18 @@ export default function ServiceBlocks({
 /** How many mounts a card names before it only counts them. */
 const MOUNTS = 3;
 
-function BlockCard({ block, actions }: { block: ComposeBlock; actions: React.ReactNode }) {
+function BlockCard({
+    block,
+    standing,
+    actions,
+}: {
+    block: ComposeBlock;
+    standing?: ImageStanding;
+    actions: React.ReactNode;
+}) {
     const { service, display, icon, image, built, ports, volumes, update, reason } = block;
     const title = titleOf(block);
+    const more = standing && moreAbout(standing);
     const isFile = /^(repo|container):/.test(icon ?? '');
 
     return (
@@ -217,7 +245,15 @@ function BlockCard({ block, actions }: { block: ComposeBlock; actions: React.Rea
             actions={actions}
             footer={
                 update !== 'off' && (
-                    <Badge>{update === 'patch' ? 'Installs patch versions' : 'Updates with its tag'}</Badge>
+                    <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <Badge>{update === 'patch' ? 'Installs patch versions' : 'Updates with its tag'}</Badge>
+                            {standing?.checked_at && (
+                                <Status value={standing.state} detail={standing.version ?? undefined} />
+                            )}
+                        </div>
+                        {more && <p className="text-xs text-fg-muted">{more}</p>}
+                    </div>
                 )
             }
         >
