@@ -80,6 +80,13 @@ const columns: Column<AppInstall>[] = [
         mobile: 'secondary',
     },
     {
+        id: 'address',
+        label: 'Address',
+        value: (install) => install.url,
+        searchable: true,
+        mono: true,
+    },
+    {
         id: 'link',
         label: 'Link',
         value: (install) => install.link,
@@ -92,13 +99,6 @@ const columns: Column<AppInstall>[] = [
         value: (install) => install.sign_in && signInOf(install.sign_in),
         cell: (install) => <SignIn signIn={install.sign_in} />,
         filter: { kind: 'multi', options: signInOptions },
-    },
-    {
-        id: 'address',
-        label: 'Address',
-        value: (install) => install.url,
-        searchable: true,
-        mono: true,
     },
     {
         id: 'project',
