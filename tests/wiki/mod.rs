@@ -9,6 +9,7 @@ use std::time::Duration;
 use app::config::hub::Hub;
 use app::models::{Deployment, Project, Service, User};
 use app::support::deploys::{self, Action};
+use app::support::rollouts;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -42,6 +43,43 @@ pub fn hub() -> Application {
     app::testing::configure()
         .with_env("HUB_PODMAN", BIN.join("podman").to_string_lossy())
         .create()
+}
+
+/// The same with a database file of its own, where two tasks can write at the same moment.
+pub fn hub_with_a_file() -> Application {
+    let url = format!(
+        "sqlite://{}?mode=rwc&journal_mode=wal",
+        BIN.join("hub.sqlite").display()
+    );
+
+    app::testing::without_refresh()
+        .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", &url)])
+        .with_env("HUB_PODMAN", BIN.join("podman").to_string_lossy())
+        .create()
+}
+
+/// Lets a deploy reach its commit while somebody's save of the service, which replaces `old` by `new`
+/// in its Compose file, is about to go through. Answers with the ended deploy.
+pub async fn commit_during_a_save(
+    wiki: &Wiki,
+    mut deployment: Deployment,
+    old: &str,
+    new: &str,
+) -> laravel::Result<Deployment> {
+    let id = wiki.service.id;
+    let edited = wiki.service().await?.compose.replace(old, new);
+    let mut save = laravel::db::begin().await?;
+    laravel::db::query!(save, "UPDATE services SET compose = {edited} WHERE id = {id}")
+        .update()
+        .await?;
+    let (hub, row) = (wiki.hub(), deployment.id);
+    let settling = laravel::task::spawn(async move { rollouts::settle(&hub, &mut deployment, String::new()).await });
+    // Long enough for the hub to read what is saved and to want to write.
+    laravel::task::sleep(Duration::from_millis(700)).await;
+    save.commit().await?;
+    settling.await??;
+
+    Deployment::find_or_fail(row).await
 }
 
 pub async fn unlocked(app: &Application) -> laravel::Result<TestResponse> {

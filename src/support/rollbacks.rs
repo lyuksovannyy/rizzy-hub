@@ -24,6 +24,9 @@ const KEPT_DEPLOYS: usize = 10;
 /// How many deployments are searched for the variables a service has now.
 const COMPARED: u64 = 50;
 
+/// How often a save is tried when the database can't give it its turn.
+pub(crate) const SAVE_ATTEMPTS: u32 = 3;
+
 type Images = BTreeMap<String, String>;
 
 /// What a deployment's row says about returning to it.
@@ -404,29 +407,60 @@ pub(crate) async fn save(
     replaces: &str,
     log: &mut String,
 ) -> Result<(), String> {
-    let mut saved = Service::find_or_fail(service.id).await.map_err(|e| e.to_string())?;
-    let (now, then) = (Settings::of(&saved), Settings::on(deployment));
-    if now == then {
-        return Ok(());
-    }
-    if now.fingerprint() != replaces {
-        log.push_str(
-            "! Its Compose file or variables were changed while this ran, so those stay saved. Deploy to apply them.\n",
-        );
-        return Ok(());
-    }
-    update!(saved {
-        compose: then.compose,
-        env: then.env,
-        commit: then.commit.clone(),
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let then = Settings::on(deployment);
+    let saving = db::transaction_with_attempts(SAVE_ATTEMPTS, async |_| {
+        take_turn(service).await?;
+        let mut saved = Service::find_or_fail(service.id).await?;
+        let now = Settings::of(&saved);
+        if now == then {
+            return Ok(Saving::Unneeded);
+        }
+        if now.fingerprint() != replaces {
+            return Ok(Saving::Overtaken);
+        }
+        update!(saved {
+            compose: then.compose.clone(),
+            env: then.env.clone(),
+            commit: then.commit.clone(),
+        })
+        .await?;
+
+        Ok(Saving::Done(Box::new(saved)))
+    });
+    let saved = match saving.await.map_err(|e| e.to_string())? {
+        Saving::Unneeded => return Ok(()),
+        Saving::Overtaken => {
+            log.push_str(
+                "! Its Compose file or variables were changed while this ran, so those stay saved. Deploy to apply them.\n",
+            );
+            return Ok(());
+        }
+        Saving::Done(saved) => saved,
+    };
     log.push_str("▸ Restored its Compose file and variables\n");
     if let Some(commit) = &then.commit {
         log.push_str(&format!("  commit {}\n", commit.get(..12).unwrap_or(commit)));
     }
     databases::adopt_detected(&saved).await.map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+enum Saving {
+    /// It is saved like that already.
+    Unneeded,
+    /// Somebody saved something else since the rollback began.
+    Overtaken,
+    Done(Box<Service>),
+}
+
+/// Belongs first in a transaction that writes what depends on how the service is saved: nobody else can
+/// save it until the end. It writes, without changing anything, because SQLite has no row locks.
+pub(crate) async fn take_turn(service: &Service) -> laravel::Result<()> {
+    let id = service.id;
+    db::query!("UPDATE services SET updated_at = updated_at WHERE id = {id}")
+        .update()
+        .await?;
 
     Ok(())
 }

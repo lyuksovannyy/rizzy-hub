@@ -129,6 +129,9 @@ pub enum Save {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionChange {
     pub service: String,
+    /// The image without its tag. `None` on rows from before the hub noted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     pub from: String,
     pub to: String,
 }
@@ -384,6 +387,7 @@ fn versions(deployment: &Deployment) -> Option<Save> {
         .filter_map(|(service, change)| {
             Some(VersionChange {
                 service: service.clone(),
+                image: Some(without_tag(&change.image).to_owned()),
                 from: tag_of(&change.image)?.to_owned(),
                 to: change.version.clone()?,
             })
@@ -398,6 +402,13 @@ pub(crate) fn tag_of(image: &str) -> Option<&str> {
     let (_, tag) = image.rsplit('/').next()?.split_once(':')?;
 
     Some(tag)
+}
+
+pub(crate) fn without_tag(image: &str) -> &str {
+    let image = image.split('@').next().unwrap_or(image);
+    let tag = tag_of(image).map_or(0, |tag| tag.len() + 1);
+
+    &image[..image.len() - tag]
 }
 
 impl From<&Existing> for Old {
@@ -1537,12 +1548,12 @@ async fn take_over(
                      {error}\n"
                 ));
             }
-            if let Err(error) = rollbacks::save(service, deployment, replaces, log).await {
+            if let Err(error) = Box::pin(rollbacks::save(service, deployment, replaces, log)).await {
                 log.push_str(&format!("! Its Compose file and variables were not saved: {error}\n"));
             }
         }
         Some(Save::Versions { changes }) => {
-            if let Err(error) = image_updates::save_versions(service, changes, log).await {
+            if let Err(error) = Box::pin(image_updates::save_versions(service, changes, log)).await {
                 log.push_str(&format!(
                     "! The new version was not saved in its Compose file: {error}\n"
                 ));
@@ -1771,6 +1782,8 @@ mod tests {
         assert_eq!(tag_of("docker.io/library/postgres:18.1"), Some("18.1"));
         assert_eq!(tag_of("localhost:5000/app:2@sha256:ab"), Some("2"));
         assert_eq!(tag_of("localhost:5000/app"), None);
+        assert_eq!(without_tag("localhost:5000/app:2@sha256:ab"), "localhost:5000/app");
+        assert_eq!(without_tag("localhost:5000/app"), "localhost:5000/app");
     }
 
     #[test]

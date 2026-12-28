@@ -9,10 +9,11 @@ use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+use sha2::{Digest, Sha256};
 
 mod wiki;
 
-use wiki::{Wiki, hub, is_gone, remove_image, unlocked, until};
+use wiki::{Wiki, commit_during_a_save, hub, hub_with_a_file, is_gone, remove_image, unlocked, until};
 
 #[laravel::test(app = crate::hub)]
 async fn a_deploy_keeps_what_it_deployed(app: Application) -> laravel::Result<()> {
@@ -587,6 +588,51 @@ async fn a_rollback_never_overwrites_what_was_saved_while_it_began(app: Applicat
     assert_eq!(wiki.service().await?.variables()["SSO_SLUG"], "wiki");
 
     Ok(())
+}
+
+#[laravel::test(app = crate::hub_with_a_file)]
+async fn a_save_at_the_commit_of_a_rollback_is_not_overwritten(app: Application) -> laravel::Result<()> {
+    app.command("migrate --force").await.assert_successful();
+    let wiki = Wiki::new(&app).await?;
+    let (good, _) = wiki.release("one").await?;
+    let (newest, _) = wiki.release("two").await?;
+    // As it stands when only the end is left to do.
+    let started = deploys::claim_rollback(&wiki.service().await?, &good).await?;
+    let mut rollback = started.expect("nothing else is going on");
+    let replaces = fingerprint(&wiki.service().await?);
+    let held = json!({ "phase": "commit", "status": "running", "save": { "kind": "rollback", "replaces": replaces } });
+    update!(rollback {
+        status: "running",
+        compose: good.compose.clone(),
+        env: good.env.clone(),
+        // The same as before, so nothing else is written first.
+        images: newest.images.clone(),
+        held: Some(held.to_string()),
+    })
+    .await?;
+
+    let rollback = commit_during_a_save(&wiki, rollback, "# two", "# edited").await?;
+
+    let log = rollback.log.unwrap_or_default();
+    assert_eq!(rollback.status, "succeeded", "{log}");
+    assert!(log.contains("were changed while this ran"), "{log}");
+    let saved = wiki.service().await?;
+    assert!(saved.compose.starts_with("# edited"), "{}", saved.compose);
+    assert_eq!(saved.variables()["PASSWORD"], "secret-of-two");
+
+    Ok(())
+}
+
+/// Like the hub's own, of what a service has saved.
+fn fingerprint(service: &Service) -> String {
+    let mut bytes = Vec::new();
+    let env = service.env.as_deref().map(String::as_str);
+    for part in [Some(service.compose.as_str()), env, service.commit.as_deref()] {
+        bytes.extend(part.map_or(0, |part| part.len() as u64 + 1).to_le_bytes());
+        bytes.extend(part.unwrap_or_default().as_bytes());
+    }
+
+    hex::encode(Sha256::digest(&bytes))
 }
 
 #[laravel::test(app = crate::hub)]

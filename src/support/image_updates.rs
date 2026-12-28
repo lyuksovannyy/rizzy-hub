@@ -1148,17 +1148,28 @@ pub(crate) async fn save_versions(
     service: &Service,
     changes: &[VersionChange],
     log: &mut String,
-) -> Result<(), String> {
-    let mut saved = Service::find_or_fail(service.id).await.map_err(|e| e.to_string())?;
-    let env = databases::links(&saved)
-        .await
-        .map_err(|e| e.to_string())?
-        .with(saved.variables());
+) -> laravel::Result<()> {
+    let said = db::transaction_with_attempts(rollbacks::SAVE_ATTEMPTS, async |_| {
+        rollbacks::take_turn(service).await?;
+        let mut said = String::new();
+        patch_saved(service, changes, &mut said).await?;
+        Ok(said)
+    });
+    log.push_str(&said.await?);
+
+    Ok(())
+}
+
+async fn patch_saved(service: &Service, changes: &[VersionChange], log: &mut String) -> laravel::Result<()> {
+    let mut saved = Service::find_or_fail(service.id).await?;
+    let env = databases::links(&saved).await?.with(saved.variables());
     let mut text = saved.compose.clone();
-    for VersionChange { service, from, to } in changes {
+    for change in changes {
+        let VersionChange { service, from, to, .. } = change;
         let version = compose_edit::blocks(&text, &env)
             .into_iter()
             .find(|block| block.service == *service)
+            .filter(|block| is_of(change, block.image.as_deref()))
             .and_then(|block| block.version);
         match version {
             Some(version) if version == *to => {}
@@ -1179,20 +1190,30 @@ pub(crate) async fn save_versions(
     }
 
     if saved.source().is_none() {
-        update!(saved { compose: text }).await.map_err(|e| e.to_string())?;
-    } else if follows_repository(&saved).await.map_err(|e| e.to_string())? {
+        update!(saved { compose: text }).await?;
+    } else if follows_repository(&saved).await? {
         log.push_str(
             "! Its Compose file is the repository's again, which has the old version. The next deploy goes back to it.\n",
         );
         return Ok(());
     } else {
-        git::save_compose(&mut saved, &text, Opened::Nothing)
-            .await
-            .map_err(|e| e.to_string())?;
+        git::save_compose(&mut saved, &text, Opened::Nothing).await?;
     }
     log.push_str("▸ Saved the new version in its Compose file\n");
 
     Ok(())
+}
+
+/// Whether a saved image is the one that was updated, whatever its tag: a fork can have the same tags.
+fn is_of(change: &VersionChange, saved: Option<&str>) -> bool {
+    let (Some(updated), Some(saved)) = (change.image.as_deref(), saved) else {
+        return change.image.is_none();
+    };
+
+    match (Reference::parse(updated), Reference::parse(saved)) {
+        (Some(updated), Some(saved)) => updated.registry == saved.registry && updated.repository == saved.repository,
+        _ => updated == rollouts::without_tag(saved),
+    }
 }
 
 /// Tells that an update worked. One that failed is told of like any other deploy.

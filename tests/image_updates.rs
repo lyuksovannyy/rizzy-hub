@@ -22,7 +22,7 @@ mod registry_shelf;
 mod wiki;
 
 use registry_shelf::Shelf;
-use wiki::{Wiki, until};
+use wiki::{Wiki, commit_during_a_save, hub_with_a_file, until};
 
 const DB: &str = "  db:\n    image: APP-db:1\n    volumes: ['data:/d']\n";
 const WEB: &str = "  web:\n    image: APP-web:latest\n    ports: ['8080:80']\n    labels: {rizzy.update: 'true'}\n";
@@ -306,6 +306,62 @@ async fn a_version_changed_by_hand_meanwhile_stays(app: Application) -> laravel:
         "{}",
         log(&update)
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_fake_podman)]
+async fn another_image_with_the_same_version_stays_as_saved(app: Application) -> laravel::Result<()> {
+    let night = Night::after(&app, VERSIONED).await?;
+    let old = night.wiki.runs("web").unwrap();
+    let repository = format!("{}-web", night.wiki.service.app_name);
+    night.shelf.publish(&format!("{repository}:1.27.3"), &old);
+    let fork = VERSIONED.replace("APP-web", "ghcr.io/two/web");
+    night.wiki.save_compose("edited", &fork).await?;
+    let saved = night.wiki.service().await?.compose;
+    night.publish_as("web", "1.27.4");
+
+    let update = night.updates().await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    assert_eq!(night.wiki.service().await?.compose, saved);
+    assert!(
+        log(&update).contains("web was changed in the saved Compose file"),
+        "{}",
+        log(&update)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = hub_with_a_file)]
+async fn a_save_at_the_commit_of_an_update_is_not_overwritten(app: Application) -> laravel::Result<()> {
+    app.command("migrate --force").await.assert_successful();
+    let wiki = Wiki::new(&app).await?;
+    wiki.save_compose("one", "  web:\n    image: APP-web:1.27.3\n").await?;
+    let image = format!("registry.test/{}-web", wiki.service.app_name);
+    let change = json!({ "service": "web", "image": image, "from": "1.27.3", "to": "1.27.4" });
+    let held = json!({
+        "phase": "commit", "status": "running", "save": { "kind": "versions", "changes": [change] },
+    });
+    let update = create!(Deployment {
+        service: &wiki.service,
+        action: "deploy",
+        trigger: "update",
+        status: "running",
+        runner: operations::runner(),
+        heartbeat_at: laravel::now(),
+        held: Some(held.to_string()),
+        changed: Some(true),
+    })
+    .await?;
+
+    let update = commit_during_a_save(&wiki, update, "# one", "# edited").await?;
+
+    assert_eq!(update.status, "succeeded", "{}", log(&update));
+    let saved = wiki.service().await?.compose;
+    assert!(saved.starts_with("# edited"), "{saved}");
+    assert!(saved.contains("web:1.27.4"), "both are there: {saved}");
 
     Ok(())
 }
