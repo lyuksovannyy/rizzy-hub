@@ -60,6 +60,20 @@ pub struct Stack {
     pub runtime: Runtime,
 }
 
+/// What `Stack::likeness` finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Likeness {
+    /// `newer` are the hub's names it can't resolve.
+    Same {
+        newer: BTreeSet<String>,
+    },
+    /// Only where these names lead is different.
+    Misled {
+        names: BTreeSet<String>,
+    },
+    Other,
+}
+
 /// How a service's image is built from the repository its Compose file came from. Paths are
 /// relative to the Compose file until `Stack::locate_builds` pins them on the target machine.
 #[derive(Debug, Clone, Serialize)]
@@ -567,6 +581,39 @@ impl Stack {
             "user": service.user,
             "working_dir": service.working_dir,
         }))
+    }
+
+    /// How a container of `service` that was made from the settings `placed` compares with one that
+    /// would be made now. Every name of the hub stands in every container, so one that is new to it
+    /// counts only when its settings mention it. One that is gone misleads nobody.
+    pub(crate) fn likeness(&self, service: &str, placed: &serde_json::Value) -> Likeness {
+        let Some(now) = self.settings_of(service) else {
+            return Likeness::Other;
+        };
+        let (known, placed) = without_hosts(placed.clone());
+        let (hosts, now) = without_hosts(now);
+        if now != placed {
+            return Likeness::Other;
+        }
+
+        let settings = now.to_string().to_lowercase();
+        let (mut newer, mut moved) = (BTreeSet::new(), BTreeSet::new());
+        for (name, addresses) in hosts {
+            match known.get(&name) {
+                Some(known) if *known == addresses => {}
+                None if !settings.contains(&name.to_lowercase()) => {
+                    newer.insert(name);
+                }
+                _ => {
+                    moved.insert(name);
+                }
+            }
+        }
+
+        match moved.is_empty() {
+            true => Likeness::Same { newer },
+            false => Likeness::Misled { names: moved },
+        }
     }
 
     /// The names of the images the services run, as `Containers::image_ids` takes them.
@@ -1294,6 +1341,22 @@ fn resolve(expr: &str, env: &BTreeMap<String, String>, warnings: &mut Vec<String
     }
 }
 
+/// Settings apart from the hub's names in them, and where each of those leads.
+fn without_hosts(mut settings: serde_json::Value) -> (BTreeMap<String, BTreeSet<String>>, serde_json::Value) {
+    let hosts = settings
+        .as_object_mut()
+        .and_then(|settings| settings.remove("extra_hosts"));
+    let hosts: Vec<(String, String)> = hosts
+        .and_then(|hosts| serde_json::from_value(hosts).ok())
+        .unwrap_or_default();
+    let mut leads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, address) in hosts {
+        leads.entry(name).or_default().insert(address);
+    }
+
+    (leads, settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,6 +1465,39 @@ volumes:
         assert_eq!(stack.image_references(), [web, "mariadb:11".to_owned()]);
         let titles: Vec<String> = stack.prepare_steps().into_iter().map(|step| step.title).collect();
         assert_eq!(titles, ["Network blog", "Pull mariadb:11"]);
+    }
+
+    #[test]
+    fn a_name_counts_when_it_moved_or_is_mentioned() {
+        let of = |image: &str, hosts: &[(&str, &str)]| {
+            let yaml =
+                format!("services: {{web: {{image: {image}, environment: {{SHOP: 'https://Shop.internal/'}}}}}}");
+            let mut stack = Stack::parse("s", &yaml, &BTreeMap::new()).unwrap();
+            stack.extra_hosts = hosts.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect();
+            stack
+        };
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<_>>();
+        let made = of("x", &[("a.internal", "10.0.0.1")]).settings_of("web").unwrap();
+        let now = |hosts: &[(&str, &str)]| of("x", hosts).likeness("web", &made);
+
+        let same = |newer: &[&str]| Likeness::Same { newer: names(newer) };
+        let misled = |moved: &[&str]| Likeness::Misled { names: names(moved) };
+        assert_eq!(now(&[("a.internal", "10.0.0.1")]), same(&[]));
+        assert_eq!(now(&[]), same(&[]), "a name that is gone");
+        assert_eq!(
+            now(&[("a.internal", "10.0.0.1"), ("b.internal", "10.0.0.1")]),
+            same(&["b.internal"])
+        );
+        assert_eq!(now(&[("a.internal", "10.0.0.2")]), misled(&["a.internal"]));
+        assert_eq!(
+            now(&[("b.internal", "10.0.0.1"), ("shop.internal", "10.0.0.1")]),
+            misled(&["shop.internal"])
+        );
+        assert_eq!(
+            of("postgres:17", &[("a.internal", "10.0.0.2")]).likeness("web", &made),
+            same(&[])
+        );
+        assert_eq!(stack().likeness("web", &made), Likeness::Other);
     }
 
     #[test]

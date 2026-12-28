@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::compose::{Condition, Role, Step};
+use crate::compose::{Condition, Likeness, Role, Step};
 use crate::containers::{bare_id, check_name};
 use crate::health::Until;
 use crate::{Container, Containers, Health, OpsError, Result, Runtime, Stack, StackService};
@@ -341,6 +341,8 @@ pub struct Rollout {
     pub changes: Vec<Change>,
     /// Containers of services the file no longer lists.
     pub dropped: Vec<String>,
+    /// The hub's names that something left alone can't resolve, because they are newer than it.
+    pub unheard: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -350,6 +352,9 @@ pub struct Change {
     /// machine or data, or the work is to be done once.
     pub exclusive: bool,
     pub rehearsal: Rehearsal,
+    /// The hub's names that lead elsewhere since the old container was made, when nothing but them
+    /// asks for a new one.
+    pub misled_by: BTreeSet<String>,
 }
 
 /// Whether a new container is tried out, out of reach of its neighbours, before anything stops.
@@ -387,7 +392,9 @@ impl Rollout {
             let name = stack.container_name(service);
             known.old.iter().find(|container| container.name == name)
         };
-        let is_unchanged = |service: &StackService| {
+        let mut unheard = BTreeSet::new();
+        let mut misled: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut is_unchanged = |service: &StackService| {
             if let Some(only) = known.only {
                 return !only.contains(&service.name);
             }
@@ -396,11 +403,24 @@ impl Rollout {
             };
 
             // One that crashes or is unwell is what a redeploy is asked for.
-            old.up
+            let is_good = old.up
                 && !old.unhealthy
                 && old.id == placed.id
-                && known.images.get(service.image_to_run()) == Some(&old.image_id)
-                && stack.settings_of(&service.name).as_ref() == Some(&placed.settings)
+                && known.images.get(service.image_to_run()) == Some(&old.image_id);
+            if !is_good {
+                return false;
+            }
+            match stack.likeness(&service.name, &placed.settings) {
+                Likeness::Same { newer } => {
+                    unheard.extend(newer);
+                    true
+                }
+                Likeness::Misled { names } => {
+                    misled.insert(service.name.clone(), names);
+                    false
+                }
+                Likeness::Other => false,
+            }
         };
         let (unchanged, changed): (Vec<&StackService>, Vec<&StackService>) =
             stack.services.iter().partition(|service| is_unchanged(service));
@@ -428,6 +448,7 @@ impl Rollout {
                         None => Rehearsal::Wanted,
                     },
                 },
+                misled_by: misled.remove(&service.name).unwrap_or_default(),
             })
             .collect();
         let wanted: BTreeSet<String> = stack.services.iter().map(|s| stack.container_name(&s.name)).collect();
@@ -441,6 +462,7 @@ impl Rollout {
                 .map(|container| container.name.clone())
                 .filter(|name| !wanted.contains(name) && !is_on_trial(name))
                 .collect(),
+            unheard,
         }
     }
 
@@ -1253,6 +1275,37 @@ volumes: {data: {}}
             assert_eq!(rollout.unchanged, ["web"]);
             assert_eq!(rollout.changes[0].service, "db");
         }
+    }
+
+    #[test]
+    fn a_name_the_hub_gave_since_replaces_nothing() {
+        let with = |hosts: &[(&str, &str)]| {
+            let mut stack = stack(PAIR);
+            stack.extra_hosts = hosts.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect();
+            stack
+        };
+        let mut machine = Machine::default();
+        let before = with(&[("a.internal", "10.0.0.1")]);
+        machine.deploy(&before);
+        let (placed, images) = known(&before, &machine);
+        let old = machine.all();
+        let decide = |stack: &Stack| {
+            let known = Known {
+                old: &old,
+                placed: &placed,
+                images: &images,
+                only: None,
+            };
+            Rollout::plan(stack, &known)
+        };
+
+        let rollout = decide(&with(&[("a.internal", "10.0.0.1"), ("b.internal", "10.0.0.1")]));
+        assert!(rollout.is_empty(), "{rollout:?}");
+        assert_eq!(rollout.unheard, BTreeSet::from(["b.internal".to_owned()]));
+
+        let rollout = decide(&with(&[("a.internal", "10.0.0.2")]));
+        assert_eq!(rollout.unchanged, ["db"], "it calls nobody by these names");
+        assert_eq!(rollout.changes[0].misled_by, BTreeSet::from(["a.internal".to_owned()]));
     }
 
     #[test]

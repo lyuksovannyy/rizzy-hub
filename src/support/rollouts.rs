@@ -297,6 +297,20 @@ pub(crate) async fn roll_out(
     for service in &plan.unchanged {
         rolling.say(&format!("▸ {service} is unchanged and keeps running"));
     }
+    if !plan.unheard.is_empty() {
+        rolling.say(&format!(
+            "  Newer than what keeps running, and unknown to it: {}. A container that needs one gets it with Stop and then \
+             Deploy.",
+            a_few(&plan.unheard)
+        ));
+    }
+    for change in plan.changes.iter().filter(|change| !change.misled_by.is_empty()) {
+        rolling.say(&format!(
+            "▸ {} is made again, because {} leads elsewhere now",
+            change.service,
+            a_few(&change.misled_by)
+        ));
+    }
     if plan.is_empty() {
         rolling.say("▸ Nothing changed: every container already runs this version.");
     }
@@ -404,6 +418,16 @@ pub(crate) async fn roll_out(
     rolling.progress.past_cancelling = true;
 
     Ok(())
+}
+
+/// The first three of these names, and how many more there are.
+fn a_few(names: &BTreeSet<String>) -> String {
+    let mut shown: Vec<String> = names.iter().take(3).cloned().collect();
+    if names.len() > shown.len() {
+        shown.push(format!("{} more", names.len() - shown.len()));
+    }
+
+    shown.join(" and ")
 }
 
 /// What a service goes back to when its deploy ends without changing it. One whose status says no

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use app::config::hub::Hub;
-use app::models::{Deployment, ImageChange, Notification, Project, Service};
+use app::models::{Deployment, ImageChange, Notification, Project, Proxy, Server, Service, ServiceDomain};
 use app::support::deploys::{self, Action, Trigger};
 use app::support::rollouts::{self, Phase, Way};
 use app::support::{operations, rollbacks};
@@ -280,6 +280,61 @@ async fn a_network_without_dns_is_told(app: Application) -> laravel::Result<()> 
     let alone = wiki.deploy().await?;
     assert_eq!(alone.status, "succeeded", "{}", log(&alone));
     assert!(!log(&alone).contains(said), "{}", log(&alone));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_name_another_service_got_since_restarts_nobody(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    let old = Old::of(&wiki, &["db", "web"]);
+    let mut gateway = create!(Server {
+        name: "gateway",
+        host: "203.0.113.7",
+        port: 22,
+        username: "podman",
+        public_key: "",
+        wg_address: Some("10.213.7.1".to_owned()),
+    })
+    .await?;
+    let proxy = create!(Proxy { server: &gateway }).await?;
+    create!(ServiceDomain {
+        proxy_id: proxy.id,
+        hostname: "shop.internal",
+        protocol: "http",
+        public_port: 443,
+        scope: "internal",
+        port: 8099,
+    })
+    .await?;
+
+    let second = wiki.deploy().await?;
+
+    assert_eq!(second.status, "succeeded", "{}", log(&second));
+    assert_eq!(Old::of(&wiki, &["db", "web"]), old, "{}", log(&second));
+    assert!(
+        log(&second).contains("unknown to it: shop.internal. A container"),
+        "{}",
+        log(&second)
+    );
+
+    // Now it does know the name, which leads elsewhere later.
+    wiki.save_compose("two", &pair().replace("8080", "8081")).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    update!(gateway {
+        wg_address: Some("10.213.7.9".to_owned())
+    })
+    .await?;
+    let web = wiki.about("web", "id");
+    let moved = wiki.deploy().await?;
+    assert_eq!(moved.status, "succeeded", "{}", log(&moved));
+    assert!(
+        log(&moved).contains("▸ web is made again, because shop.internal leads elsewhere now"),
+        "{}",
+        log(&moved)
+    );
+    assert_ne!(wiki.about("web", "id"), web);
+    assert_eq!(Old::of(&wiki, &["db"]).0[..], old.0[..1]);
 
     Ok(())
 }
