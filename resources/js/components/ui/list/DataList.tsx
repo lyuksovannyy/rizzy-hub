@@ -327,7 +327,7 @@ export default function DataList<T>({
                     className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-4 py-3 text-sm"
                 >
                     <Icon name="warning" className="mt-0.5 text-danger" />
-                    <div className="min-w-0 wrap-anywhere">{error}</div>
+                    <div className="min-w-0 flex-1 wrap-anywhere">{error}</div>
                 </div>
             )}
 

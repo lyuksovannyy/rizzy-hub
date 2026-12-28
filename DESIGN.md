@@ -159,7 +159,8 @@ The panel is used dozens of times a day, so motion only explains a change. Nothi
 - Targets are at least 44×44px. Nothing depends on hover.
 - A list shows rows instead of a table: the name, then the `secondary` columns (the status, the date, short facts, and an address on its own line, whatever order they are declared in), then the rest behind Details. Every action a mouse can reach is reachable. Only one of the two forms is in the DOM.
 - The top bar shows the page's name and one step up (`Breadcrumb`), as it does wherever large text leaves no room for more. Nothing that joins the bar may leave the name less than 120px. Below 22rem (a narrow phone, or large text) the unlock badge is its icon, the bell moves into the account menu, and a button's label may wrap.
-- Tabs scroll and bring the open one into view, and fade only at an edge that still hides some (`lib/useTabStrip`). Buttons in a header wrap under the title.
+- Tabs scroll and bring the open one into view, and fade only at an edge that still hides some (`lib/useTabStrip`). Buttons in a header wrap under the title, and so do a card's (`ListCard`) with large text.
+- Text of its own height is no target: a link in a card's last line has 24px with a mouse and 44px on touch. A date has 24px on touch, because a tap on it only changes its form.
 
 ## 10. Text that does not fit
 

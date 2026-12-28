@@ -68,14 +68,14 @@ export function failures(
 
     return (
         <div className="space-y-2">
-            <div className="flex items-start gap-3">
+            <div className="flex flex-wrap items-start gap-3">
                 {failed.length === 1 ? (
-                    <p className="min-w-0">
+                    <p className="min-w-0 flex-1 basis-40">
                         <span className="font-medium">Could not read {machine.name}.</span>{' '}
                         <span className="text-fg-muted">{error}</span>
                     </p>
                 ) : (
-                    <details className="group min-w-0">
+                    <details className="group min-w-0 flex-1 basis-40">
                         <summary className="cursor-pointer">
                             <span className="font-medium">Could not read {failed.length} machines.</span>{' '}
                             <span className="mr-1 text-fg-muted group-open:hidden">Show why</span>

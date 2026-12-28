@@ -150,7 +150,7 @@ function AppCard({ app, actions }: { app: CatalogApp; actions: ReactNode }) {
             footer={
                 <div className="space-y-3 border-t border-line pt-3">
                     <Installs app={app} />
-                    <div className="flex items-center gap-2 text-xs text-fg-muted">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
                         {appSignIn(app) && <span>Sign-in</span>}
                         <SignOnState app={app} />
                     </div>

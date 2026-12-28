@@ -38,24 +38,27 @@ export default function ListCard({
         <article
             className={cn('card relative flex h-full flex-col gap-3 text-sm', (href || onOpen) && 'card-interactive')}
         >
-            <div className="flex items-start gap-3">
-                {icon && <span className="mt-0.5 flex shrink-0">{icon}</span>}
-                <div className="min-w-0 flex-1 self-center">
-                    <h2 className="text-base font-medium wrap-anywhere">
-                        <Title href={href} onOpen={onOpen}>
-                            {title}
-                        </Title>
-                    </h2>
-                    {subtitle && <div className="text-xs text-fg-muted">{subtitle}</div>}
+            {/* With large text there is no room for a name beside the buttons, so they go below it. */}
+            <div className="flex flex-wrap items-start gap-3">
+                <div className="flex min-w-0 flex-1 basis-40 items-start gap-3 self-center">
+                    {icon && <span className="mt-0.5 flex shrink-0">{icon}</span>}
+                    <div className="min-w-0 flex-1 self-center">
+                        <h2 className="text-base font-medium wrap-anywhere">
+                            <Title href={href} onOpen={onOpen}>
+                                {title}
+                            </Title>
+                        </h2>
+                        {subtitle && <div className="text-xs text-fg-muted">{subtitle}</div>}
+                    </div>
                 </div>
                 {actions && (
-                    <div className="relative z-1 -my-1 shrink-0 pointer-coarse:-my-2.5 has-data-[slot=dropdown-menu-trigger]:-mr-1">
+                    <div className="relative z-1 -my-1 ml-auto shrink-0 pointer-coarse:-my-2.5 has-data-[slot=dropdown-menu-trigger]:-mr-1">
                         {actions}
                     </div>
                 )}
             </div>
             {children}
-            {footer && <div className="mt-auto">{footer}</div>}
+            {footer && <div className="card-foot mt-auto">{footer}</div>}
         </article>
     );
 }

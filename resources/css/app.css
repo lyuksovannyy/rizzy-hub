@@ -505,6 +505,22 @@
     /* A row of tabs fades out only at an edge that still hides something (lib/useTabStrip). */
     .tab-strip {
         --before: 0px;
+    /*
+     * A cell keeps this much room for its text before it wraps, but never more than what is drawn in
+     * it takes: a value may be much longer than what the page shows of it.
+     */
+    .cell-room {
+        min-width: var(--room);
+        @supports (min-width: calc-size(max-content, size)) {
+            min-width: calc-size(max-content, min(size, var(--room, 0px)));
+        }
+    }
+
+    /* The links in a card's last line lie on the card's own, so each has a height of its own to hit. */
+    .card-foot .cell-links a {
+        padding-block: 0.25rem;
+    }
+
         --after: 0px;
         &[data-before] {
             --before: 1.5rem;
@@ -595,6 +611,13 @@
     .tap-line {
         padding-block: 0.625rem;
     }
+    .card-foot .cell-links a {
+        padding-block: 0.875rem;
+        &::after {
+            inset: 0 -0.5rem;
+        }
+    }
+
 
     input[type='checkbox'],
     input[type='radio'] {
