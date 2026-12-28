@@ -103,7 +103,9 @@ pub async fn preflight(ssh: &SshTarget, runtime: Runtime) -> Result<Preflight> {
 /// The script reports on both runtimes; a server answers only for the one it is set to.
 fn concerns(key: &str, runtime: Runtime) -> bool {
     match key {
-        "podman" | "subids" | "linger" | "socket" | "restart" | "quadlet" | "health" => runtime == Runtime::Podman,
+        "podman" | "names" | "subids" | "linger" | "socket" | "restart" | "quadlet" | "health" => {
+            runtime == Runtime::Podman
+        }
         "docker" | "access" | "boot" => runtime == Runtime::Docker,
         _ => true,
     }
@@ -128,6 +130,10 @@ fn hint(key: &str, os_id: Option<&str>, user: &str, detail: &str) -> Option<Stri
             "Deploys work. To close that gap, update the server to a system release with Podman 5.1 or newer.".into()
         }
         "podman" => format!("Run once on the server: {install}"),
+        "names" => format!(
+            "{}. A network that is there already stays without it until it is removed and a deploy makes it again.",
+            names_install(os_id, detail.contains("dnsname"))
+        ),
         "subids" => format!(
             "Run once on the server: sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {user}"
         ),
@@ -156,6 +162,25 @@ fn hint(key: &str, os_id: Option<&str>, user: &str, detail: &str) -> Option<Stri
     };
 
     Some(hint)
+}
+
+/// What gives Podman's networks a DNS: a plugin for the old network backend, a program of its own for
+/// the newer one. Changing the backend instead would delete every container and volume.
+fn names_install(os_id: Option<&str>, is_cni: bool) -> &'static str {
+    match (os_id, is_cni) {
+        (Some("debian" | "ubuntu" | "raspbian"), true) => {
+            "Run once on the server: sudo apt-get install -y golang-github-containernetworking-plugin-dnsname"
+        }
+        (_, true) => "Install the CNI plugin dnsname on the server",
+        (Some("debian" | "ubuntu" | "raspbian"), false) => {
+            "Run once on the server: sudo apt-get install -y aardvark-dns"
+        }
+        (Some("fedora" | "rhel" | "centos" | "rocky" | "almalinux"), false) => {
+            "Run once on the server: sudo dnf install -y aardvark-dns"
+        }
+        (Some("arch" | "manjaro"), false) => "Run once on the server: sudo pacman -S aardvark-dns",
+        _ => "Install aardvark-dns on the server",
+    }
 }
 
 fn docker_install(os_id: Option<&str>) -> &'static str {
@@ -221,14 +246,20 @@ check\tlinger\twarn\tlinger is off\ncheck\tquadlet\tok\t/home/podman/.config/con
     }
 
     /// Runs the script with stand-ins for the programs that would tell of this machine.
-    fn podman_check(version: &str) -> Check {
+    fn podman_checks(version: &str, network: &str) -> Vec<Check> {
         use std::os::unix::fs::PermissionsExt;
 
-        let bin = std::env::temp_dir().join(format!("rizzy-preflight-{}-{version}", std::process::id()));
+        let bin = std::env::temp_dir().join(format!(
+            "rizzy-preflight-{}-{version}-{}",
+            std::process::id(),
+            network.replace('/', "")
+        ));
         std::fs::create_dir_all(&bin).unwrap();
         for program in ["podman", "docker", "systemctl", "loginctl", "sudo"] {
             let answer = match program {
-                "podman" => format!("case $1 in version) echo {version} ;; *) echo podman version {version} ;; esac"),
+                "podman" => format!(
+                    "case $1 in version) echo {version} ;; info) {network} ;; *) echo podman version {version} ;; esac"
+                ),
                 _ => "exit 1".to_owned(),
             };
             let path = bin.join(program);
@@ -242,8 +273,43 @@ check\tlinger\twarn\tlinger is off\ncheck\tquadlet\tok\t/home/podman/.config/con
             .unwrap();
         std::fs::remove_dir_all(&bin).unwrap();
 
-        let checks = Preflight::parse(&String::from_utf8_lossy(&output.stdout), Runtime::Podman).checks;
+        // Debian, whatever this machine is.
+        let output = String::from_utf8_lossy(&output.stdout) + "info\tos_id\tdebian\n";
+        Preflight::parse(&output, Runtime::Podman).checks
+    }
+
+    fn podman_check(version: &str) -> Check {
+        let checks = podman_checks(version, "exit 125");
         checks.into_iter().find(|check| check.key == "podman").unwrap()
+    }
+
+    #[test]
+    fn a_podman_whose_networks_have_no_dns_is_warned_about() {
+        let names = |network: &str| {
+            let checks = podman_checks("4.9.3", network);
+            checks.into_iter().find(|check| check.key == "names")
+        };
+
+        for (network, missing, package) in [
+            (
+                "echo 'cni '",
+                "dnsname",
+                "golang-github-containernetworking-plugin-dnsname",
+            ),
+            ("echo 'netavark '", "aardvark-dns", "install -y aardvark-dns"),
+        ] {
+            let check = names(network).unwrap();
+            assert_eq!(check.status, CheckStatus::Warn);
+            assert!(check.detail.contains(missing), "{}", check.detail);
+            assert!(check.hint.unwrap().contains(package));
+        }
+        for network in [
+            "echo 'cni /usr/lib/cni/dnsname'",
+            "echo 'netavark /usr/lib/podman/aardvark-dns'",
+        ] {
+            assert_eq!(names(network).unwrap().status, CheckStatus::Ok, "{network}");
+        }
+        assert!(names("exit 125").is_none(), "one that can't tell");
     }
 
     #[test]

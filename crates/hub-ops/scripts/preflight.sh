@@ -52,6 +52,15 @@ if command -v podman >/dev/null 2>&1; then
     else
         say podman ok "$(podman --version 2>/dev/null)"
     fi
+    # Without this program a network is made all the same, and names lead nowhere in it. Podman
+    # before 4 doesn't answer.
+    if names=$(podman info --format '{{.Host.NetworkBackend}} {{.Host.NetworkBackendInfo.DNS.Path}}' 2>/dev/null); then
+        case "$names" in
+            *" /"*) say names ok "containers find each other by name" ;;
+            cni*) say names warn "containers can't find each other by name: the CNI plugin dnsname is not installed" ;;
+            netavark*) say names warn "containers can't find each other by name: aardvark-dns is not installed" ;;
+        esac
+    fi
 else
     say podman fail "Podman is not installed"
 fi

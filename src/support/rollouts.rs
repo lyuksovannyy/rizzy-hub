@@ -499,8 +499,26 @@ impl Rolling<'_> {
         for step in self.stack.prepare_steps() {
             self.step(&step, None).await?;
         }
+        self.warn_of_missing_dns().await;
 
         Ok(old)
+    }
+
+    /// Says when the containers can't find each other or the project's databases by name, which
+    /// breaks most services of several parts and shows in none of the engine's answers.
+    async fn warn_of_missing_dns(&mut self) {
+        if self.stack.services.len() < 2 && self.stack.shared_networks.is_empty() {
+            return;
+        }
+        // Both networks are from the same engine, so one tells. An engine that doesn't is no reason
+        // to stop.
+        if let Ok(false) = self.containers.has_dns(&self.stack.name).await {
+            self.say(
+                "! The containers can't find each other by name: Podman has no DNS on this service's network. Check \
+                 the server on its page, which says what is missing. A network made before that was installed stays \
+                 without it until it is removed and a deploy makes it again.",
+            );
+        }
     }
 
     /// Notes the images this deploy brought to the machine. One that was there under its name may

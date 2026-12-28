@@ -19,6 +19,7 @@
 #   sick     image IDs whose containers run and turn unhealthy
 #   image-<service>  the ID the image of that service leads to (in a stack's folder). `image inspect`
 #            answers with it only after a pull or a build, which note it as here-<service>
+#   no-dns   there when the networks have no DNS
 #   gone     image IDs that are not on the machine (beside the script only)
 #   version  what `version` answers instead of 5.4.2 (beside the script only)
 here=$(dirname "$0")
@@ -296,6 +297,13 @@ case "$1" in
                 printf '[{"Name":"%s","Driver":"local","CreatedAt":"%s","Labels":{"rizzy.stack":"%s"%s}}]\n' \
                     "$last" "$created" "$stack" "$labels" ;;
         esac ;;
+    network)
+        if [ "$2" = inspect ]; then
+            for dir in $dirs; do
+                if [ -e "$dir/no-dns" ]; then echo false; exit; fi
+            done
+            echo true
+        fi ;;
     image)
         case "$all" in
             *--format*) ;;

@@ -222,6 +222,19 @@ impl Containers {
         Ok(out.trim().to_owned())
     }
 
+    /// Whether containers find each other by name on this network, which has to be there.
+    pub async fn has_dns(&self, network: &str) -> Result<bool> {
+        if !self.runtime.may_lack_dns() {
+            return Ok(true);
+        }
+        check_name(network)?;
+        let out = self
+            .run(&["network", "inspect", "--format", "{{.DNSEnabled}}", network])
+            .await?;
+
+        Ok(out.trim() != "false")
+    }
+
     pub async fn containers(&self) -> Result<Vec<Container>> {
         self.list(None).await
     }

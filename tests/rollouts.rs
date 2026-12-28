@@ -263,6 +263,28 @@ async fn a_container_that_is_slow_to_stop_is_not_down_meanwhile(app: Application
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_network_without_dns_is_told(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    wiki.save_compose("one", &pair()).await?;
+    let said = "can't find each other by name";
+    let first = wiki.deploy().await?;
+    assert!(!log(&first).contains(said), "{}", log(&first));
+
+    wiki.put("no-dns", "");
+    let second = wiki.deploy().await?;
+    assert_eq!(second.status, "succeeded", "{}", log(&second));
+    assert!(log(&second).contains(said), "{}", log(&second));
+
+    // One container has nobody to look for.
+    wiki.save_compose("two", "  web:\n    image: APP-web:latest\n").await?;
+    let alone = wiki.deploy().await?;
+    assert_eq!(alone.status, "succeeded", "{}", log(&alone));
+    assert!(!log(&alone).contains(said), "{}", log(&alone));
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn a_database_under_another_name_takes_the_data_over(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;
     let old = Old::of(&wiki, &["db", "web"]);

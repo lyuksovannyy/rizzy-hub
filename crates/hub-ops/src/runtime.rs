@@ -121,6 +121,12 @@ impl Runtime {
         self == Self::Docker || (major, minor) >= (5, 1)
     }
 
+    /// Whether a network may come without a DNS for its containers, as Podman makes it on a machine
+    /// that lacks the program for that. Docker has its own.
+    pub(crate) fn may_lack_dns(self) -> bool {
+        self == Self::Podman
+    }
+
     /// Joins every network under one alias. Docker takes `--network-alias` for a single
     /// network only, so there each network carries its own; several `--network` on one `run`
     /// is why the preflight asks for Docker 25.
