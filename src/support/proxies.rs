@@ -28,7 +28,9 @@ use crate::support::guards::NoAnswer;
 use crate::support::middlewares::{ForRoute, Pick};
 use crate::support::operations::{self, BEAT};
 use crate::support::routing::{self, Claim};
-use crate::support::{authentik, catalog, certificates, guards, middlewares, port_pairs, proxy_logs, proxy_ports};
+use crate::support::{
+    authentik, catalog, certificates, guards, machines, middlewares, port_pairs, proxy_logs, proxy_ports,
+};
 
 /// Pushes every route of the proxy to its server and records how that went. Pushes of one proxy
 /// take turns, and each reads the routes once it has its turn: an older push that took long can
@@ -227,7 +229,7 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
             }
             applied
                 .map(|applied| format!("{notes}{}", applied.output))
-                .map_err(|error| error.to_string())
+                .map_err(|error| machines::said(&error))
         }
         Err(error) => Err(error),
     };
@@ -1323,7 +1325,10 @@ pub async fn attach(
         }
         Err(error) => {
             failed = true;
-            report.push(format!("Proxy: {error}"));
+            report.push(format!(
+                "Added {hostname}, but the proxy on {} could not be updated: {error}\nOnce that is fixed, press Push config under Proxies in Network.",
+                proxy_server.name
+            ));
         }
     }
     if let Ok(Some(zone)) = zone

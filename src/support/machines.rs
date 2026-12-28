@@ -149,9 +149,16 @@ impl Machine {
 pub async fn answer<T>(work: impl Future<Output = hub_ops::Result<T>>) -> Result<T, String> {
     match task::timeout(ANSWER_WITHIN, work).await {
         Ok(Ok(found)) => Ok(found),
-        Ok(Err(OpsError::Failed { stderr, .. })) if !stderr.is_empty() => Err(cause(&stderr)),
-        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Err(error)) => Err(said(&error)),
         Err(_) => Err(format!("No answer within {} seconds.", ANSWER_WITHIN.as_secs())),
+    }
+}
+
+/// An error as a page shows it.
+pub fn said(error: &OpsError) -> String {
+    match error {
+        OpsError::Failed { stderr, .. } if !stderr.is_empty() => cause(stderr),
+        error => error.to_string(),
     }
 }
 

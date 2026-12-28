@@ -5,6 +5,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
+use crate::http::handlers::operation_logs::reason;
 use crate::models::{Certificate, DnsProvider, ManagedDnsRecord, Project, Proxy, Server, Service, ServiceDomain};
 use crate::support::looks::{self, AppIcons};
 use crate::support::{dns, guards, middlewares, port_pairs, proxies};
@@ -88,6 +89,7 @@ pub async fn index() -> laravel::Result<Page> {
             "server": looks::machine(server),
             "proxy": proxy.uuid,
             "proxy_status": proxy.status,
+            "proxy_reason": (proxy.status == "failed").then(|| reason(proxy.status_detail.as_deref())).flatten(),
         }));
     }
     let proxies: Vec<_> = all

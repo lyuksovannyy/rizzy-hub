@@ -64,6 +64,8 @@ export interface Host {
     /** The proxy itself. */
     proxy: string;
     proxy_status: string;
+    /** Why its last update failed. */
+    proxy_reason?: string | null;
 }
 
 /** A proxy an outside route can be reached from. */
@@ -285,10 +287,15 @@ const columns = {
         label: 'Proxy',
         // Two servers may share a name.
         value: ({ server }) => server.uuid,
-        cell: ({ server, proxy_status }) => (
+        cell: ({ server, proxy_status, proxy_reason }) => (
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <EntityName name={server.name} look={server} fallback="servers" />
                 {proxy_status === 'failed' && <Status value="failed" />}
+                {proxy_reason && (
+                    <span className="line-clamp-2 w-full max-w-[32ch] text-xs text-fg-muted" title={proxy_reason}>
+                        {proxy_reason}
+                    </span>
+                )}
             </span>
         ),
         filter: { kind: 'multi' },

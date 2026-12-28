@@ -1110,3 +1110,37 @@ async fn two_forms_sent_at_once_cannot_both_get_a_name(app: Application) -> lara
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_name_the_proxy_did_not_take_is_said_to_be_added(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", "10.213.7.1", Some("203.0.113.1")).await?;
+    create!(Proxy { server: &vps }).await?;
+    let lab = create!(Project { name: "Lab" }).await?;
+    let blog = service(&lab, &vps, "Blog").await?;
+    let page = format!("/services/{}", blog.uuid);
+
+    app.post(format!("{page}/domains"))
+        .with_cookies_from(&session)
+        .from(&page)
+        .form([("hostname", "blog.internal"), ("protocol", "http"), ("port", "8080")])
+        .await
+        .assert_redirect();
+
+    let shown = app.get(&page).with_cookies_from(&session).await;
+    let inertia = shown.assert_inertia();
+    let page = inertia.page();
+    let said = page.flash["error"].as_str().unwrap();
+    assert!(
+        said.starts_with("Added blog.internal, but the proxy on vps could not be updated: ")
+            && said.contains("press Push config")
+            && !said.contains("Warning: ")
+            && !said.contains("`ssh` failed"),
+        "{said}"
+    );
+    let row = &page.props["domains"][0];
+    assert_eq!(row["proxy_status"], "failed");
+    assert!(row["proxy_reason"].is_string(), "{row}");
+
+    Ok(())
+}

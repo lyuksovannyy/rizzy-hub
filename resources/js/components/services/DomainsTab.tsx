@@ -32,6 +32,7 @@ export interface DomainRow {
         | 'server'
         | 'proxy'
         | 'proxy_status'
+        | 'proxy_reason'
     >;
     on_lan: boolean | null;
     guard: Guard;
@@ -40,6 +41,7 @@ export interface DomainRow {
     server: Host['server'];
     proxy: string;
     proxy_status: string;
+    proxy_reason: string | null;
     records: string[];
     authentik: string | null;
 }

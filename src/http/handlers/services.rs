@@ -614,6 +614,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<Value>> {
             "server": looks::machine(&server),
             "proxy": proxy.uuid,
             "proxy_status": proxy.status,
+            "proxy_reason": (proxy.status == "failed").then(|| reason(proxy.status_detail.as_deref())).flatten(),
             "records": records,
             "authentik": authentik,
         }));
