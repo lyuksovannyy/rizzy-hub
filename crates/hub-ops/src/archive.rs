@@ -84,6 +84,12 @@ rm -rf --one-file-system -- .rizzy-restore .rizzy-old
 [ ! -e .rizzy-old ] || echo left
 "#;
 
+const HOLDS_LEFTOVERS: &str = r#"cd /volume || exit 1
+for left in .rizzy-restore .rizzy-old; do
+    if [ -e "$left" ] || [ -L "$left" ]; then echo holds; exit; fi
+done
+"#;
+
 const UNSTAGE: &str = "rm -rf --one-file-system -- /volume/.rizzy-restore";
 
 /// Removing or renaming what a volume holds: nothing is copied, but there can be a lot of it.
@@ -431,6 +437,13 @@ impl Containers {
             .await
             .map(|printed| printed.trim_ascii() != b"left")
             .map_err(first_complaints)
+    }
+
+    /// Whether a restore left something in the volume: what it unpacked, or the files from before it.
+    pub async fn holds_leftovers(&self, volume: &str) -> std::result::Result<bool, FileError> {
+        self.work(volume, false, HOLDS_LEFTOVERS, Input::Nothing, STEP_TIMEOUT)
+            .await
+            .map(|printed| printed.trim_ascii() == b"holds")
     }
 
     /// Takes what was staged away again. Nothing happens where nothing was.

@@ -1032,17 +1032,19 @@ async fn the_helper_image_is_there_before_a_backup_stops_anything(app: Applicati
 }
 
 /// `podman volume export` takes the folders of a restore that was cut off along, and `.rizzy-old` may
-/// hold the only copy of the files from before it.
+/// hold the only copy of the files from before it. One that succeeded can leave that folder too.
 #[laravel::test(app = crate::hub)]
 async fn a_podman_server_leaves_out_what_a_restore_left(app: Application) -> laravel::Result<()> {
     let _http = client::fake();
     destination("garage").await?;
     let project = project().await?;
-    for (host, runtime, was_cut_off, has_image, by_tar) in [
-        ("plain.test", "podman", false, false, false),
-        ("left.test", "podman", true, true, true),
-        ("offline.test", "podman", true, false, false),
-        ("docker.test", "docker", false, true, true),
+    for (host, runtime, last_restore, keeps_old, has_image, by_tar) in [
+        ("plain.test", "podman", None, false, false, false),
+        ("restored.test", "podman", Some("succeeded"), false, true, false),
+        ("kept.test", "podman", Some("succeeded"), true, true, true),
+        ("left.test", "podman", Some("failed"), false, true, true),
+        ("offline.test", "podman", Some("failed"), false, false, false),
+        ("docker.test", "docker", None, false, true, true),
     ] {
         let ssh = FakeServer::new(host);
         let server = create!(Server {
@@ -1058,13 +1060,16 @@ async fn a_podman_server_leaves_out_what_a_restore_left(app: Application) -> lar
             server_id: Some(server.id)
         })
         .await?;
-        if was_cut_off {
+        if let Some(status) = last_restore {
             create!(Deployment {
                 service: &wiki,
                 action: "restore",
-                status: "failed"
+                status,
             })
             .await?;
+        }
+        if keeps_old {
+            ssh.keeps_old_files();
         }
         if !has_image {
             ssh.fails_at("'pull'");
@@ -1082,7 +1087,7 @@ async fn a_podman_server_leaves_out_what_a_restore_left(app: Application) -> lar
         assert_eq!(commands.contains("'pull'"), by_tar, "{host}: {commands}");
         let log = backup.log.unwrap_or_default();
         let warns = log.contains("! The archives may hold files an earlier restore left");
-        assert_eq!(warns, was_cut_off && !has_image, "{host}: {log}");
+        assert_eq!(warns, last_restore == Some("failed") && !has_image, "{host}: {log}");
     }
 
     Ok(())

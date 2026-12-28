@@ -13,7 +13,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hub_ops::compose::StackService;
-use hub_ops::{Action as ContainerAction, Containers, Engine, Standstill};
+use hub_ops::{Action as ContainerAction, Containers, Engine, FileError, Standstill};
 use laravel::db::{Builder, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -581,7 +581,7 @@ async fn made_in(backup: &Backup, workdir: &Path) -> std::io::Result<Files> {
 /// The volumes to copy, and how.
 struct Export<'a> {
     volumes: &'a [String],
-    /// A restore that was cut off may have left files in them. `tar` in a helper leaves those out, and
+    /// A restore may have left files in them. `tar` in a helper leaves those out, and
     /// a Podman server's own export doesn't.
     has_leftovers: bool,
 }
@@ -595,10 +595,11 @@ async fn prepare_export<'a>(
     hub: &Hub,
     log: &mut String,
 ) -> Result<Export<'a>, String> {
-    let mut export = Export {
-        volumes,
-        has_leftovers: restores::left_something(service.id).await.map_err(|e| e.to_string())?,
-    };
+    let mut has_leftovers = restores::left_something(service.id).await.map_err(|e| e.to_string())?;
+    if containers.exports_volumes() && !has_leftovers {
+        has_leftovers = hold_leftovers(containers, volumes, log).await;
+    }
+    let mut export = Export { volumes, has_leftovers };
     if containers.exports_volumes() && !export.has_leftovers {
         return Ok(export);
     }
@@ -617,6 +618,23 @@ async fn prepare_export<'a>(
     }
 
     Ok(export)
+}
+
+/// Looks into the volumes for what a restore left. Every restore needs the helper image, so a machine
+/// without it has seen none, or its last one failed and `left_something` knows.
+async fn hold_leftovers(containers: &Containers, volumes: &[String], log: &mut String) -> bool {
+    for volume in volumes {
+        match containers.holds_leftovers(volume).await {
+            Ok(false) => {}
+            Ok(true) => return true,
+            Err(FileError::NoHelper) => return false,
+            Err(error) => log.push_str(&format!(
+                "! The archive of {volume} may hold files an earlier restore left: it could not be looked at. {error}\n"
+            )),
+        }
+    }
+
+    false
 }
 
 /// Refuses a volume the machine doesn't have. Some engines would make it on the way to its export,

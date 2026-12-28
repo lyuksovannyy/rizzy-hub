@@ -90,7 +90,9 @@ async fn a_restore_replaces_everything_only_at_the_swap() {
         .await;
     let before = volume.listing().await;
     // A restore that was cut off left something, which is no part of a backup.
+    assert!(!engine.holds_leftovers(&volume.name).await.unwrap());
     volume.sh("mkdir .rizzy-restore .rizzy-old; echo x >.rizzy-old/x").await;
+    assert!(engine.holds_leftovers(&volume.name).await.unwrap());
     let archive = volume.export().await;
     let contents = archive::check(&archive).unwrap();
     assert_eq!(contents.special, None);

@@ -552,7 +552,8 @@ impl Restoring<'_> {
 }
 
 /// Whether the service's last restore may have left unpacked files in its volumes: it was cut off, or
-/// its machine went away.
+/// its machine went away. One that succeeded can leave the files from before it, which only the volumes
+/// tell (`Containers::holds_leftovers`).
 pub(crate) async fn left_something(service_id: u64) -> laravel::Result<bool> {
     let last = Deployment::query()
         .filter(Deployment::service_id.eq(service_id))
