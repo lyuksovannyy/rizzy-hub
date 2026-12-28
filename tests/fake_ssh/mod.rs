@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-/// `<host>.routes` is the last proxy configuration a server took, `<host>.commands` every other
+/// `<host>.routes` is the last proxy configuration a server took, `<host>.took` has every one, `<host>.commands` every other
 /// command it ran, `<host>.inspect` what its engine knows about any container but a deploy's new ones, and `<host>.ps` the
 /// containers it lists besides the new ones of a deploy, whose names are in `<host>.made`.
 /// `<host>.listens` has the sockets of its programs. A server with
@@ -72,6 +72,8 @@ if [ -e "$dir/$host.stall" ] && [ ! -e "$dir/$host.stalled" ]; then
     : > "$dir/$host.stalled"
     while [ -e "$dir/$host.stall" ]; do sleep 0.05; done
 fi
+mkdir -p "$dir/$host.took"
+printf '%s' "$command" > "$dir/$host.took/$(date +%s%N)"
 printf '%s' "$command" > "$dir/$host.routes"
 "#;
 
@@ -111,6 +113,21 @@ impl FakeServer {
     /// What its proxy serves: the last routes it took, empty before the first.
     pub fn routes(&self) -> String {
         self.read("routes")
+    }
+
+    /// Every configuration its proxy ever took, in order.
+    pub fn took(&self) -> Vec<String> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(self.file("took"))
+            .into_iter()
+            .flatten()
+            .map(|file| file.unwrap().path())
+            .collect();
+        files.sort();
+
+        files
+            .iter()
+            .map(|file| std::fs::read_to_string(file).unwrap())
+            .collect()
     }
 
     /// Lists a container as running from now on, and no other.

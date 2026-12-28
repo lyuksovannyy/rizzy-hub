@@ -1,13 +1,14 @@
 //! What stands in front of a name, and the sign-in in the same form. A stand-in for `ssh` plays the
 //! servers, another one Authentik.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::config::hub::Hub;
 use app::models::{
-    AuthentikSetup, DomainMiddleware, Middleware, Project, Proxy, Server, Service, ServiceDomain, SetupState, User,
+    AuthentikSetup, Deployment, DomainMiddleware, Middleware, Project, Proxy, Server, Service, ServiceDomain,
+    SetupState, User,
 };
 use app::support::{authentik_setup, guards, proxies};
 use laravel::db::{self, col, values};
@@ -18,9 +19,11 @@ use serde_json::{Value, json};
 
 mod fake_authentik;
 mod fake_ssh;
+mod overtaker;
 
 use fake_authentik::{FakeAuthentik, fake};
 use fake_ssh::FakeServer;
+use overtaker::Overtaker;
 
 /// Where everything that is served here leads.
 const APP: &str = "http://10.213.7.2:8080";
@@ -33,6 +36,8 @@ struct Lab {
     authentik: Service,
     blog: Service,
     session: TestResponse,
+    /// What the proxy calls the middlewares made here that decide who gets in.
+    access: Mutex<Vec<String>>,
 }
 
 /// `test` keeps the servers of tests that run at the same time apart.
@@ -109,6 +114,7 @@ async fn lab(app: &Application, test: &str) -> laravel::Result<Lab> {
         authentik,
         blog,
         session,
+        access: Mutex::default(),
     })
 }
 
@@ -134,11 +140,15 @@ impl Lab {
         self.post(app, "/middlewares", form)
             .await
             .assert_redirect_to("/middlewares");
-
-        Middleware::query()
+        let made = Middleware::query()
             .filter(Middleware::name.eq(name))
             .first_or_fail()
-            .await
+            .await?;
+        if ["ip_allow", "basic_auth"].contains(&made.kind.as_str()) {
+            self.access.lock().unwrap().push(format!("mw-{}", made.id));
+        }
+
+        Ok(made)
     }
 
     async fn office(&self, app: &Application) -> laravel::Result<Middleware> {
@@ -217,10 +227,16 @@ impl Lab {
 
     /// Whether anybody at all gets to the app through this name.
     fn is_open(&self, domain: &ServiceDomain) -> bool {
-        let routes = self.machine.routes();
-        let name = format!("domain-{}", domain.id);
+        self.opens(&self.machine.routes(), domain.id)
+    }
 
-        servers(&routes, &name).contains(APP) && chain(&routes, &name).is_empty()
+    /// Whether these routes ask nobody who they are. Not every middleware does.
+    fn opens(&self, routes: &str, domain: u64) -> bool {
+        let name = format!("domain-{domain}");
+        let access = self.access.lock().unwrap();
+        let asks = |acts: &String| *acts == format!("{name}-sign-in") || access.contains(acts);
+
+        servers(routes, &name).contains(APP) && !chain(routes, &name).iter().any(asks)
     }
 
     async fn until_asked(&self, domain: &ServiceDomain) {
@@ -837,33 +853,217 @@ async fn every_kind_of_name_gets_loses_and_changes_its_sign_in_in_its_form(app: 
     Ok(())
 }
 
-/// Looks at what the proxy serves for `hostname` all the while `work` runs.
+/// Looks at everything the proxy was told about `hostname` while `work` ran.
 async fn never_open<T>(lab: &Lab, hostname: &str, work: impl Future<Output = T>) -> T {
-    let done = AtomicBool::new(false);
-    let watch = async {
-        while !done.load(Ordering::Relaxed) {
-            let routes = lab.machine.routes();
-            if let Some((_, after)) = routes.split_once(&format!("Host(`{hostname}`)")) {
-                let id = routes[..routes.len() - after.len()]
-                    .rsplit("domain-")
-                    .next()
-                    .and_then(|name| name.split(|c: char| !c.is_ascii_digit()).next())
-                    .expect("a router")
-                    .to_owned();
-                let name = format!("domain-{id}");
-                let is_open = servers(&routes, &name).contains(APP) && chain(&routes, &name).is_empty();
-                assert!(!is_open, "{hostname} was open: {routes}");
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    let before = lab.machine.took().len();
+    let outcome = Box::pin(work).await;
+    let took = lab.machine.took();
+    for routes in &took[before..] {
+        let Some((above, _)) = routes.split_once(&format!("Host(`{hostname}`)")) else {
+            continue;
+        };
+        let id = above
+            .rsplit("domain-")
+            .next()
+            .and_then(|name| name.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|id| id.parse().ok())
+            .expect("a router");
+        assert!(!lab.opens(routes, id), "{hostname} was open: {routes}");
+    }
+
+    outcome
+}
+
+/// A database file of its own, where every request has its own connection.
+fn app_with_connections() -> Application {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    let file = format!("{}/middlewares-{made}.sqlite", env!("CARGO_TARGET_TMPDIR"));
+    for left_over in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{file}{left_over}"));
+    }
+
+    app::testing::without_refresh()
+        .with_envs([
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", &format!("sqlite://{file}?mode=rwc&journal_mode=wal")),
+        ])
+        .create()
+}
+
+fn app_on_mariadb() -> Application {
+    let url = std::env::var("RIZZY_TEST_MARIADB").expect("RIZZY_TEST_MARIADB is mariadb://user:password@host:port/db");
+
+    app::testing::without_refresh()
+        .with_envs([("DB_CONNECTION", "mariadb"), ("DATABASE_URL", &url)])
+        .create()
+}
+
+#[laravel::test(app = app_with_connections)]
+async fn a_push_never_reads_a_name_between_two_rules(app: Application) -> laravel::Result<()> {
+    rules_change_while_a_push_reads(app).await
+}
+
+/// Needs an empty database: `RIZZY_TEST_MARIADB=mariadb://… cargo test --test middlewares -- --ignored`.
+#[laravel::test(app = app_on_mariadb)]
+#[ignore = "needs a MariaDB"]
+async fn a_push_never_reads_a_name_between_two_rules_on_mariadb(app: Application) -> laravel::Result<()> {
+    rules_change_while_a_push_reads(app).await
+}
+
+/// What stands in front of a name is read in several statements, and somebody may exchange it after
+/// any of them.
+async fn rules_change_while_a_push_reads(app: Application) -> laravel::Result<()> {
+    app.command("migrate --force").await.assert_successful();
+    let lab = lab(&app, "between").await?;
+    let family = lab.family(&app).await?;
+    let blog = lab
+        .added(&app, "blog.lan", json!({ "middlewares": [family.uuid] }))
+        .await?;
+    // Authentik never learns of the name, so nothing but the overtaken push says what is served.
+    lab.unheard(&["blog.lan"]);
+    let overtaker = Overtaker::listen(&["service_domains", "domain_middlewares"]);
+
+    for statement in 1.. {
+        db::table("domain_middlewares").delete().await?;
+        create!(DomainMiddleware {
+            service_domain_id: blog.id,
+            middleware_id: Some(family.id),
+        })
+        .await?;
+        let mut open = ServiceDomain::find_or_fail(blog.id).await?;
+        update!(open {
+            guarded: false,
+            authentik_id: None,
+            guarded_by_id: None,
+            open_until: None,
+        })
+        .await?;
+        let swap = json!({ "port": "8080:80", "middlewares": [], "authentik": lab.authentik.uuid });
+        let swap = app
+            .put(format!("/service-domains/{}", blog.uuid))
+            .with_cookies_from(&lab.session)
+            .from("/middlewares")
+            .json(swap);
+
+        overtaker.wait_for(statement, swap.into_future());
+        never_open(&lab, "blog.lan", async {
+            lab.push().await?.map_err(laravel::Error::msg)
+        })
+        .await?;
+        if !overtaker.finish().await {
+            assert!(statement > 2, "nothing was overtaken");
+            break;
         }
-    };
-    let work = async {
-        let outcome = Box::pin(work).await;
-        done.store(true, Ordering::Relaxed);
-        outcome
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_connections)]
+async fn an_edit_that_says_nothing_of_middlewares_keeps_one_added_meanwhile(app: Application) -> laravel::Result<()> {
+    app.command("migrate").await.assert_successful();
+    let lab = lab(&app, "meanwhile").await?;
+    let family = lab.family(&app).await?;
+    let blog = lab.added(&app, "blog.lan", json!({})).await?;
+    let path = format!("/service-domains/{}", blog.uuid);
+    let overtaker = Overtaker::listen(&["domain_middlewares"]);
+
+    for statement in 1.. {
+        db::table("domain_middlewares").delete().await?;
+        let port = if statement % 2 == 0 { "8080:80" } else { "8081:81" };
+        let protect = app
+            .put(&path)
+            .with_cookies_from(&lab.session)
+            .from("/middlewares")
+            .json(json!({ "port": "8080:80", "middlewares": [family.uuid] }));
+
+        overtaker.wait_for(statement, protect.into_future());
+        lab.put(&app, &path, json!({ "port": port })).await.assert_redirect();
+        if !overtaker.finish().await {
+            assert!(statement > 1, "nothing was overtaken");
+            break;
+        }
+        assert_eq!(
+            DomainMiddleware::query().count().await?,
+            1,
+            "after statement {statement}"
+        );
+        lab.push().await?.unwrap();
+        assert!(!lab.is_open(&blog), "after statement {statement}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_middleware_that_lets_everybody_in_leaves_a_name_open(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "harmless").await?;
+    let office = lab.office(&app).await?;
+    let blog = lab
+        .added(&app, "blog.lan", json!({ "middlewares": ["builtin:compress"] }))
+        .await?;
+    assert!(lab.is_open(&blog), "{}", lab.machine.routes());
+
+    lab.edit(&app, &blog, json!({ "middlewares": ["builtin:compress", office.uuid] }))
+        .await
+        .assert_redirect();
+    assert!(!lab.is_open(&blog), "{}", lab.machine.routes());
+
+    Ok(())
+}
+
+/// Two services of one machine: the second one's name would open the first one's app.
+#[laravel::test]
+async fn a_name_cannot_lead_to_the_port_of_another_service(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "neighbour").await?;
+    create!(Deployment {
+        service: &lab.blog,
+        server_id: lab.blog.server_id,
+        action: "deploy",
+        status: "succeeded",
+        compose: Some(lab.blog.compose.clone()),
+    })
+    .await?;
+    let notes = create!(Service {
+        project_id: lab.blog.project_id,
+        server_id: lab.blog.server_id,
+        name: "Notes",
+        app_name: "notes-abc123",
+        compose: "",
+    })
+    .await?;
+    let add = async |hostname: &str, port: &str| {
+        let form = json!({ "hostname": hostname, "protocol": "http", "port": port });
+        lab.post(&app, &format!("/services/{}/domains", notes.uuid), form).await
     };
 
-    tokio::join!(watch, work).1
+    add("notes.lan", "8080")
+        .await
+        .assert_invalid_messages(&[("port", "Port 8080 on home belongs to Blog.")]);
+    assert!(named("notes.lan").await.is_err());
+    assert!(!lab.machine.routes().contains("notes.lan"));
+
+    add("notes.lan", "8090").await.assert_redirect();
+    assert!(lab.flashed(&app, "toast").await.contains("doesn't publish 8090 yet"));
+    let mut domain = named("notes.lan").await?;
+    let path = format!("/service-domains/{}", domain.uuid);
+    lab.put(&app, &path, json!({ "port": "8080" }))
+        .await
+        .assert_invalid_messages(&[("port", "belongs to Blog")]);
+
+    // One from before can still be shut.
+    let office = lab.office(&app).await?;
+    update!(domain { port: 8080 }).await?;
+    lab.put(&app, &path, json!({ "port": "8080", "middlewares": [office.uuid] }))
+        .await
+        .assert_redirect();
+    assert!(!lab.is_open(&domain));
+
+    // Blog itself may have any number of names.
+    lab.added(&app, "blog.lan", json!({})).await?;
+
+    Ok(())
 }
 
 #[laravel::test]

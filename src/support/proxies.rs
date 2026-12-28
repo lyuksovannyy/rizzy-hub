@@ -502,12 +502,27 @@ struct Told {
     notes: String,
 }
 
+/// The domains of a proxy with their middlewares, all from one moment. Read one after the other, a
+/// sign-in that takes the place of a password in between would be missing with it.
+async fn domains_with_rules(proxy: &Proxy) -> laravel::Result<Vec<(ServiceDomain, Vec<Pick>)>> {
+    db::transaction(async |_| {
+        let mut found = Vec::new();
+        for domain in ServiceDomain::query()
+            .filter(ServiceDomain::proxy_id.eq(proxy.id))
+            .order_by(ServiceDomain::id.asc())
+            .get()
+            .await?
+        {
+            let rules = middlewares::of(domain.id).await?;
+            found.push((domain, rules));
+        }
+        Ok(found)
+    })
+    .await
+}
+
 async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<Result<Told, String>> {
-    let domains = ServiceDomain::query()
-        .filter(ServiceDomain::proxy_id.eq(proxy.id))
-        .order_by(ServiceDomain::id.asc())
-        .get()
-        .await?;
+    let domains = domains_with_rules(proxy).await?;
 
     let mut routes = Vec::new();
     let mut certified = Vec::new();
@@ -515,7 +530,7 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
     let mut guards = Vec::new();
     let mut told_rules = BTreeMap::new();
     let mut rule_notes = String::new();
-    for domain in domains {
+    for (domain, picks) in domains {
         let (upstream, upstream_https) = match domain.service_id {
             Some(id) => {
                 let service = Service::find_or_fail(id).await?;
@@ -540,10 +555,7 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
         });
         guards.extend(guard);
         let rules = match protocol {
-            Protocol::Http => {
-                let picks = middlewares::of(domain.id).await?;
-                middlewares::for_route(&domain.hostname, &picks)
-            }
+            Protocol::Http => middlewares::for_route(&domain.hostname, &picks),
             _ => ForRoute::default(),
         };
         told_rules.extend(rules.fingerprint().map(|rules| (domain.uuid, rules)));

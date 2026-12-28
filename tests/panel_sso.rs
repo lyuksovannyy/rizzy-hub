@@ -1,10 +1,10 @@
 //! Signing in to the hub with an OpenID Connect provider, against a provider faked in-process:
 //! discovery, the key set, and a token endpoint that checks the code, PKCE and the client.
 
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use app::models::{SsoIdentity, SsoProvider, User};
 use base64::Engine as _;
@@ -20,6 +20,10 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, RS
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
+
+mod overtaker;
+
+use overtaker::Overtaker;
 
 const ISSUER: &str = "https://idp.test/hub/";
 const CLIENT: &str = "hub-client";
@@ -1621,7 +1625,7 @@ fn app_with_connections() -> Application {
 async fn password_logins_never_go_together_with_the_last_link(app: Application) -> laravel::Result<()> {
     app.command("migrate").await.assert_successful();
     let idp = Idp::start();
-    let overtaker = Overtaker::listen();
+    let overtaker = Overtaker::listen(&["sso_"]);
     let (mut locked_out, mut undone) = (Vec::new(), Vec::new());
 
     for ending in [
@@ -1700,68 +1704,6 @@ async fn password_logins_never_go_together_with_the_last_link(app: Application) 
     assert!(undone.is_empty(), "(ending, enforcing first, statement): {undone:?}");
 
     Ok(())
-}
-
-type Overtaking = Pin<Box<dyn Future<Output = TestResponse> + Send>>;
-
-/// Runs one request in the middle of another, right after a chosen statement of that one.
-#[derive(Clone, Default)]
-struct Overtaker {
-    /// How many statements about sign-in providers to let pass, and what to run then.
-    next: Arc<Mutex<Option<(usize, Overtaking)>>>,
-    /// What had to wait for the overtaken request.
-    held_up: Arc<Mutex<Option<Overtaking>>>,
-}
-
-impl Overtaker {
-    fn listen() -> Self {
-        let overtaker = Self::default();
-        db::listen({
-            let overtaker = overtaker.clone();
-            move |query| {
-                if query.sql.contains("sso_") {
-                    overtaker.count();
-                }
-            }
-        });
-
-        overtaker
-    }
-
-    fn wait_for(&self, statement: usize, request: Overtaking) {
-        *self.next.lock().unwrap() = Some((statement, request));
-    }
-
-    fn count(&self) {
-        let due = self.next.lock().unwrap().take_if(|(left, _)| {
-            *left -= 1;
-            *left == 0
-        });
-        let Some((_, mut request)) = due else { return };
-
-        let until = Instant::now() + Duration::from_millis(300);
-        let mut context = Context::from_waker(Waker::noop());
-        while pin!(tokio::task::unconstrained(&mut request))
-            .poll(&mut context)
-            .is_pending()
-        {
-            if Instant::now() > until {
-                *self.held_up.lock().unwrap() = Some(request);
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    /// Answers whether the statement was ever reached.
-    async fn finish(&self) -> bool {
-        let held_up = self.held_up.lock().unwrap().take();
-        if let Some(request) = held_up {
-            request.await;
-        }
-
-        self.next.lock().unwrap().take().is_none()
-    }
 }
 
 fn rsa_signature(message: &[u8]) -> Vec<u8> {
