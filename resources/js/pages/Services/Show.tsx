@@ -39,6 +39,8 @@ import { isOff } from '@/lib/workload';
 import type { GitProvider, GitSource, Project, ProjectService, Server } from '@/types';
 import type { ComposeBlock } from '@/types/compose';
 import type { Seen } from '@/types/health';
+import { useOutcome } from '@/components/services/useOutcome';
+import type { Outcome } from '@/components/services/useOutcome';
 import type { BackupPlan } from '@/types/backups';
 import type { ThisMachine } from '@/types/inventories';
 import type { ImageStandings } from '@/types/maintenance';
@@ -47,6 +49,7 @@ import type { BackupRow, DeploymentRow, LatestDeployment, Paged, WaitsFor } from
 export default function ServiceShow({
     service,
     blank,
+    outcome,
     app_icon,
     project,
     server,
@@ -79,6 +82,8 @@ export default function ServiceShow({
     service: ProjectService & { seen?: Seen | null };
     /** It has no Compose file yet, so there is nothing to deploy. */
     blank: boolean;
+    /** Null while something is being done to it, or when nothing ever was. */
+    outcome: Outcome | null;
     /** The logo of the catalog app it is, drawn while nobody chose an icon. */
     app_icon: `brand:${string}` | null;
     project: Project;
@@ -126,12 +131,13 @@ export default function ServiceShow({
         : waitsFor
           ? `A deploy waits for ${waitsFor.machine}. The hub finishes or undoes it as soon as the machine answers. If it is gone for good, restore a backup on another one, or remove the service from the hub.`
           : activity.deploying
-            ? 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.'
+            ? doing(latest_deployment?.action)
             : activity.backing_up
               ? 'A backup or restore is running. Deploy, Stop, backups and Remove return when it finishes.'
               : null;
     useFollow(busyReason !== null || activity.finishing || activity.storing_upload, [
         'service',
+        'outcome',
         'env',
         'env_opened',
         'blank',
@@ -146,6 +152,8 @@ export default function ServiceShow({
         'backup_plan',
         'backups',
     ]);
+
+    useOutcome(activity.deploying ? (latest_deployment?.action ?? 'deploy') : null, outcome);
 
     const post = (path: string) => router.post(path, {}, { preserveScroll: true });
     const stop = async () => {
@@ -456,6 +464,20 @@ function bestAddress(domains: DomainRow[]): string | undefined {
         .map(({ domain }) => domain)
         .filter(({ protocol }) => protocol === 'http')
         .sort((a, b) => reaches.indexOf(a.scope) - reaches.indexOf(b.scope))[0]?.hostname;
+}
+
+/** Why nothing else can start while the hub is at the service. */
+function doing(action = 'deploy'): string {
+    switch (action) {
+        case 'stop':
+            return 'It is being stopped. Deploy, backups and Remove return when it has stopped.';
+        case 'restore':
+            return 'A backup is being restored. Deploy, Stop, backups and Remove return when it finishes.';
+        case 'remove':
+            return 'It is being removed.';
+        default:
+            return 'A deployment is running. Deploy, Stop, backups and Remove return when it finishes.';
+    }
 }
 
 /** An address of a tab that is gone, such as `databases`, opens the Overview. */

@@ -577,6 +577,71 @@ async fn nothing_touches_a_service_while_it_is_backed_up(app: Application) -> la
 }
 
 #[laravel::test(app = crate::hub)]
+async fn a_page_says_what_is_done_to_a_service_and_then_how_it_ended(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let machine = Machine::new().await?;
+    let service = &machine.service;
+    let page = format!("/services/{}", service.uuid);
+    let props = async || {
+        app.get(&page)
+            .with_cookies_from(&session)
+            .await
+            .assert_inertia()
+            .page()
+            .props
+            .clone()
+    };
+    assert_eq!(props().await["outcome"], json!(null));
+
+    for (action, shown) in [
+        ("stop", "stopping"),
+        ("restore", "restoring"),
+        ("remove", "removing"),
+        ("deploy", "deploying"),
+    ] {
+        let mut operation = create!(Deployment {
+            service: service,
+            action,
+            status: "running",
+            heartbeat_at: laravel::now(),
+            runner: Some("another-process"),
+        })
+        .await?;
+        let mut row = Service::find_or_fail(service.id).await?;
+        let stored = if action == "restore" { "running" } else { "deploying" };
+        update!(row { status: stored }).await?;
+        let during = props().await;
+        assert_eq!(during["service"]["status"], shown, "{action}");
+        assert_eq!(during["outcome"], json!(null), "it hasn't ended");
+        update!(operation {
+            status: "succeeded",
+            finished_at: laravel::now()
+        })
+        .await?;
+    }
+    assert_eq!(props().await["outcome"]["text"], "Deployed.");
+
+    app.travel(1.minutes());
+    create!(Backup {
+        service: service,
+        trigger: "manual",
+        prefix: "p",
+        status: "failed",
+        log: Some("▸ Stop\n\n✗ No destination accepted the backup.\n"),
+        finished_at: laravel::now(),
+    })
+    .await?;
+    let outcome = &props().await["outcome"];
+    assert_eq!(outcome["ok"], false);
+    assert_eq!(
+        outcome["text"],
+        "The backup failed: No destination accepted the backup."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
 async fn of_two_backups_asked_for_at_once_only_one_starts(app: Application) -> laravel::Result<()> {
     let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(""));
     let session = unlocked(&app).await?;

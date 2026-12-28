@@ -10,6 +10,7 @@ export const workloadStatuses = [
     'restarting',
     'updating',
     'deploying',
+    'stopping',
     'restoring',
     'removing',
     'stopped',
@@ -48,7 +49,8 @@ export const byContainerUrgency = urgencyIn(containerStatuses);
 /** Nothing of it runs. A failed deploy or stop is not that: the containers from before it may be up. */
 export const isOff = (status: string) => ['new', 'stopped'].includes(status);
 /** The hub is doing something to it, so nothing else can start. */
-export const isWorking = (status: string) => ['updating', 'deploying', 'restoring', 'removing'].includes(status);
+export const isWorking = (status: string) =>
+    ['updating', 'deploying', 'stopping', 'restoring', 'removing'].includes(status);
 
 export interface StatusCount {
     status: string;

@@ -42,6 +42,7 @@ pub mod nightly;
 pub mod notifications;
 pub mod oidc;
 pub mod operations;
+pub mod outcomes;
 pub mod outposts;
 pub mod passkeys;
 pub mod port_pairs;

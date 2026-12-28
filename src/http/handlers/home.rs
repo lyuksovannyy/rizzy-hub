@@ -183,7 +183,7 @@ async fn overview(reveals: &impl Fn(&[&str]) -> bool) -> laravel::Result<serde_j
         overview.insert("running".into(), json!(count(&["running"])));
         overview.insert(
             "working".into(),
-            json!(count(&["updating", "deploying", "restoring", "removing"])),
+            json!(count(&["updating", "deploying", "stopping", "restoring", "removing"])),
         );
         overview.insert(
             "failed".into(),

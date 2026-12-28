@@ -10,7 +10,7 @@ test('a failed deploy does not mean that nothing runs', () => {
 });
 
 test('an update is work like a deploy', () => {
-    expect(['updating', 'deploying', 'restoring', 'removing'].every(isWorking)).toBe(true);
+    expect(['updating', 'deploying', 'stopping', 'restoring', 'removing'].every(isWorking)).toBe(true);
     expect(['restarting', 'running', 'failed'].some(isWorking)).toBe(false);
 });
 

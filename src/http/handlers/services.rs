@@ -32,7 +32,7 @@ use crate::support::looks::{self, AppIcons};
 use crate::support::proxies;
 use crate::support::{
     agents, authentik, backups, container_icons, databases, env_edits, guards, image_updates, machines, middlewares,
-    outposts, port_pairs, proxy_logs, rollbacks, rollout_recovery, sso_wiring,
+    outcomes, outposts, port_pairs, proxy_logs, rollbacks, rollout_recovery, sso_wiring,
 };
 
 #[laravel::input]
@@ -252,6 +252,11 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         saved,
     ] = std::array::from_fn(|_| service.clone());
     let (deployments_asked, days) = (asked.clone(), tz.clone());
+    let is_busy = activity["deploying"] == true || activity["backing_up"] == true;
+    let outcome = match is_busy {
+        true => None,
+        false => outcomes::last(&service).await?,
+    };
     let service = live_status::row(&service, LiveStatuses::load().await?.of(&service));
 
     Ok(inertia::render(
@@ -259,6 +264,7 @@ pub async fn show(hub: Section<Hub>, mut service: Service, asked: ListQuery) -> 
         props! {
             service,
             blank,
+            outcome,
             app_icon,
             project,
             server,

@@ -8,7 +8,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{Database, HealthProblem, ServerSample, Service};
+use crate::models::{Database, Deployment, HealthProblem, ServerSample, Service};
 use crate::support::displays::Displays;
 use crate::support::health_watch::{idle, missing};
 use crate::support::notifications::Kind;
@@ -21,6 +21,9 @@ pub struct LiveStatuses {
     machines: HashMap<Option<u64>, Machine>,
     /// Containers the watch found in trouble, already without the ones that are down on purpose.
     troubled: HashSet<(Option<u64>, String)>,
+    /// Services that something other than a deploy is being done to, by `app_name`. Their own status
+    /// says "deploying" meanwhile, or still what it was before.
+    under_way: HashMap<String, &'static str>,
     /// Empty while nothing is in trouble: only trouble names a container.
     displays: Displays,
 }
@@ -58,6 +61,23 @@ pub fn row(record: &impl Serialize, shown: Shown) -> Value {
     row
 }
 
+async fn under_way() -> laravel::Result<HashMap<String, &'static str>> {
+    let mut found = HashMap::new();
+    for deployment in Deployment::query().filter(Deployment::is_unfinished()).get().await? {
+        let doing = match deployment.action.as_str() {
+            "stop" => "stopping",
+            "restore" => "restoring",
+            "remove" => "removing",
+            _ => continue,
+        };
+        if let Some(service) = Service::find(deployment.service_id).await? {
+            found.insert(service.app_name, doing);
+        }
+    }
+
+    Ok(found)
+}
+
 impl LiveStatuses {
     pub async fn load() -> laravel::Result<Self> {
         let machines = ServerSample::latest_with_containers()
@@ -86,6 +106,7 @@ impl LiveStatuses {
         Ok(Self {
             machines,
             troubled,
+            under_way: under_way().await?,
             displays,
         })
     }
@@ -159,6 +180,12 @@ impl LiveStatuses {
             status: status.to_owned(),
             seen,
         };
+        if let Some(doing) = self.under_way.get(name) {
+            return Shown {
+                status: (*doing).to_owned(),
+                seen: None,
+            };
+        }
         // A look from before the last change, such as a deploy, says nothing about what runs now.
         let Some(machine) = self.machines.get(&server_id).filter(|machine| machine.at >= changed_at) else {
             return stored(None);
