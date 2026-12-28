@@ -1,6 +1,7 @@
 //! What stands in front of a name, and the sign-in in the same form. A stand-in for `ssh` plays the
 //! servers, another one Authentik.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +11,8 @@ use app::models::{
     AuthentikSetup, Deployment, DomainMiddleware, Middleware, Project, Proxy, Server, Service, ServiceDomain,
     SetupState, User,
 };
-use app::support::{authentik_setup, guards, proxies};
+use app::support::{authentik_setup, guards, proxies, proxy_ports};
+use hub_ops::Stack;
 use laravel::db::{self, col, values};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -1013,6 +1015,8 @@ async fn a_middleware_that_lets_everybody_in_leaves_a_name_open(app: Application
     Ok(())
 }
 
+const NOTES: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['8080:80']\n";
+
 /// Two services of one machine: the second one's name would open the first one's app.
 #[laravel::test]
 async fn a_name_cannot_lead_to_the_port_of_another_service(app: Application) -> laravel::Result<()> {
@@ -1038,9 +1042,14 @@ async fn a_name_cannot_lead_to_the_port_of_another_service(app: Application) -> 
         lab.post(&app, &format!("/services/{}/domains", notes.uuid), form).await
     };
 
-    add("notes.lan", "8080")
-        .await
-        .assert_invalid_messages(&[("port", "Port 8080 on home belongs to Blog.")]);
+    // What is saved and was never deployed holds no port.
+    let mut notes = notes.clone();
+    for compose in ["", NOTES] {
+        update!(notes { compose }).await?;
+        add("notes.lan", "8080")
+            .await
+            .assert_invalid_messages(&[("port", "Port 8080 on home belongs to Blog.")]);
+    }
     assert!(named("notes.lan").await.is_err());
     assert!(!lab.machine.routes().contains("notes.lan"));
 
@@ -1062,6 +1071,32 @@ async fn a_name_cannot_lead_to_the_port_of_another_service(app: Application) -> 
 
     // Blog itself may have any number of names.
     lab.added(&app, "blog.lan", json!({})).await?;
+
+    // Deployed there after Blog was stopped, it has the port.
+    create!(Deployment {
+        service: &notes,
+        server_id: notes.server_id,
+        action: "deploy",
+        status: "succeeded",
+        compose: Some(NOTES),
+    })
+    .await?;
+    add("wiki.lan", "8080").await.assert_redirect();
+    named("wiki.lan").await?;
+    add("late.lan", "8095").await.assert_redirect();
+    let blog = Stack::parse(
+        "blog",
+        "services:\n  web:\n    image: x\n    ports: ['8095:80']\n",
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        proxy_ports::names_led_here(&blog, &lab.blog).await?,
+        [
+            "late.lan of Notes leads to port 8095 on home, which Blog publishes. Change that port, or the name opens Blog."
+        ]
+    );
+    assert!(proxy_ports::names_led_here(&blog, &notes).await?.is_empty());
 
     Ok(())
 }

@@ -133,9 +133,6 @@ async fn service_port(service: &Service, typed: &str, protocol: Protocol) -> lar
 /// Refuses a port that leads to something else of the service's machine: that would answer under this
 /// name, without whatever stands in front of its own.
 async fn check_whose(service: &Service, port: &ServicePort, protocol: Protocol) -> laravel::Result<()> {
-    if port.published {
-        return Ok(());
-    }
     let Some(machine) = Server::machine(service.server_id).await? else {
         return Ok(());
     };
@@ -143,11 +140,15 @@ async fn check_whose(service: &Service, port: &ServicePort, protocol: Protocol) 
         Protocol::Http => Protocol::Tcp,
         raw => raw,
     };
-    let others = proxy_ports::published_on_wireguard(&machine).await?;
-    if let Some(theirs) = others
+    // Boxed, as in `store`.
+    let published = Box::pin(proxy_ports::published_on_wireguard(&machine)).await?;
+    // What the saved Compose file says of the port is a wish. Of two that were deployed with it, the
+    // later one has it: the other had to be stopped first.
+    let holder = published
         .iter()
-        .find(|other| other.service != Some(service.id) && other.holds(protocol, port.host))
-    {
+        .filter(|entry| entry.holds(protocol, port.host))
+        .max_by_key(|entry| entry.since);
+    if let Some(theirs) = holder.filter(|holder| holder.service != Some(service.id)) {
         invalid!(port => format!("Port {} on {} belongs to {}.", port.host, machine.name, theirs.by));
     }
 

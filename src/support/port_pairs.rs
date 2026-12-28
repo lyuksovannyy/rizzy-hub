@@ -144,8 +144,6 @@ pub struct ServicePort {
     pub host: u16,
     /// `None` when neither the person nor the Compose file says.
     pub container: Option<u16>,
-    /// Whether the Compose file has it where the proxy comes to.
-    pub published: bool,
     /// What to add to the Compose file before the domain leads anywhere.
     pub missing: Option<String>,
 }
@@ -161,7 +159,6 @@ pub fn settle(
         return Ok(ServicePort {
             host,
             container,
-            published: false,
             missing: None,
         });
     };
@@ -184,7 +181,6 @@ pub fn settle(
     Ok(ServicePort {
         host,
         container: Some(container),
-        published: problem.is_none(),
         missing: problem.map(|problem| {
             format!("The Compose file {problem}. Add \"{host}:{container}{suffix}\" under ports and deploy.")
         }),

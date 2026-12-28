@@ -8,7 +8,7 @@ use std::ops::RangeInclusive;
 use hub_ops::Stack;
 use hub_ops::proxy::{Bind, Protocol};
 
-use crate::models::{Database, Deployment, Proxy, Server, Service, parse_env};
+use crate::models::{Database, Deployment, Proxy, Server, Service, ServiceDomain, parse_env};
 use crate::support::proxies::{self, RawPort};
 
 const WEB: [u16; 2] = [80, 443];
@@ -57,6 +57,8 @@ pub struct Published {
     pub by: String,
     /// `None` for a database that stands alone.
     pub service: Option<u64>,
+    /// The deploy that published them, by its id. A database that stands alone never yields its port.
+    pub since: u64,
     protocol: Protocol,
     first: u16,
     last: u16,
@@ -91,7 +93,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
 
     let mut published = Vec::new();
     for service in services.get().await? {
-        let Some(stack) = last_deployed(&service).await? else {
+        let Some((since, stack)) = last_deployed(&service).await? else {
             continue;
         };
         for mapping in stack.services.iter().flat_map(|part| &part.ports) {
@@ -103,6 +105,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
                 published.push(Published {
                     by: service.name.clone(),
                     service: Some(service.id),
+                    since,
                     protocol,
                     first: mapping.first,
                     last: mapping.last,
@@ -115,6 +118,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
             published.push(Published {
                 by: database.name,
                 service: None,
+                since: u64::MAX,
                 protocol: Protocol::Tcp,
                 first: port,
                 last: port,
@@ -125,8 +129,58 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
     Ok(published)
 }
 
-/// The stack of the last deploy that worked. `None` for a service that never had one.
-async fn last_deployed(service: &Service) -> laravel::Result<Option<Stack>> {
+/// Names of other services on the same machine that lead to a port `stack` publishes there: they open
+/// this service, without whatever stands in front of its own names.
+pub async fn names_led_here(stack: &Stack, service: &Service) -> laravel::Result<Vec<String>> {
+    let Some(server) = Server::machine(service.server_id).await? else {
+        return Ok(Vec::new());
+    };
+    let Some(address) = server.wireguard_ip() else {
+        return Ok(Vec::new());
+    };
+    let mappings: Vec<Mapping<'_>> = stack
+        .services
+        .iter()
+        .flat_map(|part| &part.ports)
+        .filter_map(|port| Mapping::parse(port))
+        .filter(|mapping| Mapping::bind(mapping.address, Some(address)).is_some_and(|bind| bind.covers(address)))
+        .collect();
+    if mappings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let neighbours = Service::query().filter(Service::id.ne(service.id));
+    let neighbours = match service.server_id {
+        Some(id) => neighbours.filter(Service::server_id.eq(id)),
+        None => neighbours.filter(Service::server_id.is_null()),
+    };
+
+    let mut led = Vec::new();
+    for other in neighbours.get().await? {
+        let domains = ServiceDomain::query()
+            .filter(ServiceDomain::service_id.eq(other.id))
+            .order_by(ServiceDomain::hostname.asc())
+            .get()
+            .await?;
+        for domain in domains {
+            let protocol = if domain.protocol == "udp" { "udp" } else { "tcp" };
+            let leads_here = mappings.iter().any(|mapping| {
+                mapping.protocol == protocol
+                    && (i64::from(mapping.first)..=i64::from(mapping.last)).contains(&domain.port)
+            });
+            if leads_here {
+                led.push(format!(
+                    "{} of {} leads to port {} on {}, which {} publishes. Change that port, or the name opens {}.",
+                    domain.hostname, other.name, domain.port, server.name, service.name, service.name
+                ));
+            }
+        }
+    }
+
+    Ok(led)
+}
+
+/// The deploy that worked last and its stack. `None` for a service that never had one.
+async fn last_deployed(service: &Service) -> laravel::Result<Option<(u64, Stack)>> {
     let last = Deployment::query()
         .filter(Deployment::service_id.eq(service.id))
         .filter(Deployment::action.eq("deploy"))
@@ -145,7 +199,7 @@ async fn last_deployed(service: &Service) -> laravel::Result<Option<Stack>> {
         None => service.stack(),
     };
 
-    Ok(stack.ok())
+    Ok(stack.ok().map(|stack| (last.id, stack)))
 }
 
 fn overlap(one: Bind, other: Bind) -> bool {

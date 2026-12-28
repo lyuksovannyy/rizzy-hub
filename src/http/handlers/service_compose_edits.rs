@@ -127,6 +127,7 @@ pub async fn cards(service: &Service, links: &Links) -> Vec<ComposeBlock> {
 pub async fn warnings(service: &Service, stack: &Stack) -> laravel::Result<Vec<String>> {
     let mut warnings = stack.warnings.clone();
     warnings.extend(proxy_ports::refusals(stack, service.server_id).await?);
+    warnings.extend(proxy_ports::names_led_here(stack, service).await?);
 
     Ok(warnings)
 }

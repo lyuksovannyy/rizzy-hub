@@ -1268,6 +1268,12 @@ async fn attempt(
     remember(service, source, deployment).await?;
     stop_if_asked(deployment, progress, "the first step").await?;
     let stack = stack_to_deploy(service).await?;
+    for led in proxy_ports::names_led_here(&stack, service)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        progress.log.push_str(&format!("! {led}\n"));
+    }
     guards::close_before(hub, service, action, Some(&stack)).await?;
 
     Box::pin(rollouts::roll_out(
