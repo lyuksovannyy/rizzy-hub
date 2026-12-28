@@ -10,7 +10,7 @@ curl -fsSL https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install
 
 No curl yet (minimal Debian images)? `wget -qO- https://raw.githubusercontent.com/lyuksovannyy/rizzy-hub/main/install.sh | sh` works too, and as root the installer adds curl itself.
 
-On a Linux server or VM with systemd and at least 2 GB of memory. Installing inside a container (Proxmox LXC and the like) isn't supported yet. As root it installs Podman if needed and creates a `rizzy` user to run the hub; as a normal user it installs for that user. It pulls the prebuilt image, writes `~/.config/rizzy-hub/hub.env` with a random `APP_KEY` and a MariaDB container with a random password, starts the hub, the database and the backup scheduler as systemd services, and prints the URL and the one-time setup code. Run it again to update; it never replaces existing settings or the key. Details in [Run it in production](#run-it-in-production-podman--quadlet).
+On a Linux server or VM with systemd and at least 2 GB of memory. Installing inside a container (Proxmox LXC and the like) isn't supported yet. As root it installs Podman if needed and creates a `rizzy` user to run the hub; as a normal user it installs for that user. It pulls the prebuilt image, writes `~/.config/rizzy-hub/hub.env` with a random `APP_KEY` and a MariaDB container with a random password, starts the hub, the database and the scheduler as systemd services, and prints the URL and the one-time setup code. Run it again to update; it never replaces existing settings or the key. Details in [Run it in production](#run-it-in-production-podman--quadlet).
 
 > Prototype. Built on [Laravel for Rust](https://laravel.com/rust) `0.3.0`, which is a public beta. The version is pinned exactly in `Cargo.toml` on purpose.
 
@@ -29,19 +29,42 @@ The startpage shows its read-only widgets while locked too, with the hub's real 
 
 ### Finding things
 
-While unlocked, **Ctrl+K** (⌘K on a Mac) or the search at the top of the sidebar finds services, projects, databases, servers, hosts, apps and pages by a part of their name, from any page. The startpage's search finds them too.
+While unlocked, **Ctrl+K** (⌘K on a Mac) or the search at the top of the sidebar finds services, projects, databases, servers, hosts, apps and pages by a part of their name, projects and services also by their summary, from any page. The startpage's search finds them too.
 
 ### Lists
 
-Every list works the same way: search, filters (also one per column, from its heading), sorting, groups you can fold, paging, and columns you can turn on when you want them. A list that holds several kinds of things starts grouped by kind: hosts by who can reach them, containers by the service they belong to, notifications by day. Short lists leave out the tools they don't need: the search and filter bar and the column menu come with 11 rows, and the headings of a shorter table still filter. The search and filters are in the address, so a filtered list can be bookmarked; your columns and page size stay in the browser.
+Every list works the same way: search, filters (also one per column, from its heading), sorting, groups you can fold, paging, and columns you can turn on when you want them. A list that holds several kinds of things starts grouped by kind: hosts by who can reach them, containers by the service they belong to, notifications by day. Short lists leave out the tools they don't need: the search and filter bar and the column menu come with 11 rows, and the headings of a shorter table still filter. A right click on a row or card opens the same actions as its `⋯` menu; Shift with it keeps the browser's own menu. Projects and services start as a grid, and **View** changes that. Hover a date for its other form: "2 hours ago" shows the exact time, an exact time how long ago it was. The search and filters are in the address, so a filtered list can be bookmarked; your columns and page size stay in the browser.
 
 ### Services on the startpage
 
-Any container with a `rizzy.url` label shows up as a tile on the startpage. Homepage's labels work too.
+Any container on the hub's machine with a `rizzy.url` label shows up as a tile on the startpage.
 
 ```sh
 podman run -d --label rizzy.url=http://grafana.lan:3000 --label rizzy.name=Grafana --label rizzy.group=Monitoring docker.io/grafana/grafana
 ```
+
+### Labels
+
+A Compose file (or `podman run`) can carry these. Write the values in quotes.
+
+| Label | Values | What it does |
+| --- | --- | --- |
+| `rizzy.name` | Text, 60 characters at most | Shown in place of the container's raw name, which stays under it |
+| `rizzy.icon` | An icon of the hub (`star`), a logo (`brand:redis`), a link to an image, and for the hub's services a file: `repo:assets/icon.png` in the repository or `container:/data/icon.png` in the container | Shown beside the name |
+| `rizzy.update` | `"true"`, `"patch"` or `"false"` | [Automatic updates](#projects-and-deploys). Anything else counts as off |
+| `rizzy.url`, `rizzy.group` | An address, a heading | A tile on the startpage |
+
+```yaml
+services:
+  web:
+    image: docker.io/library/nginx:1.27.3
+    labels:
+      rizzy.name: "Shop"
+      rizzy.icon: "cart"
+      rizzy.update: "patch"
+```
+
+For a service of the hub the name and icon come from the saved file, so a change shows without a deploy. An icon file is a PNG, JPEG, GIF, WebP or ICO of at most 256 KB (no SVG), read after a deploy and after a save that changed it. The **Compose** tab sets the first three in a form. Homepage's `homepage.name`, `homepage.icon`, `homepage.href` and `homepage.group` count where the hub's own are missing. `rizzy.stack`, `rizzy.service`, `rizzy.database` and `rizzy.helper` belong to the hub and are ignored in a Compose file.
 
 ### Remote servers
 
@@ -63,25 +86,31 @@ Deploys, managed databases, backups and restores, logs and the container list wo
 
 ### Projects and deploys
 
-A **project** groups **services**. A service is one Compose file, deployed with Podman on one machine: this one, or a remote server you added. Deploy, redeploy, stop and remove each run in the background and write a step-by-step log you can watch on the service page. Container logs are one click away.
+A **project** groups **services**. A service is one Compose file, deployed on one machine: this one, or a remote server you added. A new one asks for a name, a machine and a short summary; the rest is on its page. Projects, services and servers can have an icon and a colour of your own, and projects tags. Deploy, redeploy, stop and remove each run in the background and write a step-by-step log you can watch on the service page. Container logs are one click away.
 
 There is no `podman compose`: the hub reads the Compose file itself and starts one container per Compose service, on a network named after the service, where each container is reachable by its Compose name. Names are prefixed with the service's `app_name` (`blog-x1y2z3-web`), so two projects can both have a `web`.
 
-Supported Compose keys: `image`, `command`, `entrypoint`, `environment`, `ports`, `volumes` (short and long form), `restart` (default `unless-stopped`), `depends_on` (list form: start order; long form: `condition: service_started`, `service_healthy` or `service_completed_successfully`, waited for before the dependent starts), `healthcheck` (`test` as a string, `CMD`, `CMD-SHELL` or `NONE`; `interval`, `timeout`, `retries`, `start_period`, `start_interval` (Docker servers only; Podman ignores it), `disable`; durations up to a day), `labels`, `working_dir`, `user`. `${VAR}`, `${VAR:-default}` and `${VAR:?error}` are filled from the service's environment box, which is stored encrypted. Other keys are ignored with a warning; relative bind mounts (`./data`) are refused.
+**Where the file comes from.** The Compose tab begins with a switch. **Compose file** is written by hand. **Git repository** takes one of a connected GitHub or Forgejo account, or, with **No account (public link)**, any public `https://` or `http://` Git address, also one in your own network. Pick the branch and one of the repository's Compose files. You can put your own version in place of any file of the repository, up to 50 files of 200 KB: the hub keeps it, uses it at every deploy and says when the repository's file has changed since. Files other than the Compose file only matter to a service that builds its image, because relative bind mounts are refused. A push webhook deploys by itself.
 
-`build` (a context path, or `context`, `dockerfile`, `args` and `target`) works for services that deploy from a Git repository. On every deploy the hub downloads the repository at the fetched commit with its own token, copies the files into a temporary Podman volume on the target server, runs `podman build --pull=newer` there and removes the copy. Paths are relative to the Compose file and can't leave the repository. Without `image`, the result is tagged `localhost/<app>-<service>:latest`. A pasted Compose file can't use `build`.
+**Editing.** The tab shows the services of the file as cards, with name, icon, version, automatic updates, volumes and each one's own piece of the text in a form, and below them the whole file. Both change the same text, and comments stay. The environment is closed until you open it. What you type is kept as a draft in this browser, readable only while the hub is unlocked, until you save or discard it, for two weeks at most. **Redeploy** asks first when there is a draft, because a deploy runs what is saved.
 
-Volumes are listed per service: named volumes are the service's data (what backups will cover), host paths are flagged as never backed up. Removing a service keeps its named volumes unless you tick the box.
+Supported Compose keys: `image`, `command`, `entrypoint`, `environment`, `ports`, `volumes` (short and long form), `restart` (default `unless-stopped`), `depends_on` (list form: start order; long form: `condition: service_started`, `service_healthy` or `service_completed_successfully`, waited for before the dependent starts), `healthcheck` (`test` as a string, `CMD`, `CMD-SHELL` or `NONE`; `interval`, `timeout`, `retries`, `start_period`, `start_interval` (Docker servers only; Podman ignores it), `disable`; durations up to a day), `labels`, `working_dir`, `user`. `${VAR}`, `${VAR:-default}` and `${VAR:?error}` are filled from the service's environment box, which is stored encrypted. Other keys (`init` or `stop_signal`, for example) are ignored with a warning; relative bind mounts (`./data`) are refused.
+
+A single port means both sides: `"8080"` is `8080:8080`, and Save writes it out. So `"80"` is port 80 of the machine. A deploy that wants a port the machine's proxy holds (80 and 443, 53 with DNS on, and its raw ports) is refused before anything stops, with the line to write instead.
+
+`build` (a context path, or `context`, `dockerfile`, `args` and `target`) works for services that deploy from a Git repository. On every deploy the hub downloads the repository at the fetched commit, puts your own versions of its files in place, copies it into a temporary Podman volume on the target server, runs `podman build --pull=newer` there and removes the copy (on Docker the files are streamed to `docker build`). Paths are relative to the Compose file and can't leave the repository. Without `image`, the result is tagged `localhost/<app>-<service>:latest`. A file written by hand can't use `build`.
+
+Volumes are listed per service: named volumes are the service's data (what backups cover, once they are on), host paths are never backed up. A volume without a name (`- /data`) is deleted with its container whenever a deploy replaces that, and the file's warnings say so. Removing a service keeps its named volumes, and its backups in the storage, unless you tick the boxes.
 
 **Reboots.** Podman has no daemon, so after a reboot `podman-restart.service` (enabled by Set up, with linger) starts every container whose policy is `always`. That's why `restart: unless-stopped`, the default, runs as `--restart always`; Stop sets the policy to `no` so a stopped service stays stopped (Podman 5.1+; on older Podman it comes back after a reboot). `on-failure` and `no` don't come back after a reboot. For services on this machine, enable it yourself: `systemctl --user enable podman-restart.service`.
 
-**Safe redeploy.** The containers that run stay until the new version has proven itself. The hub makes the new containers beside them and tries out what it can: a service without a writable volume, started once more without its port and out of reach of the others. An old container that shares a port or a writable volume with a new one has to stop before that one starts, so there is a short interruption; the log says how long. It is stopped, not removed. If anything fails, or you cancel, or the hub can't see whether the new containers stay up, the new ones go and the old ones run again. If an old and a new container share data and the new one can't be stopped, the old one waits, so the two never run at once. A container whose image and settings did not change is left alone, unless it crashes or is unhealthy; Redeploy makes that one anew. If the new version already changed the data in a volume, only a backup brings that back. There is no setting for any of this.
+**Safe redeploy.** The containers that run stay until the new version has proven itself. The hub makes the new containers beside them and tries out what it can: a service without a writable volume, started once without its port and out of reach of the others. An old container that shares a port or a writable volume with a new one has to stop before that one starts, so there is a short interruption; the log says how long. It is stopped, not removed. If anything fails, or you cancel, or the hub can't see whether the new containers stay up, the new ones go and the old ones run again. If an old and a new container share data and the new one can't be stopped, the old one waits, so the two never run at once. A container whose image and settings did not change is left alone, unless it crashes or is unhealthy; Redeploy makes that one anew. If the new version already changed the data in a volume, only a backup brings that back. There is no setting for any of this. An app that is meant to run on but ends once with code 0 after its set-up fails that trial; press **Stop**, then **Deploy**, for such a one.
 
 A deploy cut off by a hub restart is finished or undone within a few minutes; one that had made no container yet is marked failed, and you are told. If its machine is silent, it waits for the machine. A push that arrives while something else runs on the service waits and deploys after it. While a backup runs, Deploy, Stop, Remove and restores are refused, because the backup is copying the volumes.
 
-**Health checks.** A deploy succeeds only once every service with a `healthcheck` in its Compose file reports healthy, checked again at the end even if something already waited for it. A service that turns unhealthy, exits, or isn't healthy within its start period plus every retry (at most 10 minutes, the hub's cap) fails the deploy, and the log names it with the last check's output. A container without a `healthcheck` has to stay up instead: 5 seconds without a restart (`HUB_DEPLOY_WATCH_SECONDS`), 15 after one, and all of them within 60, so an app that waits for its database may exit a few times. That makes such a deploy about 5 seconds longer. If one doesn't stay up, the deploy fails and its log shows that container's last lines. A container with `restart: "no"` or `on-failure` may also finish with exit code 0. One that falls over later doesn't fail the deploy; an alert tells you. An image's own `HEALTHCHECK` doesn't hold up a deploy unless a `depends_on: {condition: service_healthy}` refers to it; that wait gets the 10-minute cap. Whichever check fails, the version before it runs again. A `CMD` test runs through the image's `/bin/sh` on both engines (Docker's CLI only takes a shell line, and Podman 5.4 mishandles the list form), so it needs an image with a shell. Rootless Podman runs checks from the user's systemd session; Check server warns when that is missing (`health`), and without it every deploy with a check times out.
+**Health checks.** A deploy succeeds only once every service with a `healthcheck` in its Compose file reports healthy, checked again at the end even if something already waited for it. A service that turns unhealthy, exits, or isn't healthy within its start period plus every retry (at most 10 minutes, the hub's cap) fails the deploy, and the log names it with the last check's output. A container without a `healthcheck` has to stay up instead: 5 seconds without a restart (`HUB_DEPLOY_WATCH_SECONDS`), 15 after one, and all of them within 60, so an app that waits for its database may exit a few times. One that started alone and crashed five times is given up after 15 seconds. The look makes such a deploy about 5 seconds longer. If one doesn't stay up, the deploy fails and its log shows that container's last lines. A container with `restart: "no"` or `on-failure` may also finish with exit code 0. One that falls over later doesn't fail the deploy; an alert tells you. An image's own `HEALTHCHECK` doesn't hold up a deploy unless a `depends_on: {condition: service_healthy}` refers to it; that wait gets the 10-minute cap. Whichever check fails, the version before it runs again. A `CMD` test runs through the image's `/bin/sh` on both engines (Docker's CLI only takes a shell line, and Podman 5.4 mishandles the list form), so it needs an image with a shell. Rootless Podman runs checks from the user's systemd session; Check server warns when that is missing (`health`), and without it every deploy with a check times out.
 
-**Automatic updates.** A container with the label `rizzy.update: 'true'` gets a newer image under its tag every night, one with `patch` also newer patch versions (`1.27.3` to `1.27.4`). Choose it per service under **Compose > Edit**. If the new image doesn't work, the old container goes on and that image isn't tried again. Changes you saved without deploying stay out of it. **Settings > Maintenance** has the hour, a list of every such container and **Update now**. Containers you started yourself are only reported.
+**Automatic updates.** A container with the label `rizzy.update: 'true'` gets a newer image under its tag every night, one with `patch` also newer patch versions (`1.27.3` to `1.27.4`). Choose it per service on its card on the **Compose** tab. If the new image doesn't work, the old container goes on and that image isn't tried again. Changes you saved without deploying stay out of it. The hub waits for a backup due that night, and for a good one when the last failed; it doesn't install what you rolled back from, and it leaves a container alone that keeps data in a volume without a name. Registries that want a login can't be asked. **Settings > Maintenance** has the hour, a list of every such container and **Update now**. Containers you started yourself are only reported.
 
 **Rollback.** Every deploy keeps what it ran: the Compose file, the variables, the commit and the exact images. **Roll back to this** on the Deployments tab starts those images again and puts the Compose file and variables back. Before you confirm, it says what comes back and what doesn't. **Volumes and data are never rolled back**: if the new version changed the database, the old version gets the changed one. The hub keeps the images of the last two good versions of each service on its machine (**Settings > Maintenance** changes how many), so older deployments, and ones from before this feature, can't be returned to. A service that deploys from Git gets the branch head again on the next push or Redeploy.
 
@@ -93,9 +122,9 @@ A deploy cut off by a hub restart is finished or undone within a few minutes; on
 
 Known gaps: a `healthcheck` without a `test` (tuning only the image's own check) is ignored with a warning. Image builds work only for Git services (see `build` above).
 
-A service page has tabs: **Overview** (containers, the last deploy's log, volumes), **Compose** (source, file and environment), **Domains**, **Databases**, **Backups** and **Deployments**. Remove sits in the `⋯` menu.
+A service page has tabs: **Overview** (the last deployment, containers, databases and volumes), **Compose**, **Deployments**, **Domains** and **Backups**. A container's card opens its log, a volume's card its files. Edit details and Remove sit in the `⋯` menu. **Healthy** means that a container runs and its health check, if it has one, passes.
 
-**Databases belong to services.** A database image in the Compose file (official `postgres`, `mariadb`, `mysql`, `mongo`, plus PostGIS/pgvector) is managed as soon as the file is saved or fetched, so backups dump it. Stopping that on its page is remembered, and **Manage it** turns it back on. **Add database** (PostgreSQL 18, MariaDB 11.8, MySQL 8.4, MongoDB 8.0) writes the block into the editor: a `db` service (then `db2`, …) with a pinned image, its volume, `DB_NAME`/`DB_USER`/`DB_PASSWORD` in the environment (never replacing a value already there, so an existing volume keeps its password), and `DATABASE_URL` in the app service's `environment`, in the form that section already uses. Comments and layout stay as written. Nothing is stored until **Save**. A file that comes from Git is changed in the repository instead. Creating standalone project databases is retired; ones made earlier keep running, keep their backups and are still listed on the project page.
+**Databases belong to services.** A database image in the Compose file (official `postgres`, `mariadb`, `mysql`, `mongo`, `redis` and `valkey`, plus PostGIS/pgvector) is managed as soon as the file is saved or fetched, so the service's backups dump it; Redis and Valkey are copied with their volume. Stopping that on its page is remembered, and **Manage it** on the Overview turns it back on. **Add database** on the Compose tab offers PostgreSQL, MariaDB, MongoDB, Redis and Valkey, with the newest release chosen and written out in full (lines of MariaDB with long support are marked; without an answer from the registry a built-in version is used, and the page says so). It writes the block into the editor: a pinned image, its volume, a health check, a name and a logo, the password in the environment (never replacing a value already there, so an existing volume keeps its password), and `DATABASE_URL`, `REDIS_URL` or `VALKEY_URL` in the service you connect it to. Nothing is stored until **Save**. MySQL can't be added any more; what runs it keeps working. Creating standalone project databases is retired; ones made earlier keep running, keep their backups and are still listed on the project page.
 
 ### Containers, images and volumes
 
@@ -105,13 +134,13 @@ A service page has tabs: **Overview** (containers, the last deploy's log, volume
 
 ### Network
 
-- **Hosts**: every name your proxies answer, in one list. It starts grouped by who can reach it (outside routes, the internet, your LAN, WireGuard only), and can be grouped by domain, proxy or project. Each host shows its certificate and what decides who gets in: a sign-in, a password or a list of addresses. **Edit** in its menu changes its port, target, proxy, sign-in or middlewares while it keeps answering; for another name, add another host.
+- **Hosts**: every name your proxies answer, in one list. It starts grouped by who can reach it (outside routes, the internet, your local network, inside WireGuard), and can be grouped by domain, proxy or project. Each host shows its certificate and what decides who gets in: a sign-in, a password or a list of addresses. **Edit** in its menu changes its port or target, its Cloudflare choice, sign-in and middlewares while it keeps answering; for another name, add another host. An outside route also says from which machine its target is reached.
 - **Middlewares**: what a request goes through before it reaches an app. Two come with the hub (security headers and compression). Add your own once and tick them on any number of hosts: an IP allow list, a password, a rate limit, a redirect, taking a path off, and headers. If a proxy doesn't take a change, the host says "waits for the proxy" and the hub sends it again every minute. A host whose password or allow list the hub can't read answers 503 instead of opening.
-- **Proxies**: one Traefik per server that needs one. If a server is gone for good, **Forget** takes its proxy out of the hub; do that only when that machine will never come back.
+- **Proxies**: one Traefik per server that needs one. You never choose one for a service: the hub picks it by the name and the machine. Removing one moves its services' names to another proxy first, which takes about a minute. If a server is gone for good, **Forget** takes its proxy out of the hub; do that only when that machine will never come back.
 - **Public DNS**: the zones and records of your Cloudflare accounts, and all certificates.
-- **Local DNS**: the servers that answer your LAN and `.internal` names.
+- **Local DNS**: the servers that answer `.lan`, `.home` and `.internal` names. Any of them leads to every `.lan` and `.home` name, also one of a service on another machine, with an address the asker can reach. `.internal` names are answered inside WireGuard only. Two homes with the same addresses (192.168.1.x) need a name each, in the LAN address dialog of their proxies.
 
-The name decides who can reach a host: `.lan` and `.home` your home network, `.internal` WireGuard only, anything else the internet.
+The name decides who can reach a host: `.lan` and `.home` your home network and WireGuard, `.internal` inside WireGuard only, anything else the internet. A service gets names under the domains of your connected DNS accounts or with one of these endings; the field offers them as you type and says who has a name already. For any other domain use an outside route. Beside a name in a Cloudflare account stands a cloud: orange sends its traffic through Cloudflare. **Service port** is a pair like in a Compose file, and one number means both sides.
 
 ### Apps
 
@@ -125,7 +154,7 @@ The name decides who can reach a host: `.lan` and `.home` your home network, `.i
 | T3 Code | One per server | Authentik can stand in front of its public name |
 | Garage | One per server, Podman only; an S3 server for your backups | Nobody signs in to it |
 
-**Install** asks for the servers the rule allows and says why the others can't take it. An install is an ordinary service with pinned images and fresh secrets, in the `Apps` project (T3 Code in `AI`); its database is adopted so the backups dump it. An app you wrote yourself shows up too, recognised by its image. The hub updates the Compose file of an install only while nobody edited it.
+**Install** asks for the servers the rule allows and says why the others can't take it. An install is an ordinary service with pinned images and fresh secrets, in the `Apps` project (T3 Code in `AI`); its database is adopted, so the service's backups dump it once they are on. An app you wrote yourself shows up too, recognised by its image. The hub updates the Compose file of an install only while nobody edited it.
 
 A new **Forgejo** starts with registration closed, and the hub makes its admin: sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from the service's environment. One you installed earlier keeps its setting; its page warns when anyone can register.
 
@@ -151,15 +180,15 @@ podman exec rizzy-hub rizzy-hub hub:sso-off
 
 ### Alerts
 
-The hub looks at every machine every five minutes and tells you when a server or its container engine stops answering, a disk is 90% full, a container that should run doesn't, a certificate ends within 14 days, or a deploy or backup fails or misses a destination. It tells you once, after two bad looks, and once more when it is over. Something that keeps coming and going is told once more and then left alone.
+The hub looks at every machine every five minutes and tells you when a server or its container engine stops answering, a disk is 90% full, a container that should run doesn't, a certificate ends within 14 days, a deploy or backup fails or misses a destination, or a service, a database or the hub itself was not backed up when it should have been: a missed night, a backup grown too old, no storage, or a storage that stopped answering. It tells you once, after two bad looks, and once more when it is over. Something that keeps coming and going is told once more and then left alone.
 
 Messages show under the bell and on **Notifications** (kept 90 days, 500 at most), and go to the channels you add in its **Channels** tab: ntfy, Telegram, Discord or a webhook. Each channel picks what it hears about and has a test button. What can't be delivered is tried again for a day.
 
-Service status comes from the same look, so "Running" means its containers run, not that the last deploy worked. Alerts need the scheduler unit to run.
+Service status comes from the same look, so "Healthy" means its containers run, not that the last deploy worked. Alerts need the scheduler unit to run.
 
 ### T3 Code
 
-**Apps > T3 Code** lists the servers that have [T3 Code](https://github.com/pingdotgg/t3code). **Install** puts it (with Claude Code and Codex, or the coding agents you pick there) on one or more servers as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy; if the hub has none, the install puts one on the gateway. **Open** signs the browser in with a one-time pairing link. **Uninstall** takes it off a server and keeps its volumes unless you say otherwise. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.
+**Apps > T3 Code** lists the servers that have [T3 Code](https://github.com/pingdotgg/t3code). **Install** puts it (with Claude Code and Codex, or the coding agents you pick there) on one or more servers as an ordinary service in the `AI` project, bound to the server's WireGuard address and served over HTTPS on its `.internal` name. You sign in to Claude or ChatGPT inside T3 Code yourself, so the hub never sees vendor tokens. The first instance is the main one (**Make main** switches it). The hub links the main instance to every other one with T3 Code's linked environments (`t3 environment link`, full access), so the main instance's agents can work on every server. T3 Code sends link credentials only over HTTPS, so this needs a proxy; if the hub has none, the install puts one on the gateway. **Open** signs the browser in with a one-time pairing link. **Uninstall** takes it off a server and keeps its volumes and backups unless you say otherwise. A `.internal` address opens only from a device in WireGuard that trusts the hub's authority. Add a public or LAN domain to the service to open it from anywhere else.
 
 ## Run it for development
 
@@ -210,7 +239,7 @@ The hub listens on `127.0.0.1:8000`. Reach it over Tailscale, WireGuard or a rev
 
 **Behind a proxy**, the hub believes only the proxies in `HUB_TRUSTED_PROXIES` about who the visitor is. The installer sets it to Podman's own network while the port listens on localhost only. After you publish the port on another address, run the installer again (it checks) or remove `HUB_TRUSTED_PROXIES` from `hub.env`; otherwise visitors can make up their address. The installer refreshes the unit files, so a port you changed in `rizzy-hub.container` has to be changed again afterwards.
 
-`rizzy-hub-scheduler` runs `schedule:work`: scheduled backups, automatic updates, the nightly cleanup, health checks and alerts, certificate renewal, and carrying on what a restart cut off. Without it, only "Back up now" works.
+`rizzy-hub-scheduler` runs `schedule:work`: scheduled backups, the nightly check of the S3 destinations, automatic updates, the nightly cleanup, health checks and alerts, certificate renewal, and carrying on what a restart cut off. Without it, only "Back up now" works.
 
 ### Commands
 
@@ -221,20 +250,37 @@ In production, `podman exec rizzy-hub rizzy-hub <command>`; from a checkout, `ca
 | `hub:backup` | Backs up the hub itself now. Needs a recovery key and an S3 destination; refuses while another hub backup runs |
 | `hub:restore` | Restores the hub on a fresh machine, see [Restoring the hub](#restoring-the-hub) |
 | `hub:sso-off` | Lets passwords log in again when the sign-in provider is down |
+| `hub:backup-plans` | Lists how each service is backed up and how many backups it has. Changes nothing |
 
 ## Backups
 
-Every named volume a service's Compose file declares is backed up; host paths (bind mounts) and external volumes are not, and the service page says so. Backups need at least one S3 destination (`/s3`).
+A service is backed up only if you switch it on, on its **Backups** tab. Then every named volume its Compose file declares is backed up; host paths (bind mounts) and external volumes are not, and the service page says so. Backups need at least one S3 destination (`/s3`).
 
-1. The service's running containers stop, each volume is exported (`podman volume export`) and gzipped onto the hub's disk under `HUB_DATA_DIR/backups`, and the containers start again. Downtime is the copy, not the upload.
+1. Its databases are dumped, the service's running containers stop, each volume is exported and gzipped onto the hub's disk under `HUB_DATA_DIR/backups`, and the containers start again. Downtime is the copy, not the upload.
 2. The archives go to every destination, one after another in priority order. A backup counts once one destination holds it; each copy shows its own status, and a backup that missed a destination is marked Partial.
-3. After a good backup, backups older than the newest *Keep* are deleted from every destination.
+3. After a good backup, backups older than the newest *Keep* are deleted from every destination. Uploaded ones are never deleted by themselves.
 
-The schedule is per service (daily by default, weekly, or off) with an hour of the night (03:00 by default) in the hub's timezone (`HUB_TIMEZONE`, else the machine's; the Quadlet units pass the host's with `Timezone=local`). The scheduler checks every 15 minutes and starts a backup within four hours after that hour; a night the hub was down is skipped, never caught up in the middle of the day. Restore downloads everything first, then removes the service's containers, replaces its volumes and deploys again, on the same or another server. To replace a machine: change the server's real address, authorize the hub's key, check it, connect WireGuard, then use **Restore all** under **Setup and restore** on the server page.
+**The settings have three levels:**
+
+| Level | Where | What it says |
+| --- | --- | --- |
+| The hub | `src/config/backups.rs`, fixed | Off, daily, 03:00, keep 3 |
+| Project | **Backup settings** in its menu. Copied from the hub's once, when the project is made | Whether *new* services start with backups on, and schedule, hour and number for the services that follow it |
+| Service | Its **Backups** tab | On or off, and either the project's settings or its own |
+
+The schedule is daily or weekly, with an hour in the hub's timezone (`HUB_TIMEZONE`, else the machine's; the Quadlet units pass the host's with `Timezone=local`). The scheduler checks every 15 minutes and starts a backup within four hours after that hour; a night the hub was down is skipped, never caught up in the middle of the day. A backup copies what the last good deploy ran, not an edit nobody deployed.
+
+**How well it is backed up** stands on that tab and, for all services and databases, on **Backups**: Protected, Partial, Missed, Too old, Failed or Nowhere to go, with the reason. The bell tells you too. A stopped service raises no alarm.
+
+**Restore.** The hub downloads everything, reads it to the end and unpacks it beside the present data. Only then do the files change places, and the service is deployed again, on the same or another server. A restore that fails before that changes nothing; the disk needs room for both. Before you confirm, the hub compares the backup with the service: its Compose file or repository, volumes, databases and images. A small difference is a warning you can pass. A big one, such as other volumes or a backup of another service, says exactly what doesn't fit, and its button works after 8 seconds.
+
+**Download and upload.** A backup downloads as one `.tar`, **unencrypted** and without the service's variables, so copy those separately if you move. **Upload a backup** brings it to any service, on this hub or another; it is compared the same way, goes to your S3 destinations and is never counted, deleted or restored by the schedule. An upload survives a closed dialog and goes on after the next unlock. Single dumps can be downloaded, not loaded.
+
+To replace a machine: change the server's real address, authorize the hub's key, check it, connect WireGuard, then use **Restore all** under **Setup and restore** on the server page. It leaves out services whose backup doesn't fit and names them.
 
 ### Managed databases
 
-A project's own databases get the same schedule (daily at 03:00 by default) on their page. A backup is a dump taken with the engine's tool (`mariadb-dump`/`mysqldump --single-transaction`, `pg_dumpall`, `mongodump --archive --gzip`) while the database runs, so nothing stops. **Restore this backup** downloads the dump, removes the container and its data volume, starts the engine again so it initialises an empty volume with the same credentials, waits for it, and loads the dump. Everything written after the dump is gone. Databases found in a service's Compose file are dumped with that service's backups and restored with its volumes. A password kept in a file (`POSTGRES_PASSWORD_FILE` and the like) works.
+A project's own databases have a schedule of their own on their page (daily, weekly or off; daily at 03:00, keep 7, by default) and follow no project settings. A backup is a dump taken with the engine's tool (`mariadb-dump`/`mysqldump --single-transaction`, `pg_dumpall`, `mongodump --archive --gzip`) while the database runs, so nothing stops. **Restore this backup** downloads the dump, removes the container and its data volume, starts the engine again so it initialises an empty volume with the same credentials, waits for it, and loads the dump. Everything written after the dump is gone. Databases found in a service's Compose file are dumped with that service's backups and restored with its volumes. A password kept in a file (`POSTGRES_PASSWORD_FILE` and the like) works.
 
 ### The hub itself
 
@@ -268,15 +314,19 @@ It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restore
 | --- | --- | --- |
 | `HUB_UNLOCK_IDLE_MINUTES` | `60` | Idle time before full access locks |
 | `HUB_UNLOCK_MAX_HOURS` | `12` | Hard cap on one unlock |
-| `HUB_DATA_DIR` | `storage/app/private` | SSH keys and `known_hosts` for remote servers |
+| `HUB_DATA_DIR` | `storage/app/private` | SSH and WireGuard keys, `known_hosts`, icons of containers, and backups and uploads on their way to the storage |
 | `HUB_T3_IMAGE` / `HUB_T3_VERSION` | `node:22-bookworm` / `0.1.16` | T3 Code image and pinned `t3` version for new installs |
-| `HUB_TIMEZONE` | the machine's | Timezone of backup hours, such as `Europe/Berlin` |
+| `HUB_TIMEZONE` | the machine's | Timezone of the hours of backups, automatic updates and the cleanup, and of the times shown, such as `Europe/Berlin` |
 | `HUB_DB_CONTAINER` | `rizzy-mariadb` | The container running the hub's own MariaDB, for the hub backup |
 | `HUB_BACKUP_HOUR` / `HUB_BACKUP_KEEP` | `2` / `14` | When the hub backs itself up, and how many of those to keep |
 | `HUB_ACME_DIRECTORY` | Let's Encrypt | Where wildcard certificates come from. Empty turns them off |
 | `HUB_TRUSTED_PROXIES` | none | Reverse proxies in front of the hub, as addresses or networks separated by commas. `*` and `/0` are refused |
 | `HUB_PODMAN` | `podman` | The program that runs containers on the hub's own machine |
+| `HUB_GIT` | `git` | The program that reads public repositories by their address. The image has it; without the image it must be on `PATH` |
+| `HUB_NAME_MOVE_SECONDS` | `65` | How long a proxy you remove goes on serving `.lan`, `.home` and `.internal` names after the DNS servers lead elsewhere |
 | `HUB_DEPLOY_WATCH_SECONDS` | `5` | How long a deployed container without a health check has to stay up before its deploy counts as good. One that restarted needs three times as long, and all together get twelve times |
+
+The hours of automatic updates and the cleanup are on **Settings > Maintenance**. What backups of new projects start with is fixed in `src/config/backups.rs`.
 
 ## Layout
 
@@ -289,7 +339,10 @@ It downloads the newest bundle (`rizzy-hub-self/latest`, or `--object`), restore
 ## Known gaps (on purpose, for now)
 
 - Services from container labels show up on the startpage for the hub's own machine only.
+- Your own versions of repository files can't be mounted into a container; they count for the Compose file and for builds.
+- Containers the hub didn't deploy are told when a newer image is out, not updated.
+- A service with a fixed port or a writable volume is away for a moment at every redeploy, because the old and the new container can't share them.
 - Removing a service removes its deployment history too.
-- Private registries: the hub has no place for their credentials. Compose limits on CPU and memory are ignored with a warning.
+- Private registries: the hub has no place for their credentials, so their images can't be updated automatically either. Compose limits on CPU and memory are ignored with a warning.
 - Every account is an equal workspace with full access, and any account can delete any other but the last. That makes accounts a convenience, not a security boundary. The hub can't reset a forgotten password.
 - SSH keys sit unencrypted on disk under `HUB_DATA_DIR` (mode 600).
