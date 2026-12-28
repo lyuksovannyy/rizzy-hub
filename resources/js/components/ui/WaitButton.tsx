@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
 
 import Button from '@/components/ui/Button';
 
@@ -11,20 +10,24 @@ import Button from '@/components/ui/Button';
 export default function WaitButton({
     seconds,
     resetKey,
+    describedBy,
     disabled,
     onClick,
     children,
 }: {
     seconds: number;
     resetKey: string | number;
+    /** The id of what it warns of. */
+    describedBy?: string;
     /** Keeps it shut after the wait too, such as while its request is under way. */
     disabled?: boolean;
     onClick: () => void;
-    children: ReactNode;
+    /** What it does, in words: they are read out with the wait. */
+    children: string;
 }) {
     // Another key is another button, which starts at the full wait at once.
     return (
-        <Waiting key={resetKey} seconds={seconds} disabled={disabled} onClick={onClick}>
+        <Waiting key={resetKey} seconds={seconds} describedBy={describedBy} disabled={disabled} onClick={onClick}>
             {children}
         </Waiting>
     );
@@ -32,14 +35,16 @@ export default function WaitButton({
 
 function Waiting({
     seconds,
+    describedBy,
     disabled = false,
     onClick,
     children,
 }: {
     seconds: number;
+    describedBy?: string;
     disabled?: boolean;
     onClick: () => void;
-    children: ReactNode;
+    children: string;
 }) {
     const [left, setLeft] = useState(seconds);
     const waiting = left > 0;
@@ -54,7 +59,13 @@ function Waiting({
 
     return (
         <>
-            <Button type="button" variant="danger" disabled={waiting || disabled} onClick={onClick}>
+            <Button
+                type="button"
+                variant="danger"
+                aria-describedby={describedBy}
+                disabled={waiting || disabled}
+                onClick={onClick}
+            >
                 {/* As wide as with the longest count, so nothing moves while it runs down. */}
                 <span className="grid tabular-nums">
                     <span className="col-start-1 row-start-1">
@@ -67,7 +78,9 @@ function Waiting({
                 </span>
             </Button>
             <span role="status" className="sr-only">
-                {waiting ? `This can be confirmed in ${seconds} seconds.` : 'It can be confirmed now.'}
+                {waiting
+                    ? `${children} can be pressed in ${seconds} seconds.`
+                    : !disabled && `${children} can be pressed now.`}
             </span>
         </>
     );

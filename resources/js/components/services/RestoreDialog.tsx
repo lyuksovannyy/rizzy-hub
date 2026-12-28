@@ -11,7 +11,7 @@ import type { SelectOption } from '@/components/ui/SelectField';
 import Time from '@/components/ui/Time';
 import WaitButton from '@/components/ui/WaitButton';
 import { sendJson } from '@/lib/http';
-import { useLast } from '@/lib/last';
+import { useLast, useOpenings } from '@/lib/last';
 import type { ProjectService } from '@/types';
 import type { Comparison } from '@/types/backups';
 import type { BackupRow } from '@/types/history';
@@ -48,6 +48,7 @@ export default function RestoreDialog({
     onClose: () => void;
 }) {
     const chosen = useLast(backup);
+    const openings = useOpenings(backup !== null);
     const [answer, setAnswer] = useState<Answer | null>(null);
     const doesNotFit = answer !== null && 'level' in answer && answer.level === 'major';
 
@@ -67,6 +68,7 @@ export default function RestoreDialog({
         >
             {chosen && (
                 <RestoreForm
+                    key={openings}
                     service={service}
                     backup={chosen}
                     places={places}
@@ -123,6 +125,7 @@ function RestoreForm({
     const blocked = reason ?? refusal;
     const isUntold = comparison !== null && isOnlyUntold(backup, comparison);
     const noticeId = useId();
+    const describedBy = level === 'none' ? undefined : noticeId;
 
     return (
         <Form
@@ -143,7 +146,7 @@ function RestoreForm({
                             {level === 'major'
                                 ? `Restoring it can leave ${service.name} without usable data.`
                                 : isUntold
-                                  ? 'Only its volumes could be compared, and they fit.'
+                                  ? 'Its volumes fit.'
                                   : `The backup differs from ${service.name} as it is saved now.`}
                         </ComparisonNotice>
                     )}
@@ -187,13 +190,19 @@ function RestoreForm({
                             <WaitButton
                                 seconds={8}
                                 resetKey={`${backup.uuid} ${asked}`}
+                                describedBy={describedBy}
                                 disabled={processing}
                                 onClick={() => form.current?.submit()}
                             >
                                 {processing ? 'Restoring…' : 'Restore anyway'}
                             </WaitButton>
                         ) : (
-                            <Button variant="danger" disabled={processing || !comparison} reason={blocked}>
+                            <Button
+                                variant="danger"
+                                aria-describedby={describedBy}
+                                disabled={processing || !comparison}
+                                reason={blocked}
+                            >
                                 {processing
                                     ? 'Restoring…'
                                     : level === 'slight' && !isUntold

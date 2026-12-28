@@ -10,7 +10,7 @@ export default function ConfirmHost() {
     // The words stay while the dialog fades out.
     const last = useRef<ConfirmRequest | null>(null);
     if (request) last.current = request;
-    const { message = '', action, danger, wait = 0 } = last.current ?? {};
+    const { message = '', action = '', danger, wait = 0 } = last.current ?? {};
     const [question, consequence] = splitQuestion(message);
 
     useEffect(() => {

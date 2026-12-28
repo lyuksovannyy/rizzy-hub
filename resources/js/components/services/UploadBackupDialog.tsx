@@ -5,7 +5,16 @@ import Button from '@/components/ui/Button';
 import Dialog from '@/components/ui/Dialog';
 import Icon from '@/components/ui/Icon';
 import WaitButton from '@/components/ui/WaitButton';
-import { goOn, isUnderWay, nextUpload, showUpload, startUpload, stopUpload, useBackupUpload } from '@/lib/backupUpload';
+import {
+    goOn,
+    isUnderWay,
+    nextUpload,
+    percentOf,
+    showUpload,
+    startUpload,
+    stopUpload,
+    useBackupUpload,
+} from '@/lib/backupUpload';
 import type { BackupUpload } from '@/lib/backupUpload';
 import { confirm } from '@/lib/confirm';
 import { humanSize } from '@/lib/history';
@@ -119,8 +128,8 @@ const words: Record<BackupUpload['phase'], string> = {
 };
 
 function UnderWay({ upload, service }: { upload: BackupUpload; service: ProjectService }) {
-    const { phase, received, size, comparison } = upload;
-    const percent = size > 0 ? Math.floor((received / size) * 100) : 0;
+    const { phase, size, comparison } = upload;
+    const percent = percentOf(upload);
     const status = useRef<HTMLDivElement>(null);
 
     // What had the focus went away with the choice of a file, or with the decision.
@@ -204,11 +213,16 @@ function Actions({
                     Don&apos;t upload it
                 </Button>
                 {isMajor ? (
-                    <WaitButton seconds={8} resetKey={JSON.stringify(upload.comparison)} onClick={goOn}>
+                    <WaitButton
+                        seconds={8}
+                        resetKey={JSON.stringify(upload.comparison)}
+                        describedBy={NOTICE}
+                        onClick={goOn}
+                    >
                         Upload anyway
                     </WaitButton>
                 ) : (
-                    <Button type="button" onClick={goOn}>
+                    <Button type="button" aria-describedby={NOTICE} onClick={goOn}>
                         Upload at my own risk
                     </Button>
                 )}
