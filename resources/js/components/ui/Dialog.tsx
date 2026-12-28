@@ -11,12 +11,8 @@ import {
 import Icon from '@/components/ui/Icon';
 import { confirm, isAsking } from '@/lib/confirm';
 import { useLost } from '@/lib/connection';
+import { heldBy, pressed, typedInto } from '@/lib/touched';
 import { cn } from '@/lib/utils';
-
-type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-
-/** What someone fills in. A search is not worth a question, and neither is a password alone. */
-const typedInto = 'input:not([type="search"], [type="password"], [type="hidden"], [type="file"]), textarea, select';
 
 /** Whether the dialogs inside are closing, because what they were about is gone. */
 const Leaving = createContext(false);
@@ -56,7 +52,7 @@ export function DialogFor<T>({ value, children }: { value: T | null; children: (
 
 /**
  * A modal with a title and a close button; focus is trapped and Escape or an outside click closes it.
- * Those two are also slips, so they ask first when something was typed; Cancel and the close button don't.
+ * Those two are also slips, so they ask first when something was typed or ticked; Cancel and the close button don't.
  */
 export default function Dialog({
     open,
@@ -96,15 +92,20 @@ export default function Dialog({
     // Drawn closed first: one that was mounted open would have nothing to move in from.
     const [mounted, setMounted] = useState(false);
     useLayoutEffect(() => setMounted(true), []);
-    /** Each control the reader has been in, and what it held before. */
-    const before = useRef(new Map<Control, string>());
+    /** Each control the reader may have changed, and what it held before. */
+    const before = useRef(new Map<Element, string>());
+    const remember = (control: Element) => {
+        if (!before.current.has(control)) before.current.set(control, heldBy(control));
+    };
+    /** A press on a label ticks its box without the focus, so all of them are read before any press or key acts. */
+    const rememberPressed = () => panel.current?.querySelectorAll(pressed).forEach(remember);
 
     const leave = async (reason: string) => {
         if (reason !== 'close-press' && !alert) {
             // Escape answers the question on top, not the dialog that asked it.
             if (isAsking()) return;
             const typed = [...before.current].some(
-                ([control, value]) => control.isConnected && control.value !== value,
+                ([control, held]) => control.isConnected && heldBy(control) !== held,
             );
             if ((dirty || typed) && !(await confirm('Discard what you typed?', { action: 'Discard' }))) return;
         }
@@ -122,10 +123,10 @@ export default function Dialog({
                 ref={panel}
                 role={alert ? 'alertdialog' : 'dialog'}
                 onFocusCapture={({ target }) => {
-                    if (target.matches(typedInto) && !before.current.has(target as unknown as Control)) {
-                        before.current.set(target as unknown as Control, (target as unknown as Control).value);
-                    }
+                    if (target.matches(typedInto)) remember(target);
                 }}
+                onPointerDownCapture={rememberPressed}
+                onKeyDownCapture={rememberPressed}
                 instant={instant}
                 className={cn('space-y-4', wide && 'max-w-2xl')}
                 finalFocus={finalFocus}
