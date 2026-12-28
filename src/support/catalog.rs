@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_ops::garage;
-use hub_ops::setup::CheckStatus;
+use hub_ops::setup::{CheckStatus, OLD_NETWORKS_STAY};
 use laravel::model::update;
 use laravel::str::random;
 use serde::Serialize;
@@ -376,7 +376,7 @@ pub fn unfit(app: &App, server: Option<&Server>) -> Option<String> {
     };
     // The hub reaches its own machine without SSH, and there an app can listen on every interface...
     if server.local && app.topology != Topology::PerServer {
-        return None;
+        return names_problem(app, server);
     }
     if server.status == "unreachable" && !server.local {
         return Some(format!(
@@ -403,6 +403,9 @@ pub fn unfit(app: &App, server: Option<&Server>) -> Option<String> {
             server.name
         ));
     }
+    if let Some(problem) = names_problem(app, server) {
+        return Some(problem);
+    }
 
     server.wireguard_ip().is_none().then(|| {
         format!(
@@ -427,6 +430,26 @@ fn engine_problem(server: &Server) -> Option<String> {
             check.status == CheckStatus::Fail && matches!(check.key.as_str(), "podman" | "subids" | "docker" | "access")
         })
         .map(|check| check.detail)
+}
+
+/// Why an app of several containers can't work on a machine, whose last check found that containers
+/// don't find each other by name there.
+fn names_problem(app: &App, server: &Server) -> Option<String> {
+    if hub_ops::compose::images_by_service(app.compose).len() < 2 {
+        return None;
+    }
+    let checks = server.preflight_report()?.checks;
+    let check = checks
+        .into_iter()
+        .find(|check| check.key == "names" && check.status != CheckStatus::Ok)?;
+
+    Some(format!(
+        "{} is several containers, and on {} {}. {} Then check it again on its server page.",
+        app.name,
+        server.name,
+        check.detail,
+        check.hint.unwrap_or_default().trim_end_matches(OLD_NETWORKS_STAY)
+    ))
 }
 
 /// Where an installed app is reached: the address its ports bind to, the ports it got, and

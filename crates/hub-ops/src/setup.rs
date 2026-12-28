@@ -8,6 +8,11 @@ use crate::{Result, Runtime, SshTarget};
 pub const PREFLIGHT_SCRIPT: &str = include_str!("../scripts/preflight.sh");
 pub const SETUP_SCRIPT: &str = include_str!("../scripts/setup.sh");
 
+/// The end of the hint of the check `names`. It says nothing to somebody who installs a new app,
+/// which gets a network of its own.
+pub const OLD_NETWORKS_STAY: &str =
+    " A network that is there already stays without it until it is removed and a deploy makes it again.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
@@ -131,7 +136,7 @@ fn hint(key: &str, os_id: Option<&str>, user: &str, detail: &str) -> Option<Stri
         }
         "podman" => format!("Run once on the server: {install}"),
         "names" => format!(
-            "{}. A network that is there already stays without it until it is removed and a deploy makes it again.",
+            "{}.{OLD_NETWORKS_STAY}",
             names_install(os_id, detail.contains("dnsname"))
         ),
         "subids" => format!(

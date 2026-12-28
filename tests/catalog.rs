@@ -912,6 +912,78 @@ async fn a_server_whose_engine_failed_its_check_is_refused(app: Application) -> 
     Ok(())
 }
 
+#[laravel::test]
+async fn an_app_of_several_containers_needs_a_server_where_they_find_each_other(
+    app: Application,
+) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let mut vps = server("vps", Some("10.213.7.2")).await?;
+    let checked = async |server: &mut Server, status: &str| {
+        update!(server {
+            status: "ready",
+            preflight: Some(
+                serde_json::json!({
+                    "hostname": null, "user": null, "uid": null, "os_id": null,
+                    "checks": [{
+                        "key": "names", "status": status, "hint": format!("Install dnsname.{}", hub_ops::setup::OLD_NETWORKS_STAY),
+                        "detail": "containers can't find each other by name: dnsname is not installed",
+                    }],
+                })
+                .to_string()
+            ),
+        })
+        .await
+    };
+    let reasons = async || {
+        let page = app.get("/apps").with_cookies_from(&session).await;
+        let page = json!(page.assert_inertia().page());
+        let catalog = page["props"]["catalog"].as_array().unwrap().clone();
+        let of = |app: &serde_json::Value| {
+            let hosts = app["hosts"].as_array().unwrap();
+            let host = hosts.iter().find(|host| host["name"] == "vps").unwrap();
+            (
+                app["key"].as_str().unwrap().to_owned(),
+                host["reason"].as_str().map(str::to_owned),
+            )
+        };
+        catalog.iter().map(of).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let why = |name: &str| {
+        format!(
+            "{name} is several containers, and on vps containers can't find each other by name: dnsname is not \
+             installed. Install dnsname. Then check it again on its server page."
+        )
+    };
+
+    checked(&mut vps, "warn").await?;
+    let found = reasons().await;
+    for (key, name) in [
+        ("forgejo", "Forgejo"),
+        ("authentik", "Authentik"),
+        ("grafana", "Grafana"),
+    ] {
+        assert_eq!(found[key], Some(why(name)));
+    }
+    assert_eq!(found["t3code"], None, "it is one container");
+    app.post("/apps/grafana/installs")
+        .with_cookies_from(&session)
+        .from("/apps")
+        .form([("server", vps.uuid.to_string())])
+        .await
+        .assert_redirect_back()
+        .assert_invalid_messages(&[("server", why("Grafana").as_str())]);
+    app.assert_database_count("services", 0).await;
+
+    // The hub's own machine is no other.
+    update!(vps { local: true }).await?;
+    assert_eq!(reasons().await["authentik"], Some(why("Authentik")));
+
+    checked(&mut vps, "ok").await?;
+    assert_eq!(reasons().await["authentik"], None);
+
+    Ok(())
+}
+
 /// An outpost runs another image than its core, so only the hub's record tells it.
 #[laravel::test]
 async fn an_outpost_is_listed_by_its_record_and_takes_no_place(app: Application) -> laravel::Result<()> {

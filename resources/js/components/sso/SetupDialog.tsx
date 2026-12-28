@@ -57,6 +57,7 @@ function SetupForm({
 }) {
     const [server, setServer] = useState(hosts.find((host) => !host.reason)?.key ?? '');
     const [hostname, setHostname] = useState('');
+    const refused = hosts.filter((host) => host.reason);
     const { options, failed } = useHostnames(server || null, null, { open: hasProxy });
 
     return (
@@ -73,9 +74,17 @@ function SetupForm({
                                 onChange={(event) => setServer(event.target.value)}
                                 options={hosts.map((host) => ({
                                     value: host.key,
-                                    label: host.reason ? `${host.name} (${host.reason})` : host.name,
+                                    label: host.reason ? `${host.name} (not possible)` : host.name,
                                     disabled: !!host.reason,
                                 }))}
+                                hint={
+                                    refused.length > 0 &&
+                                    refused.map((host) => (
+                                        <span key={host.key} className="mt-1 block wrap-anywhere">
+                                            {host.reason}
+                                        </span>
+                                    ))
+                                }
                                 error={errors.server}
                             />
                             {hasProxy && (

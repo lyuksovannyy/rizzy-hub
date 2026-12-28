@@ -47,9 +47,7 @@ export default function SsoShow({
     const ready = providers.find((provider) => provider.setup.state === 'ready');
     const moving = connections.filter(isMoving);
     const wireable = connections.filter(isWireable);
-    const noPlace = hosts.every((host) => host.reason)
-        ? 'No server can run Authentik yet. Join one to the WireGuard network first.'
-        : null;
+    const noPlace = hosts.every((host) => host.reason);
 
     const wireAll = () =>
         router.post(
@@ -79,9 +77,16 @@ export default function SsoShow({
                 <>
                     <EmptyState icon="sso" title="Authentik isn't set up">
                         <p>
-                            {noPlace ??
-                                'Set it up once, and everything in the list below signs in through it, without a secret to copy.'}
+                            {noPlace
+                                ? 'No machine can run Authentik right now.'
+                                : 'Set it up once, and everything in the list below signs in through it, without a secret to copy.'}
                         </p>
+                        {noPlace &&
+                            hosts.map((host) => (
+                                <p key={host.key} className="mt-2 wrap-anywhere">
+                                    {host.reason}
+                                </p>
+                            ))}
                         {!noPlace && (
                             <Button
                                 id="set-up-authentik"
