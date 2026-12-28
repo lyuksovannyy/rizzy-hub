@@ -7,7 +7,7 @@ import ProviderForm from '@/components/settings/ProviderForm';
 import type { SsoProvider } from '@/components/settings/ProviderForm';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
-import Dialog from '@/components/ui/Dialog';
+import Dialog, { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column } from '@/components/ui/list/DataList';
@@ -218,11 +218,17 @@ export default function ProviderList({
                 <Dialog open={adding} onClose={() => setAdding(false)} title="Add provider">
                     <ProviderForm redirectUri={redirectUri} onClose={() => setAdding(false)} />
                 </Dialog>
-                <Dialog open={editing !== null} onClose={() => setEditing(null)} title={`Edit ${editing?.name ?? ''}`}>
-                    {editing && (
-                        <ProviderForm provider={editing} redirectUri={redirectUri} onClose={() => setEditing(null)} />
+                <DialogFor value={editing}>
+                    {(provider) => (
+                        <Dialog open onClose={() => setEditing(null)} title={`Edit ${provider.name}`}>
+                            <ProviderForm
+                                provider={provider}
+                                redirectUri={redirectUri}
+                                onClose={() => setEditing(null)}
+                            />
+                        </Dialog>
                     )}
-                </Dialog>
+                </DialogFor>
             </section>
             {(providers.length > 0 || enforcement.on) && <PasswordLogins {...enforcement} />}
         </>

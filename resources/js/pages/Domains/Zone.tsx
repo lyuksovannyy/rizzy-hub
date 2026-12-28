@@ -11,7 +11,7 @@ import Badge from '@/components/ui/Badge';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
-import Dialog from '@/components/ui/Dialog';
+import Dialog, { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
@@ -332,27 +332,29 @@ export default function DomainsZone(props: Props) {
                 }
             />
 
-            <Dialog
-                open={editing !== null}
-                onClose={() => setEditing(null)}
-                title={editing === 'new' || editing === null ? 'Add a record' : `Edit the ${editing.type} record`}
-                description={
-                    editing === 'new' || editing === null
-                        ? `In ${zoneName}, at ${provider.name}.`
-                        : 'A record keeps its type. Delete it and add a new one to change it.'
-                }
-            >
-                {editing && (
-                    <RecordForm
-                        record={editing === 'new' ? null : editing}
-                        zone={zoneName}
-                        base={base}
-                        types={editable_types}
-                        proxiable={props.proxiable_types}
+            <DialogFor value={editing}>
+                {(shown) => (
+                    <Dialog
+                        open
                         onClose={() => setEditing(null)}
-                    />
+                        title={shown === 'new' ? 'Add a record' : `Edit the ${shown.type} record`}
+                        description={
+                            shown === 'new'
+                                ? `In ${zoneName}, at ${provider.name}.`
+                                : 'A record keeps its type. Delete it and add a new one to change it.'
+                        }
+                    >
+                        <RecordForm
+                            record={shown === 'new' ? null : shown}
+                            zone={zoneName}
+                            base={base}
+                            types={props.editable_types}
+                            proxiable={props.proxiable_types}
+                            onClose={() => setEditing(null)}
+                        />
+                    </Dialog>
                 )}
-            </Dialog>
+            </DialogFor>
         </AppLayout>
     );
 }
