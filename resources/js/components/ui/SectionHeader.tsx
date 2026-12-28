@@ -20,7 +20,7 @@ export default function SectionHeader({
 }) {
     return (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-            <div className={cn('min-w-0 flex-1 space-y-1', description && 'basis-64')}>
+            <div className={cn('min-w-0 flex-1 space-y-1', description ? 'basis-64' : 'basis-32')}>
                 <h2 id={id} className={cn('text-base font-medium', titleHidden && 'sr-only')}>
                     {title}
                 </h2>
