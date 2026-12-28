@@ -623,20 +623,23 @@ export function BookmarksWidget({
     const isEditing = editable && isChanging && shown.length > 0;
     const onEdit = (bookmark: Bookmark) =>
         isEditing ? (button: HTMLElement) => setMenu({ anchor: button, bookmark }) : undefined;
-    const groupName = (group: string, className?: string) =>
+    // `className` gives the name and its button one width, so a bar that fits still does while it is edited.
+    const groupName = (group: string, className: string) =>
         isEditing ? (
             <button
                 type="button"
                 aria-label={`Edit the group ${group}`}
                 aria-haspopup="menu"
-                className={cn('tap px-2 py-0.5 text-left hover:bg-hover', editedClass, className)}
+                className={cn('tap min-h-6 text-left hover:bg-hover', editedClass, className)}
                 onClick={(event) => setMenu({ anchor: event.currentTarget, group })}
                 onContextMenu={opens({ group })}
             >
                 <span className="truncate">{group}</span>
             </button>
         ) : (
-            <span onContextMenu={opens({ group })}>{group}</span>
+            <span className={className} onContextMenu={opens({ group })}>
+                {group}
+            </span>
         );
 
     const add = editable && (
@@ -676,43 +679,43 @@ export function BookmarksWidget({
 
     if (minimal) {
         return (
-            <nav
-                aria-label="Bookmarks"
-                className="group/card flex h-full min-h-9 flex-wrap content-center items-center gap-0.5 overflow-hidden px-1"
-            >
-                {groups.length === 0 && <span className="px-2 text-sm text-fg-muted">No bookmarks yet.</span>}
-                {groups.map(([category, items], index) => (
-                    <div key={category} className="flex min-w-0 flex-wrap items-center gap-0.5">
-                        {index > 0 && (
-                            <span
-                                aria-hidden
-                                className="mx-1.5 h-4 w-px bg-line-strong"
-                                onContextMenu={opens({ group: category })}
-                            />
-                        )}
-                        {separators ? (
-                            <span className="sr-only">{category}</span>
-                        ) : (
-                            <span className="shrink-0 px-1 pl-2 text-xs text-fg-muted">{groupName(category)}</span>
-                        )}
-                        {items.map((bookmark) => (
-                            <BookmarkLink
-                                key={bookmark.uuid}
-                                bookmark={bookmark}
-                                onContextMenu={opens({ bookmark })}
-                                onEdit={onEdit(bookmark)}
-                                className={cn(
-                                    'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-sm text-fg-muted hover:bg-hover hover:text-fg',
-                                    bookmark.title ? 'px-2' : 'w-7.5 justify-center',
-                                )}
-                            >
-                                <Favicon bookmark={bookmark} small />
-                                {bookmark.title && <span className="truncate">{bookmark.title}</span>}
-                            </BookmarkLink>
-                        ))}
-                    </div>
-                ))}
-                {add && <span className="ml-auto flex gap-0.5">{add}</span>}
+            <nav aria-label="Bookmarks" className="group/card flex h-full min-h-9 items-center gap-0.5 px-1">
+                <div className="flex h-full min-w-0 flex-1 flex-wrap content-center-safe items-center gap-0.5 overflow-y-auto">
+                    {groups.length === 0 && <span className="px-2 text-sm text-fg-muted">No bookmarks yet.</span>}
+                    {groups.map(([category, items], index) => (
+                        <div key={category} className="flex min-w-0 flex-wrap items-center gap-0.5">
+                            {index > 0 && (
+                                <span
+                                    aria-hidden
+                                    className="mx-1.5 h-4 w-px bg-line-strong"
+                                    onContextMenu={opens({ group: category })}
+                                />
+                            )}
+                            {separators ? (
+                                <span className="sr-only">{category}</span>
+                            ) : (
+                                groupName(category, 'shrink-0 px-1.5 text-xs text-fg-muted pointer-coarse:min-w-11')
+                            )}
+                            {items.map((bookmark) => (
+                                <BookmarkLink
+                                    key={bookmark.uuid}
+                                    bookmark={bookmark}
+                                    onContextMenu={opens({ bookmark })}
+                                    onEdit={onEdit(bookmark)}
+                                    className={cn(
+                                        'inline-flex h-7.5 max-w-56 items-center gap-1.5 rounded-lg text-sm text-fg-muted hover:bg-hover hover:text-fg',
+                                        bookmark.title ? 'px-2' : 'w-7.5 justify-center',
+                                    )}
+                                >
+                                    <Favicon bookmark={bookmark} small />
+                                    {bookmark.title && <span className="truncate">{bookmark.title}</span>}
+                                </BookmarkLink>
+                            ))}
+                        </div>
+                    ))}
+                </div>
+                {/* Outside the part that wraps and scrolls, so what was switched on can be switched off. */}
+                {add && <span className="flex shrink-0 gap-0.5 max-md:self-start">{add}</span>}
                 {extras}
             </nav>
         );
@@ -733,7 +736,7 @@ export function BookmarksWidget({
                     <div key={category}>
                         {!separators ? (
                             <Caption className="px-2 pt-3 pb-1">
-                                {groupName(category, '-mx-2 -my-0.5 max-w-[calc(100%+1rem)]')}
+                                {groupName(category, '-mx-2 -my-1 max-w-[calc(100%+1rem)] px-2')}
                             </Caption>
                         ) : index > 0 ? (
                             <hr
