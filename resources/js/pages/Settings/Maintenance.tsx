@@ -445,7 +445,7 @@ function Updates({
                         type="button"
                         variant="ghost"
                         icon="update"
-                        disabled={running || containers.length === 0}
+                        disabled={running}
                         onClick={() => router.post(`${PAGE}/image-checks`, {}, kept)}
                     >
                         {running ? 'Checking…' : 'Check now'}
