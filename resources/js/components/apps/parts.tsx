@@ -95,7 +95,7 @@ export const signInOf = ({ state, problem }: SignInState) => (state === 'wired' 
 
 /** One copy's sign-in. A problem is told in full on the Single sign-on page, and on hover here. */
 export function SignIn({ signIn }: { signIn: SignInState | null }) {
-    if (!signIn) return <span className="text-fg-muted">Needs a public domain first</span>;
+    if (!signIn) return <span className="whitespace-nowrap text-fg-muted">Needs a public domain</span>;
 
     return (
         <span title={signIn.problem ?? undefined}>

@@ -48,7 +48,8 @@ const columns: Column<AppInstall>[] = [
     {
         id: 'server',
         label: 'Server',
-        value: (install) => install.host.name,
+        // All that the cell says, so the column has room for it on one line.
+        value: ({ host }) => (host.local ? `${host.name} (this machine)` : host.name),
         cell: (install) => <MachineName machine={install.host} />,
         filter: { kind: 'multi' },
         searchable: true,
