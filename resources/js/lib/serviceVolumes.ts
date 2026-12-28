@@ -41,10 +41,13 @@ export function volumesOf(
     };
 
     for (const { service, kind, source, target } of declared) {
-        const container = `${appName}-${service}`;
-        const found = containers.some(({ name }) => name === container);
+        const promised = `${appName}-${service}`;
+        // While a deploy is held the only one that serves can still have the name it was made with.
+        const live =
+            containers.find(({ name }) => name === promised) ?? containers.find((other) => other.service === service);
+        const container = live?.name ?? promised;
         const display = displays[service] ?? { name: null, icon: null };
-        add(source, { kind, declared: true }, { service, display, target, container, found });
+        add(source, { kind, declared: true }, { service, display, target, container, found: live !== undefined });
     }
     for (const container of containers) {
         for (const { name, target, unnamed } of container.volumes) {
