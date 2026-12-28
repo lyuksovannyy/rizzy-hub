@@ -103,7 +103,8 @@ A service page has tabs: **Overview** (containers, the last deploy's log, volume
 
 ### Network
 
-- **Hosts**: every name your proxies answer, in one list. It starts grouped by who can reach it (outside routes, the internet, your LAN, WireGuard only), and can be grouped by domain, proxy or project. Each host shows its certificate and whether it asks for a sign-in. **Edit** in its menu changes its port, target or proxy while it keeps answering; for another name, add another host.
+- **Hosts**: every name your proxies answer, in one list. It starts grouped by who can reach it (outside routes, the internet, your LAN, WireGuard only), and can be grouped by domain, proxy or project. Each host shows its certificate and what decides who gets in: a sign-in, a password or a list of addresses. **Edit** in its menu changes its port, target, proxy, sign-in or middlewares while it keeps answering; for another name, add another host.
+- **Middlewares**: what a request goes through before it reaches an app. Two come with the hub (security headers and compression). Add your own once and tick them on any number of hosts: an IP allow list, a password, a rate limit, a redirect, taking a path off, and headers. If a proxy doesn't take a change, the host says "waits for the proxy" and the hub sends it again every minute. A host whose password or allow list the hub can't read answers 503 instead of opening.
 - **Proxies**: one Traefik per server that needs one. If a server is gone for good, **Forget** takes its proxy out of the hub; do that only when that machine will never come back.
 - **Public DNS**: the zones and records of your Cloudflare accounts, and all certificates.
 - **Local DNS**: the servers that answer your LAN and `.internal` names.
@@ -135,7 +136,7 @@ A new **Forgejo** starts with registration closed, and the hub makes its admin: 
 When the setup is done, the hub connects itself, Grafana, Forgejo and T3 Code's public names. Apps and T3 Code names you add later follow within five minutes. Anything you disconnect stays off until you ask for it.
 
 - **Who gets in:** every new connection has a group in Authentik with only your admin in it. Add people there. Connections made before groups existed are open to everyone in Authentik until you press **Reconnect** on them.
-- **A sign-in in front of any site:** set it on the host. If Authentik can't be asked, the site answers 503 instead of opening. Only while a sign-in is first set up can the site stay open, for three minutes at most.
+- **A sign-in in front of any site:** set it on the host. If Authentik can't be asked, the site answers 503 instead of opening. A new host made with a sign-in is closed until Authentik knows it. Only one that was already open to everybody can stay open while its sign-in is set up, for three minutes at most.
 - **Outposts:** on a server with its own proxy, an outpost answers for the sign-ins there. With one proxy you don't need any.
 
 **Signing in to the hub itself** is under **Settings > Accounts and sign-in**. Your own Authentik is set up there for you; any other OpenID Connect provider works too, but only for the hub, not for your apps. It needs a confidential client, the redirect address the form shows, and an RSA, EC or Ed25519 signing key (in Authentik, pick one, or it signs with HS256, which is refused). Link your account while unlocked, then the login page has a button for it. The hub never makes an account from a sign-in. SAML and SCIM aren't supported.
