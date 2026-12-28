@@ -264,6 +264,7 @@ export default function DataList<T>({
         customised,
         onReset: () => setPrefs((current) => ({ ...current, columns: {}, view: null })),
         pickable,
+        fixed: shownView === 'cards' && renderCard !== undefined,
         views,
         view,
         onView: (next) => setPrefs((current) => ({ ...current, view: next })),

@@ -3,9 +3,12 @@ import { expect, test } from 'vite-plus/test';
 
 import { DropdownMenu } from '@/components/ui/base/dropdown-menu';
 
+import ColumnsMenu from './ColumnsMenu';
+import GroupHeader from './GroupHeader';
 import TableView from './TableView';
 import { ActionCell, ActionItems, Cell, nameOf } from './cells';
 import type { RowParts } from './cells';
+import type { View } from './types';
 
 const name = { id: 'name', label: 'Zone', value: (row: string) => row, filter: { kind: 'text' as const } };
 const parts: RowParts<string> = {
@@ -115,4 +118,37 @@ test('a column says in which form its dates are told', () => {
     const made = { id: 'made', label: 'Made', value: (row: string) => row, time: 'full' as const };
     const html = renderToStaticMarkup(<Cell column={made} row="2020-11-05T14:30:38Z" />);
     expect(html).toMatch(/^<time [^>]*title="\d+ years ago"[^>]*>5 Nov 2020, /);
+});
+
+test('a day over a group is a date like every other', () => {
+    const header = (key: string) =>
+        renderToStaticMarkup(
+            <GroupHeader
+                group={{ key, label: 'A label', count: 2, collapsed: false, page: 1 }}
+                continued={false}
+                onFold={() => {}}
+            />,
+        );
+    expect(header('2026-12-24')).toMatch(/<time dateTime="2026-12-24" title="[^"]*"[^>]*>Thu, 24 Dec 2026</);
+    expect(header('docker')).toContain('A label');
+});
+
+test('a list that can be a grid calls its menu View, whatever else is in it', () => {
+    const choice = {
+        columns: [name],
+        isShown: () => true,
+        repeated: () => false,
+        tucked: () => false,
+        onShow: () => {},
+        customised: false,
+        onReset: () => {},
+        onView: () => {},
+        pickable: true,
+    };
+    const menu = (part: { views: View[]; view: View; fixed: boolean }) =>
+        renderToStaticMarkup(<ColumnsMenu {...choice} {...part} />);
+    const views: View[] = ['cards', 'table'];
+    expect(menu({ views, view: 'cards', fixed: true })).toMatch(/aria-label="View"/);
+    expect(menu({ views, view: 'table', fixed: false })).toMatch(/aria-label="View and columns"/);
+    expect(menu({ views: ['table'], view: 'table', fixed: false })).toMatch(/aria-label="Columns"/);
 });

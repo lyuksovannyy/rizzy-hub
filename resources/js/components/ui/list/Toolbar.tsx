@@ -38,7 +38,7 @@ export default function Toolbar<T>({
     sorting: boolean;
     summary: string;
 }) {
-    const { columns, views, pickable } = choice;
+    const { columns, views, pickable, fixed } = choice;
     const searchable = columns.some((column) => column.searchable);
     const filterable = columns.filter((column) => column.filter);
     const sortable = columns.filter((column) => column.sortable);
@@ -133,7 +133,7 @@ export default function Toolbar<T>({
                         )}
                     </Menu>
                 )}
-                {(pickable || views.length > 1) && <ColumnsMenu {...choice} compact={compact} />}
+                {((pickable && !fixed) || views.length > 1) && <ColumnsMenu {...choice} compact={compact} />}
                 <p className="ml-auto text-sm text-fg-muted tabular-nums">{summary}</p>
             </div>
 

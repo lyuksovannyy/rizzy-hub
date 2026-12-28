@@ -21,6 +21,8 @@ export interface ColumnChoice<T> {
     onView: (view: View) => void;
     /** Whether there are columns to choose from: some start hidden, and the list is long enough to compare rows. */
     pickable: boolean;
+    /** The cards that are shown draw what the page chose, so the columns change nothing in them. */
+    fixed: boolean;
 }
 
 /** Which columns a list shows and, when it has several, in which form. */
@@ -36,10 +38,12 @@ export default function ColumnsMenu<T>({
     view,
     onView,
     pickable,
+    fixed,
     compact = false,
 }: ColumnChoice<T> & { compact?: boolean }) {
     const several = views.length > 1;
-    const text = pickable ? 'Columns' : 'View';
+    const choosable = pickable && !fixed;
+    const text = several ? 'View' : 'Columns';
     const hint = (column: Column<T>) => {
         if (column.visibility === 'required') return 'Always shown';
         if (repeated(column)) return 'In the group name';
@@ -48,7 +52,7 @@ export default function ColumnsMenu<T>({
 
     return (
         <Menu
-            label={several && pickable ? 'Columns and view' : text}
+            label={several && choosable ? 'View and columns' : text}
             align="start"
             className={compact ? 'min-w-11 px-3' : undefined}
             trigger={
@@ -68,8 +72,8 @@ export default function ColumnsMenu<T>({
                             onChange={onView}
                         />
                     )}
-                    {several && pickable && <MenuSeparator />}
-                    {pickable && (
+                    {several && choosable && <MenuSeparator />}
+                    {choosable && (
                         <>
                             <MenuHeading>Columns</MenuHeading>
                             {columns.map((column) => (
