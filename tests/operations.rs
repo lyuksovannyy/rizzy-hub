@@ -1158,6 +1158,53 @@ async fn a_restore_says_when_the_files_from_before_it_stay(app: Application) -> 
     Ok(())
 }
 
+/// The one that was there first goes on, whichever it is.
+#[laravel::test(app = crate::hub)]
+async fn a_backup_is_never_restored_while_it_is_deleted(app: Application) -> laravel::Result<()> {
+    let s3 = SlowServer::new("DELETE", |_| Vec::new()).await?;
+    let machine = Machine::new().await?;
+    let session = unlocked(&app).await?;
+    destination_at("garage", &s3.url).await?;
+    let backup = stored_backup(&machine.service).await?;
+
+    let deleting = async { backups::delete(&backup).await };
+    let restoring = async {
+        s3.until_asked_for("DELETE").await?;
+        let restore = restores::restore_if_free(&backup, None, Level::Slight, machine.hub(&app)).await?;
+        assert!(restore.is_none());
+        let page = format!("/services/{}", machine.service.uuid);
+        app.post(format!("/backups/{}/restores", backup.uuid))
+            .with_cookies_from(&session)
+            .from(&page)
+            .form([("server", "local"), ("accepts", "major")])
+            .await
+            .assert_redirect();
+        let told = app.get(&page).with_cookies_from(&session).await.text();
+        assert!(told.contains("This backup is being deleted."), "{told}");
+        s3.release();
+        Ok(())
+    };
+    let (deleted, ()) = tokio::try_join!(deleting, restoring)?;
+    assert_eq!(deleted, Ok(()));
+    app.assert_database_count("deployments", 0).await;
+    let gone = restores::restore_if_free(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    assert!(gone.is_none());
+    app.assert_database_count("deployments", 0).await;
+
+    let s3 = SlowServer::new(".tar.gz", |_| EMPTY_ARCHIVE.to_vec()).await?;
+    update!(S3Destination::query() { endpoint: s3.url.clone() }).await?;
+    let backup = stored_backup(&machine.service).await?;
+    let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+    s3.until_asked_for("GET").await?;
+    assert!(backups::delete(&backup).await?.is_err());
+    assert!(!s3.asked().iter().any(|request| request.starts_with("DELETE")));
+    s3.release();
+    until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+    assert_eq!(Deployment::find_or_fail(restore.id).await?.status, "succeeded");
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn open_files_and_terminals_end_before_a_removal_with_volumes(app: Application) -> laravel::Result<()> {
     let machine = Machine::new().await?;

@@ -16,7 +16,7 @@ use laravel::task;
 use crate::config::hub::Hub;
 use crate::models::{Backup, Database, DatabaseBackup, Deployment, S3Destination, Server, Service};
 use crate::support::backup_compare::{self, Level};
-use crate::support::backups::{archive_path, copies_in_order, human_size};
+use crate::support::backups::{self, archive_path, copies_in_order, human_size};
 use crate::support::database_backups;
 use crate::support::deploys::{self, End, Ending, Left, Trigger};
 use crate::support::operations::{self, BEAT};
@@ -37,7 +37,7 @@ pub async fn restore(
         .ok_or_else(|| laravel::Error::msg("The service is busy with another operation"))
 }
 
-/// `restore`, or `None` when something else is going on. A deploy that waits for the service's old
+/// `restore`, or `None` when something else is going on or the backup is being deleted. A deploy that waits for the service's old
 /// machine is no obstacle on another one: it is given up once the service moves.
 pub async fn restore_if_free(
     backup: &Backup,
@@ -70,6 +70,10 @@ async fn begin(
     let Some(deployment) = claimed else {
         return Ok(None);
     };
+    if backups::is_going(backup).await? {
+        deployment.delete().await?;
+        return Ok(None);
+    }
 
     let (started, backup_id) = (deployment.clone(), backup.id);
     task::background(Box::pin(async move {

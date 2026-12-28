@@ -7,8 +7,9 @@
 //! they still run, so a backup holds an engine-level copy next to the raw volume. Background
 //! work like deploys: a backup cut short by a restart is simply retried by the next scheduled run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hub_ops::{Action as ContainerAction, Containers, Engine, Standstill};
@@ -948,18 +949,53 @@ pub(crate) fn store_uploaded(mut backup: Backup, files: Files, folder: PathBuf) 
     }))
 }
 
+/// The backups this process is deleting.
+static DELETING: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
+
+fn deleting() -> MutexGuard<'static, HashSet<u64>> {
+    DELETING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps a backup in `DELETING` until dropped, also when its work panics.
+struct Deleting(u64);
+
+impl Deleting {
+    fn new(id: u64) -> Option<Self> {
+        // Not `then_some`: dropping the one it made in vain would wait for this very lock.
+        deleting().insert(id).then(|| Self(id))
+    }
+}
+
+impl Drop for Deleting {
+    fn drop(&mut self) {
+        deleting().remove(&self.0);
+    }
+}
+
+/// Whether somebody deletes the backup right now, or has. A restore asks once its own row is there,
+/// and `delete` looks for that row once it stands in `DELETING`, so one of them always sees the other.
+pub(crate) async fn is_going(backup: &Backup) -> laravel::Result<bool> {
+    Ok(deleting().contains(&backup.id) || Backup::find(backup.id).await?.is_none())
+}
+
+async fn is_restoring(service_id: u64) -> laravel::Result<bool> {
+    Deployment::query()
+        .filter(Deployment::service_id.eq(service_id))
+        .filter(Deployment::action.eq("restore"))
+        .filter(Deployment::is_unfinished())
+        .exists()
+        .await
+}
+
 /// Deletes a backup and its files. The error says why it stays on the list.
 pub async fn delete(backup: &Backup) -> laravel::Result<Result<(), String>> {
     if backup.is_active() {
         return Ok(Err("It is still being made. Delete it when it has ended.".into()));
     }
-    let is_restoring = Deployment::query()
-        .filter(Deployment::service_id.eq(backup.service_id))
-        .filter(Deployment::action.eq("restore"))
-        .filter(Deployment::is_unfinished())
-        .exists()
-        .await?;
-    if is_restoring {
+    let Some(_deleting) = Deleting::new(backup.id) else {
+        return Ok(Err("It is being deleted already.".into()));
+    };
+    if is_restoring(backup.service_id).await? {
         return Ok(Err(
             "The service is being restored. Try again when that has ended.".into()
         ));
@@ -1018,6 +1054,13 @@ pub async fn prune(service: &Service) -> laravel::Result<()> {
         .await?;
 
     for backup in expired {
+        let Some(_deleting) = Deleting::new(backup.id) else {
+            continue;
+        };
+        // Maybe from this one. The next good backup deletes it then.
+        if is_restoring(service.id).await? {
+            break;
+        }
         if delete_objects(&backup).await?.is_empty() {
             backup.delete().await?;
         }

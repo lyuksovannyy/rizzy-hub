@@ -6,7 +6,7 @@ use laravel::validation::invalid;
 use crate::config::hub::Hub;
 use crate::models::{Backup, Server, Service};
 use crate::support::backup_compare::{self, Level};
-use crate::support::{deploys, restores};
+use crate::support::{backups, deploys, restores};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -44,6 +44,7 @@ pub async fn store(hub: Section<Hub>, backup: Backup, Valid(form): Valid<Restore
     }
     match restores::restore_if_free(&backup, server.as_ref(), accepts, Hub::clone(&hub)).await? {
         Some(_) => inertia::flash("toast", "Restoring…")?,
+        None if backups::is_going(&backup).await? => inertia::flash("error", "This backup is being deleted.")?,
         None => inertia::flash("error", deploys::busy_message(&service).await?)?,
     }
 
