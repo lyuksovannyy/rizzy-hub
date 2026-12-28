@@ -33,9 +33,9 @@ export default function BackupStanding({ report }: { report: BackupReport }) {
                 </Fact>
             </dl>
             {report.notes.length > 0 && (
-                <ul className="max-w-prose space-y-1 border-t border-line pt-3 text-xs text-fg-muted">
+                <ul className="space-y-1 border-t border-line pt-3 text-xs text-fg-muted">
                     {report.notes.map((note) => (
-                        <li key={note}>
+                        <li key={note} className="max-w-prose">
                             <Breakable>{note}</Breakable>
                         </li>
                     ))}
