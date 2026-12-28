@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use crate::archive::HELPER_IMAGE;
 use crate::containers::{Action, check_name};
 use crate::inventory::{self, parse_volumes};
-use crate::labels::{FILES_HELPER, HELPER_LABEL, helper_name};
+use crate::labels::{FILES_HELPER, HELPER_LABEL, WORK_HELPER, helper_name};
 use crate::{Containers, OpsError, Runtime};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -470,9 +470,8 @@ impl Containers {
         self.volume(volume).await?.map(drop).ok_or(FileError::NoVolume)
     }
 
-    /// Runs one of the scripts above, or of `archive`, in a helper on the volume and returns what it
-    /// printed.
-    pub(crate) async fn help(
+    /// Runs one of the scripts above in a helper on the volume and returns what it printed.
+    async fn help(
         &self,
         volume: &str,
         writes: bool,
@@ -484,6 +483,33 @@ impl Containers {
         self.exists(volume).await?;
         let name = helper_name(FILES_HELPER);
         let args = helper(volume, writes, &name, &[]);
+        self.script_in(&name, args, script, script_args, input, timeout).await
+    }
+
+    /// Runs one of the scripts of `archive` the same way, as the hub's own work.
+    pub(crate) async fn work(
+        &self,
+        volume: &str,
+        writes: bool,
+        script: &str,
+        input: Input<'_>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        self.exists(volume).await?;
+        let name = helper_name(WORK_HELPER);
+        let args = helper(volume, writes, &name, &[]);
+        self.script_in(&name, args, script, &[], input, timeout).await
+    }
+
+    async fn script_in(
+        &self,
+        name: &str,
+        args: Vec<String>,
+        script: &str,
+        script_args: &[&str],
+        input: Input<'_>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
         let script = format!("{REAL}{script}");
         let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
         args.extend(["-c", &script, "sh"]);
@@ -502,7 +528,7 @@ impl Containers {
             Ok(output) => output,
             Err(error) => {
                 // Its client is gone, which doesn't end the container.
-                let _ = self.act(&name, Action::Remove).await;
+                let _ = self.act(name, Action::Remove).await;
                 return Err(error.into());
             }
         };

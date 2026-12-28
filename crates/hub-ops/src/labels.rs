@@ -27,6 +27,10 @@ pub(crate) const FILES_HELPER: &str = "rizzy-hub-files-";
 /// The start of the name of a helper with a volume's shell.
 pub(crate) const SHELL_HELPER: &str = "rizzy-hub-volume-";
 
+/// The start of the name of a helper of the hub's own work on a volume, such as a backup or a restore,
+/// which `Containers::close_files` leaves alone.
+pub(crate) const WORK_HELPER: &str = "rizzy-hub-work-";
+
 /// A new name for a helper. `hubs_part` knows it by `rizzy-hub-`.
 pub(crate) fn helper_name(start: &str) -> String {
     format!("{start}{}", crate::hex(HELPER_BYTES))
@@ -38,7 +42,7 @@ const HELPER_BYTES: usize = 8;
 /// labels of its image too, and an image can be made from a helper. So it needs a name that only
 /// `helper_name` makes; one of a service or a database never ends in such a number.
 pub fn is_helper(name: &str, labels: &BTreeMap<String, String>) -> bool {
-    let number = [FILES_HELPER, SHELL_HELPER]
+    let number = [FILES_HELPER, SHELL_HELPER, WORK_HELPER]
         .iter()
         .find_map(|start| name.strip_prefix(start));
 
@@ -273,7 +277,7 @@ services:
     fn a_container_is_no_helper_because_its_image_was_made_from_one() {
         let labels = |keys: &[&str]| keys.iter().map(|key| ((*key).to_owned(), "x".to_owned())).collect();
 
-        for start in [FILES_HELPER, SHELL_HELPER] {
+        for start in [FILES_HELPER, SHELL_HELPER, WORK_HELPER] {
             let name = helper_name(start);
             assert!(is_helper(&name, &labels(&[HELPER_LABEL])), "{name}");
             // On an image that was made from a service's container.

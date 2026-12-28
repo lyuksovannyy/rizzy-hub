@@ -961,6 +961,35 @@ async fn a_volume_known_by_its_id_is_shared_like_any_other(app: Application) -> 
     Ok(())
 }
 
+/// Another service's backup may be copying a volume that both have.
+#[laravel::test(app = crate::hub)]
+async fn a_deploy_closes_files_on_a_shared_volume_and_not_the_hubs_own_work(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let volume = format!("files-{}_media", hub_ops::hex(4));
+    let films = format!(
+        "  db:\n    image: APP-db:1\n    volumes: ['media:/d']\nvolumes: {{media: {{external: true, name: {volume}}}}}\n"
+    );
+    wiki.save_compose("one", &films).await?;
+    let first = wiki.deploy().await?;
+    assert_eq!(first.status, "succeeded", "{}", log(&first));
+    let helpers = wiki.dir.with_file_name("helpers").join(&volume);
+    std::fs::create_dir_all(&helpers)?;
+    for name in ["files", "volume", "work"] {
+        std::fs::write(helpers.join(format!("rizzy-hub-{name}-0123456789abcdef")), "")?;
+    }
+    wiki.image("db");
+
+    let deployed = wiki.deploy().await?;
+
+    assert_eq!(deployed.status, "succeeded", "{}", log(&deployed));
+    let left: Vec<_> = std::fs::read_dir(&helpers)?
+        .map(|helper| helper.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["rizzy-hub-work-0123456789abcdef"]);
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_new_container_that_vanishes_is_no_success(app: Application) -> laravel::Result<()> {
     let wiki = installed(&app).await?;

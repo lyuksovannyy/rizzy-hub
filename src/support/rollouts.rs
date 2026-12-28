@@ -345,7 +345,7 @@ pub(crate) async fn roll_out(
         }
         let turns = plan.turns(&rolling.stack, &old, &made, can_change_restart);
         rolling.warn(&plan, &old, &made);
-        rolling.end_helpers(&turns).await?;
+        rolling.close_files(&turns).await?;
         held.phase = Phase::Switch;
         held.old = turns.iter().flat_map(|turn| &turn.aside).map(Old::from).collect();
         hold(deployment, &held).await?;
@@ -824,7 +824,7 @@ impl Rolling<'_> {
 
     /// Ends the files and terminals somebody has open on the volumes of the containers that are
     /// about to stop.
-    async fn end_helpers(&self, turns: &[Turn]) -> Result<(), Failure> {
+    async fn close_files(&self, turns: &[Turn]) -> Result<(), Failure> {
         let volumes: BTreeSet<String> = turns
             .iter()
             .flat_map(|turn| &turn.aside)
@@ -837,11 +837,7 @@ impl Rolling<'_> {
         }
         let volumes: Vec<String> = volumes.into_iter().collect();
 
-        Ok(self
-            .containers
-            .remove_helpers(&volumes)
-            .await
-            .map_err(|e| e.to_string())?)
+        Ok(self.containers.close_files(&volumes).await.map_err(|e| e.to_string())?)
     }
 
     /// Answers with how long each service was down, which is only true once the new ones are

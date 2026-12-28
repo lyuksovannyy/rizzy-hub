@@ -378,19 +378,32 @@ impl Containers {
 
     /// Ends every helper container (`rizzy.helper`) on these volumes, and with it the files or
     /// terminal somebody has open there. Once it returns `Ok`, none of them can write any more.
+    /// The hub's own work there ends too: only for whoever has claimed what the volumes belong to.
     pub async fn remove_helpers(&self, volumes: &[String]) -> Result<()> {
+        self.end_helpers(volumes, |_| true).await
+    }
+
+    /// Ends the files and terminals somebody has open on these volumes, and not what the hub does
+    /// there itself: another service that has the volume may be in the middle of its backup or restore.
+    pub async fn close_files(&self, volumes: &[String]) -> Result<()> {
+        self.end_helpers(volumes, |helper| !helper.name.starts_with(labels::WORK_HELPER))
+            .await
+    }
+
+    async fn end_helpers(&self, volumes: &[String], ends: impl Fn(&Container) -> bool) -> Result<()> {
         let mut refusal = None;
 
         for attempt in 0..=HELPER_ATTEMPTS {
             if attempt > 0 {
                 tokio::time::sleep(HELPER_PAUSE).await;
             }
-            let helpers = match self.helpers_on(volumes).await {
+            let mut helpers = match self.helpers_on(volumes).await {
                 Ok(helpers) => helpers,
                 // One ended by itself between Docker's two answers.
                 Err(OpsError::Failed { stderr, .. }) if self.runtime.no_such_container(&stderr) => continue,
                 Err(error) => return Err(error),
             };
+            helpers.retain(&ends);
             if helpers.is_empty() {
                 return Ok(());
             }
@@ -1203,6 +1216,22 @@ mod tests {
             engine.remove_helpers(&["wiki_data".into()]).await.unwrap();
 
             assert_eq!(helpers_left(&dir), ["b2", "c3"]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_files_leaves_the_hubs_own_work_alone() {
+        for runtime in [Runtime::Podman, Runtime::Docker] {
+            let helpers = [("a1", "wiki_data"), ("b2", "wiki_data")];
+            let (engine, dir) = engine_with_helpers(runtime, &format!("work-{}", runtime.program()), &helpers);
+            std::fs::write(dir.join("named/b2"), labels::helper_name(labels::WORK_HELPER)).unwrap();
+
+            engine.close_files(&["wiki_data".into()]).await.unwrap();
+            assert_eq!(helpers_left(&dir), ["b2"]);
+
+            engine.remove_helpers(&["wiki_data".into()]).await.unwrap();
+            assert!(helpers_left(&dir).is_empty());
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

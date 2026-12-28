@@ -5,7 +5,8 @@
 # a test wrote them, created (a moment) and labels (more of them, as JSON after a comma).
 # An image has the digest `sha256:<its ID>` and no tag, unless `images/<ID>/` has a file digests, tags
 # (JSON lists) or created. Such a folder also lists an image that was never pulled or run. A volume is a file
-# `volumes/<name>` with the stack, the moment it is from and more labels.
+# `volumes/<name>` with the stack, the moment it is from and more labels. A helper container on a volume is a file
+# `helpers/<volume>/<name>`.
 #
 # A test may leave these files beside it, or in a folder named after a stack, for that stack alone:
 #   fail     lines of patterns; a command that matches one is refused
@@ -38,7 +39,7 @@ dirs=$here
 for dir in "$here"/*/; do
     app=${dir%/}
     app=${app##*/}
-    case "$app" in containers | images | volumes) continue ;; esac
+    case "$app" in containers | helpers | images | volumes) continue ;; esac
     case "$about" in *"$app"*) dirs="$dir $dirs" ;; esac
 done
 own=${dirs%% *}
@@ -194,7 +195,21 @@ case "$1" in
     ps)
         wanted=
         case "$all" in *label=rizzy.stack=*) wanted=${all#*label=rizzy.stack=}; wanted=${wanted%% *} ;; esac
-        case "$all" in *label=rizzy.helper*) echo '[]'; exit ;; esac
+        case "$all" in
+            *label=rizzy.helper=*)
+                volume=${all#*label=rizzy.helper=}
+                separator=
+                printf '['
+                for helper in "$here/helpers/${volume%% *}"/*; do
+                    [ -e "$helper" ] || continue
+                    printf '%s{"Id":"%s","Names":["%s"],"State":"running","Labels":{"rizzy.helper":"%s"}}' \
+                        "$separator" "${helper##*/}" "${helper##*/}" "${volume%% *}"
+                    separator=,
+                done
+                echo ']'
+                exit ;;
+            *label=rizzy.helper*) echo '[]'; exit ;;
+        esac
         separator=
         case "$all" in
             *--quiet*)
@@ -249,7 +264,10 @@ case "$1" in
     restart) must_find "$last"; start_container "$found" ;;
     update) must_find "$last"; echo "$3" >"$found/restart" ;;
     rename) must_find "$2"; [ ! -d "$here/containers/$3" ] || refuse "name in use"; mv "$found" "$here/containers/$3" ;;
-    rm) found=$(find_container "$last"); [ -z "$found" ] || rm -rf "$found" ;;
+    rm)
+        found=$(find_container "$last")
+        [ -z "$found" ] || rm -rf "$found"
+        rm -f "$here"/helpers/*/"$last" ;;
     inspect)
         shift
         [ "$1" = --type ] && shift 2

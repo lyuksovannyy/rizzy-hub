@@ -386,6 +386,28 @@ async fn helpers_end_with_what_they_were_for() {
     shell.hang_up().await.unwrap();
     assert_eq!(volume.helpers().await, Vec::<String>::new());
 
+    // Another service that has the volume is deployed while it is backed up.
+    volume.sh("head -c 200000000 /dev/urandom >noise").await;
+    let archive = std::env::temp_dir().join(format!("{name}.tar.gz"));
+    let mut download = engine.download_file(name, "zeros").await.unwrap();
+    let close = async {
+        while volume.helpers().await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        engine.close_files(&names).await.unwrap();
+        volume.helpers().await
+    };
+    let read = async {
+        while let Ok(Some(_)) = download.read().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (exported, left, ()) = tokio::join!(engine.export_volume(name, &archive), close, read);
+    assert!(left.len() == 1 && left[0].starts_with("rizzy-hub-work-"), "{left:?}");
+    assert!(exported.unwrap() > 0);
+    download.end().await;
+    std::fs::remove_file(&archive).unwrap();
+
     // `remove_helpers` ends an open one, and its terminal with it.
     let (mut terminal, shell) = terminal::open_volume(engine, name, HELPER_IMAGE, 24, 80).unwrap();
     while volume.helpers().await.is_empty() {

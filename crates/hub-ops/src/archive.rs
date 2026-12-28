@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::containers::{bare_id, check_name};
-use crate::labels::{FILES_HELPER, HELPER_LABEL, SOURCE_LABEL, STACK_LABEL, helper_name};
+use crate::labels::{HELPER_LABEL, SOURCE_LABEL, STACK_LABEL, WORK_HELPER, helper_name};
 use crate::volume_files::{FileError, Input};
 use crate::{Action, Containers, OpsError, Result};
 
@@ -245,7 +245,7 @@ impl Containers {
     /// was cut off left in the volume.
     pub async fn export_with_tar(&self, volume: &str, path: &Path) -> Result<u64> {
         check_name(volume)?;
-        let helper = helper_name(FILES_HELPER);
+        let helper = helper_name(WORK_HELPER);
         let args = tar_in_a_helper(volume, true, &helper);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
@@ -302,7 +302,7 @@ impl Containers {
         self.run(&["volume", "create", "--label", &label, "--label", &source, volume])
             .await?;
 
-        let helper = helper_name(FILES_HELPER);
+        let helper = helper_name(WORK_HELPER);
         let args = match self.exports_volumes() {
             true => ["volume", "import", volume, "-"].map(str::to_owned).to_vec(),
             false => tar_in_a_helper(volume, false, &helper),
@@ -403,7 +403,7 @@ impl Containers {
 
     /// How many bytes fit beside what the volume holds now.
     pub async fn room_beside(&self, volume: &str) -> std::result::Result<u64, FileError> {
-        let printed = self.help(volume, true, ROOM, &[], Input::Nothing, STEP_TIMEOUT).await?;
+        let printed = self.work(volume, true, ROOM, Input::Nothing, STEP_TIMEOUT).await?;
         let printed = String::from_utf8_lossy(&printed).trim().to_owned();
 
         printed.parse().map_err(|_| {
@@ -418,7 +418,7 @@ impl Containers {
     pub async fn stage_volume(&self, volume: &str, path: &Path) -> std::result::Result<(), FileError> {
         let archive = File::open(path)?;
 
-        self.help(volume, true, STAGE, &[], Input::File(archive), TIMEOUT)
+        self.work(volume, true, STAGE, Input::File(archive), TIMEOUT)
             .await
             .map(drop)
             .map_err(first_complaints)
@@ -427,7 +427,7 @@ impl Containers {
     /// Puts what was staged in the place of what is there, and answers whether that is gone: it can
     /// be left in `.rizzy-old`. No container may be using the volume.
     pub async fn swap_staged(&self, volume: &str) -> std::result::Result<bool, FileError> {
-        self.help(volume, true, SWAP, &[], Input::Nothing, STEP_TIMEOUT)
+        self.work(volume, true, SWAP, Input::Nothing, STEP_TIMEOUT)
             .await
             .map(|printed| printed.trim_ascii() != b"left")
             .map_err(first_complaints)
@@ -435,7 +435,7 @@ impl Containers {
 
     /// Takes what was staged away again. Nothing happens where nothing was.
     pub async fn unstage(&self, volume: &str) -> std::result::Result<(), FileError> {
-        self.help(volume, true, UNSTAGE, &[], Input::Nothing, STEP_TIMEOUT)
+        self.work(volume, true, UNSTAGE, Input::Nothing, STEP_TIMEOUT)
             .await
             .map(drop)
     }
@@ -1329,10 +1329,10 @@ mod tests {
     #[test]
     fn a_tar_on_a_volume_is_found_by_its_label() {
         for export in [true, false] {
-            let args = tar_in_a_helper("wiki_data", export, "rizzy-hub-files-1");
+            let args = tar_in_a_helper("wiki_data", export, "rizzy-hub-work-1");
             let has = |pair: [&str; 2]| args.windows(2).any(|two| two == pair);
             assert!(has(["--label", "rizzy.helper=wiki_data"]), "{args:?}");
-            assert!(has(["--name", "rizzy-hub-files-1"]), "{args:?}");
+            assert!(has(["--name", "rizzy-hub-work-1"]), "{args:?}");
             let options = args.iter().position(|arg| arg == HELPER_IMAGE);
             assert!(options > args.iter().position(|arg| arg == "--label"), "{args:?}");
         }
