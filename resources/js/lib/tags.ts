@@ -15,6 +15,10 @@ export function finishedTags(text: string): { tags: string[]; rest: string } {
     return { tags: parts, rest: last.trimStart() };
 }
 
+/** What a box that reads `typed` reads once `pasted` took the place of what is selected in it. */
+export const pastedInto = (typed: string, pasted: string, start: number | null, end: number | null) =>
+    typed.slice(0, start ?? typed.length) + pasted + typed.slice(end ?? typed.length);
+
 /**
  * `tags` with these added at the end: trimmed, none twice whatever the capitals, and spelled as other
  * projects spell them. What no longer fits is left out.

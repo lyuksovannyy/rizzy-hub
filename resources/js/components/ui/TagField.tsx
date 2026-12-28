@@ -7,7 +7,7 @@ import { Suggestions } from '@/components/ui/base/autocomplete';
 import OptionList from '@/components/ui/OptionList';
 import type { Option } from '@/components/ui/OptionList';
 import { inWords, useFieldError } from '@/lib/fieldErrors';
-import { hasTag, matchingTags, typeTags } from '@/lib/tags';
+import { hasTag, matchingTags, pastedInto, typeTags } from '@/lib/tags';
 import { useOptions } from '@/lib/useOptions';
 import type { KnownTag } from '@/types/inventories';
 
@@ -163,7 +163,8 @@ export default function TagField({
                             const pasted = event.clipboardData.getData('text');
                             if (!/[,\n]/.test(pasted)) return;
                             event.preventDefault();
-                            type(`${pasted},`);
+                            const { selectionStart, selectionEnd } = event.currentTarget;
+                            type(`${pastedInto(typed, pasted, selectionStart, selectionEnd)},`);
                         }}
                         onChange={(event) => {
                             setOpen(!isFull);

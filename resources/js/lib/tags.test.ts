@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { finishedTags, matchingTags, typeTags, withTags } from '@/lib/tags';
+import { finishedTags, matchingTags, pastedInto, typeTags, withTags } from '@/lib/tags';
 
 const known = [
     { tag: 'Home lab', count: 2 },
@@ -37,6 +37,13 @@ test('a full field takes no text and says so', () => {
     expect(typeTags(['a', 'b'], 'c ', limits)).toEqual({ tags: full, typed: '', refused: false });
     expect(typeTags(['a', 'b'], 'c, d, e', limits)).toEqual({ tags: full, typed: '', refused: true });
     expect(typeTags(['a', 'b'], 'B, c,', limits)).toEqual({ tags: full, typed: '', refused: false });
+});
+
+test('pasted tags join what is typed already, where the cursor is', () => {
+    expect(pastedInto('home ', 'media, backup', 5, 5)).toBe('home media, backup');
+    expect(pastedInto('ab', 'x, y', 1, 1)).toBe('ax, yb');
+    expect(pastedInto('home', 'media, backup', 0, 4)).toBe('media, backup');
+    expect(typeTags([], `${pastedInto('web', ', db', 3, 3)},`, limits).tags).toEqual(['web', 'db']);
 });
 
 test('the list follows what is typed', () => {
