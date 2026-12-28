@@ -54,10 +54,11 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
     );
 }
 
-/** The verdict in a list, with its reason on a quieter line. */
-export function StandingCell({ report }: { report: BackupReport }) {
+/** The verdict in a list, with its reason on a quieter line. `named` says what it is about where no heading does. */
+export function StandingCell({ report, named = false }: { report: BackupReport; named?: boolean }) {
     return (
         <span className="block min-w-0">
+            {named && <span className="md:hidden">Backups: </span>}
             <Status value={report.standing} detail={report.detail ?? undefined} />
             {report.reason && (
                 <span className="line-clamp-2 max-w-md min-w-[26ch] text-xs text-fg-muted" title={report.reason}>

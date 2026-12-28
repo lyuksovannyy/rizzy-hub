@@ -8,7 +8,7 @@ import EntityName from '@/components/ui/EntityName';
 import DataList from '@/components/ui/list/DataList';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import SectionHeader from '@/components/ui/SectionHeader';
-import { scheduleLabels, scheduleOptions, standingOptions, standings } from '@/lib/backups';
+import { needsAttention, scheduleLabels, scheduleOptions, standingOptions, standings } from '@/lib/backups';
 import { engineLabel, engineOptions } from '@/lib/engines';
 import type { EngineChoice } from '@/lib/engines';
 import { byUrgency, workloadStatusOptions } from '@/lib/workload';
@@ -19,7 +19,7 @@ const engineIcon = (known: EngineChoice[], key: string): IconFallback => {
     return brand ? `brand:${brand}` : 'databases';
 };
 
-const columnsFor = (known: EngineChoice[]): Column<DatabaseRow>[] => [
+const columnsFor = (known: EngineChoice[], isBackupTold: boolean): Column<DatabaseRow>[] => [
     {
         id: 'name',
         label: 'Database',
@@ -64,7 +64,7 @@ const columnsFor = (known: EngineChoice[]): Column<DatabaseRow>[] => [
         value: ({ backup }) => backup.standing,
         cell: ({ backup, backup_schedule }) => (
             <>
-                <StandingCell report={backup} />
+                <StandingCell report={backup} named />
                 {/* A reason is worth more than how often. */}
                 {!backup.reason && backup_schedule !== 'off' && (
                     <span className="block text-xs text-fg-muted">{scheduleLabels[backup_schedule]}</span>
@@ -74,6 +74,8 @@ const columnsFor = (known: EngineChoice[]): Column<DatabaseRow>[] => [
         filter: { kind: 'multi', options: standingOptions },
         sortable: true,
         sortValue: ({ backup }) => standings.indexOf(backup.standing),
+        // On a phone it takes a line of its own, so only while one of them needs a look.
+        mobile: isBackupTold ? 'secondary' : 'detail',
     },
     {
         id: 'schedule',
@@ -115,7 +117,8 @@ const groupingsFor = (known: EngineChoice[]): ListGrouping<DatabaseRow>[] => [
 
 /** The databases the hub runs on their own in a project, outside any Compose file. */
 export default function DatabaseList({ databases, engines }: { databases: DatabaseRow[]; engines: EngineChoice[] }) {
-    const columns = useMemo(() => columnsFor(engines), [engines]);
+    const isBackupTold = databases.some(({ backup }) => needsAttention(backup.standing));
+    const columns = useMemo(() => columnsFor(engines, isBackupTold), [engines, isBackupTold]);
     const groupings = useMemo(() => groupingsFor(engines), [engines]);
     const isMixed = new Set(databases.map(({ engine }) => engine)).size > 1;
 
