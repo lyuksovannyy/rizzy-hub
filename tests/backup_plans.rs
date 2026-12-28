@@ -969,6 +969,26 @@ async fn a_saved_engine_counts_for_dumps_only_once_it_is_deployed(app: Applicati
     Ok(())
 }
 
+/// Its row outlives the service, but nothing is missing from the backup.
+#[laravel::test(app = crate::hub)]
+async fn a_database_that_left_the_compose_file_is_not_mentioned(app: Application) -> laravel::Result<()> {
+    let _http = client::fake();
+    destination("garage").await?;
+    let mut wiki = service(&project().await?, "Wiki").await?;
+    databases::adopt_detected(&wiki).await?;
+    let web = "services:\n  web:\n    image: nginx:1\n    volumes: ['data:/data']\nvolumes:\n  data:\n";
+    finished(&wiki, "deploy", Some(web.to_owned())).await?;
+
+    let log = back_up(&app, &wiki).await?.log.unwrap_or_default();
+    assert!(log.contains("▸ db is not deployed"), "it is only saved: {log}");
+    update!(wiki { compose: web }).await?;
+    let log = back_up(&app, &wiki).await?.log.unwrap_or_default();
+    assert!(!log.contains("▸ db"), "{log}");
+    assert_eq!(Database::query().count().await?, 1);
+
+    Ok(())
+}
+
 #[laravel::test(app = crate::hub)]
 async fn a_backup_dumps_the_database_beside_a_redis(app: Application) -> laravel::Result<()> {
     let _http = client::fake();

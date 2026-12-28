@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use hub_ops::compose::StackService;
 use hub_ops::{Action as ContainerAction, Containers, Engine, Standstill};
 use laravel::db::{Builder, Json};
 use laravel::model::{create, update};
@@ -25,6 +26,7 @@ use crate::events::OperationKind;
 use crate::models::{Backup, BackupCopy, Database, Deployment, Project, S3Destination, Service};
 use crate::support::backup_identity::{DumpedDatabase, Identity, Running};
 use crate::support::backup_plans::{self, plan_of};
+use crate::support::databases;
 use crate::support::deploys::{self, tail};
 use crate::support::nightly;
 use crate::support::operations::{self, BEAT};
@@ -501,7 +503,7 @@ async fn archive_and_upload(
     tokio::fs::create_dir_all(workdir.join("dumps"))
         .await
         .map_err(|e| e.to_string())?;
-    let dumps = dump_databases(&running, hub, workdir, log).await?;
+    let dumps = dump_databases(&running, service, hub, workdir, log).await?;
     let (archived, mut left) = archive(&containers, service, backup, &volumes, workdir, log).await?;
 
     let uploaded = async {
@@ -601,9 +603,10 @@ fn and_down(error: String, down: &[String]) -> String {
 /// Dumps every database the hub adopted from this service's Compose file, while it still runs.
 /// Its volume is archived as well: a stopped container's files are consistent and restore as is,
 /// while the dump survives an engine upgrade and can be loaded anywhere. One that was only added
-/// to the saved file has no container yet.
+/// to the `saved` file has no container yet, and one that has left it has none any more.
 async fn dump_databases(
     running: &Running,
+    saved: &Service,
     hub: &Hub,
     workdir: &Path,
     log: &mut String,
@@ -614,6 +617,8 @@ async fn dump_databases(
         .await
         .map_err(|e| e.to_string())?;
     let mut dumps = Vec::new();
+    let links = databases::links(saved).await.map_err(|e| e.to_string())?;
+    let saved = links.stack(saved).ok();
 
     for mut database in databases {
         let stack = &running.stack;
@@ -624,10 +629,13 @@ async fn dump_databases(
             .find(|service| stack.container_name(&service.name) == database.container)
             .and_then(|service| Some((service, Engine::detect(&service.image)?)))
         else {
-            log.push_str(&format!(
-                "▸ {} is not deployed, so there is nothing to dump\n",
-                database.name
-            ));
+            let is_its = |service: &StackService| stack.container_name(&service.name) == database.container;
+            if saved.as_ref().is_none_or(|saved| saved.services.iter().any(is_its)) {
+                log.push_str(&format!(
+                    "▸ {} is not deployed, so there is nothing to dump\n",
+                    database.name
+                ));
+            }
             continue;
         };
         engine.key().clone_into(&mut database.engine);
