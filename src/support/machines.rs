@@ -360,6 +360,10 @@ impl Busy {
         self.services.is_empty() && self.databases.is_empty()
     }
 
+    pub fn has(&self, service: &Service) -> bool {
+        self.services.contains_key(&service.app_name)
+    }
+
     /// Why a container with these labels has to be left alone for now.
     pub fn reason(&self, labels: &BTreeMap<String, String>) -> Option<&'static str> {
         labels

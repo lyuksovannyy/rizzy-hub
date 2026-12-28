@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::models::{Maintenance, Service};
+use crate::support::cleanups;
 use crate::support::displays::Displays;
 use crate::support::image_updates::{self, Standing};
 use crate::support::looks::{self, AppIcons};
-use crate::support::machines::Machine;
-use crate::support::{cleanups, deploys};
+use crate::support::machines::{Busy, Machine};
 
 /// Each card of the page sends its own fields; what isn't sent stays as it is.
 #[laravel::input]
@@ -102,6 +102,7 @@ pub async fn show(hub: Section<Hub>) -> laravel::Result<Page> {
 async fn containers(machines: &[Machine]) -> laravel::Result<(Vec<Row>, Vec<Silent>)> {
     let displays = Displays::load().await?;
     let app_icons = AppIcons::load().await?;
+    let working = Busy::load().await?;
     let mut rows = Vec::new();
     let mut silent = Vec::new();
 
@@ -115,7 +116,7 @@ async fn containers(machines: &[Machine]) -> laravel::Result<(Vec<Row>, Vec<Sile
             .get()
             .await?;
         for service in services {
-            let busy = deploys::busy(&service).await?;
+            let busy = working.has(&service);
             for (name, standing) in image_updates::standings(&service).await? {
                 let display = displays.in_service(&service.app_name, &name).unwrap_or_default();
                 rows.push(Row {
