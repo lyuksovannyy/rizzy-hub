@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
+use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -39,11 +40,32 @@ pub async fn sync(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String
     sync_when(hub, proxy, NoAnswer::TakesItAway).await
 }
 
-/// `sync`, saying what it means when an Authentik that guards its domains can't be looked at.
+/// `sync`, saying what it means when an Authentik that guards its domains can't be looked at. The DNS
+/// servers hear of it when that opened or lost a port they pass people on to.
 pub async fn sync_when(hub: &Hub, proxy: &mut Proxy, no_answer: NoAnswer) -> laravel::Result<Result<String, String>> {
     let (hub, id) = (hub.clone(), proxy.id);
+
+    in_a_task(proxy, Box::pin(async move { push_and_tell(&hub, id, no_answer).await })).await
+}
+
+/// `sync` for whoever tells the DNS servers next in any case.
+async fn sync_alone(hub: &Hub, proxy: &mut Proxy) -> laravel::Result<Result<String, String>> {
+    let (hub, id) = (hub.clone(), proxy.id);
+
+    in_a_task(
+        proxy,
+        Box::pin(async move { push_in_turn(&hub, id, NoAnswer::TakesItAway).await }),
+    )
+    .await
+}
+
+type Push = Pin<Box<dyn Future<Output = laravel::Result<Result<String, String>>> + Send>>;
+
+/// Boxed: a push is large, and so would be everything that awaits one.
+async fn in_a_task(proxy: &mut Proxy, push: Push) -> laravel::Result<Result<String, String>> {
+    let id = proxy.id;
     // A task of its own, so someone leaving the page doesn't stop a push halfway...
-    let outcome = task::spawn(async move { push_in_turn(&hub, id, no_answer).await }).await?;
+    let outcome = task::spawn(push).await?;
     // Somebody may have removed it while this waited for its turn.
     if Proxy::find(id).await?.is_none() {
         return Ok(Err("The proxy was removed meanwhile.".into()));
@@ -52,6 +74,47 @@ pub async fn sync_when(hub: &Hub, proxy: &mut Proxy, no_answer: NoAnswer) -> lar
     proxy.refresh().await?;
 
     Ok(outcome)
+}
+
+async fn push_and_tell(hub: &Hub, id: u64, no_answer: NoAnswer) -> laravel::Result<Result<String, String>> {
+    let before = local_ports(id).await?;
+    let mut output = match push_in_turn(hub, id, no_answer).await? {
+        Ok(output) => output,
+        Err(error) => return Ok(Err(error)),
+    };
+    if local_ports(id).await? == before {
+        return Ok(Ok(output));
+    }
+
+    let others = Proxy::query().filter(Proxy::dns.eq(true)).filter(Proxy::id.ne(id));
+    for other in others.get().await? {
+        if let Err(error) = push_in_turn(hub, other.id, no_answer).await? {
+            output.push_str(&format!("\n! {}", not_told(&other, &error).await?));
+        }
+    }
+
+    Ok(Ok(output))
+}
+
+/// The raw ports of a proxy's local names, by domain: whether it said that it has each, and whether
+/// something else does. The DNS servers go by these.
+async fn local_ports(id: u64) -> laravel::Result<BTreeMap<u64, (bool, bool)>> {
+    let names = local_names().await?;
+
+    Ok(names
+        .iter()
+        .filter(|name| name.proxy.id == id && name.domain.protocol != "http")
+        .map(|name| (name.domain.id, (name.is_opened(), name.is_held())))
+        .collect())
+}
+
+async fn not_told(proxy: &Proxy, error: &str) -> laravel::Result<String> {
+    let server = Server::find_or_fail(proxy.server_id).await?;
+
+    Ok(format!(
+        "{}'s DNS server didn't take the new names: {error}",
+        server.name
+    ))
 }
 
 /// How long a push waits for the ones before it. One can take this long when its server is slow
@@ -407,7 +470,7 @@ pub struct Synced {
 pub async fn sync_affected(hub: &Hub, proxy_id: u64) -> laravel::Result<Result<Synced, String>> {
     let mut outcome = Ok(String::new());
     if let Some(mut proxy) = Proxy::find(proxy_id).await? {
-        outcome = sync(hub, &mut proxy).await?;
+        outcome = sync_alone(hub, &mut proxy).await?;
     }
     let missed = sync_dns_servers(hub, Some(proxy_id)).await?.missed;
 
@@ -432,11 +495,7 @@ pub async fn sync_dns_servers(hub: &Hub, except: Option<u64>) -> laravel::Result
         }
         synced.asked += 1;
         if let Err(error) = sync(hub, &mut proxy).await? {
-            let server = Server::find_or_fail(proxy.server_id).await?;
-            synced.missed.push(format!(
-                "{}'s DNS server didn't take the new names: {error}",
-                server.name
-            ));
+            synced.missed.push(not_told(&proxy, &error).await?);
         }
     }
 

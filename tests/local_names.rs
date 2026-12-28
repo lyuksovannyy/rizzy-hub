@@ -863,6 +863,18 @@ async fn a_raw_port_is_passed_on_once_its_proxy_has_it(app: Application) -> lara
         .assert_redirect();
     assert!(is_passed_on());
 
+    // Also when it is pushed by itself, as by the minute's tick or a changed middleware.
+    let mut home = home;
+    home.refresh().await?;
+    update!(home { off_wireguard: None }).await?;
+    assert!(proxies::sync(&hub(&app), &mut cabin).await?.is_ok());
+    assert!(!is_passed_on());
+    assert!(proxies::sync(&hub(&app), &mut home).await?.is_ok());
+    assert!(is_passed_on());
+    let pushes = in_the_cabin.took().len();
+    assert!(proxies::sync(&hub(&app), &mut home).await?.is_ok());
+    assert_eq!(in_the_cabin.took().len(), pushes, "nothing new to tell");
+
     // Another port is another promise.
     let mut play = play.clone();
     update!(play { public_port: 25566 }).await?;
