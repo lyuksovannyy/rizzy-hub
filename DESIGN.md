@@ -38,7 +38,7 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 - **Between sections:** 24px, from `AppLayout`'s `space-y-6`. **Between items in a card:** 12px (`space-y-3`). **Label to control:** 6px, from `.label`. A gap between groups is at least twice the gap inside them.
 - **One card padding: 16px**, from `.card`. Never override it. The only exception is a card whose content is a list, which has none (`DataList` handles that). A titled card uses `.card-head`.
 - **No card inside a card.** Separate with space first, then a hairline (`border-line`).
-- **Radius:** cards, dialogs and lists `rounded-2xl`; alerts and logs `rounded-lg`; buttons, badges and tabs `rounded-full`; fields `calc(var(--radius) * 1.25)`. The search field is a pill like the buttons beside it.
+- **Radius:** cards, dialogs and lists `rounded-2xl`; alerts and logs `rounded-lg`; buttons, badges, tabs and the switch between a few choices (`ui/Segmented`) `rounded-full`; fields `calc(var(--radius) * 1.25)`. The search field is a pill like the buttons beside it.
 - **Density:** one. Table rows are about 44px, controls 36px (`size="sm"` 28px, mouse only). On `pointer: coarse` every control is at least 44px.
 
 ## 4. Colour and status
