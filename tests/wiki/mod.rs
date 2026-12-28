@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use app::config::hub::Hub;
@@ -41,21 +40,8 @@ pub fn old_podman() -> PathBuf {
     OLD.join("podman")
 }
 
-/// A data folder for one application. Every test's rows count from 1, and a restore works in a folder
-/// named after its row.
-fn data_dir() -> String {
-    static APPS: AtomicU32 = AtomicU32::new(0);
-
-    let app = APPS.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("rizzy-wiki-data-{}-{app}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir.to_string_lossy().into_owned()
-}
-
 pub fn configured() -> ApplicationBuilder {
-    app::testing::configure()
-        .with_env("HUB_PODMAN", BIN.join("podman").to_string_lossy())
-        .with_env("HUB_DATA_DIR", data_dir())
+    app::testing::configure().with_env("HUB_PODMAN", BIN.join("podman").to_string_lossy())
 }
 
 pub fn hub() -> Application {
@@ -71,7 +57,6 @@ pub fn hub_with_a_file() -> Application {
 
     app::testing::without_refresh()
         .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", &url)])
-        .with_env("HUB_DATA_DIR", data_dir())
         .with_env("HUB_PODMAN", BIN.join("podman").to_string_lossy())
         .create()
 }

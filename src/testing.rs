@@ -44,10 +44,24 @@ fn database() -> String {
     format!("storage/app/testing-{number}.sqlite")
 }
 
+/// A folder no other application of a test works in. Rows of every test count from 1, and backups,
+/// restores and builds work in folders named after their row: in a shared one, one test's cleanup
+/// takes the files of another.
+fn data_dir() -> String {
+    static APPS: AtomicU32 = AtomicU32::new(0);
+
+    let app = APPS.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rizzy-test-data-{}-{app}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.to_string_lossy().into_owned()
+}
+
 /// Leaves the database to the test. `refresh_database` runs a whole test on one connection, and
 /// two requests can only race on connections of their own.
 pub fn without_refresh() -> ApplicationBuilder {
-    crate::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs([
+    let app = crate::configure().for_testing(env!("CARGO_MANIFEST_DIR"));
+
+    app.with_env("HUB_DATA_DIR", data_dir()).with_envs([
         ("APP_ENV", "testing"),
         ("APP_DEBUG", "true"),
         ("BCRYPT_ROUNDS", "4"),
