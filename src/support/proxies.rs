@@ -1448,10 +1448,10 @@ async fn change_now(
             .filter(ServiceDomain::hostname.eq(domain.hostname.as_str()))
             .filter(ServiceDomain::id.ne(domain.id))
             .filter(ServiceDomain::proxy_id.ne(to.proxy.id));
-        if old == OldProxy::GoesOn && scope == Scope::Internal && others.exists().await? {
-            invalid!(proxy => "This .internal name has more routes on its proxy, and one name can't lead to two proxies.");
-        }
         check_name(&to.proxy, &domain.hostname, protocol, scope).await?;
+        if old == OldProxy::GoesOn && others.exists().await? {
+            invalid!(proxy => "This name has more routes on its proxy, and one name can't lead to two proxies.");
+        }
     }
     if raw && (moves || public_port != before.public_port) {
         check_public_port(hub, &to.proxy, &server, protocol, scope, public_port).await?;
@@ -1532,7 +1532,14 @@ async fn change_now(
         Ok(zone) => zone,
         Err(error) => return Ok(Some(Changed::refused(refused(format!("DNS: {error}"))))),
     };
-    write_with(&domain, rules.as_deref()).await?;
+    // What only DNS knows is written down once it took it: a hub that stops before that sends it when
+    // the form is saved again.
+    let mut told = domain.clone();
+    if !moves && zone.is_some() {
+        told.proxied = before.proxied;
+        told.srv_service.clone_from(&before.srv_service);
+    }
+    write_with(&told, rules.as_deref()).await?;
 
     let (mut report, mut failed) = (Vec::new(), false);
     if moves {
@@ -1614,15 +1621,26 @@ async fn change_now(
         }
         if let Some(zone) = &zone {
             match repoint_dns(&domain, &server, zone).await? {
-                Ok(()) if makes_record => report.push(format!("DNS: created the record for {hostname}.")),
-                Ok(()) => {}
+                Ok(()) => {
+                    write(&domain).await?;
+                    if makes_record {
+                        report.push(format!("DNS: created the record for {hostname}."));
+                    }
+                }
                 Err(error) => {
                     failed = true;
                     report.push(format!("DNS: {error}"));
-                    // Without a record nothing goes through Cloudflare...
-                    if makes_record {
-                        domain.proxied = before.proxied;
-                        write(&domain).await?;
+                    // The record goes on naming the port it had, so that one is served again.
+                    if !makes_record && told.srv_service.is_some() && public_port != before.public_port {
+                        told.public_port = before.public_port;
+                        write(&told).await?;
+                        report.push(format!(
+                            "It stays on port {} until DNS takes the new one.",
+                            before.public_port
+                        ));
+                        if let Err(error) = sync_affected(hub, before.proxy_id).await? {
+                            report.push(format!("The proxy didn't take that back yet: {error}"));
+                        }
                     }
                 }
             }
