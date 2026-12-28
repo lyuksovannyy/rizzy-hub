@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hub_ops::compose::STACK_LABEL;
 use hub_ops::database::DATABASE_LABEL;
-use hub_ops::labels::HELPER_LABEL;
+use hub_ops::labels::is_helper;
 use hub_ops::{ContainerDetails, Engine, FileError, OpsError, inventory};
 use laravel::task;
 use tokio::sync::{mpsc, oneshot};
@@ -243,7 +243,7 @@ impl Watch {
 pub fn users<'a>(volume: &str, containers: &'a [ContainerDetails]) -> Vec<&'a ContainerDetails> {
     containers
         .iter()
-        .filter(|container| container.uses_volume(volume) && !container.labels.contains_key(HELPER_LABEL))
+        .filter(|container| container.uses_volume(volume) && !is_helper(&container.name, &container.labels))
         .collect()
 }
 

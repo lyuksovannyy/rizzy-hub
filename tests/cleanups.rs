@@ -437,12 +437,16 @@ async fn what_a_waiting_deploy_holds_stays(app: Application) -> laravel::Result<
 async fn helpers_that_outlived_their_work_go(app: Application) -> laravel::Result<()> {
     let night = Night::after(&app, 1).await?;
     let label = ",\"rizzy.helper\":\"wiki-data\"";
-    let old = night.container("helper-old", "", 13, label);
-    night.container("helper-new", "", 11, label);
+    let old = night.container("rizzy-hub-files-old", "", 13, label);
+    night.container("rizzy-hub-files-new", "", 11, label);
     night.container("somebodys", "", 500, "");
+    // Its image was made from a helper, so it has the label too.
+    let stack = night.wiki.service.app_name.clone();
+    night.container(&format!("{stack}-files"), &stack, 500, label);
 
     assert_eq!(night.job().await?, [format!("rm --force --volumes {old}")]);
-    assert!(night.has("helper-new") && night.has("somebodys"));
+    assert!(night.has("rizzy-hub-files-new") && night.has("somebodys"));
+    assert!(night.has(&format!("{stack}-files")), "a service's own container");
 
     Ok(())
 }

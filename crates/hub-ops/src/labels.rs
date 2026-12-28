@@ -22,6 +22,24 @@ pub const SOURCE_LABEL: &str = "rizzy.source";
 /// Written by the hub alone. In a Compose file they are ignored.
 pub const RESERVED: [&str; 4] = [STACK_LABEL, SERVICE_LABEL, DATABASE_LABEL, HELPER_LABEL];
 
+/// What the names of all the hub's helper containers begin with.
+const HELPERS: &str = "rizzy-hub-";
+
+/// Whether a container is one of the hub's helpers. The label alone doesn't tell: see `is_workload`.
+pub fn is_helper(name: &str, labels: &BTreeMap<String, String>) -> bool {
+    labels.contains_key(HELPER_LABEL) && !is_workload(name, labels)
+}
+
+/// Whether a container runs a service or a database, whatever its helper label says: a container has
+/// the labels of its image too, and an image can be made from a helper. A helper can in turn run on an
+/// image made from a service's container, so then its name decides.
+pub(crate) fn is_workload(name: &str, labels: &BTreeMap<String, String>) -> bool {
+    [STACK_LABEL, SERVICE_LABEL, DATABASE_LABEL]
+        .iter()
+        .any(|label| labels.contains_key(*label))
+        && !name.starts_with(HELPERS)
+}
+
 pub const NAME_LABEL: &str = "rizzy.name";
 pub const ICON_LABEL: &str = "rizzy.icon";
 pub const UPDATE_LABEL: &str = "rizzy.update";
@@ -241,6 +259,22 @@ services:
         assert!(!displays_vary(
             "services: {web: {image: 'nginx:${V}', labels: {rizzy.name: Shop $$, other: '${V}'}}}"
         ));
+    }
+
+    #[test]
+    fn a_container_is_no_helper_because_its_image_was_made_from_one() {
+        let labels = |keys: &[&str]| keys.iter().map(|key| ((*key).to_owned(), "x".to_owned())).collect();
+
+        assert!(is_helper("rizzy-hub-files-1", &labels(&[HELPER_LABEL])));
+        // A terminal on an image that was made from a service's container.
+        assert!(is_helper(
+            "rizzy-hub-volume-1",
+            &labels(&[HELPER_LABEL, STACK_LABEL, SERVICE_LABEL])
+        ));
+        for owner in [STACK_LABEL, SERVICE_LABEL, DATABASE_LABEL] {
+            assert!(!is_helper("wiki-web", &labels(&[HELPER_LABEL, owner])), "{owner}");
+        }
+        assert!(!is_helper("rizzy-hub-files-1", &labels(&[])));
     }
 
     #[test]

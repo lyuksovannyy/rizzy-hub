@@ -12,7 +12,7 @@ use crate::compose::Step;
 use crate::database::Engine;
 use crate::health::{State, Verdict, Wait};
 use crate::inventory::STOPPED_BY_SIGNAL;
-use crate::labels::{GROUP_LABEL, HELPER_LABEL, ICON_LABEL, NAME_LABEL, URL_LABEL};
+use crate::labels::{self, GROUP_LABEL, HELPER_LABEL, ICON_LABEL, NAME_LABEL, URL_LABEL};
 use crate::{OpsError, Result, Runtime, Target, is_valid_name, run_env};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -417,7 +417,12 @@ impl Containers {
         let mut helpers = Vec::new();
         for volume in volumes {
             check_name(volume)?;
-            helpers.extend(self.list(Some(&format!("label={HELPER_LABEL}={volume}"))).await?);
+            let labelled = self.list(Some(&format!("label={HELPER_LABEL}={volume}"))).await?;
+            helpers.extend(
+                labelled
+                    .into_iter()
+                    .filter(|container| !labels::is_workload(&container.name, &container.labels)),
+            );
         }
 
         Ok(helpers)

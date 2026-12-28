@@ -12,7 +12,7 @@ mod folders;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hub_ops::labels::{HELPER_LABEL, SOURCE_LABEL};
+use hub_ops::labels::{SOURCE_LABEL, is_helper};
 use hub_ops::{ContainerDetails, Containers, Image, ImageRemoval};
 use laravel::cache;
 use laravel::db::Json;
@@ -449,7 +449,7 @@ async fn helpers(
 ) -> laravel::Result<()> {
     let old = containers
         .iter()
-        .filter(|container| container.labels.contains_key(HELPER_LABEL))
+        .filter(|container| is_helper(&container.name, &container.labels))
         .filter(|container| is_older(container.created.as_deref(), HELPER_HOURS.hours()));
     for helper in old {
         if machine.is_busy().await? {
