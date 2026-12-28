@@ -140,13 +140,21 @@ function Caption({ children, className }: { children: ReactNode; className?: str
 }
 
 /** Quiet icon buttons that show when the card is hovered or focused, as in the design. */
-function HoverButton({ label, icon, onClick }: { label: string; icon: IconName; onClick: () => void }) {
+function HoverButton({
+    label,
+    icon,
+    onClick,
+}: {
+    label: string;
+    icon: IconName;
+    onClick: (button: HTMLElement) => void;
+}) {
     return (
         <button
             type="button"
             aria-label={label}
             title={label}
-            onClick={onClick}
+            onClick={(event) => onClick(event.currentTarget)}
             className="tap size-7.5 justify-center rounded-lg text-fg-muted opacity-0 group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 pointer-coarse:opacity-100"
         >
             <Icon name={icon} size={16} />
@@ -486,7 +494,11 @@ function BookmarkLink({
     );
 }
 
-type BookmarkMenu = { anchor: MenuAnchor; bookmark: Bookmark } | { anchor: MenuAnchor; group: string };
+type BookmarkMenu =
+    | { anchor: MenuAnchor; bookmark: Bookmark }
+    | { anchor: MenuAnchor; group: string }
+    /** Every bookmark to choose from, for a finger or a keyboard without a menu key. */
+    | { anchor: HTMLElement; all: true };
 
 export function BookmarksWidget({
     bookmarks,
@@ -525,10 +537,11 @@ export function BookmarksWidget({
         }
     };
 
-    // Right-click a bookmark or a group's name for its own menu instead of the browser's.
+    // Right-click a bookmark or a group's name for its own menu instead of the browser's, which Shift keeps.
     const opens = (target: { bookmark: Bookmark } | { group: string }) =>
         editable
             ? (event: React.MouseEvent) => {
+                  if (event.shiftKey) return;
                   event.preventDefault();
                   event.stopPropagation();
                   setMenu({ anchor: { x: event.clientX, y: event.clientY }, ...target });
@@ -538,6 +551,20 @@ export function BookmarksWidget({
     const menuEntries = (): MenuEntry[] => {
         if (!menu) {
             return [];
+        }
+        if ('all' in menu) {
+            const { anchor } = menu;
+            // The next menu opens once this one has closed.
+            const next = (bookmark: Bookmark) => setTimeout(() => setMenu({ anchor, bookmark }));
+            return groups.flatMap(([group, items]) => [
+                { type: 'note', label: group },
+                ...items.map((bookmark): MenuEntry => ({
+                    type: 'item',
+                    label: nameOf(bookmark),
+                    icon: 'bookmark',
+                    onSelect: () => next(bookmark),
+                })),
+            ]);
         }
         if ('bookmark' in menu) {
             const bookmark = menu.bookmark;
@@ -585,7 +612,16 @@ export function BookmarksWidget({
     };
 
     const add = editable && (
-        <HoverButton label="Add bookmark" icon="add" onClick={() => setDialog({ bookmark: null })} />
+        <>
+            {shown.length > 0 && (
+                <HoverButton
+                    label="Edit bookmarks"
+                    icon="rename"
+                    onClick={(button) => setMenu({ anchor: button, all: true })}
+                />
+            )}
+            <HoverButton label="Add bookmark" icon="add" onClick={() => setDialog({ bookmark: null })} />
+        </>
     );
     const extras = (
         <>
@@ -601,7 +637,7 @@ export function BookmarksWidget({
             {menu && (
                 <WidgetMenu
                     anchor={menu.anchor}
-                    title={'bookmark' in menu ? nameOf(menu.bookmark) : menu.group}
+                    title={'all' in menu ? 'Edit bookmarks' : 'bookmark' in menu ? nameOf(menu.bookmark) : menu.group}
                     entries={menuEntries()}
                     onClose={() => setMenu(null)}
                 />
@@ -1150,7 +1186,7 @@ export function ProjectsWidget({ overview }: { overview: Overview }) {
 export function ServiceCountsWidget({ overview }: { overview: Overview }) {
     const { services = 0, fromGit = 0, databases = 0 } = overview;
     const compose = services - fromGit;
-    const summary = `${fromGit} from Git · ${compose} compose · ${databases} ${databases === 1 ? 'database' : 'databases'}`;
+    const summary = `${fromGit} Git · ${compose} Compose · ${databases} ${databases === 1 ? 'database' : 'databases'}`;
 
     return (
         <StatCard caption="Services">
@@ -1162,9 +1198,7 @@ export function ServiceCountsWidget({ overview }: { overview: Overview }) {
                     { value: compose, className: 'bg-fg-subtle' },
                 ]}
             />
-            <div className="mt-auto truncate text-sm text-fg-muted" title={summary}>
-                {summary}
-            </div>
+            <div className="mt-auto text-sm text-fg-muted">{summary}</div>
         </StatCard>
     );
 }
@@ -1217,11 +1251,11 @@ export function StatusWidget({ overview }: { overview: Overview }) {
     const idle = Math.max(0, services - running - failed - working);
     const rows = [
         { label: 'healthy', value: running, state: stateOf('running'), bar: 'bg-success' },
-        { label: 'in trouble', value: failed, state: stateOf('failed'), bar: 'bg-danger' },
+        { label: 'need attention', value: failed, state: stateOf('needs-attention'), bar: 'bg-warning' },
         ...(working > 0
-            ? [{ label: 'working', value: working, state: stateOf('running', 'job'), bar: 'bg-info' }]
+            ? [{ label: 'in progress', value: working, state: stateOf('running', 'job'), bar: 'bg-info' }]
             : []),
-        { label: 'idle', value: idle, state: stateOf('idle'), bar: 'bg-fg-subtle' },
+        { label: 'not running', value: idle, state: stateOf('idle'), bar: 'bg-fg-subtle' },
     ];
 
     return (
@@ -1231,7 +1265,7 @@ export function StatusWidget({ overview }: { overview: Overview }) {
                 parts={rows.map((row) => ({ value: row.value, className: row.bar }))}
             />
             {/* The card has the height of three lines. */}
-            <div className={cn('grid gap-x-2 gap-y-1 text-sm', rows.length > 3 && 'grid-cols-2')}>
+            <div className={cn('grid gap-x-2 gap-y-1 text-sm', rows.length > 3 && 'grid-cols-[auto_minmax(0,1fr)]')}>
                 {rows.map((row) => (
                     <div
                         key={row.label}
@@ -1264,11 +1298,11 @@ export function OverviewWidget({ overview }: { overview: Overview }) {
             state: stateOf('running'),
         },
         {
-            label: 'In trouble',
+            label: 'Need attention',
             value: failed,
             href: '/projects',
-            tone: failed > 0 ? 'text-danger' : '',
-            state: stateOf('failed'),
+            tone: failed > 0 ? 'text-warning' : '',
+            state: stateOf('needs-attention'),
         },
     ];
 

@@ -206,7 +206,7 @@ const catalog: Record<Kind, Meta> = {
     status: {
         title: 'Status',
         icon: 'activity',
-        about: 'Which services are healthy, in trouble or idle.',
+        about: 'How many services are healthy, need attention or don’t run.',
         size: [11, 8],
         limits: { min: [9, 8], max: [20, 10] },
     },
