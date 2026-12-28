@@ -41,6 +41,9 @@ export function useCloudflare({
             Through Cloudflare, which hides your server&apos;s address: set SSL to Full (strict) there.
             {deep && ` Its free certificate covers ${deep} and one level below it, not this name.`}
         </>
+    ) : isReady ? (
+        // Where there is a pointer to hover with, the cloud's own tooltip says it.
+        <span className="hidden pointer-coarse:inline">Cloud off: the name leads straight to your server.</span>
     ) : null;
 
     return {

@@ -7,7 +7,7 @@ import FixedHostname from '@/components/network/FixedHostname';
 import HostnameField from '@/components/network/HostnameField';
 import { protocolLabel, targetOf } from '@/components/network/hosts';
 import type { Host, Protocol, ProxyChoice } from '@/components/network/hosts';
-import { useMiddlewares } from '@/components/network/MiddlewareFields';
+import { ADD_MIDDLEWARE, useMiddlewares } from '@/components/network/MiddlewareFields';
 import { useCloudflare } from '@/components/network/useCloudflare';
 import { useHostnames } from '@/components/network/useHostnames';
 import { Checkbox } from '@/components/ui/base/checkbox';
@@ -24,16 +24,22 @@ export default function OutsideRouteDialog({
     open: boolean;
     onClose: () => void;
 }) {
+    const [creating, setCreating] = useState(false);
+
     return (
         <Dialog
             open={open}
             onClose={onClose}
-            title="Add an outside route"
-            description={`Serves something the hub didn't deploy, such as a router or a system service, through ${
-                proxies.length === 1 ? proxies[0].server : 'one of your proxies'
-            }.`}
+            title={creating ? ADD_MIDDLEWARE : 'Add an outside route'}
+            description={
+                creating
+                    ? undefined
+                    : `Serves something the hub didn't deploy, such as a router or a system service, through ${
+                          proxies.length === 1 ? proxies[0].server : 'one of your proxies'
+                      }.`
+            }
         >
-            <OutsideRouteForm proxies={proxies} onClose={onClose} />
+            <OutsideRouteForm proxies={proxies} onCreating={setCreating} onClose={onClose} />
         </Dialog>
     );
 }
@@ -45,10 +51,12 @@ const outside = { uuid: null, name: '', internal_host: null };
 export function OutsideRouteForm({
     host,
     proxies,
+    onCreating,
     onClose,
 }: {
     host?: Host;
     proxies: ProxyChoice[];
+    onCreating: (creating: boolean) => void;
     onClose: () => void;
 }) {
     const [protocol, setProtocol] = useState<Protocol>(host?.protocol ?? 'http');
@@ -63,7 +71,7 @@ export function OutsideRouteForm({
     const { options, failed } = useHostnames(null, null, { host });
     const [proxiedError, setProxiedError] = useState<string>();
     const { proxied, mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
-    const middlewares = useMiddlewares({ host, protocol, proxied });
+    const middlewares = useMiddlewares({ host, protocol, proxied, onCreating });
 
     return (
         <>

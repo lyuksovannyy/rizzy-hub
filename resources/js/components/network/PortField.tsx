@@ -10,6 +10,7 @@ export default function PortField({
     value,
     onChange,
     ports,
+    isRead,
     protocol,
     error: given,
 }: {
@@ -17,6 +18,8 @@ export default function PortField({
     onChange: (port: string) => void;
     /** What the service publishes. */
     ports: string[];
+    /** Whether the hub has said what that is; until then an empty list means nothing. */
+    isRead: boolean;
     protocol: Protocol;
     error?: string;
 }) {
@@ -60,7 +63,7 @@ export default function PortField({
                 <p id={`${id}-hint`} className="mt-1.5 text-xs text-fg-muted">
                     {contradiction
                         ? `The Compose file publishes ${contradiction}.`
-                        : settled && ports.length > 0 && !settled.isPublished
+                        : settled && isRead && !settled.isPublished
                           ? `The Compose file doesn’t publish ${value.trim().split(':')[0]} yet. Add "${settled.pair}${protocol === 'udp' ? '/udp' : ''}" under ports and deploy.`
                           : 'The port on its machine, then the one in the container. One number means both.'}
                 </p>

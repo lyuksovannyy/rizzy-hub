@@ -12,6 +12,9 @@ import SelectField from '@/components/ui/SelectField';
 import { getJson } from '@/lib/http';
 import { cn } from '@/lib/utils';
 
+/** The title of a dialog while it shows the form of a new middleware. */
+export const ADD_MIDDLEWARE = 'Add a middleware';
+
 /**
  * What stands in front of a host, for the form of a new one or of `host`: the Authentik sign-in, the
  * built-in middlewares and the person's own. Put `fields` into the form, spread `changes` into what it
@@ -21,11 +24,14 @@ export function useMiddlewares({
     host,
     protocol,
     proxied,
+    onCreating,
 }: {
     host?: Host;
     protocol: Protocol;
     /** Whether it goes through Cloudflare. */
     proxied: boolean;
+    /** Told when the dialog shows the form of a new middleware instead, and when it is back. */
+    onCreating: (creating: boolean) => void;
 }) {
     const [choices, setChoices] = useState<MiddlewareChoices | null>(null);
     const [failed, setFailed] = useState(false);
@@ -50,8 +56,11 @@ export function useMiddlewares({
     const wasCreating = useRef(false);
     useEffect(() => {
         if (wasCreating.current && !creating) opener.current?.focus();
+        if (wasCreating.current !== creating) onCreating(creating);
         wasCreating.current = creating;
-    }, [creating]);
+    }, [creating, onCreating]);
+    // Closed on that form, the dialog opens on the domain again.
+    useEffect(() => () => onCreating(false), [onCreating]);
 
     const leaveCreator = () => setCreating(false);
     const added = () => {
@@ -95,7 +104,7 @@ export function useMiddlewares({
                             icon="add"
                             onClick={() => setCreating(true)}
                         >
-                            New middleware
+                            Add middleware
                         </Button>
                     }
                 />
@@ -103,8 +112,7 @@ export function useMiddlewares({
         changes: web ? changesOf(host, { picked, signIn }) : {},
         creating,
         creator: creating && (
-            <section ref={focusFirstControl} className="space-y-4">
-                <h3 className="text-base font-medium">New middleware</h3>
+            <section ref={focusFirstControl} aria-label="Add middleware">
                 <MiddlewareForm onClose={leaveCreator} onSaved={added} />
             </section>
         ),

@@ -56,6 +56,13 @@ export interface Suggestion {
     taken: boolean;
 }
 
+/** Endings people type out of habit. A name under none of the added domains loses one before others are offered. */
+const publicEndings = ['com', 'net', 'org', 'io', 'dev', 'app', 'de', 'eu', 'me', 'co', 'info', 'ru', 'uk', 'xyz'];
+const withoutPublicEnding = (name: string) => {
+    const [ending, ...rest] = name.split('.').reverse();
+    return rest.length > 0 && publicEndings.includes(ending) ? rest.reverse().join('.') : name;
+};
+
 const localEndings = ['lan', 'home', 'internal'];
 
 /** As the hub keeps a name. */
@@ -130,7 +137,9 @@ export function suggest(
             ...(whole ? [text] : []),
             ...bare,
             ...begun,
-            ...(whole || begun.length > 0 ? [] : endings.map((ending) => `${text}.${ending}`)),
+            ...(whole || begun.length > 0
+                ? []
+                : endings.map((ending) => `${anyDomain ? text : withoutPublicEnding(text)}.${ending}`)),
         ];
     }
 

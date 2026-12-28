@@ -128,7 +128,7 @@ export default function MiddlewaresIndex({ middlewares }: { middlewares: Row[] }
                 description="What a request goes through before it reaches an app. Tick them in the form of a domain or an outside route."
                 actions={
                     <Button type="button" icon="add" onClick={() => show(null)}>
-                        Add a middleware
+                        Add middleware
                     </Button>
                 }
             />

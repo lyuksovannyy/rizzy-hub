@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { cleaned, problemWith, suggest } from '@/components/network/hostnames';
@@ -9,6 +9,17 @@ import { inWords, useFieldError } from '@/lib/fieldErrors';
 import { reachFor, reachSentence } from '@/lib/reach';
 import type { Reach } from '@/lib/reach';
 import { cn } from '@/lib/utils';
+
+/** `text` as it was when it last stood still for a moment, or at once when nobody is typing. */
+function useSettled(text: string, isTyping: boolean): string {
+    const [settled, setSettled] = useState(text);
+    useEffect(() => {
+        const wait = setTimeout(() => setSettled(text), isTyping ? 600 : 0);
+        return () => clearTimeout(wait);
+    }, [text, isTyping]);
+
+    return settled;
+}
 
 /** Which proxy serves the names of one reach. */
 type Serving = NonNullable<HostnameOptions['serving']>[Reach];
@@ -87,6 +98,12 @@ export default function HostnameField({
           (everywhere?.every((one) => one && one === everywhere[0]) && everywhere[0]))
         : null;
     const server = reach && serving(reach)?.server;
+    // Left as it is the hub would refuse it, so the field says so too, not only the line under it.
+    const isRefused = !open && Boolean(refusal);
+    const said = useSettled(
+        problem || (reach && options ? `${sentence(reach)}.${server ? ` Served by the proxy on ${server}.` : ''}` : ''),
+        open,
+    );
 
     return (
         <div>
@@ -100,7 +117,7 @@ export default function HostnameField({
                     name={name}
                     inputMode="url"
                     placeholder={placeholder}
-                    aria-invalid={error ? true : undefined}
+                    aria-invalid={error || isRefused ? true : undefined}
                     aria-describedby={`${error ? `${id}-error ` : ''}${id}-reach`}
                     value={value}
                     onChange={(typed) => {
@@ -139,7 +156,11 @@ export default function HostnameField({
                     {inWords(error, label, 'Type', placeholder)}
                 </p>
             )}
-            <div id={`${id}-reach`} role="status" className="mt-1.5 space-y-1 text-xs text-fg-muted">
+            {/* Read out once typing pauses, or a name would be refused aloud with every letter of it. */}
+            <p role="status" className="sr-only">
+                {said}
+            </p>
+            <div id={`${id}-reach`} className="mt-1.5 space-y-1 text-xs text-fg-muted">
                 {error && problem ? null : problem ? (
                     // Said quietly while the name is still being typed.
                     <p className={cn('wrap-anywhere', !open && 'text-danger')}>{problem}</p>

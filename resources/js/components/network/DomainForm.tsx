@@ -20,12 +20,14 @@ export function DomainForm({
     service,
     machine = null,
     host,
+    onCreating,
     onClose,
 }: {
     service: { uuid: string; name: string; internal_host?: string | null };
     /** Where a new domain leads: `local`, or a server's UUID. */
     machine?: string | null;
     host?: Host;
+    onCreating: (creating: boolean) => void;
     onClose: () => void;
 }) {
     const { options, failed } = useHostnames(machine, service.uuid, { host });
@@ -40,7 +42,7 @@ export function DomainForm({
     const raw = protocol !== 'http';
     const [proxiedError, setProxiedError] = useState<string>();
     const { proxied, mark, note, noteId } = useCloudflare({ hostname, protocol, options, host, error: proxiedError });
-    const middlewares = useMiddlewares({ host, protocol, proxied });
+    const middlewares = useMiddlewares({ host, protocol, proxied, onCreating });
 
     return (
         <>
@@ -100,6 +102,7 @@ export function DomainForm({
                                 value={port}
                                 onChange={setTypedPort}
                                 ports={ports}
+                                isRead={options !== null}
                                 protocol={protocol}
                                 error={errors.port}
                             />

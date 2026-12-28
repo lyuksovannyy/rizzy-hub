@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { DomainForm } from '@/components/network/DomainForm';
 import { useHostActions } from '@/components/network/HostList';
+import { ADD_MIDDLEWARE } from '@/components/network/MiddlewareFields';
 import { serviceHostColumns } from '@/components/network/hosts';
 import type { Guard, Host } from '@/components/network/hosts';
 import { noteOf, shownState } from '@/components/sso/connections';
@@ -36,7 +37,7 @@ export interface DomainRow {
     guard: Guard;
     middlewares: Host['middlewares'];
     middlewares_pending: boolean;
-    server: string;
+    server: Host['server'];
     proxy: string;
     proxy_status: string;
     records: string[];
@@ -95,6 +96,7 @@ function Domains({
     machine: string;
 }) {
     const [adding, setAdding] = useState(false);
+    const [creating, setCreating] = useState(false);
     const { list, dialog } = useHostActions([], true);
     const hosts = domains.map((row) => hostOf(row, service));
     useFollow(
@@ -134,21 +136,27 @@ function Domains({
             <Dialog
                 open={adding}
                 onClose={() => setAdding(false)}
-                title="Add a domain"
-                description="A proxy takes its traffic and passes it to this service over WireGuard."
+                title={creating ? ADD_MIDDLEWARE : 'Add a domain'}
+                description={
+                    creating ? undefined : 'A proxy takes its traffic and passes it to this service over WireGuard.'
+                }
             >
-                <DomainForm service={service} machine={machine} onClose={() => setAdding(false)} />
+                <DomainForm
+                    service={service}
+                    machine={machine}
+                    onCreating={setCreating}
+                    onClose={() => setAdding(false)}
+                />
             </Dialog>
         </section>
     );
 }
 
-function hostOf({ domain, server, ...row }: DomainRow, service: ProjectService): Host {
+function hostOf({ domain, ...row }: DomainRow, service: ProjectService): Host {
     return {
         ...domain,
         ...row,
         service: { uuid: service.uuid, name: service.name },
         project: null,
-        server: { uuid: null, name: server },
     };
 }
