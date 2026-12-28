@@ -89,7 +89,7 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     };
     let protocol = Protocol::parse(&form.protocol).unwrap_or(Protocol::Http);
     let port = service_port(&service, &form.port, protocol).await?;
-    check_whose(&service, &port, protocol).await?;
+    let yielded = check_whose(&service, &port, protocol).await?;
     let (picks, guard) = Rules {
         middlewares: &form.middlewares,
         authentik: form.authentik.as_deref(),
@@ -112,7 +112,10 @@ pub async fn store(hub: Section<Hub>, service: Service, Valid(form): Valid<NewDo
     };
     // Boxed: the whole way to a proxy and back fills a stack.
     let (report, failed) = Box::pin(proxies::attach(&hub, Target::Service(&service), proxy, route)).await?;
-    inertia::flash(if failed { "error" } else { "toast" }, with_note(report, port.missing))?;
+    inertia::flash(
+        if failed { "error" } else { "toast" },
+        with_notes(report, [port.missing, yielded]),
+    )?;
 
     Ok(Redirect::back())
 }
@@ -131,10 +134,11 @@ async fn service_port(service: &Service, typed: &str, protocol: Protocol) -> lar
 }
 
 /// Refuses a port that leads to something else of the service's machine: that would answer under this
-/// name, without whatever stands in front of its own.
-async fn check_whose(service: &Service, port: &ServicePort, protocol: Protocol) -> laravel::Result<()> {
+/// name, without whatever stands in front of its own. A service somebody stopped yields its port to the
+/// one that replaces it; the answer says what happens if it comes back.
+async fn check_whose(service: &Service, port: &ServicePort, protocol: Protocol) -> laravel::Result<Option<String>> {
     let Some(machine) = Server::machine(service.server_id).await? else {
-        return Ok(());
+        return Ok(None);
     };
     let protocol = match protocol {
         Protocol::Http => Protocol::Tcp,
@@ -147,19 +151,27 @@ async fn check_whose(service: &Service, port: &ServicePort, protocol: Protocol) 
     let holder = published
         .iter()
         .filter(|entry| entry.holds(protocol, port.host))
-        .max_by_key(|entry| entry.since);
-    if let Some(theirs) = holder.filter(|holder| holder.service != Some(service.id)) {
+        .max_by_key(|entry| (!entry.stopped, entry.since));
+    let Some(theirs) = holder.filter(|holder| holder.service != Some(service.id)) else {
+        return Ok(None);
+    };
+    if !theirs.stopped {
         invalid!(port => format!("Port {} on {} belongs to {}.", port.host, machine.name, theirs.by));
     }
 
-    Ok(())
+    Ok(Some(format!(
+        "{by} used port {} on {} before it was stopped. If {by} is deployed there again, this name opens {by}.",
+        port.host,
+        machine.name,
+        by = theirs.by
+    )))
 }
 
-fn with_note(report: String, note: Option<String>) -> String {
-    match note {
-        Some(note) => format!("{report}\n{note}"),
-        None => report,
-    }
+fn with_notes(report: String, notes: [Option<String>; 2]) -> String {
+    std::iter::once(report)
+        .chain(notes.into_iter().flatten())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The proxy a form names, if it names one.
@@ -219,7 +231,7 @@ pub async fn update(
     };
     let hostname = service_domain.hostname.clone();
     let protocol = Protocol::parse(&service_domain.protocol).unwrap_or(Protocol::Http);
-    let (mut container_port, mut note) = (None, None);
+    let (mut container_port, mut note, mut yielded) = (None, None, None);
     let (address, port) = if let Some(service_id) = service_domain.service_id {
         let Some(typed) = form.port.as_deref() else {
             invalid!(port => "Enter the port the service publishes on its server.");
@@ -228,7 +240,7 @@ pub async fn update(
         let port = service_port(&service, typed, protocol).await?;
         // Where it leads already is no reason to refuse a sign-in in front of it.
         if i64::from(port.host) != service_domain.port {
-            check_whose(&service, &port, protocol).await?;
+            yielded = check_whose(&service, &port, protocol).await?;
         }
         (container_port, note) = (port.container, port.missing);
         (None, i64::from(port.host))
@@ -298,7 +310,10 @@ pub async fn update(
     if report.is_empty() {
         report = format!("{hostname} already was as you set it.");
     }
-    inertia::flash(if failed { "error" } else { "toast" }, with_note(report, note))?;
+    inertia::flash(
+        if failed { "error" } else { "toast" },
+        with_notes(report, [note, yielded]),
+    )?;
 
     Ok(Redirect::back())
 }

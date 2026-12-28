@@ -1,5 +1,6 @@
 //! Ports of a machine that its proxy listens on and those its services publish. One port has one
-//! holder: whoever was there first keeps it, running or not.
+//! holder: whoever was there first keeps it, running or not. Only a new name may already lead to the
+//! port of a service somebody stopped, for the one that replaces it.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -59,6 +60,8 @@ pub struct Published {
     pub service: Option<u64>,
     /// The deploy that published them, by its id. A database that stands alone never yields its port.
     pub since: u64,
+    /// Whether somebody stopped the service: nothing answers there until it is deployed again.
+    pub stopped: bool,
     protocol: Protocol,
     first: u16,
     last: u16,
@@ -106,6 +109,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
                     by: service.name.clone(),
                     service: Some(service.id),
                     since,
+                    stopped: service.status == "stopped",
                     protocol,
                     first: mapping.first,
                     last: mapping.last,
@@ -119,6 +123,7 @@ pub async fn published_on_wireguard(server: &Server) -> laravel::Result<Vec<Publ
                 by: database.name,
                 service: None,
                 since: u64::MAX,
+                stopped: false,
                 protocol: Protocol::Tcp,
                 first: port,
                 last: port,

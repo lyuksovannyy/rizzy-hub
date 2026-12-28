@@ -1017,6 +1017,69 @@ async fn a_middleware_that_lets_everybody_in_leaves_a_name_open(app: Application
 
 const NOTES: &str = "services:\n  web:\n    image: docker.io/library/nginx:1.27\n    ports: ['8080:80']\n";
 
+/// A service that was stopped for good yields its port to the one that replaces it, which gets its name
+/// before its first deploy.
+#[laravel::test]
+async fn a_stopped_service_yields_its_port_to_the_one_that_replaces_it(app: Application) -> laravel::Result<()> {
+    let lab = lab(&app, "replaced").await?;
+    let mut blog = lab.blog.clone();
+    let deployed = async |service: &Service| {
+        create!(Deployment {
+            service: service,
+            server_id: service.server_id,
+            action: "deploy",
+            status: "succeeded",
+            compose: Some(NOTES),
+        })
+        .await
+    };
+    deployed(&blog).await?;
+    let notes = create!(Service {
+        project_id: blog.project_id,
+        server_id: blog.server_id,
+        name: "Notes",
+        app_name: "notes-abc123",
+        compose: NOTES,
+    })
+    .await?;
+    let add = async |service: &Service, hostname: &str| {
+        let form = json!({ "hostname": hostname, "protocol": "http", "port": "8080" });
+        lab.post(&app, &format!("/services/{}/domains", service.uuid), form)
+            .await
+    };
+
+    // Away for a moment, or failed, it needs its port again.
+    for status in ["running", "deploying", "failed"] {
+        update!(blog { status }).await?;
+        add(&notes, "notes.lan")
+            .await
+            .assert_invalid_messages(&[("port", "Port 8080 on home belongs to Blog.")]);
+    }
+
+    update!(blog { status: "stopped" }).await?;
+    add(&notes, "notes.lan").await.assert_redirect();
+    let said = lab.flashed(&app, "toast").await;
+    assert!(
+        said.contains("If Blog is deployed there again, this name opens Blog."),
+        "{said}"
+    );
+    named("notes.lan").await?;
+
+    // The one that runs there has it, even when the stopped one was deployed later.
+    deployed(&notes).await?;
+    deployed(&blog).await?;
+    let mut notes = notes;
+    update!(notes { status: "running" }).await?;
+    add(&notes, "wiki.lan").await.assert_redirect();
+    let said = lab.flashed(&app, "toast").await;
+    assert!(!said.contains("Blog"), "{said}");
+    add(&blog, "old.lan")
+        .await
+        .assert_invalid_messages(&[("port", "Port 8080 on home belongs to Notes.")]);
+
+    Ok(())
+}
+
 /// Two services of one machine: the second one's name would open the first one's app.
 #[laravel::test]
 async fn a_name_cannot_lead_to_the_port_of_another_service(app: Application) -> laravel::Result<()> {
