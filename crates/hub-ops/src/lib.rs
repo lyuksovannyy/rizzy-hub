@@ -19,6 +19,7 @@ pub mod health;
 pub mod host;
 pub mod inventory;
 pub mod labels;
+mod middleware;
 pub mod outpost;
 pub mod proxy;
 pub mod rollout;

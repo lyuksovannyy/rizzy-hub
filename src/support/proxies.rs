@@ -536,6 +536,8 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
             }
         }
         routes.push(Route {
+            middlewares: Vec::new(),
+            closed: false,
             id: domain.id,
             hostname: domain.hostname.clone(),
             protocol,
@@ -665,6 +667,8 @@ async fn raw_route(domain: &ServiceDomain) -> laravel::Result<Option<Route>> {
     let protocol = Protocol::parse(&domain.protocol);
 
     Ok(upstream.zip(protocol).map(|(upstream, protocol)| Route {
+        middlewares: Vec::new(),
+        closed: false,
         id: domain.id,
         hostname: domain.hostname.clone(),
         protocol,
@@ -1557,6 +1561,8 @@ async fn ensure_port_free(
 ) -> laravel::Result<()> {
     let mut probe = proxy::Proxy {
         routes: vec![Route {
+            middlewares: Vec::new(),
+            closed: false,
             id: 0,
             hostname: String::new(),
             protocol,

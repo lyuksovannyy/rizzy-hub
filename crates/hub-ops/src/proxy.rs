@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::middleware::SIGN_IN_RANK;
+pub use crate::middleware::{Flaw, Header, Login, Middleware, RedirectTo, is_access};
 use crate::{OpsError, Result, SshTarget, wireguard};
 
 pub const SCRIPT: &str = include_str!("../scripts/proxy.sh");
@@ -183,6 +185,40 @@ pub struct Route {
     pub upstream_https: bool,
     /// HTTP routes only: the sign-in in front of it.
     pub sign_in: Option<SignIn>,
+    /// HTTP routes only: what else is done with a request, in any order. Each goes by a key of its
+    /// own that is safe in a file, never by the name a person gave it.
+    pub middlewares: Vec<(String, Middleware)>,
+    /// A rule about who gets in is lost, so nobody does.
+    pub closed: bool,
+}
+
+impl Route {
+    /// Whether every request is answered with 503: a rule about who gets in, or whoever answers for
+    /// the sign-in, is missing.
+    pub fn is_closed(&self) -> bool {
+        self.protocol == Protocol::Http
+            && (self.closed
+                || self.sign_in == Some(SignIn::Unavailable)
+                || self
+                    .middlewares
+                    .iter()
+                    .any(|(_, middleware)| middleware.is_access() && middleware.check().is_err()))
+    }
+
+    /// What acts on its requests, in the order it does. Nothing on a closed one: nobody gets that far.
+    fn chain(&self) -> Vec<&(String, Middleware)> {
+        if self.protocol != Protocol::Http || self.is_closed() {
+            return Vec::new();
+        }
+        let mut chain: Vec<_> = self
+            .middlewares
+            .iter()
+            .filter(|(_, middleware)| middleware.check().is_ok())
+            .collect();
+        chain.sort_by_key(|(_, middleware)| middleware.rank());
+
+        chain
+    }
 }
 
 /// What stands in front of a route that asks for a sign-in.
@@ -383,7 +419,10 @@ impl Proxy {
             });
         }
         let ports = self.open_ports(ssh).await?;
-        ssh.run_with_input(&["sh", "-c", CERTS_SCRIPT], &self.certificates_config())
+        ssh.run_with_input(&["sh", "-c", &private_file("certs.yml")], &self.certificates_config())
+            .await?;
+        // Before the routes that name them: Traefik doesn't serve a route whose middleware it can't find.
+        ssh.run_with_input(&["sh", "-c", &private_file("secrets.yml")], &self.secrets_config())
             .await?;
 
         let args = self.script_arguments();
@@ -394,7 +433,7 @@ impl Proxy {
         Ok(format!("{ports}\n{}\n{pruned}", output.trim()).trim().to_owned())
     }
 
-    /// What `SCRIPT` is given: the images and every file but the certificates.
+    /// What `SCRIPT` is given: the images and every file but the certificates and the secrets.
     pub fn script_arguments(&self) -> [String; 7] {
         let (dns_image, dns) = match self.dns_files() {
             Some(files) => (DNS_IMAGE, files),
@@ -620,14 +659,12 @@ impl Proxy {
             section["routers"][&name] = router;
             section["services"][&name] = service;
 
-            match (route.protocol, route.sign_in) {
-                (Protocol::Http, Some(SignIn::Outpost(outpost))) => add_sign_in(section, &name, route, outpost),
+            if route.is_closed() {
                 // Traefik answers 503 for a service without servers, and the app's address
                 // isn't in the file at all...
-                (Protocol::Http, Some(SignIn::Unavailable)) => {
-                    section["services"][&name] = json!({ "loadBalancer": { "servers": [] } });
-                }
-                _ => {}
+                section["services"][&name] = json!({ "loadBalancer": { "servers": [] } });
+            } else if route.protocol == Protocol::Http {
+                add_middlewares(section, &name, route);
             }
         }
 
@@ -663,6 +700,22 @@ impl Proxy {
             .collect();
 
         yaml(&json!({ "tls": { "certificates": certificates } }))
+    }
+
+    /// The middlewares that hold a password or a key, in a file of their own that never stands in a
+    /// process's arguments. Traefik reads all its files as one, so the routes can name them.
+    pub fn secrets_config(&self) -> String {
+        let mut middlewares = Map::new();
+        for (key, middleware) in self.routes.iter().flat_map(Route::chain) {
+            if middleware.is_secret() {
+                middlewares.insert(middleware_name(key), middleware.traefik());
+            }
+        }
+        if middlewares.is_empty() {
+            return yaml(&json!({}));
+        }
+
+        yaml(&json!({ "http": { "middlewares": middlewares } }))
     }
 
     /// CoreDNS's files. It listens on the proxy's WireGuard and LAN addresses only, so a proxy on
@@ -878,7 +931,6 @@ impl Proxy {
     }
 }
 
-/// Writes stdin to the proxy's certificates file, readable by its owner only.
 const ACME_READ_SCRIPT: &str = r#"cat "$HOME/.local/share/rizzy-hub/proxy/acme/acme.json" 2>/dev/null || true"#;
 
 const ACME_WRITE_SCRIPT: &str = r#"set -eu
@@ -906,12 +958,17 @@ fn prune_acme(stored: &str, keep: &BTreeSet<&str>) -> Option<String> {
     changed.then(|| acme.to_string())
 }
 
-const CERTS_SCRIPT: &str = r#"set -eu
+/// Writes stdin to one of the files Traefik watches, readable by its owner only.
+fn private_file(name: &str) -> String {
+    format!(
+        r#"set -eu
 dir="$HOME/.local/share/rizzy-hub/proxy/dynamic"
 umask 077
 mkdir -p "$dir"
-cat > "$dir/.certs.yml.new"
-mv "$dir/.certs.yml.new" "$dir/certs.yml""#;
+cat > "$dir/.{name}.new"
+mv "$dir/.{name}.new" "$dir/{name}""#
+    )
+}
 
 /// Local names answer only to clients on the network they belong to, so a public request that
 /// names one in its Host header can't reach a private service through 443.
@@ -996,10 +1053,36 @@ fn relay_entry_point(relay: &Relay) -> String {
 /// The transport that puts the PROXY protocol's header in front of what is passed on.
 const SAYS_WHO_ASKS: &str = "says-who-asks";
 
+fn middleware_name(key: &str) -> String {
+    format!("mw-{key}")
+}
+
+/// Puts a route's middlewares and its sign-in in front of it, in the one order there is.
+fn add_middlewares(section: &mut Value, name: &str, route: &Route) {
+    let chain = route.chain();
+    for (key, middleware) in &chain {
+        if !middleware.is_secret() {
+            section["middlewares"][middleware_name(key)] = middleware.traefik();
+        }
+    }
+    let (before, after) = chain.split_at(chain.partition_point(|(_, middleware)| middleware.rank() < SIGN_IN_RANK));
+    let names = |of: &[&(String, Middleware)]| of.iter().map(|(key, _)| middleware_name(key)).collect::<Vec<_>>();
+
+    let mut order = names(before);
+    if let Some(SignIn::Outpost(outpost)) = route.sign_in {
+        order.push(add_sign_in(section, name, route, outpost));
+    }
+    order.extend(names(after));
+    if !order.is_empty() {
+        section["routers"][name]["middlewares"] = json!(order);
+    }
+}
+
 /// Authentik's forward auth in front of a route, as its Traefik guide sets it up: a middleware
-/// asking the outpost about every request, and a higher-priority router sending the outpost's
-/// own paths (sign-in callback, sign-out) to it.
-fn add_sign_in(section: &mut Value, name: &str, route: &Route, outpost: SocketAddrV4) {
+/// asking the outpost about every request, whose name is returned, and a higher-priority router
+/// sending the outpost's own paths (sign-in callback, sign-out) to it. Whoever may not reach the
+/// route by address reaches those paths neither.
+fn add_sign_in(section: &mut Value, name: &str, route: &Route, outpost: SocketAddrV4) -> String {
     let middleware = format!("{name}-sign-in");
     let outpost_name = format!("{name}-outpost");
 
@@ -1010,7 +1093,6 @@ fn add_sign_in(section: &mut Value, name: &str, route: &Route, outpost: SocketAd
             "authResponseHeaders": SIGN_IN_HEADERS,
         }
     });
-    section["routers"][name]["middlewares"] = json!([middleware]);
     let mut router = section["routers"][name].clone();
     router["rule"] = json!(format!(
         "{} && PathPrefix(`/outpost.goauthentik.io/`)",
@@ -1018,10 +1100,20 @@ fn add_sign_in(section: &mut Value, name: &str, route: &Route, outpost: SocketAd
     ));
     router["service"] = json!(outpost_name);
     router["priority"] = json!(OUTPOST_PRIORITY);
-    router.as_object_mut().map(|r| r.remove("middlewares"));
+    let allowed: Vec<String> = route
+        .chain()
+        .into_iter()
+        .filter(|(_, middleware)| matches!(middleware, Middleware::IpAllow { .. }))
+        .map(|(key, _)| middleware_name(key))
+        .collect();
+    if !allowed.is_empty() {
+        router["middlewares"] = json!(allowed);
+    }
     section["routers"][&outpost_name] = router;
     section["services"][&outpost_name] =
         json!({ "loadBalancer": { "servers": [{ "url": format!("http://{outpost}") }] } });
+
+    middleware
 }
 
 /// Above any rule Traefik derives from a plain Host rule's length.
@@ -1137,6 +1229,8 @@ mod tests {
                     hub_certificate: false,
                     upstream_https: false,
                     sign_in: None,
+                    middlewares: vec![],
+                    closed: false,
                 },
                 Route {
                     id: 2,
@@ -1149,6 +1243,8 @@ mod tests {
                     hub_certificate: false,
                     upstream_https: false,
                     sign_in: None,
+                    middlewares: vec![],
+                    closed: false,
                 },
             ],
             ..Proxy::default()
@@ -1167,6 +1263,8 @@ mod tests {
             hub_certificate: false,
             upstream_https: false,
             sign_in: None,
+            middlewares: vec![],
+            closed: false,
         };
 
         Proxy {
@@ -1404,6 +1502,137 @@ mod tests {
             "the app's address is left out"
         );
         assert!(http["middlewares"].is_null());
+    }
+
+    fn login() -> Middleware {
+        Middleware::BasicAuth {
+            users: vec![Login {
+                name: "egor".into(),
+                hash: format!("$2b$08${}", "a".repeat(53)),
+            }],
+        }
+    }
+
+    fn allow(source: &str) -> Middleware {
+        Middleware::IpAllow {
+            sources: vec![source.into()],
+        }
+    }
+
+    #[test]
+    fn middlewares_stand_in_one_order_around_the_sign_in() {
+        let mut proxy = proxy();
+        let keyed = |key: &str, middleware| (key.to_owned(), middleware);
+        proxy.routes[0].sign_in = Some(SignIn::Outpost(SocketAddrV4::new(Ipv4Addr::new(10, 213, 7, 4), 9000)));
+        proxy.routes[0].middlewares = vec![
+            keyed("compress", Middleware::Compress),
+            keyed(
+                "4",
+                Middleware::StripPrefix {
+                    paths: vec!["/api".into()],
+                },
+            ),
+            keyed(
+                "9",
+                Middleware::RateLimit {
+                    average: 5,
+                    burst: 5,
+                    period: 1,
+                },
+            ),
+            keyed("security-headers", Middleware::SecurityHeaders),
+            keyed("7", allow("192.168.1.0/24")),
+        ];
+        let config: Value = serde_norway::from_str(&proxy.dynamic_config()).unwrap();
+        let http = &config["http"];
+
+        assert_eq!(
+            http["routers"]["domain-1"]["middlewares"],
+            json!([
+                "mw-7",
+                "mw-9",
+                "domain-1-sign-in",
+                "mw-4",
+                "mw-security-headers",
+                "mw-compress"
+            ])
+        );
+        assert_eq!(
+            http["routers"]["domain-1-outpost"]["middlewares"],
+            json!(["mw-7"]),
+            "whoever may not get in reaches the sign-in neither"
+        );
+        assert_eq!(
+            http["middlewares"]["mw-7"]["ipAllowList"]["sourceRange"][0],
+            "192.168.1.0/24"
+        );
+        // A raw route has none, whatever it was given.
+        proxy.routes[1].middlewares = vec![keyed("7", allow("192.168.1.0/24"))];
+        let config: Value = serde_norway::from_str(&proxy.dynamic_config()).unwrap();
+        assert!(config["tcp"]["middlewares"].is_null());
+        assert!(config["tcp"]["routers"]["domain-2"]["middlewares"].is_null());
+    }
+
+    #[test]
+    fn passwords_and_keys_stay_out_of_the_arguments() {
+        let mut proxy = proxy();
+        let key = Middleware::RequestHeaders {
+            headers: vec![Header {
+                name: "X-Api-Key".into(),
+                value: "TOP-SECRET".into(),
+            }],
+        };
+        proxy.routes[0].middlewares = vec![("3".into(), login()), ("5".into(), key)];
+        let arguments = proxy.script_arguments().join("\n");
+        let secrets: Value = serde_norway::from_str(&proxy.secrets_config()).unwrap();
+
+        assert!(arguments.contains("mw-3") && arguments.contains("mw-5"));
+        assert!(!arguments.contains("$2b$") && !arguments.contains("TOP-SECRET"));
+        let defined = &secrets["http"]["middlewares"];
+        assert!(
+            defined["mw-3"]["basicAuth"]["users"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("egor:$2b$08$")
+        );
+        assert_eq!(
+            defined["mw-5"]["headers"]["customRequestHeaders"]["X-Api-Key"],
+            "TOP-SECRET"
+        );
+        assert_eq!(Proxy::default().secrets_config().trim(), "{}");
+    }
+
+    #[test]
+    fn a_route_whose_access_rule_is_lost_reaches_nothing() {
+        let outpost = SignIn::Outpost(SocketAddrV4::new(Ipv4Addr::new(10, 213, 7, 4), 9000));
+        for sign_in in [None, Some(outpost)] {
+            for (closed, middlewares) in [
+                (true, vec![]),
+                (true, vec![("3".to_owned(), login())]),
+                (false, vec![("3".to_owned(), allow("nonsense"))]),
+                (false, vec![("3".to_owned(), Middleware::BasicAuth { users: vec![] })]),
+            ] {
+                let mut proxy = proxy();
+                proxy.routes[0].sign_in = sign_in;
+                proxy.routes[0].closed = closed;
+                proxy.routes[0].middlewares = middlewares;
+                let text = proxy.dynamic_config();
+                let config: Value = serde_norway::from_str(&text).unwrap();
+
+                assert_eq!(
+                    config["http"]["services"]["domain-1"]["loadBalancer"]["servers"],
+                    json!([])
+                );
+                assert!(!text.contains("10.213.7.2:8080") && !text.contains("mw-"), "{text}");
+                assert_eq!(proxy.secrets_config().trim(), "{}");
+            }
+        }
+
+        // Any other rule that can't be built is left out, and the site stays.
+        let mut proxy = proxy();
+        proxy.routes[0].middlewares = vec![("4".into(), Middleware::StripPrefix { paths: vec![] })];
+        let text = proxy.dynamic_config();
+        assert!(text.contains("10.213.7.2:8080") && !text.contains("mw-4"), "{text}");
     }
 
     #[test]

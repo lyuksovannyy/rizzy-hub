@@ -309,6 +309,8 @@ fn route(id: u64, hostname: &str, protocol: Protocol, port: u16, public_port: u1
         hub_certificate: false,
         upstream_https: false,
         sign_in: None,
+        middlewares: vec![],
+        closed: false,
     }
 }
 
