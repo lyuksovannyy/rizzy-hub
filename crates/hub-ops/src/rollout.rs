@@ -134,10 +134,10 @@ impl Existing {
     }
 
     /// Reads what `inspect --type container` printed.
-    fn parse(json: &str) -> std::result::Result<Vec<Self>, serde_json::Error> {
+    fn parse(json: &str, runtime: Runtime) -> std::result::Result<Vec<Self>, serde_json::Error> {
         let raw: Vec<Raw> = serde_json::from_str(json)?;
 
-        Ok(raw.into_iter().map(Self::from).collect())
+        Ok(raw.into_iter().map(|raw| Self::read(raw, runtime)).collect())
     }
 }
 
@@ -209,18 +209,20 @@ struct RawMount {
     writable: bool,
 }
 
-impl From<Raw> for Existing {
-    fn from(raw: Raw) -> Self {
+impl Existing {
+    fn read(raw: Raw, runtime: Runtime) -> Self {
         let policy = raw.host_config.restart_policy;
         let restart = match (policy.name.as_str(), policy.maximum_retry_count) {
             ("", _) => "no".to_owned(),
             (name, 0) => name.to_owned(),
             (name, times) => format!("{name}:{times}"),
         };
-        // Podman says "exited" between two starts of a container that keeps crashing.
+        // Podman says "exited" between two starts of a container that keeps crashing. Docker says
+        // "restarting" there, and "exited" only of one that somebody stopped.
         let comes_back = matches!(restart.as_str(), "always" | "unless-stopped")
             && matches!(raw.state.status.as_str(), "exited" | "stopped")
-            && !raw.state.stopped_by_user;
+            && !raw.state.stopped_by_user
+            && !runtime.ends_only_when_stopped(&policy.name);
         let paused = raw.state.status == "paused";
         let health = raw.state.health.or(raw.state.healthcheck).unwrap_or_default();
 
@@ -735,7 +737,7 @@ impl Containers {
 
         let found = String::from_utf8_lossy(&output.stdout);
         let found = if found.trim().is_empty() { "[]" } else { &found };
-        Existing::parse(found).map_err(|error| OpsError::Parse {
+        Existing::parse(found, self.runtime()).map_err(|error| OpsError::Parse {
             program: format!("{} inspect", self.runtime().program()),
             message: error.to_string(),
         })
@@ -1355,7 +1357,7 @@ volumes: {data: {}}
           "Mounts":[{"Type":"volume","Name":"6b91937d7359808594a6a940bf8a1fd18091b65f00c640dc6bc3ca960a18455f","Source":"/v/_data","Destination":"/anon","RW":true},
             {"Type":"volume","Name":"s_data","Source":"/w/_data","Destination":"/data","RW":true},
             {"Type":"bind","Source":"/srv","Destination":"/srv","RW":false},{"Type":"tmpfs","Destination":"/tmp"}]}]"#;
-        let web = Existing::parse(podman).unwrap().remove(0);
+        let web = Existing::parse(podman, Runtime::Podman).unwrap().remove(0);
         assert!(web.running && !web.up, "between two starts of a crash loop");
         assert_eq!(web.unnamed_volumes().collect::<Vec<_>>(), ["/anon"]);
         let mounts: Vec<_> = web
@@ -1369,10 +1371,10 @@ volumes: {data: {}}
         );
         assert_eq!(web.ports.len(), 2);
 
-        let docker = r#"[{"Id":"b2","Name":"/s-web","Image":"sha256:dead","State":{"Status":"exited","StoppedByUser":true},
+        let docker = r#"[{"Id":"b2","Name":"/s-web","Image":"sha256:dead","State":{"Status":"exited","Running":false},
           "HostConfig":{"RestartPolicy":{"Name":"on-failure","MaximumRetryCount":5},
             "PortBindings":{"81/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}},"Mounts":null}]"#;
-        let web = Existing::parse(docker).unwrap().remove(0);
+        let web = Existing::parse(docker, Runtime::Docker).unwrap().remove(0);
         assert_eq!((web.name.as_str(), web.image_id.as_str()), ("s-web", "dead"));
         assert_eq!(web.restart, "on-failure:5");
         assert!(!web.running && web.ports.is_empty() && web.mounts.is_empty());
@@ -1396,11 +1398,32 @@ volumes: {data: {}}
             (r#"{"Status":"restarting","Running":true}"#, false, false),
             (r#"{"Status":"paused","Running":true,"Paused":true}"#, false, false),
         ] {
-            let web = Existing::parse(&format!(r#"[{{"Id":"c3","State":{state}}}]"#))
+            let web = Existing::parse(&format!(r#"[{{"Id":"c3","State":{state}}}]"#), Runtime::Docker)
                 .unwrap()
                 .remove(0);
             assert_eq!((web.running, web.up, web.unhealthy), (true, up, unhealthy), "{state}");
         }
+    }
+
+    #[test]
+    fn what_somebody_stopped_does_not_count_as_running() {
+        let is_running = |state: &str, runtime| {
+            let json = format!(
+                r#"[{{"Id":"d4","State":{state},"HostConfig":{{"RestartPolicy":{{"Name":"unless-stopped"}}}}}}]"#
+            );
+            Existing::parse(&json, runtime).unwrap().remove(0).running
+        };
+
+        assert!(!is_running(r#"{"Status":"exited","Running":false}"#, Runtime::Docker));
+        assert!(is_running(r#"{"Status":"restarting","Running":true}"#, Runtime::Docker));
+        assert!(!is_running(
+            r#"{"Status":"exited","Running":false,"StoppedByUser":true}"#,
+            Runtime::Podman
+        ));
+        assert!(is_running(
+            r#"{"Status":"exited","Running":false,"StoppedByUser":false}"#,
+            Runtime::Podman
+        ));
     }
 
     #[test]
