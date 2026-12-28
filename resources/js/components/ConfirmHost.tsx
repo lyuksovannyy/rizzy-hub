@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import Dialog from '@/components/ui/Dialog';
 import WaitButton from '@/components/ui/WaitButton';
@@ -12,6 +12,7 @@ export default function ConfirmHost() {
     if (request) last.current = request;
     const { message = '', action = '', danger, wait = 0 } = last.current ?? {};
     const [question, consequence] = splitQuestion(message);
+    const cost = useId();
 
     useEffect(() => {
         onConfirmRequest(setRequest);
@@ -29,7 +30,13 @@ export default function ConfirmHost() {
     };
 
     return (
-        <Dialog open={request !== null} onClose={() => answer(false)} title={question} description={consequence} alert>
+        <Dialog
+            open={request !== null}
+            onClose={() => answer(false)}
+            title={question}
+            description={consequence && <span id={cost}>{consequence}</span>}
+            alert
+        >
             <div className="flex justify-end gap-2">
                 {/* Enter on a destructive question must not confirm it, so focus starts on Cancel. */}
                 <button
@@ -41,7 +48,12 @@ export default function ConfirmHost() {
                     Cancel
                 </button>
                 {wait > 0 ? (
-                    <WaitButton seconds={wait} resetKey={message} onClick={() => answer(true)}>
+                    <WaitButton
+                        seconds={wait}
+                        resetKey={message}
+                        describedBy={consequence ? cost : undefined}
+                        onClick={() => answer(true)}
+                    >
                         {action}
                     </WaitButton>
                 ) : (
