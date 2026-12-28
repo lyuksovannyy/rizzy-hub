@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react';
 
 import { JobStatus } from '@/components/history/cells';
+import { FailureReason } from '@/components/services/DeployStanding';
 import Icon from '@/components/ui/Icon';
 import Time from '@/components/ui/Time';
 import { duration, isActive, operationLabel, secondsBetween, triggerLabels, versionOf } from '@/lib/history';
@@ -49,9 +50,10 @@ export default function LastDeployment({ latest, onOpen }: { latest: LatestDeplo
                         {startedBy && ` · ${startedBy}`}
                     </span>
                 </div>
-                {/* Why one failed stands above the tabs. */}
-                {latest.reason && latest.status !== 'failed' && (
-                    <p className="line-clamp-3 max-w-prose wrap-anywhere text-fg-muted">{latest.reason}</p>
+                {latest.reason && (
+                    <p className="line-clamp-3 max-w-prose wrap-anywhere text-fg-muted">
+                        {latest.status === 'failed' ? <FailureReason reason={latest.reason} /> : latest.reason}
+                    </p>
                 )}
             </div>
             <Icon name="chevronRight" className="shrink-0 text-fg-subtle" />

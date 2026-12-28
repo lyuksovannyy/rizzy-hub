@@ -188,6 +188,8 @@ export default function ServiceShow({
     // A deploy changes both, so nothing is said of them while one runs.
     const isSettled = !activity.deploying && !waitsFor;
     const waitsForDeploy = isSettled && undeployed ? undeployed : null;
+    // The first card of the Overview says it with its reason.
+    const isToldByCard = tab === 'overview' && !blank && latest_deployment?.status === 'failed';
     const [askingDeploy, setAskingDeploy] = useState(false);
     // Mounted once it was opened: the editors are heavy, and their undo survives a look at another tab.
     const [composed, setComposed] = useState(false);
@@ -270,13 +272,6 @@ export default function ServiceShow({
                 }
             />
             <Reason>{undeployable}</Reason>
-            {isSettled && (
-                <DeployStanding
-                    latest={latest_deployment}
-                    undeployed={undeployed !== null}
-                    onDeployments={openDeployments}
-                />
-            )}
             <ServiceDetailsDialog
                 service={service}
                 fallback={app_icon ?? 'services'}
@@ -313,6 +308,14 @@ export default function ServiceShow({
                     { key: 'backups', label: 'Backups', note: planForm.dirty ? 'Not saved' : undefined },
                 ]}
             >
+                {isSettled && !isToldByCard && (
+                    <DeployStanding
+                        latest={latest_deployment}
+                        undeployed={undeployed !== null}
+                        onDeployments={openDeployments}
+                    />
+                )}
+
                 {tab === 'overview' && (
                     <TabPanel tab="overview">
                         {blank && hasDraft ? (

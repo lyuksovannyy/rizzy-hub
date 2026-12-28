@@ -9,6 +9,7 @@ import VolumeCard from '@/components/services/VolumeCard';
 import { arrange } from '@/lib/list';
 import type { ServiceVolume } from '@/lib/serviceVolumes';
 import type { ProjectService, ServiceContainer } from '@/types';
+import type { LatestDeployment } from '@/types/history';
 
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
@@ -175,6 +176,21 @@ test('a hub that did not answer is said beside what it said before', () => {
     const lost = overview({ unanswered: true });
     expect(lost).toContain('Could not read the containers on nas. The hub did not answer. Ask again');
     expect(overview({ unanswered: true, containers: { list: [web], error: null } })).toContain('shop-ab12cd-web');
+});
+
+test('a failed last deployment says why in its card', () => {
+    const latest = {
+        uuid: 'd1',
+        action: 'deploy',
+        status: 'failed',
+        trigger: 'manual',
+        images: [],
+        reason: 'web is unhealthy after 90 s. The version before it runs again.',
+        created_at: '2026-12-28T10:00:00Z',
+        finished_at: '2026-12-28T10:02:00Z',
+    } as unknown as LatestDeployment;
+
+    expect(overview({ latest })).toMatch(/Failed.*web is unhealthy after 90 s\. The version before it runs again\./);
 });
 
 test('a newer image is said on its card, and only there', () => {

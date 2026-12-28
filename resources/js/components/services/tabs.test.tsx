@@ -91,3 +91,18 @@ test('Redeploy asks while there is a draft, and deploys at once without one', ()
     expect(post).toHaveBeenCalledExactlyOnceWith('/services/shop/deployments', {}, { preserveScroll: true });
     quiet.mockRestore();
 });
+
+test('a failed deploy is told once: by its card on the Overview, by a line on the other tabs', () => {
+    const latest_deployment = {
+        action: 'deploy',
+        status: 'failed',
+        images: [],
+        reason: 'web is unhealthy after 90 s. The version before it runs again.',
+        created_at: '2026-12-28T10:00:00Z',
+    } as unknown as ComponentProps<typeof ServiceShow>['latest_deployment'];
+    for (const search of ['', '?tab=compose', '?tab=domains']) {
+        const page = open(search, { latest_deployment, sign_in: { connection: null } });
+        expect(page.split('>web is unhealthy after 90 s').length - 1, search).toBe(1);
+        expect(page.includes('See its log'), search).toBe(search !== '');
+    }
+});
