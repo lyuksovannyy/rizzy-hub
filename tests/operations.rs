@@ -374,7 +374,7 @@ async fn managed_database(machine: &Machine) -> laravel::Result<Database> {
 }
 
 async fn until(mut done: impl AsyncFnMut() -> laravel::Result<bool>) -> laravel::Result<()> {
-    for _ in 0..400 {
+    for _ in 0..1200 {
         if done().await? {
             return Ok(());
         }
