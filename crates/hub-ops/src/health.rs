@@ -253,13 +253,16 @@ impl Until {
 
     pub(crate) fn verdict(self, state: &State) -> Verdict {
         let stopped = || Verdict::Failed(format!("exited with code {}{}", state.exit_code, state.last_check()));
-        // Not yet started, or being started again by its restart policy.
-        let starting = matches!(
+        // Not yet started, being started again by its restart policy, or on its way out.
+        let between = matches!(
             state.status.as_str(),
-            "created" | "configured" | "initialized" | "restarting"
+            "created" | "configured" | "initialized" | "restarting" | "stopping" | "removing"
         );
         match self {
-            Self::Finished if state.running || starting => Verdict::Waiting,
+            _ if state.status == "dead" => Verdict::Failed("is dead".into()),
+            // Its last check says nothing about now, and neither does its exit code.
+            _ if state.status == "paused" => Verdict::Waiting,
+            Self::Finished if state.running || between => Verdict::Waiting,
             Self::Finished if state.exit_code == 0 => Verdict::Done,
             Self::Finished => stopped(),
             // Docker goes on starting it for as long as nobody stops it.
@@ -271,7 +274,7 @@ impl Until {
                     state.last_check()
                 ))
             }
-            Self::Healthy if starting => Verdict::Waiting,
+            Self::Healthy if between => Verdict::Waiting,
             Self::Healthy if !state.running => stopped(),
             Self::Healthy => match state.health() {
                 None => Verdict::Failed("has no health check, so it can't be waited on to be healthy".into()),
@@ -641,6 +644,33 @@ mod tests {
         assert_eq!(Until::Finished.verdict(&finished), Verdict::Done);
         assert!(matches!(Until::Finished.verdict(&crashed), Verdict::Failed(_)));
         assert!(State::parse("[]").is_err());
+    }
+
+    #[test]
+    fn a_container_that_neither_runs_nor_ended_proves_nothing() {
+        let healthy = r#""Health": {"Status": "healthy"}"#;
+        for (status, running, finished, is_healthy) in [
+            ("exited", false, "done", "failed"),
+            ("stopped", false, "done", "failed"),
+            ("stopping", false, "waiting", "waiting"),
+            ("removing", false, "waiting", "waiting"),
+            ("paused", true, "waiting", "waiting"),
+            ("paused", false, "waiting", "waiting"),
+            ("dead", false, "failed", "failed"),
+            ("running", true, "waiting", "done"),
+        ] {
+            let state = state(&format!(
+                r#"{{"Status": "{status}", "Running": {running}, "ExitCode": 0, {healthy}}}"#
+            ));
+            let word = |until: Until| match until.verdict(&state) {
+                Verdict::Done => "done",
+                Verdict::Waiting => "waiting",
+                Verdict::Failed(_) => "failed",
+            };
+
+            assert_eq!(word(Until::Finished), finished, "{status}");
+            assert_eq!(word(Until::Healthy), is_healthy, "{status}");
+        }
     }
 
     #[test]
