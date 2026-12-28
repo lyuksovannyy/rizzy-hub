@@ -149,8 +149,10 @@ function columnsFor(machines: Machine[]): Column<Row>[] {
 
 const HUB = 'hub';
 const NONE = 'none';
+const NO_STACK = 'Not part of a stack';
+/** Always of one machine, which the group's header names in place of a column. */
 const stackKey = ({ owner, machine }: Row) =>
-    owner === null ? NONE : owner.kind === 'hub' ? HUB : `${machine.id}/${owner.key}`;
+    `${machine.id}/${owner === null ? NONE : owner.kind === 'hub' ? HUB : owner.key}`;
 
 function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGrouping<Row>[] {
     const stacks = new Map<string, { owner: Owner; machine: Machine }>();
@@ -170,10 +172,7 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
             a.owner.name.localeCompare(b.owner.name),
     );
 
-    // The same Compose project may run on two machines.
-    const isTwice = ({ name }: Owner) => ordered.filter(([, other]) => other.owner.name === name).length > 1;
-    const label = ({ owner, machine }: { owner: Owner; machine: Machine }) =>
-        isTwice(owner) ? `${ownerLabel(owner)} on ${machine.name}` : ownerLabel(owner);
+    const on = (name: string, machine: Machine) => `${name} on ${machine.name}`;
 
     return [
         {
@@ -181,29 +180,32 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
             label: 'Stack',
             key: stackKey,
             groups: [
-                ...ordered.map(([key, stack]) => ({ key, label: label(stack) })),
-                { key: NONE, label: 'Not part of a stack' },
+                ...ordered.map(([key, { owner, machine }]) => ({ key, label: on(ownerLabel(owner), machine) })),
+                ...machines.map((machine) => ({ key: `${machine.id}/${NONE}`, label: on(NO_STACK, machine) })),
                 // Folded away while it is well; nobody can do much about it here.
-                {
-                    key: HUB,
-                    label: 'Rizzy Hub',
-                    collapsed: !rows.some((row) => row.owner?.kind === 'hub' && !isUp(row)),
-                },
+                ...machines.map((machine) => ({
+                    key: `${machine.id}/${HUB}`,
+                    label: on('Rizzy Hub', machine),
+                    collapsed: !rows.some(
+                        (row) => row.machine.id === machine.id && row.owner?.kind === 'hub' && !isUp(row),
+                    ),
+                })),
             ],
+            hides: ['stack', 'server'],
             title: ({ key, label }) => {
                 const { owner, machine } = rows.find((row) => stackKey(row) === key) ?? {};
-                return owner && machine ? (
+                return machine ? (
                     <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
-                        <OwnerName owner={owner} linked={false} />
-                        {owner.kind !== 'hub' && isTwice(owner) && (
-                            <>
-                                <span className="text-fg-muted">on</span>
-                                {machineName(machine)}
-                            </>
+                        {owner ? (
+                            <OwnerName owner={owner} linked={false} />
+                        ) : (
+                            <EntityName name={NO_STACK} fallback="containers" />
                         )}
+                        <span className="font-normal text-fg-muted">on</span>
+                        {machineName(machine)}
                     </span>
                 ) : (
-                    <EntityName name={label} fallback="containers" />
+                    label
                 );
             },
             detail: ({ key }) => {
