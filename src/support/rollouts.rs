@@ -299,9 +299,8 @@ pub(crate) async fn roll_out(
     }
     if !plan.unheard.is_empty() {
         rolling.say(&format!(
-            "  Not known yet in what keeps running ({}): {}. Stop, then Deploy if one needs it.",
-            a_few(plan.unheard.keys()),
-            a_few(plan.unheard.values().flatten().collect::<BTreeSet<_>>())
+            "  Not known yet in what keeps running {}. Stop, then Deploy if one needs it.",
+            who_lacks_what(&plan.unheard)
         ));
     }
     for change in plan.changes.iter().filter(|change| !change.misled_by.is_empty()) {
@@ -418,6 +417,20 @@ pub(crate) async fn roll_out(
     rolling.progress.past_cancelling = true;
 
     Ok(())
+}
+
+/// Which containers lack which names. Those that lack the same ones stand together.
+fn who_lacks_what(unheard: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let mut lacking: BTreeMap<&BTreeSet<String>, Vec<&String>> = BTreeMap::new();
+    for (service, names) in unheard {
+        lacking.entry(names).or_default().push(service);
+    }
+    let parts: Vec<String> = lacking
+        .into_iter()
+        .map(|(names, services)| format!("({}): {}", a_few(services), a_few(names)))
+        .collect();
+
+    parts.join("; ")
 }
 
 /// The first three of these names, and how many more there are.

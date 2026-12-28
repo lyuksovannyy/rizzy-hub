@@ -53,6 +53,10 @@ async fn installed(app: &Application) -> laravel::Result<Wiki> {
 
 /// Another service gets this name. Answers with the server whose proxy serves it.
 async fn give_a_name(name: &str) -> laravel::Result<Server> {
+    if let Some(proxy) = Proxy::query().first().await? {
+        serve(&proxy, name).await?;
+        return Server::find_or_fail(proxy.server_id).await;
+    }
     let gateway = create!(Server {
         name: "gateway",
         host: "203.0.113.7",
@@ -62,7 +66,12 @@ async fn give_a_name(name: &str) -> laravel::Result<Server> {
         wg_address: Some("10.213.7.1".to_owned()),
     })
     .await?;
-    let proxy = create!(Proxy { server: &gateway }).await?;
+    serve(&create!(Proxy { server: &gateway }).await?, name).await?;
+
+    Ok(gateway)
+}
+
+async fn serve(proxy: &Proxy, name: &str) -> laravel::Result<()> {
     create!(ServiceDomain {
         proxy_id: proxy.id,
         hostname: name,
@@ -73,7 +82,7 @@ async fn give_a_name(name: &str) -> laravel::Result<Server> {
     })
     .await?;
 
-    Ok(gateway)
+    Ok(())
 }
 
 fn log(deployment: &Deployment) -> &str {
@@ -343,6 +352,29 @@ async fn a_name_another_service_got_since_restarts_nobody(app: Application) -> l
     );
     assert_ne!(wiki.about("web", "id"), web);
     assert_eq!(Old::of(&wiki, &["db"]).0[..], old.0[..1]);
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn a_container_is_told_to_lack_only_the_names_it_lacks(app: Application) -> laravel::Result<()> {
+    let wiki = installed(&app).await?;
+    give_a_name("a.internal").await?;
+    // Made again, so it knows the first name. The database beside it doesn't.
+    wiki.save_compose("two", &pair().replace("8080", "8081")).await?;
+    assert_eq!(wiki.deploy().await?.status, "succeeded");
+    give_a_name("b.internal").await?;
+
+    let last = wiki.deploy().await?;
+
+    assert_eq!(last.status, "succeeded", "{}", log(&last));
+    assert!(
+        log(&last).contains(
+            "  Not known yet in what keeps running (db): a.internal, b.internal; (web): b.internal. Stop, then Deploy"
+        ),
+        "{}",
+        log(&last)
+    );
 
     Ok(())
 }
