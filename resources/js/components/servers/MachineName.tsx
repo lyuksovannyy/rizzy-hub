@@ -27,11 +27,23 @@ export function OwnMachine({ name, look }: { name?: string; look?: Look | null }
  * The machine something runs on, as its owner made it look, linked to its page when it has one. The
  * page sends the name and look of the hub's own as `this_machine`.
  */
-export default function MachineName({ server }: { server: Machine }) {
+export default function MachineName({
+    server,
+    linked = true,
+}: {
+    server: Machine;
+    /** Off where it stands inside a button, such as a group's header. */
+    linked?: boolean;
+}) {
     const { this_machine } = usePage<{ this_machine?: ThisMachine }>().props;
 
     return server ? (
-        <EntityName name={server.name} look={server} fallback="servers" href={`/servers/${server.uuid}`} />
+        <EntityName
+            name={server.name}
+            look={server}
+            fallback="servers"
+            href={linked ? `/servers/${server.uuid}` : null}
+        />
     ) : (
         <OwnMachine name={this_machine?.name} look={this_machine} />
     );

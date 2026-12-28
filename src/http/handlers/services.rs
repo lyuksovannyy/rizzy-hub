@@ -599,7 +599,7 @@ async fn domain_rows(service: &Service) -> laravel::Result<Vec<Value>> {
             "middlewares": middlewares::rows(&picks),
             "middlewares_pending": !middlewares::are_taken(&proxy, &domain, &picks),
             "guard": guards::standing(&domain, &proxy).await?,
-            "server": server.name,
+            "server": looks::machine(&server),
             "proxy": proxy.uuid,
             "proxy_status": proxy.status,
             "records": records,

@@ -1142,6 +1142,7 @@ async fn a_person_checks_and_updates_from_the_pages(app: Application) -> laravel
     let row = &shown["containers"][0];
     assert_eq!((&row["name"], &row["state"]), (&"web".into(), &"available".into()));
     assert_eq!(row["service"]["name"], "Wiki");
+    assert!(row["server"].is_null() && shown["machines"][0]["name"] == "This machine");
     assert_eq!(shown["running"]["checks"], false);
 
     app.post(format!("{page}/image-updates"))

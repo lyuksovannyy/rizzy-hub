@@ -4,11 +4,13 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::config::hub::Hub;
 use crate::models::{Maintenance, Service};
 use crate::support::displays::Displays;
 use crate::support::image_updates::{self, Standing};
+use crate::support::looks::{self, AppIcons};
 use crate::support::machines::Machine;
 use crate::support::{cleanups, deploys};
 
@@ -39,7 +41,8 @@ struct Row {
     icon: Option<String>,
     /// None for one the hub didn't start.
     service: Option<Parent>,
-    server: String,
+    /// None for the hub's own machine.
+    server: Option<Value>,
     /// Why it can't be updated at this moment.
     busy: bool,
     #[serde(flatten)]
@@ -50,6 +53,16 @@ struct Row {
 struct Parent {
     uuid: String,
     name: String,
+    icon: Option<String>,
+    color: Option<String>,
+}
+
+/// What a machine is called and how it looks.
+#[derive(Serialize)]
+struct Named {
+    name: String,
+    icon: Option<String>,
+    color: Option<String>,
 }
 
 /// A machine that did not say what else runs on it.
@@ -62,7 +75,12 @@ struct Silent {
 pub async fn show(hub: Section<Hub>) -> laravel::Result<Page> {
     let maintenance = Maintenance::current().await?;
     let timezone = hub.timezone().iana_name().unwrap_or("UTC").to_owned();
-    let (rows, silent) = containers(&hub).await?;
+    let found = Machine::all(&hub).await?;
+    let (rows, silent) = containers(&found).await?;
+    let machines: Vec<Named> = found
+        .into_iter()
+        .map(|Machine { name, icon, color, .. }| Named { name, icon, color })
+        .collect();
 
     Ok(inertia::render(
         "Settings/Maintenance",
@@ -71,7 +89,9 @@ pub async fn show(hub: Section<Hub>) -> laravel::Result<Page> {
             timezone,
             containers => rows,
             silent,
-            running => serde_json::json!({
+            machines,
+            this_machine => looks::this_machine().await?,
+            running => json!({
                 "cleanup": cleanups::is_running().await,
                 "checks": image_updates::is_checking().await,
             }),
@@ -79,13 +99,15 @@ pub async fn show(hub: Section<Hub>) -> laravel::Result<Page> {
     ))
 }
 
-async fn containers(hub: &Hub) -> laravel::Result<(Vec<Row>, Vec<Silent>)> {
+async fn containers(machines: &[Machine]) -> laravel::Result<(Vec<Row>, Vec<Silent>)> {
     let displays = Displays::load().await?;
-    let machines = Machine::all(hub).await?;
+    let app_icons = AppIcons::load().await?;
     let mut rows = Vec::new();
     let mut silent = Vec::new();
 
-    for machine in &machines {
+    for machine in machines {
+        let server = (!machine.is_hub())
+            .then(|| json!({ "uuid": machine.id, "name": machine.name, "icon": machine.icon, "color": machine.color }));
         let services = Service::query()
             .filter(Service::server_id.eq(machine.server_id().await?))
             .filter(Service::compose.like("%rizzy.update%"))
@@ -103,8 +125,10 @@ async fn containers(hub: &Hub) -> laravel::Result<(Vec<Row>, Vec<Silent>)> {
                     service: Some(Parent {
                         uuid: service.uuid.to_string(),
                         name: service.name.clone(),
+                        icon: app_icons.or_own(service.id, service.icon.as_deref()).map(str::to_owned),
+                        color: service.color.clone(),
                     }),
-                    server: machine.name.clone(),
+                    server: server.clone(),
                     busy,
                     standing,
                 });
@@ -126,7 +150,7 @@ async fn containers(hub: &Hub) -> laravel::Result<(Vec<Row>, Vec<Silent>)> {
             name: container.name,
             icon: None,
             service: None,
-            server: machine.name.clone(),
+            server: server.clone(),
             busy: false,
             standing: Standing {
                 state: container.state,

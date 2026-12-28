@@ -44,7 +44,7 @@ export interface BackupServiceRow extends Look {
     engine: string | null;
     uuid: string;
     name: string;
-    project: { uuid: string; name: string } | null;
+    project: ({ uuid: string; name: string } & Look) | null;
     server: Machine;
     schedule: 'daily' | 'weekly' | 'off';
     hour: number;

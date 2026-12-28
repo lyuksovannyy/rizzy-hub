@@ -16,6 +16,7 @@ import LogView from '@/components/ui/LogView';
 import PageHeader from '@/components/ui/PageHeader';
 import SectionNav from '@/components/ui/SectionNav';
 import SelectField from '@/components/ui/SelectField';
+import Time from '@/components/ui/Time';
 import Status, { statusLabel } from '@/components/ui/Status';
 import AppLayout from '@/layouts/AppLayout';
 import type { Look } from '@/types/look';
@@ -94,6 +95,17 @@ const columns: Column<Proxy>[] = [
         id: 'pushed',
         label: 'Last push',
         value: (proxy) => proxy.synced_at,
+        cell: ({ synced_at }) =>
+            synced_at ? (
+                <>
+                    <span className="md:hidden">Pushed </span>
+                    <Time value={synced_at} />
+                </>
+            ) : (
+                <span className="text-fg-muted">
+                    Never<span className="md:hidden"> pushed</span>
+                </span>
+            ),
         filter: { kind: 'date' },
         sortable: true,
         mobile: 'secondary',

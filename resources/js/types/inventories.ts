@@ -105,7 +105,7 @@ export interface ServerRow extends Figures, Look {
     created_at: string;
 }
 
-/** A service or a separate database on a server. A database has no look of its own. */
+/** A service or a separate database on a server. The icon of a database is its engine's logo. */
 export interface HostedRow extends Look {
     kind: 'service' | 'database';
     uuid: string;

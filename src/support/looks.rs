@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use laravel::db;
 use serde_json::{Value, json};
 
-use crate::models::Server;
+use crate::models::{Project, Server};
 
 /// Drawn as in `resources/css/app.css` (`--hue-*`). Red, amber and orange are left out: a name in
 /// them reads as an alarm.
@@ -43,6 +43,11 @@ impl AppIcons {
 /// A server as a page names and links it.
 pub fn machine(server: &Server) -> Value {
     json!({ "uuid": server.uuid, "name": server.name, "icon": server.icon, "color": server.color })
+}
+
+/// A project as a page names and links it.
+pub fn project(project: &Project) -> Value {
+    json!({ "uuid": project.uuid, "name": project.name, "icon": project.icon, "color": project.color })
 }
 
 /// How the hub's own machine looks, once it was added as a server. Whatever runs on it still has no

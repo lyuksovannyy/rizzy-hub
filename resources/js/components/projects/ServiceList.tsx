@@ -232,7 +232,7 @@ export default function ServiceList({
     const [asked, during] = usePending();
     const [editing, setEditing] = useState<ServiceRow | null>(null);
     const edited = useLast(editing);
-    const names = new Map(services.map(({ server }) => [server?.uuid ?? '', machineName(server)]));
+    const machines = new Map(services.map(({ server }) => [server?.uuid ?? '', server]));
     const run = ({ uuid }: ServiceRow, action: 'deployments' | 'stops') =>
         router.post(`/services/${uuid}/${action}`, {}, during(uuid, action === 'stops' ? 'stopping' : 'deploying'));
 
@@ -248,9 +248,16 @@ export default function ServiceList({
                 noun={['service', 'services']}
                 rowId={({ uuid }) => uuid}
                 columns={columns}
-                groupings={[{ ...groupings[0], format: (key) => names.get(key) ?? key }, ...groupings.slice(1)]}
+                groupings={[
+                    {
+                        ...groupings[0],
+                        format: (key) => machineName(machines.get(key) ?? null),
+                        title: ({ key }) => <MachineName server={machines.get(key) ?? null} linked={false} />,
+                    },
+                    ...groupings.slice(1),
+                ]}
                 initial={{
-                    group: isGathered(services.length, names.size) ? 'server' : null,
+                    group: isGathered(services.length, machines.size) ? 'server' : null,
                     sort: [{ id: 'name', desc: false }],
                 }}
                 views={['cards', 'table']}

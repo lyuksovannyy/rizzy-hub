@@ -1,11 +1,15 @@
+import { Link } from '@inertiajs/react';
+
 import { domainOf, OTHER } from '@/components/network/domains';
 import { groupOf, kindLabel } from '@/components/network/middlewares';
 import type { PickedMiddleware } from '@/components/network/middlewares';
 import { pairOf } from '@/components/network/ports';
 import Breakable from '@/components/ui/Breakable';
+import EntityIcon from '@/components/ui/EntityIcon';
 import EntityName from '@/components/ui/EntityName';
 import type { Column, ListGrouping } from '@/components/ui/list/DataList';
 import Status, { statusLabel } from '@/components/ui/Status';
+import { colorClass } from '@/lib/entityIcon';
 import { reachLabel, reachSentence } from '@/lib/reach';
 import type { Reach } from '@/lib/reach';
 import { cn } from '@/lib/utils';
@@ -55,8 +59,8 @@ export interface Host {
     records: string[];
     service: Named | null;
     project: Named | null;
-    /** The machine its proxy runs on; the service page only knows its name. */
-    server: { uuid: string | null; name: string } & Partial<Look>;
+    /** The machine its proxy runs on. */
+    server: { uuid: string; name: string } & Partial<Look>;
     /** The proxy itself. */
     proxy: string;
     proxy_status: string;
@@ -176,22 +180,34 @@ const columns = {
         label: 'Target',
         value: (host) => targetOf(host),
         cell: (host) => (
-            <span>
+            <div>
                 {host.service ? (
-                    <EntityName
-                        name={host.service.name}
-                        look={host.service}
-                        fallback="services"
-                        href={`/services/${host.service.uuid}`}
-                    />
+                    // The port goes on in the name's own text, so it wraps with its last word.
+                    <span className="flex max-w-full gap-1.5">
+                        <span className="flex h-lh shrink-0 items-center">
+                            <EntityIcon icon={host.service.icon} color={host.service.color} fallback="services" />
+                        </span>
+                        <span className="min-w-0">
+                            <Link
+                                href={`/services/${host.service.uuid}`}
+                                className={cn(
+                                    'relative z-1 decoration-fg-subtle underline-offset-4 hover:underline',
+                                    host.service.color ? colorClass[host.service.color] : 'text-fg',
+                                )}
+                            >
+                                <Breakable>{host.service.name}</Breakable>
+                            </Link>
+                            <span className="font-mono text-fg-muted">:{host.port}</span>
+                        </span>
+                    </span>
                 ) : (
                     // Half an IPv4 address on each line reads as two numbers.
                     <span className={cn('font-mono', isAddress(host.target_host) && 'whitespace-nowrap')}>
                         {isAddress(host.target_host) ? targetOf(host) : <Breakable>{targetOf(host)}</Breakable>}
                     </span>
                 )}
-                <span className="font-mono text-fg-muted">:{host.port}</span>
-            </span>
+                {!host.service && <span className="font-mono text-fg-muted">:{host.port}</span>}
+            </div>
         ),
         searchable: (host) => `${targetOf(host)}:${host.port}`,
         sortable: true,
@@ -268,7 +284,7 @@ const columns = {
         id: 'proxy',
         label: 'Proxy',
         // Two servers may share a name.
-        value: ({ server }) => server.uuid ?? server.name,
+        value: ({ server }) => server.uuid,
         cell: ({ server, proxy_status }) => (
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <EntityName name={server.name} look={server} fallback="servers" />
@@ -369,7 +385,7 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
         visibility: 'optIn',
     };
     const picked = new Map(hosts.flatMap((row) => row.middlewares.map(({ value, name }) => [value, name] as const)));
-    const servers = new Map(hosts.map(({ server }) => [server.uuid ?? server.name, server.name]));
+    const servers = new Map(hosts.map(({ server }) => [server.uuid, server.name]));
     const byLabel = (names: Map<string, string>) =>
         [...names].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
 
@@ -441,11 +457,16 @@ export const reachGrouping: ListGrouping<Host> = {
 
 /** `unread` are the DNS accounts whose zones could not be read. */
 export function hostGroupings(hosts: Host[], zones: string[] | undefined, unread: string[]): ListGrouping<Host>[] {
-    const names = new Map<string | null, string>();
+    const named = new Map<string | null, { name: string } & Partial<Look>>();
     for (const { project, server } of hosts) {
-        for (const named of [project, server]) if (named) names.set(named.uuid, named.name);
+        for (const one of [project, server]) if (one) named.set(one.uuid, one);
     }
-    const format = (key: string) => names.get(key) ?? key;
+    const format = (key: string) => named.get(key)?.name ?? key;
+    const title = (fallback: 'servers' | 'projects') =>
+        function Title({ key, label }: { key: string; label: string }) {
+            const look = named.get(key);
+            return look ? <EntityName name={label} look={look} fallback={fallback} /> : label;
+        };
     const domains = [...new Set(hosts.map(({ hostname }) => domainOf(hostname, zones)))];
     const other = unread.length > 0 ? `Could not read the zones of ${unread.join(' and ')}` : null;
 
@@ -467,13 +488,14 @@ export function hostGroupings(hosts: Host[], zones: string[] | undefined, unread
             ],
             detail: ({ key }) => key === OTHER && other,
         },
-        { id: 'proxy', label: 'Proxy', key: (host) => host.server.uuid ?? host.server.name, format },
+        { id: 'proxy', label: 'Proxy', key: (host) => host.server.uuid, format, title: title('servers') },
         {
             id: 'project',
             label: 'Project',
             key: (host) => host.project?.uuid ?? OUTSIDE,
             groups: [{ key: OUTSIDE, label: 'Outside the hub' }],
             format,
+            title: title('projects'),
         },
     ];
 }

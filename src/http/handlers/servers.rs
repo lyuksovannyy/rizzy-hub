@@ -16,8 +16,9 @@ use crate::models::{
     Backup, Database, DatabaseBackup, Outpost, Project, Proxy, S3Destination, Server, ServerSample, Service,
     ServiceDomain,
 };
+use crate::support::displays;
 use crate::support::live_status::LiveStatuses;
-use crate::support::looks::AppIcons;
+use crate::support::looks::{self, AppIcons};
 use crate::support::{network, removals};
 
 #[laravel::input]
@@ -236,11 +237,7 @@ async fn hosted(server: &Server) -> laravel::Result<Vec<Value>> {
         .get()
         .await?
         .into_iter()
-        .map(|project| {
-            let named =
-                json!({ "uuid": project.uuid, "name": project.name, "icon": project.icon, "color": project.color });
-            (project.id, named)
-        })
+        .map(|project| (project.id, looks::project(&project)))
         .collect();
     let here = match server.placement() {
         Some(id) => col("server_id").eq(id),
@@ -273,23 +270,32 @@ async fn hosted(server: &Server) -> laravel::Result<Vec<Value>> {
         known_as: service.app_name,
         updated_at: service.updated_at,
     });
-    let databases: Vec<(Uuid, String, String, u64, String, Timestamp)> = db::table("databases")
-        .select(["uuid", "name", "status", "project_id", "container", "updated_at"])
+    let databases: Vec<(Uuid, String, String, String, u64, String, Timestamp)> = db::table("databases")
+        .select([
+            "uuid",
+            "name",
+            "engine",
+            "status",
+            "project_id",
+            "container",
+            "updated_at",
+        ])
         .filter(here & col("service_id").is_null())
         .get()
         .await?;
-    let databases = databases
-        .into_iter()
-        .map(|(uuid, name, status, project_id, known_as, updated_at)| HostedLine {
-            uuid,
-            name,
-            status,
-            project_id,
-            known_as,
-            updated_at,
-            icon: None,
-            color: None,
-        });
+    let databases =
+        databases.into_iter().map(
+            |(uuid, name, engine, status, project_id, known_as, updated_at)| HostedLine {
+                uuid,
+                name,
+                status,
+                project_id,
+                known_as,
+                updated_at,
+                icon: hub_ops::Engine::from_key(&engine).map(displays::brand),
+                color: None,
+            },
+        );
 
     let row = |kind: &'static str, line: HostedLine| {
         let shown = live.shown(server.placement(), &line.known_as, &line.status, line.updated_at);

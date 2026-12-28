@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 
 import Field from '@/components/Field';
 import SettingsTabs from '@/components/SettingsTabs';
+import MachineName, { machineName, THIS_MACHINE } from '@/components/servers/MachineName';
 import { Checkbox } from '@/components/ui/base/checkbox';
 import Breakable from '@/components/ui/Breakable';
 import Button from '@/components/ui/Button';
@@ -23,6 +24,7 @@ import { shortImage } from '@/lib/containers';
 import { humanSize } from '@/lib/history';
 import { moreAbout, updateAction } from '@/lib/imageUpdates';
 import { useFollow } from '@/lib/useFollow';
+import type { Look } from '@/types/look';
 import type { CleanedMachine, MaintenanceSettings, UpdatedContainer } from '@/types/maintenance';
 
 const PAGE = '/settings/maintenance';
@@ -40,11 +42,14 @@ export default function Maintenance({
     timezone,
     containers,
     silent,
+    machines,
     running,
 }: {
     maintenance: MaintenanceSettings;
     timezone: string;
     containers: UpdatedContainer[];
+    /** Every machine as it is called now, for the last cleanup's report. */
+    machines: ({ name: string } & Look)[];
     /** Machines that did not say what else runs on them. */
     silent: { server: string; error: string }[];
     running: Running;
@@ -59,7 +64,7 @@ export default function Maintenance({
                 description="What the hub does by itself at night, on every server."
             />
             <SettingsTabs />
-            <Cleanup settings={maintenance} timezone={timezone} running={running.cleanup} />
+            <Cleanup settings={maintenance} timezone={timezone} machines={machines} running={running.cleanup} />
             <Updates
                 settings={maintenance}
                 timezone={timezone}
@@ -74,10 +79,12 @@ export default function Maintenance({
 function Cleanup({
     settings,
     timezone,
+    machines,
     running,
 }: {
     settings: MaintenanceSettings;
     timezone: string;
+    machines: ({ name: string } & Look)[];
     running: boolean;
 }) {
     const [enabled, setEnabled] = useState(settings.cleanup_enabled);
@@ -177,7 +184,7 @@ function Cleanup({
                                 onChange={setUntagged}
                             />
                             {untagged && (
-                                <div className="max-w-xs pl-8 pointer-coarse:pl-9">
+                                <div className="max-w-[calc(21rem-0.5rem)] pl-8 pointer-coarse:pl-9">
                                     <Field
                                         label="Built more than this many days ago"
                                         name="cleanup_untagged_days"
@@ -199,35 +206,37 @@ function Cleanup({
                         <Button variant="ghost" disabled={processing}>
                             {processing ? 'Saving…' : 'Save'}
                         </Button>
+                        <div role="status" className="border-t border-line pt-3 text-sm text-fg-muted">
+                            {running ? (
+                                <Status value="running" kind="job" />
+                            ) : cleaned_at && cleanup_report ? (
+                                <LastCleanup at={cleaned_at} report={cleanup_report} />
+                            ) : cleaned_at ? (
+                                <>
+                                    Last cleanup <Time value={cleaned_at} />:{' '}
+                                    <span className="text-warning">it was cut off before it finished.</span> The next
+                                    one does the rest.
+                                </>
+                            ) : (
+                                'No cleanup has run yet.'
+                            )}
+                        </div>
                     </>
                 )}
             </Form>
-            {cleaned_at && cleanup_report && !running ? (
-                <LastCleanup at={cleaned_at} report={cleanup_report} />
-            ) : (
-                <p role="status" className="text-sm text-fg-muted">
-                    {running ? (
-                        <Status value="running" kind="job" />
-                    ) : cleaned_at ? (
-                        <>
-                            Last cleanup <Time value={cleaned_at} />:{' '}
-                            <span className="text-warning">it was cut off before it finished.</span> The next one does
-                            the rest.
-                        </>
-                    ) : (
-                        'Never ran so far.'
-                    )}
-                </p>
-            )}
+            {cleanup_report && !running && <CleanedMachines report={cleanup_report} looks={machines} />}
         </section>
     );
 }
 
-const machineColumns: Column<CleanedMachine>[] = [
+const machineColumnsFor = (looks: ({ name: string } & Look)[]): Column<CleanedMachine>[] => [
     {
         id: 'name',
         label: 'Server',
         value: ({ name }) => name,
+        cell: ({ name }) => (
+            <EntityName name={name} look={looks.find((machine) => machine.name === name)} fallback="servers" />
+        ),
         visibility: 'required',
         searchable: true,
         sortable: true,
@@ -264,8 +273,10 @@ const machineColumns: Column<CleanedMachine>[] = [
     },
 ];
 
-/** What the last cleanup removed. A table only where servers differ or one was left alone. */
-function LastCleanup({ at, report }: { at: string; report: NonNullable<MaintenanceSettings['cleanup_report']> }) {
+type Report = NonNullable<MaintenanceSettings['cleanup_report']>;
+
+/** What the last cleanup removed. */
+function LastCleanup({ at, report }: { at: string; report: Report }) {
     const { machines, folders } = report;
     const sum = (what: 'images' | 'freed' | 'volumes' | 'containers') =>
         machines.reduce((total, machine) => total + machine[what], 0);
@@ -275,28 +286,33 @@ function LastCleanup({ at, report }: { at: string; report: NonNullable<Maintenan
         sum('volumes') > 0 && many(sum('volumes'), 'copy of a repository', 'copies of repositories'),
         folders > 0 && many(folders, 'folder of the hub', 'folders of the hub'),
     ].filter(Boolean);
+
+    return (
+        <>
+            Last cleanup <Time value={at} />:{' '}
+            <span className="text-fg">{removed.length > 0 ? `${removed.join('; ')}.` : 'nothing to remove.'}</span>
+        </>
+    );
+}
+
+/** What it did on each server. Only where it removed something or left something alone. */
+function CleanedMachines({ report: { machines }, looks }: { report: Report; looks: ({ name: string } & Look)[] }) {
     const says = machines.some(
         ({ images, containers, volumes, notes }) => images + containers + volumes + notes.length > 0,
     );
 
     return (
-        <>
-            <p className="text-sm text-fg-muted">
-                Last cleanup <Time value={at} />:{' '}
-                <span className="text-fg">{removed.length > 0 ? `${removed.join('; ')}.` : 'nothing to remove.'}</span>
-            </p>
-            {says && (
-                <DataList
-                    id="cleanup-report"
-                    label="Last cleanup by server"
-                    noun={['server', 'servers']}
-                    rowId={({ name }) => name}
-                    columns={machineColumns}
-                    source={{ kind: 'client', rows: machines }}
-                    empty={null}
-                />
-            )}
-        </>
+        says && (
+            <DataList
+                id="cleanup-report"
+                label="Last cleanup by server"
+                noun={['server', 'servers']}
+                rowId={({ name }) => name}
+                columns={machineColumnsFor(looks)}
+                source={{ kind: 'client', rows: machines }}
+                empty={null}
+            />
+        )
     );
 }
 
@@ -312,10 +328,17 @@ const containerColumns: Column<UpdatedContainer>[] = [
         value: fullName,
         cell: ({ service, title, icon }) => (
             <span className="block">
-                <EntityName name={service?.name ?? title} look={{ icon, color: null }} fallback="containers" />
+                <EntityName name={title} look={{ icon, color: null }} fallback="containers" />
                 {service && (
                     <span className="block pl-[1.375rem] text-xs font-normal text-fg-muted">
-                        <Breakable>{title}</Breakable>
+                        in{' '}
+                        <EntityName
+                            name={service.name}
+                            look={service}
+                            fallback="services"
+                            href={`/services/${service.uuid}`}
+                            size={14}
+                        />
                     </span>
                 )}
             </span>
@@ -339,7 +362,8 @@ const containerColumns: Column<UpdatedContainer>[] = [
     {
         id: 'server',
         label: 'Server',
-        value: ({ server }) => server,
+        value: ({ server }) => machineName(server),
+        cell: ({ server }) => <MachineName server={server} />,
         searchable: true,
         sortable: true,
         filter: { kind: 'multi' },
@@ -369,7 +393,7 @@ function Standing({ row }: { row: UpdatedContainer }) {
     );
 }
 
-const groupings: ListGrouping<UpdatedContainer>[] = [
+const groupingsFor = (containers: UpdatedContainer[]): ListGrouping<UpdatedContainer>[] => [
     {
         id: 'origin',
         label: 'Who updates them',
@@ -380,7 +404,18 @@ const groupings: ListGrouping<UpdatedContainer>[] = [
         ],
         detail: ({ key }) => key === 'outside' && 'The hub did not start them. Update them where they were started.',
     },
-    { id: 'server', label: 'Server', key: ({ server }) => server },
+    {
+        id: 'server',
+        label: 'Server',
+        key: ({ server }) => server?.uuid ?? '',
+        groups: [{ key: '', label: THIS_MACHINE }],
+        title: ({ key }) => (
+            <MachineName
+                server={containers.find(({ server }) => server?.uuid === key)?.server ?? null}
+                linked={false}
+            />
+        ),
+    },
 ];
 
 function Updates({
@@ -397,7 +432,7 @@ function Updates({
     running: boolean;
 }) {
     const [starting, setStarting] = useState<ReadonlySet<string>>(new Set());
-    const key = ({ server, service, name }: UpdatedContainer) => `${server}/${service?.uuid ?? ''}/${name}`;
+    const key = ({ server, service, name }: UpdatedContainer) => `${server?.uuid}/${service?.uuid ?? ''}/${name}`;
 
     return (
         <section aria-labelledby="updates" className="space-y-3">
@@ -419,8 +454,8 @@ function Updates({
             />
             <Form action={PAGE} method="put" className="card" options={{ preserveScroll: true }}>
                 {({ errors, processing }) => (
-                    <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
-                        <div className="w-full max-w-xs">
+                    <div className="space-y-4">
+                        <div className="grid max-w-2xl gap-x-4 sm:grid-cols-2">
                             <SelectField
                                 label="Not before"
                                 name="updates_hour"
@@ -430,7 +465,7 @@ function Updates({
                                 error={errors.updates_hour}
                             />
                         </div>
-                        <Button variant="ghost" className="sm:mt-[1.875rem]" disabled={processing}>
+                        <Button variant="ghost" disabled={processing}>
                             {processing ? 'Saving…' : 'Save'}
                         </Button>
                     </div>
@@ -442,7 +477,7 @@ function Updates({
                 noun={['container', 'containers']}
                 rowId={key}
                 columns={containerColumns}
-                groupings={groupings}
+                groupings={groupingsFor(containers)}
                 initial={{
                     group: 'origin',
                     sort: [

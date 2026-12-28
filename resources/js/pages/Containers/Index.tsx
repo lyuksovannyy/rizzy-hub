@@ -171,10 +171,9 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
     );
 
     // The same Compose project may run on two machines.
+    const isTwice = ({ name }: Owner) => ordered.filter(([, other]) => other.owner.name === name).length > 1;
     const label = ({ owner, machine }: { owner: Owner; machine: Machine }) =>
-        ordered.filter(([, other]) => other.owner.name === owner.name).length > 1
-            ? `${ownerLabel(owner)} on ${machine.name}`
-            : ownerLabel(owner);
+        isTwice(owner) ? `${ownerLabel(owner)} on ${machine.name}` : ownerLabel(owner);
 
     return [
         {
@@ -192,9 +191,17 @@ function groupingsFor({ rows, machines, failed }: Fleet<Container>): ListGroupin
                 },
             ],
             title: ({ key, label }) => {
-                const owner = rows.find((row) => stackKey(row) === key)?.owner;
-                return owner ? (
-                    <OwnerName owner={owner} label={label} linked={false} />
+                const { owner, machine } = rows.find((row) => stackKey(row) === key) ?? {};
+                return owner && machine ? (
+                    <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+                        <OwnerName owner={owner} linked={false} />
+                        {owner.kind !== 'hub' && isTwice(owner) && (
+                            <>
+                                <span className="text-fg-muted">on</span>
+                                {machineName(machine)}
+                            </>
+                        )}
+                    </span>
                 ) : (
                     <EntityName name={label} fallback="containers" />
                 );

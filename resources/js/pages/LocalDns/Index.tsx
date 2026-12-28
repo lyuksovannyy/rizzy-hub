@@ -106,7 +106,11 @@ const serverColumns: Column<DnsServer>[] = [
     {
         id: 'upstream',
         label: 'Forwards other names to',
-        value: ({ dns_upstream }) => dns_upstream,
+        value: ({ dns_upstream }) =>
+            dns_upstream
+                .trim()
+                .split(/[\s,]+/)
+                .join(', '),
         searchable: true,
         mono: true,
     },
@@ -115,7 +119,15 @@ const serverColumns: Column<DnsServer>[] = [
 const reaches: Reach[] = ['lan', 'internal'];
 
 function LanAnswers({ scope, lan }: LocalName) {
-    if (scope === 'internal') return <span className="font-sans text-fg-muted">Only inside WireGuard</span>;
+    if (scope === 'internal') {
+        return (
+            <span className="font-sans text-fg-muted">
+                {/* The Reach column says it already; a phone's row has no such column. */}
+                <span className="md:hidden">Only inside WireGuard</span>
+                <span className="max-md:hidden">–</span>
+            </span>
+        );
+    }
     if (lan.length === 0) return <span className="font-sans text-fg-muted">No DNS server on it</span>;
     const [first] = lan;
     if (first?.address && lan.every(({ address }) => address === first.address)) return first.address;
@@ -273,13 +285,14 @@ export default function LocalDnsIndex({ servers, names }: { servers: DnsServer[]
     const homes = homesOf(servers);
     const takenForOne = homes.filter(({ name, servers }) => name === null && servers.length > 1);
     const onWireGuard = running.flatMap(({ wg_address }) => wg_address ?? []);
-    const machines = new Map(servers.map(({ server }) => [server.uuid, server.name]));
+    const machines = new Map([...servers, ...names].map(({ server }) => [server.uuid, server]));
     const groupings: ListGrouping<LocalName>[] = [
         {
             id: 'proxy',
             label: 'Proxy',
             key: ({ server }) => server.uuid,
-            format: (key) => machines.get(key) ?? key,
+            format: (key) => machines.get(key)?.name ?? key,
+            title: ({ key, label }) => <EntityName name={label} look={machines.get(key)} fallback="servers" />,
         },
         {
             id: 'reach',

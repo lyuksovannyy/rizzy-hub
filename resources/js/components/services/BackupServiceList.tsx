@@ -44,9 +44,14 @@ const columns: Column<BackupServiceRow>[] = [
         value: ({ report }) => report.last_good_at,
         cell: ({ report }) =>
             report.last_good_at ? (
-                <Time value={report.last_good_at} />
+                <>
+                    <span className="md:hidden">Last good </span>
+                    <Time value={report.last_good_at} />
+                </>
             ) : (
-                <span className="text-fg-muted">None yet</span>
+                <span className="text-fg-muted">
+                    None yet<span className="md:hidden">: no good backup</span>
+                </span>
             ),
         filter: { kind: 'date' },
         sortable: true,
@@ -66,6 +71,10 @@ const columns: Column<BackupServiceRow>[] = [
         id: 'project',
         label: 'Project',
         value: ({ project }) => project?.name,
+        cell: ({ project }) =>
+            project && (
+                <EntityName name={project.name} look={project} fallback="projects" href={`/projects/${project.uuid}`} />
+            ),
         filter: { kind: 'multi' },
         searchable: true,
         sortable: true,
@@ -110,7 +119,7 @@ const columns: Column<BackupServiceRow>[] = [
     },
 ];
 
-const groupings: ListGrouping<BackupServiceRow>[] = [
+const groupingsFor = (services: BackupServiceRow[]): ListGrouping<BackupServiceRow>[] => [
     {
         id: 'care',
         label: 'Needs attention',
@@ -131,7 +140,15 @@ const groupings: ListGrouping<BackupServiceRow>[] = [
             { key: 'database', label: 'Databases' },
         ],
     },
-    { id: 'project', label: 'Project', key: ({ project }) => project?.name ?? '' },
+    {
+        id: 'project',
+        label: 'Project',
+        key: ({ project }) => project?.name ?? '',
+        title: ({ key, label }) => {
+            const project = services.find(({ project }) => project?.name === key)?.project;
+            return project ? <EntityName name={label} look={project} fallback="projects" /> : label;
+        },
+    },
 ];
 
 const pageOf = ({ kind, uuid }: BackupServiceRow) =>
@@ -154,7 +171,7 @@ export default function BackupServiceList({
             noun={['entry', 'entries']}
             rowId={({ uuid }) => uuid}
             columns={columns}
-            groupings={groupings}
+            groupings={groupingsFor(services)}
             initial={{ group: 'care', sort: [{ id: 'standing', desc: false }] }}
             source={{ kind: 'client', rows: services }}
             href={pageOf}

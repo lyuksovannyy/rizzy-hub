@@ -1,3 +1,6 @@
+import type { Machine } from '@/types/inventories';
+import type { Look } from '@/types/look';
+
 /** How the image of a container that asks for newer ones stands against its registry. */
 export interface ImageStanding {
     state: 'available' | 'current' | 'unknown';
@@ -25,8 +28,8 @@ export interface UpdatedContainer extends ImageStanding {
     title: string;
     icon: string | null;
     /** Null when the hub didn't start it. */
-    service: { uuid: string; name: string } | null;
-    server: string;
+    service: ({ uuid: string; name: string } & Look) | null;
+    server: Machine;
     busy: boolean;
 }
 
