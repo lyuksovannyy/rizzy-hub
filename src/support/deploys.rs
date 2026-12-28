@@ -1175,7 +1175,7 @@ async fn attempt(
     keep(deployment).await?;
     if action != Action::Deploy {
         guards::close_before(hub, service, action, None).await?;
-        let plan = plan(service, action, hub).await?;
+        let plan = plan(service, action, hub, deployment).await?;
         Box::pin(execute(plan, deployment, progress)).await?;
         if matches!(action, Action::Remove { .. }) {
             // Last, so a removal that fails leaves a service that still has its domains...
@@ -1500,7 +1500,7 @@ struct Plan {
 }
 
 /// Decides the steps of a stop or a removal. No container of the service is touched yet.
-async fn plan(service: &Service, action: Action, hub: &Hub) -> Result<Plan, String> {
+async fn plan(service: &Service, action: Action, hub: &Hub, deployment: &Deployment) -> Result<Plan, String> {
     let containers = containers(service, hub).await.map_err(|e| e.to_string())?;
     let existing: Vec<String> = containers
         .stack_containers(&service.app_name)
@@ -1516,6 +1516,8 @@ async fn plan(service: &Service, action: Action, hub: &Hub) -> Result<Plan, Stri
             } else {
                 Vec::new()
             };
+            // Closing the guards and listing the volumes can take a while.
+            keep(deployment).await?;
             // A volume whose files somebody has open would stay, and nobody would be told.
             containers.remove_helpers(&owned).await.map_err(|e| e.to_string())?;
             compose::remove_steps(&service.app_name, &existing, &owned)
