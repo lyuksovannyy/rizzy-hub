@@ -1,7 +1,7 @@
-use app::models::{Backup, BackupCopy, Project, S3Destination, Server, Service, User};
+use app::models::{Backup, BackupCopy, Deployment, Project, S3Destination, Server, Service, User};
 use app::support::backup_compare::Level;
 use app::support::s3::{Bucket, PART_SIZE};
-use app::support::{backups, restores};
+use app::support::{backup_downloads, backups, restores};
 use laravel::http::Method;
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
@@ -370,6 +370,24 @@ async fn a_destination_that_took_nothing_is_on_record(_app: Application) -> lara
     Ok(())
 }
 
+/// Waits for a restore and for the deploy that follows it.
+async fn all_deployed(service: &Service) -> laravel::Result<()> {
+    for _ in 0..240 {
+        let deployments = Deployment::query()
+            .filter(Deployment::service_id.eq(service.id))
+            .get()
+            .await?;
+        if let Some(failed) = deployments.iter().find(|deployment| deployment.status == "failed") {
+            panic!("{:?}", failed.log);
+        }
+        if deployments.len() == 2 && deployments.iter().all(|deployment| deployment.status == "succeeded") {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    panic!("it was not deployed");
+}
+
 /// A whole backup and restore against a real S3 server and the local `podman`. Set
 /// `RIZZY_E2E_S3="http://127.0.0.1:3900 <access key> <secret key>"` (a bucket named `backups`)
 /// and run `cargo test --test backups -- --ignored`.
@@ -448,18 +466,10 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
     assert!(backup.size_bytes > 40_000_000);
 
     exec("echo changed > /data/note && rm /data/big").await;
-    let deployment = restores::restore(&backup, None, Level::Slight, hub).await?;
-    for _ in 0..240 {
-        let restored = app::models::Deployment::find_or_fail(deployment.id).await?;
-        assert_ne!(restored.status, "failed", "{:?}", restored.log);
-        if restored.status == "succeeded" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
+    restores::restore(&backup, None, Level::Slight, hub.clone()).await?;
+    all_deployed(&service).await?;
 
-    // The redeploy that follows a restore pulls the image, so read the volume directly...
-    let read = |script: &'static str| {
+    let read = |volume: String, script: &'static str| {
         let step = hub_ops::Step {
             title: script.into(),
             args: [
@@ -484,18 +494,72 @@ async fn a_real_backup_restores_the_volume_as_it_was(app: Application) -> larave
         let containers = containers.clone();
         async move { containers.step(&step).await.unwrap() }
     };
-    assert_eq!(read("cat /data/note").await.trim(), "original");
+    assert_eq!(read(volume.clone(), "cat /data/note").await.trim(), "original");
     assert_eq!(
-        read("md5sum /data/big").await.split_whitespace().next(),
+        read(volume.clone(), "md5sum /data/big").await.split_whitespace().next(),
         checksum.split_whitespace().next()
     );
 
-    for step in hub_ops::compose::remove_steps(
-        &service.app_name,
-        std::slice::from_ref(&container),
-        &stack.backed_up_volumes(),
-    ) {
-        let _ = containers.step(&step).await;
+    // The same backup taken out of the hub and brought to another service...
+    let session = unlocked(&app).await?;
+    let outgoing = backup_downloads::whole(&backup, &service.app_name, &TimeZone::UTC)
+        .await?
+        .expect("the storage has it");
+    let mut answer = outgoing.into_response();
+    let file = axum::body::to_bytes(std::mem::take(answer.body_mut()), usize::MAX)
+        .await
+        .unwrap();
+    let other = self::service(compose, "new").await?;
+    let begun = app
+        .post(format!("/services/{}/backup-uploads", other.uuid))
+        .with_cookies_from(&session)
+        .json(json!({ "size": file.len() }))
+        .await;
+    let begun: serde_json::Value = serde_json::from_str(&begun.text())?;
+    let upload = format!("/backup-uploads/{}", begun["upload"].as_str().unwrap());
+    let part = begun["part"].as_u64().unwrap() as usize;
+    for (at, bytes) in file.chunks(part).enumerate() {
+        app.put(format!("{upload}/parts?offset={}", at * part))
+            .with_cookies_from(&session)
+            .header("content-type", "application/octet-stream")
+            .body(bytes.to_vec())
+            .await
+            .assert_ok();
+    }
+    app.post(format!("{upload}/completions"))
+        .with_cookies_from(&session)
+        .json(json!({}))
+        .await;
+    let mut uploaded = None;
+    for _ in 0..240 {
+        uploaded = Backup::query()
+            .filter(Backup::service_id.eq(other.id))
+            .filter(Backup::status.eq("succeeded"))
+            .first()
+            .await?;
+        if uploaded.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    restores::restore(&uploaded.expect("it was stored"), None, Level::Slight, hub).await?;
+    all_deployed(&other).await?;
+    let other_stack = other.stack().unwrap();
+    let copied = read(
+        format!("{}:/data", other_stack.backed_up_volumes()[0]),
+        "md5sum /data/big",
+    )
+    .await;
+    assert_eq!(copied.split_whitespace().next(), checksum.split_whitespace().next());
+
+    for (service, stack) in [(&service, &stack), (&other, &other_stack)] {
+        for step in hub_ops::compose::remove_steps(
+            &service.app_name,
+            &[stack.container_name("app")],
+            &stack.backed_up_volumes(),
+        ) {
+            let _ = containers.step(&step).await;
+        }
     }
 
     Ok(())
