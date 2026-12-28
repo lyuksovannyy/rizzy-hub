@@ -794,9 +794,21 @@ impl Proxy {
     }
 
     /// Leaves the port of a raw LAN route on the WireGuard address to somebody else. `false` when
-    /// it isn't served on any other address then.
+    /// it isn't served on any other address then. Its DNS server stops answering the name on that
+    /// side when nothing else of it is left there.
     pub fn keep_off_wireguard(&mut self, id: u64) -> bool {
         self.off_wireguard.insert(id);
+        let route = self.routes.iter().find(|route| route.id == id);
+        if let Some((hostname, dns)) = route.map(|route| &route.hostname).zip(self.dns.as_mut()) {
+            let still_there = self
+                .routes
+                .iter()
+                .any(|other| other.hostname == *hostname && !self.off_wireguard.contains(&other.id));
+            if !still_there {
+                dns.wireguard
+                    .retain(|(answer, name)| Some(*answer) != self.wg_address || name != hostname);
+            }
+        }
 
         self.routes
             .iter()

@@ -221,6 +221,12 @@ async fn push(hub: &Hub, id: u64, pusher: &str, no_answer: NoAnswer) -> laravel:
                 held.domains.sort_unstable();
                 held.domains.dedup();
                 held.relays = applied.dropped_relays.iter().copied().collect();
+                let opened = config
+                    .routes
+                    .iter()
+                    .filter(|route| route.protocol != Protocol::Http && !held.domains.contains(&route.id))
+                    .map(|route| (route.id, i64::from(route.public_port)));
+                held.opened = Some(opened.collect());
                 let turn = Proxy::query().filter(Proxy::id.eq(id)).filter(Proxy::pusher.eq(pusher));
                 update!(turn {
                     off_wireguard: Some(held)
@@ -580,7 +586,10 @@ async fn config_with_guards(proxy: &Proxy, server: &Server) -> laravel::Result<R
     let passed_on = PassedOn::by(proxy, &names).await?;
     let dns = proxy.dns.then(|| Dns {
         upstreams: proxy.upstreams(),
-        ..answers_with(proxy, &names, &passed_on)
+        // What becomes of its own ports turns out in this push, which drops what isn't true then.
+        ..answers_with(proxy, &names, &passed_on, |name| {
+            name.proxy.id != proxy.id && name.is_held()
+        })
     });
     let left_out: String = passed_on
         .left_out
@@ -721,6 +730,13 @@ impl LocalName {
         self.server.wireguard_ip()
     }
 
+    /// Whether something else has its port on that address, so it leads to another program there.
+    pub fn is_held(&self) -> bool {
+        let held = self.proxy.off_wireguard.as_ref();
+
+        held.is_some_and(|held| held.domains.contains(&self.domain.id))
+    }
+
     /// Where a device that asks the DNS server beside `asked` on its LAN address reaches it: on
     /// the proxy that serves it when that is in the same home network, else on `asked` itself,
     /// which passes it on.
@@ -735,6 +751,17 @@ impl LocalName {
             let passed = passed_on.relays.iter().any(|relay| relay.hostname == *hostname);
             passed.then_some(here)
         })
+    }
+
+    /// Whether its proxy said that it has the raw port on its WireGuard address. Until then another
+    /// program may have it.
+    fn is_opened(&self) -> bool {
+        let Some(held) = &self.proxy.off_wireguard else {
+            return false;
+        };
+        let port = (self.domain.id, self.domain.public_port);
+
+        held.opened.as_ref().is_none_or(|opened| opened.contains(&port))
     }
 
     fn in_the_home_of(&self, asked: &Proxy) -> Option<Ipv4Addr> {
@@ -781,7 +808,6 @@ impl PassedOn {
                 }
                 continue;
             }
-            let held = |ports: &HeldPorts| ports.domains.contains(&name.domain.id);
             let (Some(to), Ok(public_port)) = (name.on_wireguard(), u16::try_from(place.2)) else {
                 let reason = format!("{} has no WireGuard address", name.server.name);
                 passed_on.left_out.push((name.domain.id, reason));
@@ -789,11 +815,16 @@ impl PassedOn {
             };
             // Whoever is passed on would reach what holds the port, which was never opened for
             // a home network.
-            if name.proxy.off_wireguard.as_ref().is_some_and(held) {
+            if name.is_held() {
                 let reason = format!(
                     "port {public_port} on {}'s WireGuard address belongs to something else",
                     name.server.name
                 );
+                passed_on.left_out.push((name.domain.id, reason));
+                continue;
+            }
+            if place.0 != Protocol::Http && !name.is_opened() {
+                let reason = format!("the proxy on {} hasn't opened port {public_port} yet", name.server.name);
                 passed_on.left_out.push((name.domain.id, reason));
                 continue;
             }
@@ -917,12 +948,18 @@ pub async fn local_names() -> laravel::Result<Vec<LocalName>> {
 pub async fn answers_for(proxy: &Proxy) -> laravel::Result<Dns> {
     let names = local_names().await?;
 
-    Ok(answers_with(proxy, &names, &PassedOn::by(proxy, &names).await?))
+    Ok(answers_with(
+        proxy,
+        &names,
+        &PassedOn::by(proxy, &names).await?,
+        LocalName::is_held,
+    ))
 }
 
-fn answers_with(proxy: &Proxy, names: &[LocalName], passed_on: &PassedOn) -> Dns {
+fn answers_with(proxy: &Proxy, names: &[LocalName], passed_on: &PassedOn, is_held: impl Fn(&LocalName) -> bool) -> Dns {
     Dns {
-        wireguard: answers(names, LocalName::on_wireguard),
+        // A name with another port that is its own is answered for that one.
+        wireguard: answers(names, |name| name.on_wireguard().filter(|_| !is_held(name))),
         lan: answers(names, |name| name.on_lan_of(proxy, passed_on)),
         upstreams: Vec::new(),
     }

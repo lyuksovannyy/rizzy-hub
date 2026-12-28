@@ -44,11 +44,7 @@ pub async fn index() -> laravel::Result<Page> {
             .iter()
             .filter(|other| other.domain.hostname == domain.hostname && other.proxy.id == name.proxy.id)
             .collect();
-        let held = |route: &&LocalName| {
-            let held = route.proxy.off_wireguard.as_ref();
-            held.is_some_and(|held| held.domains.contains(&route.domain.id))
-        };
-        let taken = routes.iter().all(held);
+        let taken = routes.iter().all(|route| route.is_held());
         let lan: Vec<_> = homes
             .iter()
             .filter(|_| domain.scope_kind() == Scope::Lan)

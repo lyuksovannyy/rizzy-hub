@@ -65,6 +65,10 @@ pub struct HeldPorts {
     /// Those of other proxies that it can't pass on, because their port is taken on its LAN side.
     #[serde(default)]
     pub relays: Vec<u64>,
+    /// Its own that it has on its WireGuard address, with their port, since the last push it took.
+    /// Others pass people on to these alone. `None` when that push didn't write it down yet.
+    #[serde(default)]
+    pub opened: Option<Vec<(u64, i64)>>,
 }
 
 /// One guarded domain as a proxy is told about it.

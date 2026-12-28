@@ -339,7 +339,8 @@ async fn a_second_home_network_is_passed_on_to_the_first(app: Application) -> la
     assert!(in_the_cabin.routes().contains(&relay(&films)));
     // The next push finds out anew.
     proxies::sync(&hub(&app), &mut home).await?.unwrap();
-    assert_eq!(home.off_wireguard, Some(HeldPorts::default()));
+    let held = home.off_wireguard.clone().unwrap();
+    assert!(held.domains.is_empty() && held.opened.unwrap().contains(&(play.id, 25565)));
 
     // Once it passes nothing on, nobody believes it any more.
     app.put(format!("/local-dns/{}", cabin.uuid))
@@ -722,12 +723,13 @@ async fn a_port_has_one_holder_on_a_machine(app: Application) -> laravel::Result
 #[laravel::test]
 async fn a_relay_another_program_took_the_port_of_is_not_promised(app: Application) -> laravel::Result<()> {
     let session = unlocked(&app).await?;
-    let (mut home, _) = proxy_on("home", "dropped", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut home, at_home) = proxy_on("home", "dropped", "10.213.7.2", Some("192.168.1.5")).await?;
     let (mut cabin, in_the_cabin) = proxy_on("cabin", "dropped", "10.213.7.4", Some("192.168.50.5")).await?;
     update!(cabin { dns: true }).await?;
     let play = route(&home, "play.lan", "tcp", 25565).await?;
     in_the_cabin.listens("tcp LISTEN 0 4096 0.0.0.0:25565 0.0.0.0:*");
 
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
     proxies::sync(&hub(&app), &mut cabin).await?.unwrap();
     assert_eq!(cabin.off_wireguard.clone().unwrap_or_default().relays, [play.id]);
     let page = async || app.get("/local-dns").with_cookies_from(&session).await.assert_inertia();
@@ -750,14 +752,30 @@ async fn a_relay_another_program_took_the_port_of_is_not_promised(app: Applicati
         .equals("names.0.address", serde_json::Value::Null)
         .equals("names.0.taken", "port 25565 there belongs to something else");
 
-    // Once the program is gone the next push passes it on again.
-    update!(home {
-        off_wireguard: None::<HeldPorts>
-    })
-    .await?;
+    assert!(answered(&cabin).await?.0.is_empty());
+    // Another port of the name that is its own is answered for.
+    let talk = route(&home, "play.lan", "udp", 9987).await?;
+    assert_eq!(answered(&cabin).await?.0, ["10.213.7.2 play.lan"]);
+    talk.delete().await?;
+
+    // Its own DNS server learns of it in the very push that finds the port taken.
+    update!(home { dns: true }).await?;
+    at_home.listens("tcp LISTEN 0 4096 10.213.7.2:25565 0.0.0.0:*");
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(at_home.routes().contains("192.168.1.5 play.lan"));
+    assert!(
+        !at_home.routes().contains("10.213.7.2 play.lan"),
+        "{}",
+        at_home.routes()
+    );
+
+    // Once the programs are gone the next pushes answer for it and pass it on again.
+    at_home.listens("");
     in_the_cabin.listens("");
+    proxies::sync(&hub(&app), &mut home).await?.unwrap();
+    assert!(at_home.routes().contains("10.213.7.2 play.lan"));
     proxies::sync(&hub(&app), &mut cabin).await?.unwrap();
-    page().await.equals("names.0.lan.0.address", "192.168.50.5");
+    page().await.equals("names.0.lan.1.address", "192.168.50.5");
 
     Ok(())
 }
@@ -813,6 +831,44 @@ async fn a_lan_address_can_go_while_a_dns_server_answers(app: Application) -> la
     home.refresh().await?;
     assert_eq!(home.lan_address, None);
     assert_eq!(answered(&vps).await?.0, ["10.213.7.1 wiki.lan", "10.213.7.2 blog.lan"]);
+
+    Ok(())
+}
+
+/// Whatever holds the port on the serving machine was never opened for another home.
+#[laravel::test]
+async fn a_raw_port_is_passed_on_once_its_proxy_has_it(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let (home, at_home) = proxy_on("home", "unopened", "10.213.7.2", Some("192.168.1.5")).await?;
+    let (mut cabin, in_the_cabin) = proxy_on("cabin", "unopened", "10.213.7.4", Some("192.168.50.5")).await?;
+    update!(cabin { dns: true }).await?;
+    let play = route(&home, "play.lan", "tcp", 25565).await?;
+    let is_passed_on = || in_the_cabin.routes().contains(&format!("relay-{}:", play.id));
+
+    at_home.refuses_routes();
+    assert!(proxies::sync_affected(&hub(&app), home.id).await?.is_err());
+    assert!(!is_passed_on());
+    cabin.refresh().await?;
+    let detail = cabin.status_detail.clone().unwrap_or_default();
+    assert!(
+        detail
+            .contains("! play.lan isn't passed on to cabin's network: the proxy on home hasn't opened port 25565 yet"),
+        "{detail}"
+    );
+
+    at_home.takes_routes();
+    app.post(format!("/proxies/{}/syncs", home.uuid))
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect();
+    assert!(is_passed_on());
+
+    // Another port is another promise.
+    let mut play = play.clone();
+    update!(play { public_port: 25566 }).await?;
+    at_home.refuses_routes();
+    assert!(proxies::sync_affected(&hub(&app), home.id).await?.is_err());
+    assert!(!is_passed_on());
 
     Ok(())
 }
