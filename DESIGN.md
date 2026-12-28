@@ -84,7 +84,7 @@ Sizes are in rem, never in px, so they follow the browser's font setting; `ui/Ic
 - **Healthy** is the word for a workload that is fine: a service, container, proxy, outpost or app. A server is Ready: the hub can use it. One without a health check is healthy as long as it runs, and its hover text says that it has no check.
 - **What the tones mean:** `success` works or finished well, `info` happens now, `warning` works in part or needs a look, `danger` is broken, `neutral` is off or nothing yet. Down is the one exception: it is broken, and orange because the owner wants it told apart from Unhealthy at a glance. Lists sort by urgency, never by tone.
 - **Partial** is any result where some parts succeeded and some failed. It is never green, and it says how many: "Partial: 2 of 3 copies".
-- A failure shows its reason next to the status, not only in the log.
+- A failure shows its reason next to the status, not only in the log. In a list that is `ui/Cause`: the first sentence in two lines, without its middle when it is long, because the cause stands at its end. The whole text is on hover, and in the row's details where nothing hovers.
 - A new status goes into that map, not into a page.
 
 ## 5. Lists

@@ -6,7 +6,7 @@ import DialogActions from '@/components/network/DialogActions';
 import { hostsWhere } from '@/components/network/domains';
 import OutsideRouteDialog from '@/components/network/OutsideRouteDialog';
 import { usePending } from '@/components/network/usePending';
-import Breakable from '@/components/ui/Breakable';
+import Cause from '@/components/ui/Cause';
 import Button from '@/components/ui/Button';
 import Dialog, { DialogFor } from '@/components/ui/Dialog';
 import EmptyState from '@/components/ui/EmptyState';
@@ -61,9 +61,6 @@ interface Machine {
     docker: boolean;
 }
 
-/** A dot inside an address or a file name ends nothing. */
-const firstSentence = (text: string) => text.split(/(?<=\.)\s+(?=\p{Lu})/u)[0] ?? text;
-
 const columns: Column<Proxy>[] = [
     {
         id: 'server',
@@ -81,12 +78,8 @@ const columns: Column<Proxy>[] = [
         cell: ({ status, reason }) => (
             <span className="block min-w-0">
                 <Status value={status} />
-                {reason && (
-                    // What went wrong; the opened row also says what to do about it.
-                    <span className="line-clamp-2 max-w-md min-w-[26ch] text-xs text-fg-muted" title={reason}>
-                        <Breakable>{firstSentence(reason)}</Breakable>
-                    </span>
-                )}
+                {/* What went wrong; the opened row also says what to do about it. */}
+                {reason && <Cause>{reason}</Cause>}
             </span>
         ),
         filter: {

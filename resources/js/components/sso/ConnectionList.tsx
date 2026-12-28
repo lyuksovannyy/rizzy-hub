@@ -11,6 +11,7 @@ import {
     shownState,
     shownStates,
 } from '@/components/sso/connections';
+import Cause from '@/components/ui/Cause';
 import EmptyState from '@/components/ui/EmptyState';
 import EntityName from '@/components/ui/EntityName';
 import Icon, { BrandIcon } from '@/components/ui/Icon';
@@ -62,9 +63,9 @@ const columns: Column<Connection>[] = [
         cell: (line) => {
             const note = noteOf(line);
             return (
-                <span className="block space-y-0.5">
+                <span className="block min-w-0">
                     <Status value={shownState(line)} />
-                    {note && <span className="block max-w-prose text-xs text-fg-muted">{note}</span>}
+                    {note && <Cause>{note}</Cause>}
                 </span>
             );
         },
@@ -98,6 +99,13 @@ const columns: Column<Connection>[] = [
                 <span className="text-fg-muted">{isOpen(line) ? 'Everyone in Authentik' : 'No group yet'}</span>
             ),
         searchable: true,
+    },
+    {
+        // The whole of what stands shortened under the state: behind Details on a phone, where nothing hovers.
+        id: 'problem',
+        label: 'Problem',
+        value: noteOf,
+        visibility: 'optIn',
     },
     {
         id: 'wired',
