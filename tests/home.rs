@@ -765,3 +765,36 @@ async fn a_saved_layout_says_so_and_a_refused_one_asks_to_unlock(app: Applicatio
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_service_from_a_public_link_counts_as_from_git(app: Application) -> laravel::Result<()> {
+    let session = signed_in(&app).await?;
+    let project = create!(Project { name: "Lab" }).await?;
+    for (name, repository, git_url) in [
+        ("account", Some("egor/blog"), None),
+        ("link", None, Some("https://github.com/me/blog")),
+        ("hand", None, None),
+    ] {
+        let is_git = name != "hand";
+        create!(Service {
+            project: &project,
+            name,
+            app_name: format!("{name}-abc123"),
+            compose: "",
+            repository,
+            git_url,
+            branch: is_git.then_some("main"),
+            compose_path: is_git.then_some("compose.yaml"),
+        })
+        .await?;
+    }
+
+    app.get("/")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("overview.services", 3)
+        .equals("overview.fromGit", 2);
+
+    Ok(())
+}

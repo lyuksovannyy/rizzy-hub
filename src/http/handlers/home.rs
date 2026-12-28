@@ -172,7 +172,7 @@ async fn overview(reveals: &impl Fn(&[&str]) -> bool) -> laravel::Result<serde_j
         overview.insert("projects".into(), json!(Project::query().count().await?));
     }
     if reveals(&["service_counts"]) {
-        let from_git = services.iter().filter(|s| s.repository.is_some()).count();
+        let from_git = services.iter().filter(|s| s.source().is_some()).count();
         overview.insert("fromGit".into(), json!(from_git));
         overview.insert("databases".into(), json!(Database::query().count().await?));
     }
