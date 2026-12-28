@@ -379,9 +379,25 @@ const columns = {
     },
 } satisfies Record<string, Column<Host>>;
 
+const byLabel = (names: Map<string, string>) =>
+    [...names].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
+
+/** The proxies by the names of their servers. */
+const proxyColumn = (hosts: Host[]): Column<Host> => ({
+    ...columns.proxy,
+    filter: { kind: 'multi', options: byLabel(new Map(hosts.map(({ server }) => [server.uuid, server.name]))) },
+});
+
+/** By name, not by the identifier behind it. */
+const middlewareColumn = (hosts: Host[]): Column<Host> => {
+    const picked = hosts.flatMap((row) => row.middlewares.map(({ value, name }) => [value, name] as const));
+
+    return { ...columns.middlewares, filter: { kind: 'multi', options: byLabel(new Map(picked)) } };
+};
+
 /** The hosts of every proxy. `zones` are the DNS zones names are filed under, once they are known. */
 export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<Host>[] {
-    const { host, target, protocol, guard, middlewares, certificate, proxy, reach, project } = columns;
+    const { host, target, protocol, guard, certificate, reach, project } = columns;
     const { dns, managed, cloudflare, publicPort, srv, added } = columns;
     const domain: Column<Host> = {
         id: 'domain',
@@ -391,10 +407,6 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
         sortable: true,
         visibility: 'optIn',
     };
-    const picked = new Map(hosts.flatMap((row) => row.middlewares.map(({ value, name }) => [value, name] as const)));
-    const servers = new Map(hosts.map(({ server }) => [server.uuid, server.name]));
-    const byLabel = (names: Map<string, string>) =>
-        [...names].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
 
     return [
         host,
@@ -402,9 +414,9 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
         reach,
         protocol,
         guard,
-        { ...middlewares, filter: { kind: 'multi', options: byLabel(picked) } },
+        middlewareColumn(hosts),
         certificate,
-        { ...proxy, filter: { kind: 'multi', options: byLabel(servers) } },
+        proxyColumn(hosts),
         domain,
         project,
         dns,
@@ -420,7 +432,7 @@ export function hostColumns(hosts: Host[], zones: string[] | undefined): Column<
 const reachOf = ({ scope, on_lan }: Host) => reachSentence(scope, on_lan ?? true);
 
 /** The hosts of one service: its port instead of its name, and under each name who can open it. */
-export const serviceHostColumns: Column<Host>[] = [
+export const serviceHostColumns = (hosts: Host[]): Column<Host>[] => [
     {
         ...columns.host,
         name: addressOf,
@@ -435,7 +447,7 @@ export const serviceHostColumns: Column<Host>[] = [
     columns.protocol,
     columns.guard,
     { ...columns.middlewares, visibility: undefined },
-    columns.proxy,
+    proxyColumn(hosts),
     columns.dns,
     { ...columns.reach, visibility: 'optIn' },
     columns.managed,

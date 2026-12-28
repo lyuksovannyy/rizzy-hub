@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { hostColumns, hostGroupings } from './hosts';
+import { hostColumns, hostGroupings, serviceHostColumns } from './hosts';
 import type { Host } from './hosts';
 
 describe('hostColumns', () => {
@@ -10,6 +10,20 @@ describe('hostColumns', () => {
         const { searchable } = proxy ?? {};
 
         expect(typeof searchable === 'function' && searchable(host)).toBe('vps-fra');
+    });
+
+    test('names the proxies to filter by, on every page', () => {
+        const at = (uuid: string, name: string) => ({ server: { uuid, name }, middlewares: [] }) as unknown as Host;
+        const hosts = [at('0198-bb', 'vps-fra'), at('0198-aa', 'Hub'), at('0198-bb', 'vps-fra')];
+        for (const columns of [hostColumns(hosts, []), serviceHostColumns(hosts)]) {
+            expect(columns.find(({ id }) => id === 'proxy')?.filter).toEqual({
+                kind: 'multi',
+                options: [
+                    { value: '0198-aa', label: 'Hub' },
+                    { value: '0198-bb', label: 'vps-fra' },
+                ],
+            });
+        }
     });
 
     test('calls a host open only when no rule of its own says who gets in', () => {

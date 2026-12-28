@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { DomainForm } from '@/components/network/DomainForm';
 import { useHostActions } from '@/components/network/HostList';
@@ -100,7 +100,8 @@ function Domains({
     const [adding, setAdding] = useState(false);
     const [creating, setCreating] = useState(false);
     const { list, dialog } = useHostActions([], true);
-    const hosts = domains.map((row) => hostOf(row, service));
+    const hosts = useMemo(() => domains.map((row) => hostOf(row, service)), [domains, service]);
+    const columns = useMemo(() => serviceHostColumns(hosts), [hosts]);
     useFollow(
         domains.some((row) => row.guard === 'setup' || row.guard === 'starting'),
         ['domains'],
@@ -124,7 +125,7 @@ function Domains({
                 id="service-domains"
                 label="Domains"
                 noun={['domain', 'domains']}
-                columns={serviceHostColumns}
+                columns={columns}
                 initial={{ sort: [{ id: 'host', desc: false }] }}
                 source={{ kind: 'client', rows: hosts }}
                 empty={
