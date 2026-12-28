@@ -1154,15 +1154,28 @@ pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope
         }
         _ => {}
     }
-    if protocol == Protocol::Http
-        && ServiceDomain::query()
-            .filter(ServiceDomain::proxy_id.eq(proxy.id))
-            .filter(ServiceDomain::protocol.eq("http"))
-            .filter(ServiceDomain::hostname.eq(hostname))
-            .exists()
-            .await?
+    if protocol == Protocol::Http {
+        check_unserved(proxy, hostname, protocol, 443).await?;
+    }
+
+    Ok(())
+}
+
+/// Refuses what `proxy` serves already: a name on HTTPS, or a raw port under any name.
+async fn check_unserved(proxy: &Proxy, hostname: &str, protocol: Protocol, public_port: i64) -> laravel::Result<()> {
+    let routes = ServiceDomain::query()
+        .filter(ServiceDomain::proxy_id.eq(proxy.id))
+        .filter(ServiceDomain::protocol.eq(protocol.slug()));
+    if protocol == Protocol::Http {
+        if routes.filter(ServiceDomain::hostname.eq(hostname)).exists().await? {
+            invalid!(hostname => format!("{hostname} already answers on HTTPS."));
+        }
+    } else if routes
+        .filter(ServiceDomain::public_port.eq(public_port))
+        .exists()
+        .await?
     {
-        invalid!(hostname => format!("{hostname} already answers on HTTPS."));
+        invalid!(public_port => "This proxy already uses that port.");
     }
 
     Ok(())
@@ -1170,6 +1183,10 @@ pub async fn check_name(proxy: &Proxy, hostname: &str, protocol: Protocol, scope
 
 /// Why a service can't have a domain where it is.
 pub const OFF_THE_NETWORK: &str = "Domains need the service on a machine in the WireGuard network. For this machine, use Add this machine on the Servers page and connect it.";
+
+/// Held from the last look at who has a name until it is written down, so two forms sent at once
+/// can't both get it. Only the web server gives out names somebody typed.
+static NAMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Records the domain, creates its DNS records where a connected zone holds it and pushes the
 /// proxy's routes. Returns what happened, one line each, and whether any of it failed.
@@ -1233,6 +1250,18 @@ pub async fn attach(
         invalid!(hostname => format!("{hostname} was not added: {refusal}"));
     }
     let guard = route.guard.filter(|_| protocol == Protocol::Http);
+    // Looking up its zone and its port takes long enough for somebody else to get the name.
+    let naming = NAMING.lock().await;
+    let mut claims = routing::claims().await?;
+    claims.retain(|claim| claim.hostname == hostname);
+    let wanted_by = match target {
+        Target::Service(service) => NameFor::Service(service),
+        Target::Outside { .. } => NameFor::OutsideRoute(&proxy),
+    };
+    if let Some(holder) = other_holder(&claims, wanted_by) {
+        invalid!(hostname => format!("{holder} already uses {hostname}."));
+    }
+    check_unserved(&proxy, &hostname, protocol, public_port).await?;
     // In one step with what decides who gets in: another push of this proxy may read the name before
     // this one does.
     let domain = db::transaction(async |_| {
@@ -1264,6 +1293,7 @@ pub async fn attach(
         Ok(domain)
     })
     .await?;
+    drop(naming);
 
     let mut report = Vec::new();
     let mut failed = false;
@@ -1653,15 +1683,7 @@ async fn check_public_port(
     if proxy::RESERVED_PORTS.iter().any(|p| i64::from(*p) == public_port) {
         invalid!(public_port => "Pick a port other than 22, 53, 80, 443 and 51820.");
     }
-    if ServiceDomain::query()
-        .filter(ServiceDomain::proxy_id.eq(proxy.id))
-        .filter(ServiceDomain::protocol.eq(protocol.slug()))
-        .filter(ServiceDomain::public_port.eq(public_port))
-        .exists()
-        .await?
-    {
-        invalid!(public_port => "This proxy already uses that port.");
-    }
+    check_unserved(proxy, "", protocol, public_port).await?;
     let port = u16::try_from(public_port).unwrap_or_default();
 
     ensure_port_free(hub, proxy, server, protocol, scope, port).await

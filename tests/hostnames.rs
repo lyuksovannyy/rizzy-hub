@@ -1074,3 +1074,39 @@ async fn a_name_added_while_cloudflare_was_away_gets_its_record_later(app: Appli
 
     Ok(())
 }
+
+#[laravel::test]
+async fn two_forms_sent_at_once_cannot_both_get_a_name(app: Application) -> laravel::Result<()> {
+    let session = unlocked(&app).await?;
+    let vps = server("vps", "10.213.7.1", Some("203.0.113.1")).await?;
+    create!(Proxy { server: &vps }).await?;
+    let lab = create!(Project { name: "Lab" }).await?;
+    let (blog, wiki) = (service(&lab, &vps, "Blog").await?, service(&lab, &vps, "Wiki").await?);
+    let add = |service: &Service, hostname: String, protocol: &'static str| {
+        app.post(format!("/services/{}/domains", service.uuid))
+            .with_cookies_from(&session)
+            .form([
+                ("hostname", hostname),
+                ("protocol", protocol.to_owned()),
+                ("port", "8080".to_owned()),
+            ])
+    };
+
+    for round in 0..12 {
+        let name = format!("name-{round}.internal");
+        tokio::join!(add(&blog, name.clone(), "http"), add(&wiki, name.clone(), "http"));
+        // A double click.
+        let twice = format!("twice-{round}.internal");
+        tokio::join!(add(&blog, twice.clone(), "http"), add(&blog, twice.clone(), "http"));
+
+        for name in [name, twice] {
+            let holders = ServiceDomain::query()
+                .filter(ServiceDomain::hostname.eq(name.as_str()))
+                .count()
+                .await?;
+            assert_eq!(holders, 1, "{name}");
+        }
+    }
+
+    Ok(())
+}
