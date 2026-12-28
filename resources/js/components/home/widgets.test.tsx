@@ -1,7 +1,15 @@
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test, vi } from 'vite-plus/test';
 
-import { OverviewWidget, StatusWidget, troubleOf, troublesOf } from '@/components/home/widgets';
+import {
+    DeploymentsWidget,
+    OverviewWidget,
+    ServersWidget,
+    StatusWidget,
+    troubleOf,
+    troublesOf,
+} from '@/components/home/widgets';
 import type { RecentDeployment, ServerRow } from '@/components/home/widgets';
 import StatusCounts from '@/components/ui/StatusCounts';
 
@@ -9,6 +17,13 @@ vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<object>()),
     Link: 'a',
     usePage: () => ({ props: {}, url: '/' }),
+}));
+
+// Which rows fit needs a browser to measure them; `rowsToShow` has tests of its own. Here: what it is told.
+vi.mock('@/components/home/WholeRows', () => ({
+    default: ({ troubles, children }: { troubles: (string | null)[]; children: ReactNode }) => (
+        <div data-troubles={troubles.map((status) => status ?? 'fine').join()}>{children}</div>
+    ),
 }));
 
 const words = (markup: string) => markup.replaceAll(/<[^>]*>/g, ' ').replaceAll(/\s+/g, ' ');
@@ -53,4 +68,25 @@ test('a deployment that failed asks for a look until its service had a good one'
             run('c', 'cancelled'),
         ]),
     ).toEqual([null, null, null, 'failed', null]);
+});
+
+test('the widgets say which of their rows must not be folded away, in the order they stand in', () => {
+    const server = (name: string, status: string, disk: number | null = null) =>
+        ({ uuid: name, name, status, disk, host: null, icon: null, color: null, createdAt: '' }) as ServerRow;
+    const servers = [server('c', 'unreachable'), server('a', 'ready'), server('b', 'ready', 97)];
+    expect(
+        renderToStaticMarkup(<ServersWidget servers={servers} sort="name" order={[]} addresses={false} />),
+    ).toContain('data-troubles="fine,needs-attention,unreachable"');
+
+    const run = (id: number, status: string) =>
+        ({
+            id,
+            status,
+            action: 'deploy',
+            created_at: '2026-12-28T03:00:00Z',
+            service: { uuid: `${id}`, name: 'blog', project: null, icon: null, color: null },
+        }) as RecentDeployment;
+    expect(renderToStaticMarkup(<DeploymentsWidget deployments={[run(2, 'succeeded'), run(1, 'failed')]} />)).toContain(
+        'data-troubles="fine,failed"',
+    );
 });
