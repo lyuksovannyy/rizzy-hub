@@ -36,6 +36,7 @@ if grep -qxF -- "$*" "$here/fail" 2>/dev/null; then
     exit 125
 fi
 case "$*" in
+    stop\ *) sed -i "s/\(\[\"$2\"\][^}]*\"State\":\"\)[a-z]*/\1exited/" "$here/ps" ;;
     ps\ *rizzy.helper*) ;;
     ps\ *) cat "$here/ps" 2>/dev/null || echo '[]' ;;
     volume\ ls\ *) cat "$here/volume-names" 2>/dev/null ;;

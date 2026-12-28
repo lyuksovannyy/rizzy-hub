@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use hub_ops::archive::{self, HELPER_IMAGE};
-use hub_ops::{Containers, Step};
+use hub_ops::{Action, Containers, Standstill, Step};
 
 mod common;
 
@@ -203,4 +203,59 @@ async fn a_full_disk_leaves_the_present_files() {
 
     step(engine, &["rm", "--force", &holder]).await.unwrap();
     volume.remove().await;
+}
+
+/// Both engines start one that can't stay up again and again, and only Docker has a word for the
+/// moments between.
+#[tokio::test]
+#[ignore]
+async fn a_stack_whose_containers_keep_crashing_comes_to_rest() {
+    let engine = common::engine();
+    let stack = format!("rizzy-probe-rest-{}", hub_ops::hex(4));
+    engine.ensure_helper(&engine).await.unwrap();
+    for (name, script) in [("fast", "exit 1"), ("slow", "sleep 0.4; exit 0"), ("good", "sleep 600")] {
+        let (name, label) = (format!("{stack}-{name}"), format!("rizzy.stack={stack}"));
+        let args = [
+            "run",
+            "--detach",
+            "--restart",
+            "always",
+            "--name",
+            &name,
+            "--label",
+            &label,
+        ];
+        step(&engine, &[&args[..], &[HELPER_IMAGE, "sh", "-c", script]].concat())
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let mut standstill = Standstill::of(&engine, &stack);
+    let mut stops = 0;
+    loop {
+        let moving = standstill.moving().await.unwrap();
+        if moving.is_empty() {
+            break;
+        }
+        for container in moving {
+            engine.act(&container, Action::Stop).await.unwrap();
+            stops += 1;
+        }
+    }
+    println!("{stops} stops");
+    let starts = async || {
+        let found = engine.stack_containers(&stack).await.unwrap();
+        assert!(found.iter().all(|container| !container.is_up()), "{found:?}");
+        found.iter().map(|container| container.restarts).collect::<Vec<_>>()
+    };
+    let before = starts().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let after = starts().await;
+    let all = standstill.all.len();
+    for name in standstill.all {
+        engine.act(&name, Action::Remove).await.unwrap();
+    }
+
+    assert_eq!((all, after), (3, before));
 }

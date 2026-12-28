@@ -68,6 +68,12 @@ impl Container {
         self.state == "running"
     }
 
+    /// Whether a process of it may be at work: it runs, or its engine is about to start it again.
+    /// Podman has no word for the moments between two tries, so see `Standstill`.
+    pub fn is_up(&self) -> bool {
+        matches!(self.state.as_str(), "running" | "restarting" | "stopping")
+    }
+
     /// How it is, as the panel names it. The list has no health of its own, only the engine's words:
     /// "Up 2 hours (unhealthy)", and "seconds" for what happened within a minute.
     pub fn condition(&self) -> &str {

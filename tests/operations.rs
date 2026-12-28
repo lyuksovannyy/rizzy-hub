@@ -79,6 +79,7 @@ for dir in "$here"/*/; do
     done < "$dir/refuse"
     case "$*" in
         create\ *) all="$*"; made=${all#*--name }; echo "${made%% *}" >> "$dir/made" ;;
+        "stop "*) sed -i "s/\(\[\"$2\"\][^}]*\"State\":\"\)[a-z]*/\1exited/" "$dir/ps" ;;
         rename\ * | rm\ *) for name; do sed -i "/^$name\$/d" "$dir/made" 2>/dev/null; done ;;
     esac
     case "$*" in
@@ -94,6 +95,8 @@ for dir in "$here"/*/; do
                 listed="$listed{\"Id\":\"$name\",\"Names\":[\"$name\"],\"Image\":\"i\",\"State\":\"running\"}]"
             done
             echo "$listed"
+            # Podman starts a crashing container again after a look that found it down.
+            [ ! -e "$dir/crashing" ] || { cat "$dir/crashing" > "$dir/ps"; rm "$dir/crashing"; }
             exit ;;
         inspect\ *)
             shift 3
@@ -2010,6 +2013,58 @@ async fn a_restore_replaces_the_files_once_all_of_them_are_unpacked(app: Applica
         .await?
         .expect("recorded before the restore ended");
     assert_eq!(follow_up.trigger.as_deref(), Some("restore"));
+
+    Ok(())
+}
+
+/// A database that can't stay up is the likeliest reason to restore. Its engine would start it on the
+/// files while they are replaced.
+#[laravel::test(app = crate::hub)]
+async fn a_container_that_keeps_crashing_is_stopped_before_its_volume_is_touched(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake().with("10.213.7.2:3900/*", client::response().body(EMPTY_ARCHIVE));
+    destination().await?;
+    let look = |machine: &Machine, state: &str, restarts: i64| {
+        json!([{ "Id": "1", "Names": [machine.container("db")], "Image": "mariadb", "Restarts": restarts, "State": state }])
+            .to_string()
+    };
+
+    // Docker has a word for it. Podman shows it down, and a moment later started once more.
+    for (state, next) in [
+        ("restarting", None),
+        ("exited", Some("running")),
+        ("exited", Some("exited")),
+    ] {
+        for action in ["restore", "backup"] {
+            let machine = Machine::new().await?;
+            std::fs::write(machine.dir.join("ps"), look(&machine, state, 4))?;
+            if let Some(next) = next {
+                std::fs::write(machine.dir.join("crashing"), look(&machine, next, 5))?;
+            }
+            let touches = if action == "restore" {
+                let backup = stored_backup(&machine.service).await?;
+                let restore = restores::restore(&backup, None, Level::Slight, machine.hub(&app)).await?;
+                until(async || Ok(Deployment::find_or_fail(restore.id).await?.finished_at.is_some())).await?;
+                UNPACKS
+            } else {
+                let backup = backups::start(&machine.service, "manual", machine.hub(&app))
+                    .await?
+                    .unwrap();
+                until(async || Ok(Backup::find_or_fail(backup.id).await?.finished_at.is_some())).await?;
+                "--create"
+            };
+
+            let calls = machine.calls();
+            let stop = format!("stop {}", machine.container("db"));
+            let stopped = calls.iter().position(|call| *call == stop);
+            let touched = calls.iter().position(|call| call.contains(touches));
+            assert!(
+                stopped.is_some() && touched.is_some() && stopped < touched,
+                "{action}, {state} then {next:?}: {calls:?}"
+            );
+        }
+    }
 
     Ok(())
 }

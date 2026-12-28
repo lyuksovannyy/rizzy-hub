@@ -27,6 +27,7 @@ mod run_env;
 mod runtime;
 pub mod setup;
 pub mod ssh;
+pub mod standstill;
 pub mod steady;
 pub mod terminal;
 pub mod volume_files;
@@ -44,6 +45,7 @@ pub use labels::Display;
 pub use runtime::Runtime;
 pub use setup::{Check, CheckStatus, Preflight};
 pub use ssh::SshTarget;
+pub use standstill::Standstill;
 pub use volume_files::FileError;
 
 /// Where a container command runs: on this machine, or on a remote server over SSH.

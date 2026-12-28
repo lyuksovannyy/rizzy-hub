@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hub_ops::{Action, Containers, archive};
+use hub_ops::{Action, Containers, Standstill, archive};
 use laravel::db;
 use laravel::model::update;
 use laravel::task;
@@ -234,6 +234,8 @@ impl Restoring<'_> {
             self.stage(volume, needed[volume]).await?;
         }
         self.compare().await?;
+        // Unpacking takes long enough for somebody to start one by hand.
+        self.rest().await?;
         self.swap(&volumes).await?;
         for container in &existing {
             self.say(&format!("▸ Remove {container}")).await?;
@@ -293,13 +295,9 @@ impl Restoring<'_> {
         Ok(())
     }
 
-    /// Stops what runs and answers with every container the service has there.
+    /// Stops what runs, or would start again by itself, and answers with every container the service
+    /// has there.
     async fn stop(&mut self, volumes: &[String]) -> Result<Vec<String>, String> {
-        let existing = self
-            .containers
-            .stack_containers(&self.service.app_name)
-            .await
-            .map_err(|e| e.to_string())?;
         // From here on, a hub that stops leaves containers down.
         update!(deploys::owned(self.deployment) { changed: Some(!self.moves) })
             .await
@@ -309,17 +307,31 @@ impl Restoring<'_> {
             .remove_helpers(volumes)
             .await
             .map_err(|e| e.to_string())?;
-        for container in existing.iter().filter(|container| container.is_running()) {
-            self.say(&format!("▸ Stop {}", container.name)).await?;
-            // Also one whose stop fails: it may still go down later.
-            self.stopped.push(container.name.clone());
-            self.containers
-                .act(&container.name, Action::Stop)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
 
-        Ok(existing.into_iter().map(|container| container.name).collect())
+        self.rest().await
+    }
+
+    async fn rest(&mut self) -> Result<Vec<String>, String> {
+        let containers = self.containers.clone();
+        let mut standstill = Standstill::of(&containers, &self.service.app_name);
+
+        loop {
+            let moving = standstill.moving().await?;
+            if moving.is_empty() {
+                return Ok(standstill.all);
+            }
+            for container in moving {
+                self.say(&format!("▸ Stop {container}")).await?;
+                // Also one whose stop fails: it may still go down later.
+                if !self.stopped.contains(&container) {
+                    self.stopped.push(container.clone());
+                }
+                containers
+                    .act(&container, Action::Stop)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
     }
 
     /// Unpacks a volume's archive beside what it holds.

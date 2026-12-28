@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hub_ops::{Action as ContainerAction, Containers, Engine};
+use hub_ops::{Action as ContainerAction, Containers, Engine, Standstill};
 use laravel::db::{Builder, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -641,7 +641,8 @@ async fn dump_databases(
     Ok(dumps)
 }
 
-/// Stops what runs, exports every volume, and starts the same containers again whatever happened.
+/// Stops what runs or would start again by itself, exports every volume, and starts the same
+/// containers again whatever happened.
 /// Returns each volume with its archive's size, and a phrase for each container that did not start.
 async fn archive(
     containers: &Containers,
@@ -651,24 +652,15 @@ async fn archive(
     workdir: &Path,
     log: &mut String,
 ) -> Result<(Vec<(String, u64)>, Vec<String>), String> {
-    let running: Vec<String> = containers
-        .stack_containers(&service.app_name)
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|c| c.is_running())
-        .map(|c| c.name)
-        .collect();
-
+    let mut stopped = Vec::new();
     let since = laravel::now().timestamp();
-
-    let exported = stop_and_export(containers, backup, &running, volumes, workdir, log).await;
+    let exported = stop_and_export(containers, service, backup, &mut stopped, volumes, workdir, log).await;
 
     // All of them, also one whose stop failed: it may still go down later, and starting a
     // container that runs changes nothing. Also for a backup that was given up, because nobody
     // else knows what it stopped, unless an operation has had the service since...
     let mut down = Vec::new();
-    for name in running.iter().rev() {
+    for name in stopped.iter().rev() {
         if keep(backup).await.is_err() && !may_start_again(service.id, since).await.unwrap_or(false) {
             tracing::warn!(
                 backup = backup.id,
@@ -719,8 +711,9 @@ async fn is_archiving(service_id: u64) -> laravel::Result<bool> {
 
 async fn stop_and_export(
     containers: &Containers,
+    service: &Service,
     backup: &Backup,
-    running: &[String],
+    stopped: &mut Vec<String>,
     volumes: &[String],
     workdir: &Path,
     log: &mut String,
@@ -740,13 +733,23 @@ async fn stop_and_export(
             }
         }
     }
-    for name in running {
-        keep(backup).await?;
-        log.push_str(&format!("▸ Stop {name}\n"));
-        containers
-            .act(name, ContainerAction::Stop)
-            .await
-            .map_err(|e| e.to_string())?;
+    let mut standstill = Standstill::of(containers, &service.app_name);
+    loop {
+        let moving = standstill.moving().await?;
+        if moving.is_empty() {
+            break;
+        }
+        for name in moving {
+            keep(backup).await?;
+            log.push_str(&format!("▸ Stop {name}\n"));
+            if !stopped.contains(&name) {
+                stopped.push(name.clone());
+            }
+            containers
+                .act(&name, ContainerAction::Stop)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
     }
 
     let mut archived = Vec::new();
