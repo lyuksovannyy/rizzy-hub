@@ -1,7 +1,7 @@
 //! Snapshots, rollbacks and cancelled deploys, against a stand-in for `podman`.
 
 use app::config::hub::Hub;
-use app::models::{Backup, Deployment, Notification, Project, Server, Service};
+use app::models::{Backup, Deployment, Maintenance, Notification, Project, Server, Service};
 use app::support::backup_identity::Repository;
 use app::support::deploys::{self, Action};
 use app::support::{git, operations, rollbacks};
@@ -585,6 +585,70 @@ async fn a_rollback_never_overwrites_what_was_saved_while_it_began(app: Applicat
     );
     assert_eq!(wiki.runs("web"), Some(web));
     assert_eq!(wiki.service().await?.variables()["SSO_SLUG"], "wiki");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn what_a_rollback_returns_to_is_kept_from_its_first_moment(app: Application) -> laravel::Result<()> {
+    let wiki = Wiki::new(&app).await?;
+    let (oldest, _) = wiki.release("one").await?;
+    // Nine more of the same images, so the oldest is no version of its own.
+    for _ in 0..9 {
+        create!(Deployment {
+            service: &wiki.service,
+            action: "deploy",
+            status: "succeeded",
+            images: oldest.images.clone(),
+            changed: Some(true),
+            finished_at: laravel::now(),
+        })
+        .await?;
+    }
+    let service = wiki.service().await?;
+
+    let rollback = deploys::claim_rollback(&service, &oldest).await?.unwrap();
+    assert_eq!(rollback.restores_id, Some(oldest.id));
+    rollbacks::trim(&service).await?;
+    assert!(Deployment::find(oldest.id).await?.is_some());
+
+    // One that is gone all the same ends the rollback instead of leaving it to time out.
+    oldest.delete().await?;
+    deploys::running(rollback.id, Action::Deploy, wiki.hub()).await?;
+    let rollback = Deployment::find_or_fail(rollback.id).await?;
+    assert_eq!(rollback.status, "failed");
+    assert!(rollback.log.unwrap_or_default().contains("no longer on record"));
+    assert_eq!(wiki.service().await?.status, "running");
+
+    Ok(())
+}
+
+#[laravel::test(app = crate::hub)]
+async fn another_service_leaves_the_images_a_rollback_is_on_its_way_to(app: Application) -> laravel::Result<()> {
+    let mut settings = Maintenance::current().await?;
+    update!(settings { kept_versions: 5 }).await?;
+    let wiki = Wiki::new(&app).await?;
+    let (oldest, image) = wiki.release("one").await?;
+    wiki.release("two").await?;
+    wiki.release("three").await?;
+    let other = Wiki::new(&app).await?;
+    other.save("one").await?;
+    other.put("image-web", &image);
+    assert_eq!(other.deploy().await?.status, "succeeded");
+    assert_eq!(other.runs("web").as_ref(), Some(&image));
+    update!(settings { kept_versions: 1 }).await?;
+
+    let before = wiki.calls().len();
+    wiki.put("hold", "^create .*next");
+    let rollback = deploys::start_rollback(&wiki.service().await?, &oldest, wiki.hub()).await?;
+    until(async || Ok(wiki.calls()[before..].iter().any(|call| call.starts_with("create")))).await?;
+    other.release("two").await?;
+    assert!(!is_gone(&image), "the rollback has no container of it yet");
+    wiki.take("hold");
+
+    let rollback = wiki.ended(rollback.expect("nothing else is going on").id).await?;
+    assert_eq!(rollback.status, "succeeded", "{}", rollback.log.unwrap_or_default());
+    assert_eq!(wiki.runs("web"), Some(image));
 
     Ok(())
 }

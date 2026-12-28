@@ -43,6 +43,8 @@ pub(crate) const CANCELLED: &str = "Cancelled. The hub restarted before it had s
 const NOT_AFTER_FAILED_RESTORE: &str =
     "The restore before this deploy failed, so it did not start. Check the service's data, then deploy again.";
 
+const RETURN_GONE: &str = "Nothing was changed. The deployment to return to is no longer on record.";
+
 /// Not finished: waiting behind another operation, about to start, or under way.
 const ACTIVE: [&str; 3] = ["waiting", "queued", "running"];
 
@@ -213,17 +215,24 @@ pub async fn start_if_free(service: &Service, action: Action, hub: Hub) -> larav
 /// Returns the service to what an earlier deployment ran. `None` when something else is going on
 /// with the service. Whether it can be done is asked again once it starts.
 pub async fn start_rollback(service: &Service, to: &Deployment, hub: Hub) -> laravel::Result<Option<Deployment>> {
-    let claimed = claim(service, Action::Deploy.name(), Trigger::Rollback).await?;
-    let Some(mut deployment) = claimed else {
-        return Ok(None);
-    };
-    update!(deployment {
-        restores_id: Some(to.id)
-    })
-    .await?;
-    task::background(running(deployment.id, Action::Deploy, hub))?;
+    let claimed = claim_rollback(service, to).await?;
+    if let Some(deployment) = &claimed {
+        task::background(running(deployment.id, Action::Deploy, hub))?;
+    }
 
-    Ok(Some(deployment))
+    Ok(claimed)
+}
+
+/// Records a rollback for the caller to do with `running`. From its first moment the row names the
+/// deployment it returns to, so nothing removes that or its images. `None` when something else is
+/// going on with the service.
+pub async fn claim_rollback(service: &Service, to: &Deployment) -> laravel::Result<Option<Deployment>> {
+    let purpose = Purpose {
+        restores_id: Some(to.id),
+        ..Purpose::default()
+    };
+
+    claim_for(purpose, None, service, Action::Deploy.name(), Trigger::Rollback).await
 }
 
 /// Records an automatic update of the services in `images`, for the caller to do with `running`. It
@@ -388,7 +397,7 @@ async fn deploy_or_wait(trigger: Trigger, service: &Service, hub: Hub) -> larave
     let _handover = HANDOVER.lock().await;
     let mut deployment = match waiting(service.id).await? {
         Some(deployment) => deployment,
-        None => record(service, Action::Deploy.name(), trigger, "waiting").await?,
+        None => record(Purpose::default(), service, Action::Deploy.name(), trigger, "waiting").await?,
     };
     // What it waits for may have ended before the row could be seen...
     if let Some(id) = hand_over(service.id).await? {
@@ -416,6 +425,23 @@ pub(crate) async fn claim_beside(
     action: &str,
     trigger: Trigger,
 ) -> laravel::Result<Option<Deployment>> {
+    Box::pin(claim_for(Purpose::default(), stuck, service, action, trigger)).await
+}
+
+/// What a deploy does other than run what is saved. It is on the row from the start.
+#[derive(Debug, Default)]
+struct Purpose {
+    restores_id: Option<u64>,
+    updated_images: Option<BTreeMap<String, ImageChange>>,
+}
+
+async fn claim_for(
+    purpose: Purpose,
+    stuck: Option<u64>,
+    service: &Service,
+    action: &str,
+    trigger: Trigger,
+) -> laravel::Result<Option<Deployment>> {
     let in_the_way = || {
         let active = Deployment::query()
             .filter(Deployment::service_id.eq(service.id))
@@ -433,7 +459,7 @@ pub(crate) async fn claim_beside(
         return Ok(None);
     }
 
-    let deployment = record_queued(service, action, trigger).await?;
+    let deployment = record(purpose, service, action, trigger, "queued").await?;
     let overtaken = in_the_way().filter(Deployment::id.lt(deployment.id)).exists().await?;
     if overtaken || backups::is_under_way(service.id).await? {
         deployment.delete().await?;
@@ -445,10 +471,16 @@ pub(crate) async fn claim_beside(
 
 /// Records an operation that `running` is about to do. The service is busy from here on.
 pub(crate) async fn record_queued(service: &Service, action: &str, trigger: Trigger) -> laravel::Result<Deployment> {
-    record(service, action, trigger, "queued").await
+    record(Purpose::default(), service, action, trigger, "queued").await
 }
 
-async fn record(service: &Service, action: &str, trigger: Trigger, status: &str) -> laravel::Result<Deployment> {
+async fn record(
+    purpose: Purpose,
+    service: &Service,
+    action: &str,
+    trigger: Trigger,
+    status: &str,
+) -> laravel::Result<Deployment> {
     create!(Deployment {
         service: service,
         action,
@@ -457,6 +489,8 @@ async fn record(service: &Service, action: &str, trigger: Trigger, status: &str)
         runner: runner(),
         heartbeat_at: laravel::now(),
         changed: Some(false),
+        restores_id: purpose.restores_id,
+        updated_images: purpose.updated_images.map(Json),
     })
     .await
 }
@@ -952,7 +986,11 @@ async fn run(mut deployment: Deployment, action: Action, hub: Hub) -> laravel::R
         return refuse(&mut deployment, reason).await;
     }
     let restores = match deployment.restores_id {
-        Some(id) => Some(Deployment::find_or_fail(id).await?),
+        Some(id) => match Deployment::find(id).await? {
+            Some(to) => Some(to),
+            // Removed between the click and the claim.
+            None => return refuse(&mut deployment, RETURN_GONE.into()).await,
+        },
         None => None,
     };
     if let Some(to) = &restores

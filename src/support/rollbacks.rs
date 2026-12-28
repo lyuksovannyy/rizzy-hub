@@ -502,7 +502,8 @@ async fn kept_versions() -> laravel::Result<usize> {
 
 /// The images on a machine (None is the hub's own) that a rollback needs, each with the name of
 /// a service it is kept for. They belong to the last good versions of every service there, where
-/// deploys that ran the same images count as one. Nothing may delete them.
+/// deploys that ran the same images count as one, or to what a rollback under way returns to, however
+/// old that is. Nothing may delete them.
 pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<String, String>> {
     let services: HashMap<u64, String> = Service::query()
         .filter(Service::server_id.eq(server_id))
@@ -528,6 +529,10 @@ pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<Str
         note_version(kept.entry(version.service_id).or_default(), &version.images.0, most);
     }
 
+    for version in returned_to(&services, server_id).await? {
+        kept.entry(version.service_id).or_default().push(version.images.0);
+    }
+
     Ok(kept
         .into_iter()
         .flat_map(|(service, versions)| {
@@ -538,6 +543,31 @@ pub async fn kept_images(server_id: Option<u64>) -> laravel::Result<BTreeMap<Str
                 .map(move |id| (id, name.clone()))
         })
         .collect())
+}
+
+/// The versions that unfinished rollbacks of these services return to. Until its containers are made,
+/// nothing else holds on to the images of one.
+async fn returned_to(services: &HashMap<u64, String>, server_id: Option<u64>) -> laravel::Result<Vec<Version>> {
+    let targets: Vec<u64> = Deployment::query()
+        .filter(Deployment::service_id.is_in(services.keys().copied().collect::<Vec<_>>()))
+        .filter(Deployment::is_unfinished())
+        .filter(Deployment::restores_id.is_not_null())
+        .pluck(Deployment::restores_id)
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    db::table("deployments")
+        .select(["service_id", "images"])
+        .filter(Deployment::id.is_in(targets))
+        .filter(Deployment::server_id.eq(server_id))
+        .filter(Deployment::images.is_not_null())
+        .get::<Version>()
+        .await
 }
 
 /// Whether a good deploy that ran `images` is the newest of one of the service's `most` last
@@ -649,7 +679,6 @@ async fn remove_old(
     after: &[Container],
     log: &mut String,
 ) -> laravel::Result<()> {
-    let kept = kept_images(service.server_id).await?;
     let replaced = replaced_images(before, after);
     let candidates: BTreeSet<String> = on_record(service)
         .await?
@@ -661,7 +690,8 @@ async fn remove_old(
     for id in candidates {
         let short: String = id.chars().take(12).collect();
         let just_replaced = replaced.contains(&id);
-        if kept.contains_key(&id) {
+        // Asked before each: another service may be on its way back to it by now.
+        if kept_images(service.server_id).await?.contains_key(&id) {
             if just_replaced {
                 log.push_str(&format!("▸ Kept the replaced image {short} for a rollback\n"));
             }
@@ -713,7 +743,8 @@ impl Past {
 
 /// Deletes the service's deployments from before its last ten deploys, except those the hub still
 /// goes by. `tidy` finds the images of old versions through their rows, so the newest row that names an
-/// image stays until that is off the machine.
+/// image stays until that is off the machine. What a rollback returns to is asked for again in the
+/// deletion itself: one may have begun since.
 pub async fn trim(service: &Service) -> laravel::Result<()> {
     // Without the logs, which are long.
     let past = db::table("deployments")
@@ -742,6 +773,11 @@ pub async fn trim(service: &Service) -> laravel::Result<()> {
         .filter(Deployment::id.is_in(expendable))
         .filter(!Deployment::is_unfinished())
         .filter(Deployment::held.is_null())
+        // MariaDB deletes by a question about the same table only when it is put aside first.
+        .filter(db::raw!(
+            "id not in (select returned.id from (select distinct restores_id as id from deployments \
+             where restores_id is not null and status in ('waiting', 'queued', 'running')) returned)"
+        ))
         .delete()
         .await?;
 
